@@ -7,7 +7,6 @@ import {
   deleteDoc,
   deleteField,
   doc,
-  documentId,
   getDoc,
   getDocFromServer,
   getDocs,
@@ -410,87 +409,155 @@ export class CategoryRulesConflictError extends Error {
 }
 
 /** #289: PRICE-SCOPED product writes. Applies ONLY each product's `prices`
- *  map (+updatedAt) in atomic batches of 400 — stock, cost, photos or any
+ *  map (+updatedAt) in a per-product transaction — stock, cost, photos or any
  *  other field edited while Fer reviewed prices can never be clobbered by a
- *  stale full-object write (that was the upsertProduct hazard). Rules path
- *  unchanged: members update their store's products with storeId untouched. */
+ *  stale full-object write. Category reviews also validate their product and
+ *  saved-rule snapshots in the same transaction. */
+export type ProductPriceRevision = Pick<
+  Product,
+  "storeId" | "categoryIds" | "cost" | "prices" | "quantityOnHand" | "status" | "updatedAt"
+> & { variants?: ProductVariant[] };
+
+export type ProductPriceApplyUpdate = {
+  id: string;
+  /** Sparse tier map: only prices explicitly reviewed by the operator. */
+  prices: Record<string, number>;
+  expected?: ProductPriceRevision & { categoryId: string; categoryRulesSignature: string };
+};
+
+export type ProductPriceApplyResult = {
+  updatedIds: string[];
+  failedIds: string[];
+  unknownIds: string[];
+  /** Fresh complete price maps read and committed by the successful transactions. */
+  pricesById: Record<string, Record<string, number>>;
+};
+
 export async function applyProductPrices(
   store: Pick<Store, "id">,
-  updates: Array<{ id: string; prices: Record<string, number> }>,
+  updates: ProductPriceApplyUpdate[],
   updatedAt: string,
   uid?: string,
   email?: string | null
-): Promise<void> {
+): Promise<ProductPriceApplyResult> {
   const { db } = getFirebase();
-  // #335 r2: read the CANONICAL previous prices so events carry real
-  // anterior/nuevo pairs (+1 read per affected piece — dimensioned in the
-  // issue: applies touch the pieces Fer explicitly selects).
-  const previousById = new Map<string, Record<string, number> | undefined>();
-  if (uid) {
-    // #335 r3: Firestore evaluates ~2 rule gets per doc and caps a query at
-    // 20 ACCESSES — chunks of 30 docs died with permission-denied at ≥20
-    // pieces (review probe: 283 SKUs → whole apply rejected). 10 docs/chunk.
-    for (let start = 0; start < updates.length; start += 10) {
-      const chunk = updates.slice(start, start + 10);
-      const snap = await getDocs(query(collection(db, "products"), where(documentId(), "in", chunk.map((u) => u.id))));
-      for (const d of snap.docs) previousById.set(d.id, (d.data() as { prices?: Record<string, number> }).prices);
+  const updatedIds: string[] = [];
+  const failedIds: string[] = [];
+  const unknownIds: string[] = [];
+  const pricesById: Record<string, Record<string, number>> = {};
+
+  async function applyOne(update: ProductPriceApplyUpdate): Promise<void> {
+    const desired = Object.fromEntries(
+      Object.entries(update.prices ?? {}).filter(([, price]) => typeof price === "number" && Number.isFinite(price))
+    );
+    if (!Object.keys(desired).length) {
+      failedIds.push(update.id);
+      return;
+    }
+
+    const productRef = doc(db, "products", update.id);
+    const storeRef = doc(db, "stores", store.id);
+    try {
+      const result = await runTransaction(db, async (tx) => {
+        const productSnap = await tx.get(productRef);
+        if (!productSnap.exists()) return null;
+
+        const product = productSnap.data() as Record<string, unknown>;
+        if (product.storeId !== store.id) return null;
+
+        let categoryRules: Record<string, PricingRule> | undefined;
+        let productRules: Record<string, PricingRule> | undefined;
+        if (update.expected) {
+          const expected = update.expected;
+          const actualRevision: ProductPriceRevision = {
+            storeId: product.storeId as string,
+            categoryIds: product.categoryIds as string[] | undefined,
+            cost: product.cost as number | undefined,
+            prices: product.prices as Record<string, number> | undefined,
+            quantityOnHand: product.quantityOnHand as number | undefined,
+            status: product.status as Product["status"],
+            updatedAt: product.updatedAt as string,
+            variants: product.variants as ProductVariant[] | undefined,
+          };
+          const { categoryId, categoryRulesSignature, ...expectedRevision } = expected;
+          if (rulesSignature(actualRevision) !== rulesSignature(expectedRevision)) return null;
+          if (!Array.isArray(actualRevision.categoryIds) || !actualRevision.categoryIds.includes(categoryId)) return null;
+
+          const storeSnap = await tx.get(storeRef);
+          if (!storeSnap.exists()) return null;
+          const pricingRules = (storeSnap.data().pricingRules ?? {}) as PricingRulesConfig;
+          categoryRules = pricingRules.byCategory?.[categoryId];
+          productRules = pricingRules.byProduct?.[update.id];
+          if (rulesSignature(categoryRules ?? null) !== categoryRulesSignature) return null;
+          // A product override has higher precedence than a category table.
+          // A review that became exceptional after it opened must be reviewed again.
+          if (Object.keys(desired).some((tierId) => !categoryRules?.[tierId] || productRules?.[tierId])) return null;
+        }
+
+        const previous = (product.prices ?? {}) as Record<string, number>;
+        const next = { ...previous, ...desired };
+        if (Object.entries(desired).every(([tierId, price]) => previous[tierId] === price)) {
+          return next;
+        }
+
+        tx.update(productRef, { prices: stripUndefined(next), updatedAt });
+        if (uid) {
+          for (const [tierId, nextPrice] of Object.entries(desired)) {
+            const previousPrice = previous[tierId];
+            if (typeof previousPrice !== "number" || !Number.isFinite(previousPrice) || previousPrice === nextPrice) continue;
+            const event = priceChangeEvent({
+              intentId: `${tierId}:${previousPrice}:${nextPrice}:${updatedAt}`,
+              storeId: store.id,
+              productId: update.id,
+              tierId,
+              previous: previousPrice,
+              next: nextPrice,
+              uid,
+              email,
+              effectiveAt: updatedAt,
+              origin: "rule_application",
+            });
+            tx.set(doc(db, "priceEvents", event.id), event as unknown as Record<string, unknown>);
+          }
+        }
+        return next;
+      });
+
+      if (result === null) failedIds.push(update.id);
+      else {
+        updatedIds.push(update.id);
+        pricesById[update.id] = result;
+      }
+    } catch (error) {
+      const rawCode = (error as { code?: unknown })?.code;
+      const code = typeof rawCode === "string" ? rawCode.replace(/^firestore\//, "") : "";
+      if (["aborted", "already-exists", "failed-precondition", "invalid-argument", "not-found", "permission-denied", "unauthenticated"].includes(code)) {
+        failedIds.push(update.id);
+      } else {
+        // Network/internal errors can arrive after commit acknowledgment was lost.
+        // Do not claim failure or success until the caller reloads this product.
+        unknownIds.push(update.id);
+      }
     }
   }
-  // #335 r3: the production batch limit is 500 OPERATIONS (product set +
-  // each event doc count separately; 283 pieces × 2 = 566 > 500). Flush by
-  // operation count, not by update count.
-  const WRITE_OPS_LIMIT = 400;
-  let batch = writeBatch(db);
-  let ops = 0;
-  const flush = async () => {
-    if (ops === 0) return;
-    await batch.commit();
-    batch = writeBatch(db);
-    ops = 0;
-  };
-  for (const update of updates) {
-    const eventCount = countEffectiveEvents(previousById.get(update.id), update.prices);
-    if (ops + 1 + eventCount > WRITE_OPS_LIMIT) await flush();
-    batch.set(doc(db, "products", update.id), { prices: stripUndefined(update.prices), updatedAt }, { merge: true });
-    ops += 1;
-    if (!uid) continue;
-      // Only tiers that EFFECTIVELY changed emit an event — a rule apply that
-      // leaves a piece's price alone must not claim it changed.
-      const previous = previousById.get(update.id);
-      for (const [tierId, next] of Object.entries(update.prices)) {
-        const prev = previous?.[tierId];
-        if (typeof prev !== "number" || !Number.isFinite(prev)) continue;
-        if (typeof next !== "number" || !Number.isFinite(next) || prev === next) continue;
-        const event = priceChangeEvent({
-          intentId: `${tierId}:${prev}:${next}:${updatedAt}`,
-          storeId: store.id,
-          productId: update.id,
-          tierId,
-          previous: prev,
-          next,
-          uid,
-          email,
-          effectiveAt: updatedAt,
-          origin: "rule_application",
-        });
-        batch.set(doc(db, "priceEvents", event.id), event as unknown as Record<string, unknown>);
-        ops += 1;
-      }
-  }
-  await flush();
-}
 
-/** #335 r3: how many price events this update will append (for operation-
- * aware batching). Mirrors the emission condition exactly. */
-function countEffectiveEvents(previous: Record<string, number> | undefined, prices: Record<string, number>): number {
-  let count = 0;
-  for (const [tierId, next] of Object.entries(prices)) {
-    const prev = previous?.[tierId];
-    if (typeof prev !== "number" || !Number.isFinite(prev)) continue;
-    if (typeof next !== "number" || !Number.isFinite(next) || prev === next) continue;
-    count += 1;
+  // Bound parallel transactions so reviews with hundreds of products remain
+  // responsive without creating an unbounded Firestore request burst.
+  for (let start = 0; start < updates.length; start += 10) {
+    await Promise.all(updates.slice(start, start + 10).map(applyOne));
   }
-  return count;
+
+  // Concurrent transaction completions are nondeterministic. Return results in
+  // the operator's reviewed order so partial outcomes stay stable in the UI.
+  const updated = new Set(updatedIds);
+  const failed = new Set(failedIds);
+  const unknown = new Set(unknownIds);
+  return {
+    updatedIds: updates.filter(({ id }) => updated.has(id)).map(({ id }) => id),
+    failedIds: updates.filter(({ id }) => failed.has(id)).map(({ id }) => id),
+    unknownIds: updates.filter(({ id }) => unknown.has(id)).map(({ id }) => id),
+    pricesById,
+  };
 }
 
 /**

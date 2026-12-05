@@ -1,8 +1,8 @@
 // #280 — Estrategia de precios: analyze one category's real costs, propose an
 // explainable band table (limits + Iconic/Girly/Regular prices), let Fer edit
 // it, and save ONLY that category's rules — transactionally, so other
-// categories, level rules and product exceptions are never touched. Applying
-// prices to products stays in Reglas de venta; this screen never edits prices.
+// categories, level rules and product exceptions are never touched. Product
+// prices are applied separately after an explicit review in this screen.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore, CategoryRulesConflictError } from "../../app/StoreProvider";
 import { useAuth } from "../../app/firebase/AuthProvider";
@@ -38,6 +38,7 @@ import {
 } from "../../lib/pricingBands";
 import type { PricingRule, Product } from "../../types";
 import { clearStrategyDraft, loadStrategyDraft, saveStrategyDraft, type StrategyTableDraft } from "./strategyDraft";
+import { PricingCategoryApplyPanel } from "./PricingCategoryApplyPanel";
 
 // The editor's model: ONE table per category with SHARED limits and one price
 // column per level — serialized into three `bands` rules on save. The same
@@ -117,7 +118,7 @@ export function resetPricingStrategyCategoryForTests(): void {
 }
 
 export function PricingStrategyScreen() {
-  const { state, activeStore, saveCategoryPricingRules } = useStore();
+  const { state, activeStore, saveCategoryPricingRules, applyProductPrices } = useStore();
   const { user } = useAuth();
   const toast = useToast();
   // #531: the chosen category survives leaving the screen (Inicio, simulator,
@@ -492,23 +493,6 @@ export function PricingStrategyScreen() {
     return base;
   }, [activeStore?.pricingRules, categoryId, serialized]);
 
-  // Pieces of this category (any position) whose prices would change under
-  // previewConfig — the number the bridge button carries into Reglas.
-  const pendingReviewCount = useMemo(() => {
-    if (!categoryId) return 0;
-    return products.filter((p) => {
-      if (!p.categoryIds?.includes(categoryId)) return false;
-      if (typeof p.cost !== "number" || p.cost <= 0) return false;
-      return tiers.some((tier) => {
-        const resolved = resolveRule(previewConfig, tier.id, p);
-        if (!resolved) return false;
-        const base = baseCostForTier(p, tier.id, activeStore?.packaging);
-        const suggested = suggestedPriceFor(resolved.rule, { baseCost: base, acquisitionCost: p.cost });
-        return suggested != null && suggested !== p.prices?.[tier.id];
-      });
-    }).length;
-  }, [products, categoryId, tiers, previewConfig, activeStore?.packaging]);
-
   function patchDraft(mutate: (draft: TableDraft) => void) {
     setDraft((current) => {
       if (!current) return current;
@@ -771,8 +755,11 @@ export function PricingStrategyScreen() {
                 const withGaps = tiers
                   .map((t) => ({ tier: t, gaps: packagingGaps(activeStore?.packaging, t.id) }))
                   .filter((entry) => entry.gaps.length > 0);
-                const done = tiers.filter((t) => packagingConfigured(activeStore?.packaging, t.id) && !packagingGaps(activeStore?.packaging, t.id).length);
-                if (unconfigured.length === 0 && withGaps.length === 0) return null; // complete: no empty container
+                const packagingAmount = (tierId: string) => {
+                  const materials = new Map((activeStore?.packaging?.materials ?? []).map((material) => [material.id, material]));
+                  return (activeStore?.packaging?.byTier?.[tierId]?.perPiece ?? []).reduce((total, line) => total + line.units * (materials.get(line.materialId)?.estimatedCost ?? 0), 0);
+                };
+                const allComplete = unconfigured.length === 0 && withGaps.length === 0;
                 return (
                   <div className="mt-1 flex flex-wrap items-center gap-2 text-sm">
                     {unconfigured.length === tiers.length ? (
@@ -782,15 +769,13 @@ export function PricingStrategyScreen() {
                       </span>
                     ) : (
                       <span className="text-on-surface-soft">
-                        {/* #402 r2: tiers with GAPS are also pending subjects — the sentence
-                            must never lose them (probe: «…Girly ✓ ·  pendiente.»). */}
-                        {done.length > 0 && <>Empaques: {done.map((t) => t.label).join(" ✓ · ")} ✓ · </>}
-                        {[...unconfigured, ...withGaps.map((entry) => entry.tier)].map((t) => t.label).join(", ")} pendiente{unconfigured.length + withGaps.length > 1 ? "s" : ""}.
+                        Empaques por pieza: {tiers.map((tier, index) => {
+                          const incomplete = unconfigured.some((item) => item.id === tier.id) || withGaps.some((entry) => entry.tier.id === tier.id);
+                          return <span key={tier.id}>{index > 0 ? " · " : ""}{tier.label} {incomplete ? "pendiente" : <>~<Money amount={packagingAmount(tier.id)} exact /></>}</span>;
+                        })}.
                       </span>
                     )}
-                    <Button size="sm" variant="secondary" onClick={() => navigate(`/productos/empaques?categoria=${encodeURIComponent(categoryId)}`)}>
-                      Configurar
-                    </Button>
+                    {!allComplete && <Button size="sm" variant="secondary" onClick={() => navigate(`/productos/empaques?categoria=${encodeURIComponent(categoryId)}`)}>Configurar</Button>}
                     {withGaps.length > 0 && (
                       <span className="text-xs text-on-surface-soft">
                         {withGaps.map(({ tier, gaps }) => `Falta costo de ${gaps.join(", ")} en ${tier.label}`).join(" · ")}
@@ -1184,19 +1169,20 @@ export function PricingStrategyScreen() {
           </Card>
         )}
 
-        {categoryId && draft && serialized && <ImpactPreview products={products} categoryId={categoryId} tiers={tiers} config={previewConfig} packaging={activeStore?.packaging} />}
-
-        {categoryId && existing?.compatible && pendingReviewCount > 0 && (
-          <Card className="space-y-2 border border-terracotta">
-            <p className="text-sm text-on-surface">
-              <span className="font-semibold">Siguiente paso:</span> {pendingReviewCount} pieza(s) de esta categoría
-              tienen precios sugeridos distintos a los actuales.
-            </p>
-            <Button size="sm" onClick={() => navigate(`/productos/reglas?categoria=${categoryId}`)}>
-              Revisar precios pendientes de esta categoría ({pendingReviewCount})
-            </Button>
-          </Card>
+        {categoryId && (
+          <PricingCategoryApplyPanel
+            key={categoryId}
+            categoryId={categoryId}
+            products={products}
+            tiers={tiers}
+            config={activeStore?.pricingRules}
+            packaging={activeStore?.packaging}
+            rulesPersisted={!!existing?.compatible && !hasUnsavedChanges && !concurrentChange}
+            onApply={applyProductPrices}
+          />
         )}
+
+        {categoryId && draft && serialized && <ImpactPreview products={products} categoryId={categoryId} tiers={tiers} config={previewConfig} packaging={activeStore?.packaging} />}
         {/* #402: the saved-table explainer card is GONE — with pending changes
             the single "Siguiente paso" card above already routes to review;
             without them there is nothing to say (no redundant instructions
@@ -1503,20 +1489,18 @@ function ImpactPreview({
             )}
           </ul>
           <p className="mt-1 text-on-surface-soft">
-            Vender con pérdida requiere decisión explícita: al aplicar precios en Reglas de venta estas sugerencias se
-            omiten solas (salvo excepción por producto).
+            Los precios bajo costo no entran en cambios seguros; las excepciones de cada pieza se conservan para revisión.
           </p>
         </div>
       )}
       {impact.exceptions > 0 && (
         <p className="text-xs text-on-surface-soft">
-          {impact.exceptions} sugerencia(s) vienen de excepciones por producto (ganán a la tabla y requerirán tu
-          confirmación expresa al aplicar).
+          {impact.exceptions} sugerencia(s) vienen de excepciones por producto, que ganan a la tabla y se conservan.
         </p>
       )}
       <p className="text-xs text-on-surface-soft">
-        Nada cambia hasta que apliques precios pieza por pieza en Reglas de venta. Las excepciones por producto ganan
-        a esta tabla.
+        Guardar la tabla solo conserva las reglas. Para cambiar precios, revisa y confirma los productos desde aquí;
+        las excepciones por producto ganan a esta tabla.
       </p>
     </Card>
   );
