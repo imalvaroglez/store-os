@@ -46,13 +46,13 @@ export default defineConfig({
     // Mobile viewport-sensitive specs run first.
     {
       name: "mobile",
-      testMatch: /(^|\/)(smoke|responsive|theme|purchase-ticket-flow|pricing-strategy|admin-areas|mobile-nav|point-cuts-ux)\.spec\.ts$/,
+      testMatch: /(^|\/)(smoke|responsive|theme|purchase-ticket-flow|pricing-strategy|admin-areas|mobile-nav|point-cuts-ux|packaging)\.spec\.ts$/,
       use: { viewport: { width: 390, height: 844 } },
     },
     // Desktop: the same viewport-sensitive specs at desktop size.
     {
       name: "desktop",
-      testMatch: /(^|\/)(smoke|responsive|theme|purchase-ticket-flow|pricing-strategy|admin-areas|mobile-nav|point-cuts-ux)\.spec\.ts$/,
+      testMatch: /(^|\/)(smoke|responsive|theme|purchase-ticket-flow|pricing-strategy|admin-areas|mobile-nav|point-cuts-ux|packaging)\.spec\.ts$/,
       use: { viewport: { width: 1280, height: 800 } },
     },
     // firebase.spec + public-catalog.spec: auth/bootstrap + anonymous catalog.
