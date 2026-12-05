@@ -49,7 +49,7 @@ import { linkDocId, normalizeSupplierCode, type SupplierProductLink } from "../.
 import { variantEffectivePrice } from "../../lib/variantPrice";
 import { effectivePurchaseStatus, recalcPurchaseStatus, type PurchaseExpense } from "../../types";
 import { todayIso } from "../../lib/dates";
-import { creditFieldCents, effectiveOrderStatus, migrateOrder, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
+import { creditFieldCents, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
 import { rulesSignature } from "../../lib/pricingRules";
 import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../features/orders/installments";
 import { DeliveryEvidenceError, deliveryEvidenceError, deliveryValidationError, orderFullyDelivered } from "../../lib/deliveries";
@@ -1029,6 +1029,9 @@ export async function saveOrderWithStockTx(
   mutationId: string,
   options?: { confirmDeliveredWithBalance?: boolean; depositCorrectionNote?: string }
 ): Promise<{ order: Order; stock: StockAdjustment[]; variantStock?: Array<{ productId: string; variants: ProductVariant[] }> }> {
+  if (invalidOrderQuantityIndexes(order).length > 0) {
+    throw new Error("Cada línea necesita una cantidad entera positiva.");
+  }
   const { db } = getFirebase();
   const orderRef = doc(db, "orders", order.id);
   return runTransaction(db, async (tx) => {
@@ -4062,7 +4065,14 @@ export async function convertOrderToFirstSurtidoTx(params: {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(physicalDate)) {
     throw new Error("La fecha física de entrega no es válida.");
   }
-  return convertOrderTrusted({ storeId, pointId, orderId, physicalDate, intentId, piecesStayedAtPoint });
+  return convertOrderTrusted({
+    storeId,
+    pointId,
+    orderId,
+    physicalDate,
+    intentId,
+    ...(piecesStayedAtPoint === undefined ? {} : { piecesStayedAtPoint }),
+  });
 }
 
 /** #631: load the period's reconciliation (null = sin cotejar todavía). */

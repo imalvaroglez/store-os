@@ -23,6 +23,7 @@ import {
 } from "../../design-system";
 import { ProductForm } from "./ProductForm";
 import { MergedIntoLink, ProductConversionSheet } from "./ProductConversionSheet";
+import { ProductHistorySheet } from "./ProductHistorySheet";
 import { productCreationDefaults } from "./productDefaults";
 import { CATEGORY_LABELS } from "../../lib/labels";
 import { productsForStore, activeCategoriesForStore } from "../../lib/selectors";
@@ -105,6 +106,7 @@ function ProductCard({
   onDelete,
   onAdjust,
   mergedInto,
+  onHistory,
 }: {
   product: Product;
   isTiered: boolean;
@@ -117,6 +119,7 @@ function ProductCard({
   onAdjust: (delta: number) => void;
   /** #461: fusion note of an absorbed ficha (Archivados view). */
   mergedInto?: React.ReactNode;
+  onHistory: () => void;
 }) {
   const [menu, setMenu] = useState(false);
   // Stable callback so the Dropdown effect (which depends on `onClose`) does not
@@ -174,7 +177,14 @@ function ProductCard({
               </Dropdown>
             </div>
           </div>
-          <p className="text-xs text-ink-soft">{CATEGORY_LABELS[product.category]}</p>
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <p className="text-xs text-ink-soft">{CATEGORY_LABELS[product.category]}</p>
+            <div onClick={(event) => event.stopPropagation()}>
+              <Button variant="ghost" size="sm" className="px-1.5! py-0! text-on-surface-soft underline decoration-dotted underline-offset-2" onClick={onHistory}>
+                Historial
+              </Button>
+            </div>
+          </div>
 
           {isTiered ? (
             <>
@@ -332,6 +342,7 @@ export function CatalogScreen() {
   const [deleting, setDeleting] = useState<Product | null>(null);
   // #463: the product whose committed pieces are being reconciled.
   const [committedFor, setCommittedFor] = useState<Product | null>(null);
+  const [historyFor, setHistoryFor] = useState<Product | null>(null);
   // #233: keep sort/filter/scroll when returning from a product's editor.
   const { filters, setFilters, restoreScroll } = useListRestore(`products:${activeStore?.id ?? ""}:${activeStore?.type ?? ""}`, {
     sortKey: "createdAt" as SortKey, sortDesc: true as boolean, categoryFilter: "", restockOnly: false as boolean, q: "" as string,
@@ -542,6 +553,7 @@ export function CatalogScreen() {
                   toast.error("No se pudo actualizar la existencia. Revisa tu conexión e intenta de nuevo.");
                 });
               }}
+              onHistory={() => setHistoryFor(p)}
             />
           ))}
         </div>
@@ -558,6 +570,17 @@ export function CatalogScreen() {
       )}
       {/* #461 (UX misión): closing the editor with unsaved work used to
           discard it silently — a whole count could vanish with the X. */}
+      {historyFor && activeStore && (
+        <ProductHistorySheet
+          product={historyFor}
+          purchases={state.purchases}
+          orders={state.orders}
+          pointEntries={state.pointEntries}
+          pointOperations={state.pointOperations}
+          points={state.points}
+          onClose={() => setHistoryFor(null)}
+        />
+      )}
       <Sheet
         open={creating}
         onClose={() => (formTouched ? setConfirmDiscard(true) : setCreating(false))}

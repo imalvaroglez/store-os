@@ -107,6 +107,11 @@ function numberFromText(value: string): number {
   return Math.max(0, parseAmount(value) ?? 0);
 }
 
+function quantityFromText(value: string): number | null {
+  const quantity = parseAmount(value);
+  return quantity != null && Number.isSafeInteger(quantity) && quantity > 0 ? quantity : null;
+}
+
 // "T00:00:00" is load-bearing: a bare yyyy-mm-dd parses as UTC and shows the
 // previous day in Mexico (UTC-6) — the same trap OrderCard documents.
 function formatPlanDate(iso: string): string {
@@ -381,16 +386,22 @@ export function OrderForm({
     try {
       return orderTotals({
         ...order,
-        items: lines.map((line) => ({
-          productId: line.productId,
-          ...lineDimensionFields(line),
-          productName: line.productName,
-          quantity: Math.max(0, Math.round(numberFromText(line.quantityText))),
-          priceTier: line.priceTier,
-          unitPrice: numberFromText(line.unitPriceText),
-          subtotal: orderAmountCents(numberFromText(line.unitPriceText), Math.max(0, Math.round(numberFromText(line.quantityText)))) / 100,
-          cost: line.cost,
-        })),
+        // Invalid draft quantities contribute nothing to the estimate, while
+        // valid lines preserve the exact variant dimensions selected by #461.
+        items: lines.flatMap((line) => {
+          const quantity = quantityFromText(line.quantityText);
+          if (quantity == null) return [];
+          return [{
+            productId: line.productId,
+            ...lineDimensionFields(line),
+            productName: line.productName,
+            quantity,
+            priceTier: line.priceTier,
+            unitPrice: numberFromText(line.unitPriceText),
+            subtotal: orderAmountCents(numberFromText(line.unitPriceText), quantity) / 100,
+            cost: line.cost,
+          }];
+        }),
         deposit: numberFromText(deposit),
       });
     } catch (error) {
@@ -401,8 +412,8 @@ export function OrderForm({
   const draftPieces = useMemo(() => {
     let pieces = 0;
     for (const line of lines) {
-      const quantity = parseAmount(line.quantityText);
-      if (quantity == null || !Number.isSafeInteger(quantity) || quantity < 0) return null;
+      const quantity = quantityFromText(line.quantityText);
+      if (quantity == null) continue;
       pieces += quantity;
       if (!Number.isSafeInteger(pieces)) return null;
     }
@@ -453,7 +464,7 @@ export function OrderForm({
           ...(line.productId ? { productId: line.productId } : {}),
           ...(line.variantId ? { variantId: line.variantId } : {}),
           ...(line.variantSizeId ? { variantSizeId: line.variantSizeId } : {}),
-          quantity: Math.max(0, Math.round(numberFromText(line.quantityText))),
+          quantity: quantityFromText(line.quantityText) ?? 0,
         })),
         order,
         draftWillHold,
@@ -493,12 +504,12 @@ export function OrderForm({
     try {
       return itemsProfitBreakdown(
         lines
-          .filter((line) => line.productId || line.productName.trim())
+          .filter((line) => (line.productId || line.productName.trim()) && quantityFromText(line.quantityText) != null)
           .map((line) => ({
             ...(line.productId ? { productId: line.productId } : {}),
             ...lineDimensionFields(line),
             productName: line.productName,
-            quantity: Math.max(0, Math.round(numberFromText(line.quantityText))),
+            quantity: quantityFromText(line.quantityText) ?? 0,
             unitPrice: numberFromText(line.unitPriceText),
             subtotal: 0,
             ...(line.cost != null && line.cost >= 0 ? { cost: line.cost } : {}),
@@ -1035,7 +1046,7 @@ export function OrderForm({
                 // ~700px gap between the name and the actions (density standard
                 // #315) — mobile keeps the one-line row.
                 const unitPrice = numberFromText(line.unitPriceText);
-                const reviewQty = Math.max(0, Math.round(numberFromText(line.quantityText)));
+                const reviewQty = quantityFromText(line.quantityText) ?? 0;
                 let reviewSubtotal: number | null;
                 try { reviewSubtotal = orderAmountCents(unitPrice, reviewQty) / 100; } catch { reviewSubtotal = null; }
                 return (
@@ -1066,7 +1077,8 @@ export function OrderForm({
           <Button variant="secondary" size="sm" onClick={addLine}>+ Agregar línea</Button>
         </div>
         {lines.map((line, captureIndex) => ({ line, captureIndex })).reverse().map(({ line, captureIndex }) => {
-          const currentQuantity = Math.max(0, Math.round(numberFromText(line.quantityText)));
+          const currentQuantity = quantityFromText(line.quantityText) ?? 0;
+          const quantityError = currentQuantity > 0 ? undefined : "Corrige la cantidad a un entero positivo o elimina esta línea.";
           const currentPrice = numberFromText(line.unitPriceText);
           let lineSubtotal: number | null;
           try { lineSubtotal = orderAmountCents(currentPrice, currentQuantity) / 100; }
@@ -1203,6 +1215,8 @@ export function OrderForm({
               <div className="grid grid-cols-2 gap-3 md:grid-cols-[minmax(7rem,0.65fr)_minmax(9rem,1fr)_minmax(10rem,1fr)_minmax(8rem,0.9fr)]">
                 <TextField
                   label="Cantidad"
+                  error={quantityError}
+                  aria-invalid={!!quantityError}
                   type="text"
                   inputMode="numeric"
                   pattern="[0-9]*"
@@ -1401,7 +1415,7 @@ export function OrderForm({
             </div>
             <div className="flex w-full gap-3 md:flex-1">
               {onCancel && <Button variant="ghost" full onClick={onCancel}>Cancelar</Button>}
-              <Button full size="lg" onClick={submit} disabled={saving || !!conflictingDraft || !customerId || lines.length === 0 || !totals}>Guardar pedido</Button>
+              <Button full size="lg" onClick={submit} disabled={saving || !!conflictingDraft || !customerId || lines.length === 0 || lines.some((line) => quantityFromText(line.quantityText) == null) || !totals}>Guardar pedido</Button>
             </div>
             {!customerId && (
               <p className="text-xs text-on-surface-soft -mt-2">Elige o crea una clienta para poder guardar.</p>

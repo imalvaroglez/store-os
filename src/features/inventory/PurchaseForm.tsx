@@ -1447,6 +1447,7 @@ function ProductMiniForm({
   const [price, setPrice] = useState(draft.price?.toString() ?? "0");
   const [cost, setCost] = useState(draft.cost?.toString() ?? "0");
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const toast = useToast();
 
   async function save() {
@@ -1469,10 +1470,11 @@ function ProductMiniForm({
       updatedAt: nowIso(),
     };
     setSaving(true);
+    setSaveError(null);
     try {
       await onDone(saved);
     } catch {
-      toast.error("No se pudo crear el producto. Revisa tu conexión e intenta de nuevo.");
+      setSaveError("No se pudo crear el producto. Revisa tu conexión e intenta de nuevo.");
     } finally {
       setSaving(false);
     }
@@ -1480,6 +1482,7 @@ function ProductMiniForm({
 
   return (
     <div className="space-y-4">
+      {saveError && <p role="alert" className="text-sm text-danger">{saveError}</p>}
       <TextField
         label="Nombre"
         placeholder="Ej. Anillo de plata 925"
