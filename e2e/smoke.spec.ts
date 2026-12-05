@@ -105,7 +105,7 @@ test("#664 el toast no tapa la acción de preparar del pedido en Inicio", async 
   await page.getByRole("menuitem", { name: "Pedidos", exact: true }).or(page.getByRole("button", { name: "Pedidos", exact: true })).click();
   await expect(page.getByRole("heading", { name: "Pedidos", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Cobros", exact: true }).first().click();
-  const paymentsSheet = page.getByRole("dialog", { name: "Cobros del pedido" });
+  const paymentsSheet = page.getByRole("dialog", { name: /^Cobros del pedido #/ });
   await expect(paymentsSheet).toBeVisible();
   await expect(paymentsSheet.getByLabel("Monto").first()).toBeVisible();
   const hostBox = await page.locator("[data-toast-host='true']").boundingBox();
@@ -120,7 +120,7 @@ test("#664 el toast no tapa la acción de preparar del pedido en Inicio", async 
   if (await activeToasts.count()) {
     await expect(activeToasts.last()).toBeVisible();
     await expect.poll(() => host.evaluate((node) => {
-      const sheet = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Cobros del pedido"]');
+      const sheet = document.querySelector<HTMLElement>('[role="dialog"][aria-label^="Cobros del pedido #"]');
       if (!sheet) return false;
       const boxes = (root: Element, selector: string) => [...root.querySelectorAll<HTMLElement>(selector)]
         .filter((element) => element.getClientRects().length > 0)
@@ -679,7 +679,7 @@ test("canonical money in the order editor survives a notes save and reload (#225
   await gotoClean(page, "/pedidos"); // #454: hoja dentro del área Ventas — ruta estable
   const card = page.getByRole("heading", { name: /^#TOR225 ·/ }).locator("../../..");
   await card.getByRole("button", { name: "Cobros", exact: true }).click();
-  const sheet = page.getByRole("dialog", { name: "Cobros del pedido" });
+  const sheet = page.getByRole("dialog", { name: /^Cobros del pedido #/ });
   await sheet.getByLabel("Monto", { exact: true }).fill("590");
   await sheet.getByRole("button", { name: "Registrar cobro", exact: true }).click();
   await expect(sheet.getByText("$590.00", { exact: true }).first()).toBeVisible();
