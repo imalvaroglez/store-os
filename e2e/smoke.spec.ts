@@ -723,7 +723,7 @@ test("cancelled orders show money to return separately from five prior debts", a
   const card = page.getByRole("heading", { name: /^#CXL689 ·/ }).locator("../../..");
   await card.getByRole("button", { name: "Cobros", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: /^Cobros del pedido/ });
-  await expect(sheet.getByRole("heading", { name: "Cobros del pedido #CXL689", exact: true })).toBeVisible();
+  await expect(sheet.getByRole("heading", { name: "Cobros del pedido #CXL689 · Clienta prueba 689", exact: true })).toBeVisible();
   await expect(sheet.getByText("Cliente: Clienta prueba 689", { exact: true })).toBeVisible();
   const refund = sheet.getByText("Por devolver", { exact: true });
   await expect(refund).toBeVisible();
