@@ -244,7 +244,9 @@ test("recorrido completo: revisar y aplicar precios desde Estrategia, sin salir 
   await expect(page.getByRole("dialog", { name: "Confirmar cambios de precio" })).toBeVisible();
   await expect(page.getByRole("dialog", { name: "Confirmar cambios de precio" }).getByText(/No se modifican costos ni existencias/)).toBeVisible();
   await page.getByRole("button", { name: "Confirmar y aplicar" }).click();
-  await expect(page.getByRole("region", { name: "Impacto de precios de la categoría" }).getByRole("status")).toContainText("1 producto actualizado.", { timeout: 60000 });
+  const impactRegion = page.getByRole("region", { name: "Impacto de precios de la categoría" });
+  await expect(impactRegion.getByRole("status")).toContainText("1 producto actualizado.", { timeout: 60000 });
+  await expect(impactRegion.getByRole("alert")).toHaveCount(0);
 
   // 4) Verificación REST: SOLO precios autorizados; inventario, costos y otras categorías intactos.
   const auth = await adminToken(ADMIN_EMAIL, "password123");
@@ -268,6 +270,28 @@ test("recorrido completo: revisar y aplicar precios desde Estrategia, sin salir 
   expect(prices(pricey).t_iconic).toBe(170); // sin cambio: ya estaba en ese precio
   expect(pricey.number("quantityOnHand")).toBe(1);
   expect(prices(other).t_iconic).toBe(60); // otra categoría: intacta
+
+  const publicResponse = await fetch(`${FIRESTORE_REST}/publicCatalogs/${STORE_ID}`, {
+    headers: { Authorization: `Bearer ${auth.token}` },
+  });
+  expect(publicResponse.ok).toBeTruthy();
+  type FirestoreValue = {
+    stringValue?: string;
+    integerValue?: string;
+    doubleValue?: number;
+    mapValue?: { fields: Record<string, FirestoreValue> };
+    arrayValue?: { values?: FirestoreValue[] };
+  };
+  const publicFields = (await publicResponse.json() as { fields: Record<string, FirestoreValue> }).fields;
+  const publicProducts = publicFields.products?.arrayValue?.values ?? [];
+  const publicAlessandra = publicProducts
+    .map((value) => value.mapValue?.fields)
+    .find((fields) => fields?.name?.stringValue === "Alessandra");
+  const publicPrices = publicAlessandra?.prices?.mapValue?.fields;
+  expect(Number(publicPrices?.t_retail?.integerValue ?? publicPrices?.t_retail?.doubleValue)).toBe(120);
+  expect(Number(publicPrices?.t_girly?.integerValue ?? publicPrices?.t_girly?.doubleValue)).toBe(90);
+  expect(Number(publicPrices?.t_iconic?.integerValue ?? publicPrices?.t_iconic?.doubleValue)).toBe(60);
+
   const appliedScreenshot = await page.screenshot({ path: testInfo.outputPath(`aplicado-${testInfo.project.name}.png`) });
   await testInfo.attach(`aplicado-${testInfo.project.name}`, { body: appliedScreenshot, contentType: "image/png" });
 });

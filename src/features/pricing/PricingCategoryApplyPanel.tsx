@@ -19,7 +19,7 @@ type ProductRevision = Pick<Product, "storeId" | "categoryIds" | "cost" | "price
   variants?: Product["variants"];
 };
 type PriceUpdate = { id: string; prices: Record<string, number>; expected: ProductRevision & { categoryId: string; categoryRulesSignature: string } };
-type ApplyResult = { updatedIds: string[]; failedIds: string[]; unknownIds?: string[] };
+type ApplyResult = { updatedIds: string[]; failedIds: string[]; unknownIds?: string[]; projectionFailed?: boolean };
 
 type TierImpact = {
   tierId: string;
@@ -140,7 +140,7 @@ export function PricingCategoryApplyPanel({
   const [availabilityFilter, setAvailabilityFilter] = useState("all");
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [lastResult, setLastResult] = useState<{ updated: string[]; failed: string[]; unknown: string[] } | null>(null);
+  const [lastResult, setLastResult] = useState<{ updated: string[]; failed: string[]; unknown: string[]; projectionFailed: boolean } | null>(null);
   const [staleReview, setStaleReview] = useState(false);
   const reviewedProducts = useRef<Record<string, string>>({});
   const reviewedRules = useRef("");
@@ -175,7 +175,10 @@ export function PricingCategoryApplyPanel({
   const selectedDown = selectedPriceCount - selectedUp;
 
   useEffect(() => {
-    if (!open) return;
+    // The confirmed apply updates the subscribed product snapshot. Ignore that
+    // local refresh until the operation has returned and cleared selection;
+    // otherwise our own commit looks like a concurrent edit to the review.
+    if (!open || busy) return;
     const selectedIds = Object.keys(selected).filter((id) => selected[id]);
     const stale = selectedIds.some((id) => {
       const current = products.find((product) => product.id === id);
@@ -185,7 +188,7 @@ export function PricingCategoryApplyPanel({
       setStaleReview(true);
       setSelected({});
     }
-  }, [open, selected, products, config]);
+  }, [open, selected, products, config, busy]);
 
   useEffect(() => {
     if (open && !rulesPersisted) {
@@ -222,19 +225,20 @@ export function PricingCategoryApplyPanel({
       const updated = result?.updatedIds ?? selectedUpdates.map((update) => update.id);
       const failed = result?.failedIds ?? [];
       const unknown = result?.unknownIds ?? [];
-      setLastResult({ updated, failed, unknown });
-      if (unknown.length) {
+      const projectionFailed = result?.projectionFailed ?? false;
+      setLastResult({ updated, failed, unknown, projectionFailed });
+      if (failed.length || unknown.length) {
         setSelected(Object.fromEntries(failed.map((id) => [id, true])));
-        toast.error(`${countLabel(unknown.length, "resultado", "resultados")} no se pudo confirmar. Revisa esos productos antes de reintentar.`);
-      }
-      if (failed.length) {
-        setSelected(Object.fromEntries(failed.map((id) => [id, true])));
-        toast.error(`${countLabel(updated.length, "producto", "productos")} actualizado${updated.length === 1 ? "" : "s"}; ${countLabel(failed.length, "producto", "productos")} ${failed.length === 1 ? "sigue pendiente" : "siguen pendientes"} y puedes reintentar.`);
-      } else if (!unknown.length) {
+      } else {
         setSelected({});
       }
+      const errors: string[] = [];
+      if (unknown.length) errors.push(`${countLabel(unknown.length, "resultado", "resultados")} no se pudo confirmar; revisa esos productos antes de reintentar`);
+      if (failed.length) errors.push(`${countLabel(updated.length, "producto", "productos")} actualizado${updated.length === 1 ? "" : "s"}; ${countLabel(failed.length, "producto", "productos")} ${failed.length === 1 ? "sigue pendiente" : "siguen pendientes"}`);
+      if (projectionFailed) errors.push("el catálogo público no se actualizó; usa Republicar catálogo en la tienda");
+      if (errors.length) toast.error(`${errors.join(". ")}.`);
     } catch {
-      setLastResult({ updated: [], failed: [], unknown: selectedUpdates.map((update) => update.id) });
+      setLastResult({ updated: [], failed: [], unknown: selectedUpdates.map((update) => update.id), projectionFailed: false });
       setSelected({});
       toast.error("No se pudo confirmar el resultado. Revisa los precios guardados antes de reintentar.");
     } finally {
@@ -252,7 +256,7 @@ export function PricingCategoryApplyPanel({
         <Button disabled={!rulesPersisted || !hasReviewablePrices} onClick={beginReview}>Revisar cambios ({safeProducts.length})</Button>
       </div>
       {!rulesPersisted && <p className="text-sm text-on-surface-soft">Guarda la tabla para revisar precios con reglas persistidas.</p>}
-      {lastResult && <p role="status" className="text-sm text-on-surface">{lastResult.updated.length ? `${countLabel(lastResult.updated.length, "producto", "productos")} actualizado${lastResult.updated.length === 1 ? "" : "s"}` : "Sin resultado confirmado"}{lastResult.failed.length ? ` · ${countLabel(lastResult.failed.length, "producto", "productos")} ${lastResult.failed.length === 1 ? "pendiente" : "pendientes"}` : ""}{lastResult.unknown.length ? ` · ${countLabel(lastResult.unknown.length, "producto", "productos")} por verificar` : ""}.</p>}
+      {lastResult && <p role="status" className="text-sm text-on-surface">{lastResult.updated.length ? `${countLabel(lastResult.updated.length, "producto", "productos")} actualizado${lastResult.updated.length === 1 ? "" : "s"}` : "Sin resultado confirmado"}{lastResult.failed.length ? ` · ${countLabel(lastResult.failed.length, "producto", "productos")} ${lastResult.failed.length === 1 ? "pendiente" : "pendientes"}` : ""}{lastResult.unknown.length ? ` · ${countLabel(lastResult.unknown.length, "producto", "productos")} por verificar` : ""}{lastResult.projectionFailed ? " · catálogo público pendiente de actualizar" : ""}.</p>}
       {staleReview && <p role="alert" className="text-sm text-warning">Los datos cambiaron durante la revisión. Abre de nuevo Revisar cambios para confirmar la versión vigente.</p>}
 
       {open && (

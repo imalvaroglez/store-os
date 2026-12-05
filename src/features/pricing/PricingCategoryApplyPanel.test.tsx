@@ -66,6 +66,20 @@ describe("revisión de impacto por categoría (#426)", () => {
     expect(await screen.findByText(/1 producto actualizado/)).toBeTruthy();
   });
 
+  it("confirma los precios guardados aunque la proyección pública quede pendiente", async () => {
+    apply.mockResolvedValue({
+      updatedIds: ["alessandra"], failedIds: [], unknownIds: [], projectionFailed: true,
+    });
+    mount();
+    fireEvent.click(screen.getByRole("button", { name: /Revisar cambios/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Aplicar 3 precios/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Confirmar y aplicar/ }));
+
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toContain("1 producto actualizado");
+    expect(status.textContent).toContain("catálogo público pendiente de actualizar");
+  });
+
   it("no muestra borradores como reglas aplicables hasta guardar", () => {
     mount({ rulesPersisted: false });
     expect(screen.getByRole("button", { name: /Revisar cambios/ })).toBeDisabled();
