@@ -77,8 +77,12 @@ jobs:
           # schedule y watchdog son disparadores autónomos. Si ya hubo un
           # intento autónomo hoy, se detienen; cualquier retry requiere
           # workflow_dispatch manual y consciente.
-          RUNS="$(gh run list --workflow release-window.yml --branch main --limit 100 --json databaseId,status,createdAt,event,displayTitle)"
           LOCAL_DAY="$(TZ=America/Mexico_City date +%F)"
+          CREATED_RANGE="$(LOCAL_DAY="$LOCAL_DAY" node scripts/release-window-run-guard.mjs --range)"
+          RUNS="$(gh api --paginate --slurp --method GET \
+            repos/imalvaroglez/store-os/actions/workflows/release-window.yml/runs \
+            -f branch=main -f per_page=100 -f created="$CREATED_RANGE" | \
+            jq '[.[] | {total_count, workflow_runs: [.workflow_runs[] | {databaseId: .id, createdAt: .created_at, displayTitle: .display_title}]}]')"
           STATUS=0
           if RUNS_JSON="$RUNS" LOCAL_DAY="$LOCAL_DAY" CURRENT_RUN_ID="$CURRENT_RUN_ID" node scripts/release-window-run-guard.mjs; then
             :

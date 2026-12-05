@@ -61,11 +61,13 @@ sobre un SHA congelado de `main`). No abre gates nuevos; no relaja ninguno.
   mandato actual no se crean ni modifican secretos desde esta entrega; el
   watchdog no estará activo en producción hasta que el PO autorice y configure
   esos valores y se publique el cambio.
-- El volumen esperado es de dos invocaciones diarias y como máximo una lectura
-  de historial por invocación más un despacho en la primera que proceda (hasta
-  60 invocaciones/mes, muy por debajo del millón incluido en Hobby). Vercel
-  Cron está disponible sin cargo; la función no usa Firestore, Storage ni otro
-  servicio facturable.
+- El volumen esperado es de dos invocaciones diarias; cada una hace cinco
+  consultas pequeñas de estados activos y una lectura del día (con páginas
+  adicionales solo si hay más de 100 corridas hoy), más un despacho cuando
+  corresponde. Aun en el caso normal son menos de 400 lecturas de API al mes y
+  hasta 60 invocaciones de Function, muy por debajo del millón incluido en
+  Hobby. Vercel Cron está disponible sin cargo; no se usa Firestore, Storage ni
+  otro servicio facturable.
 
 ## Qué hace la ventana, en orden
 

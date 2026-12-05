@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { cdmxDay, runReleaseWindowWatchdog } from "./releaseWindowWatchdog";
+import { cdmxDay, cdmxDayRange, runReleaseWindowWatchdog } from "./releaseWindowWatchdog";
 import handler from "../../api/release-window-watchdog";
-import { decideAutomaticRun } from "../../scripts/release-window-run-guard.mjs";
+import { decideAutomaticPages, decideAutomaticRun, utcRangeForLocalDay } from "../../scripts/release-window-run-guard.mjs";
 
 const NOW = new Date("2026-12-05T12:00:00.000Z"); // 06:00 CDMX
 const run = (overrides: Record<string, unknown> = {}) => ({
@@ -13,69 +13,118 @@ const run = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-function mockFetch(runs: unknown, dispatchStatus = 204) {
-  const fetchImpl = vi.fn<typeof fetch>()
-    .mockResolvedValueOnce(new Response(JSON.stringify({ workflow_runs: runs }), { status: 200 }))
-    .mockResolvedValueOnce(new Response(null, { status: dispatchStatus }));
-  return fetchImpl;
+function mockFetch(options: {
+  pages?: Array<unknown[]>;
+  active?: Record<string, unknown[]>;
+  dispatchStatus?: number;
+  failStatus?: number;
+}) {
+  return vi.fn<typeof fetch>(async (input) => {
+    const url = new URL(String(input));
+    if (options.failStatus) return new Response("forbidden", { status: options.failStatus });
+    if (url.pathname.endsWith("/dispatches")) return new Response(null, { status: options.dispatchStatus ?? 204 });
+    const status = url.searchParams.get("status");
+    if (status) {
+      return new Response(JSON.stringify({ workflow_runs: options.active?.[status] ?? [] }), { status: 200 });
+    }
+    const page = Number(url.searchParams.get("page") ?? "1");
+    const runs = options.pages?.[page - 1] ?? [];
+    const total = options.pages?.reduce((sum, values) => sum + values.length, 0) ?? 0;
+    return new Response(JSON.stringify({ total_count: total, workflow_runs: runs }), { status: 200 });
+  });
 }
 
 describe("release window watchdog", () => {
   it("interprets the run day in Mexico City across UTC midnight", () => {
     expect(cdmxDay(new Date("2026-12-05T05:59:00.000Z"))).toBe("2026-12-04");
     expect(cdmxDay(new Date("2026-12-05T06:00:00.000Z"))).toBe("2026-12-05");
+    const range = "2026-12-05T06:00:00.000Z..2026-12-06T06:00:00.000Z";
+    expect(cdmxDayRange(NOW)).toBe(range);
+    expect(utcRangeForLocalDay("2026-12-05")).toBe(range);
   });
 
   it("dispatches only the existing release-window workflow on main when no run exists today", async () => {
-    const fetchImpl = mockFetch([run({ created_at: "2026-12-04T23:59:00.000Z" })]);
+    const fetchImpl = mockFetch({ pages: [[run({ created_at: "2026-12-04T23:59:00.000Z" })]] });
 
     await expect(runReleaseWindowWatchdog({ token: "test-token", now: NOW, fetchImpl }))
       .resolves.toEqual({ outcome: "dispatched" });
 
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
-    expect(fetchImpl.mock.calls[1][0]).toContain("/release-window.yml/dispatches");
-    expect(fetchImpl.mock.calls[1][1]).toMatchObject({
+    const dispatchCall = fetchImpl.mock.calls.find(([input]) => String(input).endsWith("/release-window.yml/dispatches"));
+    expect(dispatchCall).toBeDefined();
+    const [dispatchUrl, dispatchOptions] = dispatchCall!;
+    expect(String(dispatchUrl)).toContain("/release-window.yml/dispatches");
+    expect(dispatchOptions).toMatchObject({
       method: "POST",
       body: JSON.stringify({ ref: "main", inputs: { watchdog: "true", dry_run: "false" } }),
     });
+    const dailyQuery = fetchImpl.mock.calls.map(([input]) => new URL(String(input)))
+      .find((url) => url.searchParams.has("created"));
+    expect(dailyQuery?.searchParams.get("created")).toBe("2026-12-05T06:00:00.000Z..2026-12-06T06:00:00.000Z");
   });
 
   it("does not retry a failed release attempt from today", async () => {
-    const fetchImpl = mockFetch([run({ status: "completed", conclusion: "failure" })]);
+    const fetchImpl = mockFetch({ pages: [[run({ status: "completed", conclusion: "failure" })]] });
 
     await expect(runReleaseWindowWatchdog({ token: "test-token", now: NOW, fetchImpl }))
       .resolves.toEqual({ outcome: "already-attempted", runStatus: "completed" });
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl.mock.calls.some(([input]) => String(input).endsWith("/dispatches"))).toBe(false);
   });
 
   it("does not dispatch while any release window is active", async () => {
-    const fetchImpl = mockFetch([run({ created_at: "2026-12-04T22:00:00.000Z", status: "in_progress" })]);
+    const fetchImpl = mockFetch({ active: { in_progress: [run({ created_at: "2026-12-04T22:00:00.000Z", status: "in_progress" })] } });
 
     await expect(runReleaseWindowWatchdog({ token: "test-token", now: NOW, fetchImpl }))
       .resolves.toEqual({ outcome: "already-running", runStatus: "in_progress" });
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl.mock.calls.some(([input]) => new URL(String(input)).searchParams.has("created"))).toBe(false);
   });
 
   it("ignores a same-day dry run and dispatches a real window", async () => {
-    const fetchImpl = mockFetch([run({ display_title: "release-window / dry-run" })]);
+    const fetchImpl = mockFetch({ pages: [[run({ display_title: "release-window / dry-run" })]] });
 
     await expect(runReleaseWindowWatchdog({ token: "test-token", now: NOW, fetchImpl }))
       .resolves.toEqual({ outcome: "dispatched" });
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(fetchImpl.mock.calls.some(([input]) => String(input).endsWith("/dispatches"))).toBe(true);
+  });
+
+  it("paginates past more than 100 dry runs before deciding whether a release was attempted", async () => {
+    const dryRuns = Array.from({ length: 100 }, (_, index) => run({
+      databaseId: index + 1,
+      display_title: "release-window / dry-run",
+    }));
+    const actualRun = run({ display_title: "release-window / watchdog", status: "completed" });
+    const fetchImpl = mockFetch({ pages: [dryRuns, [actualRun]] });
+
+    await expect(runReleaseWindowWatchdog({ token: "test-token", now: NOW, fetchImpl }))
+      .resolves.toEqual({ outcome: "already-attempted", runStatus: "completed" });
+    const queriedPages = fetchImpl.mock.calls.map(([input]) => new URL(String(input)))
+      .filter((url) => url.searchParams.has("created"))
+      .map((url) => url.searchParams.get("page"));
+    expect(queriedPages).toEqual(["1", "2"]);
+    expect(fetchImpl.mock.calls.some(([input]) => String(input).endsWith("/dispatches"))).toBe(false);
+  });
+
+  it("fails closed when the current-day search reaches GitHub's 1,000-run cap", async () => {
+    const runs = Array.from({ length: 100 }, (_, index) => run({
+      databaseId: index + 1,
+      display_title: "release-window / dry-run",
+    }));
+    const fetchImpl = mockFetch({ pages: Array.from({ length: 10 }, () => runs) });
+
+    await expect(runReleaseWindowWatchdog({ token: "test-token", now: NOW, fetchImpl }))
+      .rejects.toThrow("github_runs_pagination_limit");
+    expect(fetchImpl.mock.calls.some(([input]) => String(input).endsWith("/dispatches"))).toBe(false);
   });
 
   it("fails closed if the release-window history cannot be read", async () => {
-    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(
-      new Response("forbidden", { status: 403 })
-    );
+    const fetchImpl = mockFetch({ failStatus: 403 });
 
     await expect(runReleaseWindowWatchdog({ token: "test-token", now: NOW, fetchImpl }))
       .rejects.toThrow("github_runs_http_403");
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl.mock.calls.some(([input]) => String(input).endsWith("/dispatches"))).toBe(false);
   });
 
   it("fails closed if the workflow dispatch is rejected", async () => {
-    const fetchImpl = mockFetch([], 403);
+    const fetchImpl = mockFetch({ pages: [[]], dispatchStatus: 403 });
 
     await expect(runReleaseWindowWatchdog({ token: "test-token", now: NOW, fetchImpl }))
       .rejects.toThrow("github_dispatch_http_403");
@@ -135,5 +184,32 @@ describe("release window watchdog", () => {
       today: "2026-12-05",
     }))
       .toEqual({ outcome: "invalid" });
+  });
+
+  it("checks every page before electing one same-day automatic run", () => {
+    const current = { databaseId: 200, createdAt: "2026-12-05T09:00:00.000Z", displayTitle: "release-window / watchdog" };
+    const prior = { databaseId: 99, createdAt: "2026-12-05T08:00:00.000Z", displayTitle: "release-window / manual" };
+    const dryRuns = Array.from({ length: 100 }, (_, index) => ({
+      databaseId: index + 300,
+      createdAt: "2026-12-05T08:30:00.000Z",
+      displayTitle: "release-window / dry-run",
+    }));
+
+    expect(decideAutomaticPages({
+      pages: [
+        { total_count: 102, workflow_runs: [current, ...dryRuns.slice(0, 99)] },
+        { total_count: 102, workflow_runs: [dryRuns[99], prior] },
+      ],
+      currentRunId: current.databaseId,
+      today: "2026-12-05",
+    })).toEqual({ outcome: "duplicate", runId: prior.databaseId });
+  });
+
+  it("fails closed at GitHub's 1,000-result search cap", () => {
+    expect(decideAutomaticPages({
+      pages: [{ total_count: 1000, workflow_runs: [] }],
+      currentRunId: 200,
+      today: "2026-12-05",
+    })).toEqual({ outcome: "invalid" });
   });
 });

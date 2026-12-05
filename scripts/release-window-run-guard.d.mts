@@ -14,3 +14,11 @@ export function decideAutomaticRun(input: {
   currentRunId: number | string;
   today: string;
 }): AutomaticRunDecision;
+
+export function decideAutomaticPages(input: {
+  pages: Array<{ total_count: number; workflow_runs: AutomaticRun[] }>;
+  currentRunId: number | string;
+  today: string;
+}): AutomaticRunDecision;
+
+export function utcRangeForLocalDay(day: string): string;
