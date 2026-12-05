@@ -339,12 +339,13 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("candados del pedido conve
       await expect(deleteDoc(ref)).rejects.toThrow(/permission/i);
     });
 
-    it("una escritura legítima que lo lleva VERBATIM sigue pasando (el cerrojo no rompe acarreos)", async () => {
+    it("el cliente no puede actualizar un pedido convertido, ni siquiera con acarreo verbatim", async () => {
       const ctx = env.authenticatedContext("c563-user");
       const fs = ctx.firestore();
       const ref = doc(fs, `orders/${ORDER}`);
       const base = (await getDoc(ref)).data()!;
-      await expect(updateDoc(ref, { ...base, notes: "acarreo verbatim" })).resolves.toBeUndefined();
+      await expect(updateDoc(ref, { ...base, notes: "acarreo verbatim" })).rejects.toThrow(/permission/i);
+      expect((await getDoc(ref)).data()).toEqual(base);
     });
   });
 });
