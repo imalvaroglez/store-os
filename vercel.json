@@ -4,6 +4,16 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "installCommand": "npm install",
+  "crons": [
+    {
+      "path": "/api/release-window-watchdog",
+      "schedule": "0 9 * * *"
+    },
+    {
+      "path": "/api/release-window-watchdog",
+      "schedule": "0 10 * * *"
+    }
+  ],
   "rewrites": [
     { "source": "/catalogo/(.*)/editar", "destination": "/index.html" },
     { "source": "/catalogo/(.*)", "destination": "/public.html" },

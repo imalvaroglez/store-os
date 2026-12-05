@@ -6,13 +6,66 @@ sobre un SHA congelado de `main`). No abre gates nuevos; no relaja ninguno.
 
 ## Horario
 
-- **Cron `30 13 * * *` UTC = 07:30 `America/Mexico_City`** (UTC-6 fijo; México
-  no tiene DST; calendario del guardián diario de liberación, PO 2026-11-16).
-  GitHub Actions puede encolar el arranque (típico 0–15 min).
+- **Vercel Cron `0 9 * * *` y `0 10 * * *` UTC = 03:00 y 04:00 CDMX**. Son
+  dos oportunidades para detectar que no existe un intento de hoy y despachar
+  el workflow existente, independientes del scheduler de GitHub. En Hobby la
+  precisión es por hora (±59 min), así que se adelantan para dejar margen antes
+  de las 07:00; no constituyen una garantía horaria.
+- **GitHub Actions conserva `30 13 * * *` UTC = 07:30 CDMX** como tercera
+  oportunidad. Su historial en este repo mostró retrasos de 5 h 49 min a
+  8 h 20 min, por lo que no se usa como único reloj de la ventana.
 - Duración medida del release dispatch: **18–25 min** (suites + deploy-rules +
-  deploy + verificación). Objetivo: verificado ~08:00, al arranque de Fer.
-- El scheduler SOLO INICIA a esa hora; si la cola retrasa, la ventana corre
-  tarde pero completa — nunca se salta pruebas por el reloj.
+  deploy + verificación). Si el primer cron Vercel arranca dentro de su
+  precisión documentada, la verificación normalmente ocurre antes de las
+  05:00; el segundo deja otra oportunidad de concluir antes de las 06:00. Una
+  caída compartida de los schedulers todavía puede retrasar la liberación.
+- El candidato se congela al iniciar el primer intento que llega a GitHub. Los
+  merges posteriores esperan a la siguiente ventana. Los gates nunca se
+  acortan para cumplir el reloj.
+
+## Causa raíz de las ventanas ausentes
+
+- Se verificó que el workflow estaba `active`, vive en `main` y conservaba el
+  cron correcto. En varios días no existía run alguno del evento `schedule`,
+  mientras que otros runs sí aparecieron con retrasos de hasta 8 h 20 min.
+- Eso descarta una falla del orquestador después de iniciar: en los días
+  ausentes GitHub no materializó el evento en una corrida visible. GitHub
+  documenta que la cola `schedule` puede retrasar o descartar eventos durante
+  alta carga; la API del repositorio no expone un registro del evento que se
+  perdió, así que no se puede atribuir cada ausencia a una causa interna más
+  precisa.
+- La solución registra el intento en la API de Actions y consulta ese
+  historial desde Vercel. No depende de una sesión interactiva ni de una
+  terminal abierta.
+
+## Watchdog persistente
+
+- `vercel.json` programa dos invocaciones diarias de
+  `/api/release-window-watchdog`; la función es Node.js sin almacenamiento
+  adicional. Lee las corridas del workflow `release-window.yml` en `main`
+  usando la API de GitHub y solo despacha ese mismo workflow si no existe un
+  intento hoy ni uno activo. El workflow conserva su congelamiento de SHA,
+  release guard, CI, deploy-rules/paridad, verificación posdeploy y tags.
+- Un intento fallido del día bloquea nuevos despachos automáticos. El watchdog
+  no reintenta CI ni un deploy fallido; el runbook conserva la recuperación
+  manual tras revisar la causa. Si el primer POST de GitHub queda ambiguo, el
+  siguiente chequeo vuelve a leer el historial antes de despachar y el guard
+  dentro de GitHub evita un segundo intento automático.
+- Vercel Cron no reintenta una invocación fallida. El segundo cron recupera una
+  primera invocación ausente; el schedule de GitHub sigue siendo la tercera
+  oportunidad. Si ambos proveedores fallan, se mantiene el despacho manual.
+- Para activarlo se requieren secretos **solo de Production**: `CRON_SECRET`
+  (autenticación del endpoint) y `GITHUB_RELEASE_TOKEN` (token fine-grained con
+  permiso `Actions: read/write` únicamente en este repositorio). Nunca se
+  registran sus valores. La función responde 503 si falta alguno. Por el
+  mandato actual no se crean ni modifican secretos desde esta entrega; el
+  watchdog no estará activo en producción hasta que el PO autorice y configure
+  esos valores y se publique el cambio.
+- El volumen esperado es de dos invocaciones diarias y como máximo una lectura
+  de historial por invocación más un despacho en la primera que proceda (hasta
+  60 invocaciones/mes, muy por debajo del millón incluido en Hobby). Vercel
+  Cron está disponible sin cargo; la función no usa Firestore, Storage ni otro
+  servicio facturable.
 
 ## Qué hace la ventana, en orden
 
@@ -47,6 +100,9 @@ contra lo servido + tag `release/last`.
 
 | Síntoma | Acción |
 |---|---|
+| El endpoint watchdog devuelve 503 | Confirmar que ambos secretos están configurados en Production; no ejecutar un despacho directo desde la función. Usar el respaldo manual si falta autorización/configuración. |
+| El endpoint watchdog devuelve 502 | Revisar log sin copiar credenciales; confirmar permisos/API de GitHub. El siguiente chequeo reevalúa el historial, y solo intenta despachar si no se creó una corrida. |
+| El watchdog informa `already-attempted` | Abrir la corrida de hoy. Si pasó, la ventana ya fue atendida; si falló, corregir la causa y usar el despacho manual deliberado. |
 | Gate del run en rojo (suite/deploy) | La ventana se detiene sola (fail-closed). Revisar el run; si es un flake conocido (ver #291), `gh run rerun <id> --failed` y luego **despacho manual** (abajo). Si es real: corregir en rama+PR; la historia queda Por liberar para la siguiente ventana. |
 | El scheduler no arrancó / corrido tarde | **Despacho manual de respaldo**: Actions → `release-window` → Run workflow (sin dry_run). Idéntico camino y gates. Alternativa última: el despacho directo de siempre (`ci.yml` → `release_production=true`). |
 | Ventana anterior aún corriendo | `concurrency` encola la nueva; no hay acción. |
