@@ -135,7 +135,7 @@ export function PointInventory({
   onWithdraw: (selection: PointSelection) => void;
   /** «Vendidas» opens Cortes on `corteId` (it keeps the focus) and names the
    * variety: the parent marks every cut that sold it (#597). */
-  onViewCut: (target: { corteId: string; productId: string; variantId?: string; label: string }) => void;
+  onViewCut: (target: { corteId: string; productId: string; variantId?: string; variantSizeId?: string; label: string }) => void;
   /** The operator discarded the selection («Limpiar», or unchecking its last
    * row): the parent ends the attempt it had open for it. Not called when the
    * parent itself clears it through `clearSignal`. */
@@ -324,7 +324,8 @@ export function PointInventory({
         (row) =>
           needle === "" ||
           looseText(row.productName).includes(needle) ||
-          looseText(row.variantColor ?? "").includes(needle)
+          looseText(row.variantColor ?? "").includes(needle) ||
+          looseText(row.variantSize ?? "").includes(needle)
       )
       .sort((a, b) => {
         const descending = order.endsWith("-desc");
@@ -529,6 +530,7 @@ export function PointInventory({
   const writeOffs = activeLosses.map(({ row, count, reason }) => ({
     productId: row.productId,
     ...(row.variantId ? { variantId: row.variantId } : {}),
+    ...(row.variantSizeId ? { variantSizeId: row.variantSizeId } : {}),
     markedPriceCents: row.distinctPrices[0] ?? 0,
     qty: count,
     reason,
@@ -706,6 +708,7 @@ export function PointInventory({
           corteId: row.lastSoldCorteId!,
           productId: row.productId,
           ...(row.variantId ? { variantId: row.variantId } : {}),
+          ...(row.variantSizeId ? { variantSizeId: row.variantSizeId } : {}),
           label: row.label,
         })}
       >
@@ -808,8 +811,8 @@ export function PointInventory({
                         </td>
                         <td className="px-2 py-2">
                           <p className="font-medium text-on-surface">{row.productName}</p>
-                          {row.variantColor ? (
-                            <p className="text-xs text-on-surface-soft">{row.variantColor}</p>
+                          {row.variantColor || row.variantSize ? (
+                            <p className="text-xs text-on-surface-soft">{[row.variantColor, row.variantSize ? `talla ${row.variantSize}` : undefined].filter(Boolean).join(" · ")}</p>
                           ) : null}
                           <span className="flex flex-wrap items-center gap-1">
                             {vendidasLink(row)}
