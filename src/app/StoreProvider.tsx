@@ -52,6 +52,7 @@ import {
   savePointIdentityTrusted,
   type PointRename,
   registerPointCutTrusted,
+  managePointOperationIntentTrusted,
   registerPointCutPaymentTrusted,
   annulPointCutTrusted,
   correctPointCutTrusted,
@@ -62,7 +63,6 @@ import {
   withdrawExhibitorsTrusted,
   type StockPointLine,
   type StockPointResult,
-  type WithdrawLine,
   type WithdrawResult,
   type DeliverExhibitorLine,
   type DeliverExhibitorsResult,
@@ -100,6 +100,7 @@ import {
   saveEntity,
   applyMembershipChangeTx,
   normalizePendingInvitesTx,
+  convertProductVariants as convertProductVariantsAdapter,
   saveProductPreservingConcurrentTx,
   savePurchaseTx,
   confirmSupplierLinkTx,
@@ -428,6 +429,14 @@ type StoreContextValue = {
   republishCatalog: (storeId: string) => Promise<void>;
   setActiveStore: (storeId: string | null) => void;
   upsertProduct: (product: Product, baseline?: Product) => Promise<Product>;
+  /** #461: assisted conversion — moves each origin's shelf onto its exact
+   * color×talla combination in the main design and retires the origins from
+   * sale (archived + fusion note + public links withdrawn). */
+  convertProductVariants: (params: {
+    mainId: string;
+    mappings: Array<{ productId: string; color: string; size: string }>;
+    expected: Record<string, { physical?: number; quarantine: number }>;
+  }) => Promise<void>;
   deleteProduct: (productId: string) => Promise<void>;
   upsertCategory: (category: Category) => Promise<void>;
   deleteCategory: (categoryId: string) => Promise<void>;
@@ -484,6 +493,7 @@ type StoreContextValue = {
   /** #524: register a point's corte (sales + write-offs + confirmed
    * commission, effective date) through the trusted callable. */
   registerPointCut: (params: RegisterPointCutParams) => Promise<RegisterPointCutResult>;
+  managePointOperationIntent: (input: Parameters<typeof managePointOperationIntentTrusted>[0]) => ReturnType<typeof managePointOperationIntentTrusted>;
   /** #524: register a corte's full payment on its real date + method. */
   registerPointCutPayment: (params: RegisterPointCutPaymentParams) => Promise<RegisterPointCutPaymentResult>;
   /** #524: annul the latest unpaid corte (motive required). */
@@ -495,7 +505,7 @@ type StoreContextValue = {
    * confirmed by the operator); republishes public availability after. */
   stockPoint: (params: { storeId: string; pointId: string; physicalDate: string; intentId: string; lines: StockPointLine[] }) => Promise<StockPointResult>;
   /** #524: return sellable pieces from the point to their exact variant. */
-  withdrawFromPoint: (params: { storeId: string; pointId: string; intentId: string; lines: WithdrawLine[] }) => Promise<WithdrawResult>;
+  withdrawFromPoint: (params: Parameters<typeof withdrawFromPointTrusted>[0]) => Promise<WithdrawResult>;
   /** #524 Exhibidores: register one fixture delivery (rows of name + pieces
    * + optional unit cost; apertura flag) through the trusted callable. */
   deliverPointExhibitors: (params: {
@@ -1229,6 +1239,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       return saved;
     },
+    convertProductVariants: async ({ mainId, mappings, expected }) => {
+      requireAuthenticatedUser();
+      const main = state.products.find((p) => p.id === mainId);
+      const store = state.stores.find((s) => s.id === main?.storeId);
+      if (!main || !store) throw new Error("No se encontró la ficha principal de esta tienda.");
+      // The adapter re-verifies freshness and blockers against fresh data and
+      // finishes the public side idempotently; its Conversion*Errors reach the
+      // UI verbatim (they name what to resolve).
+      const result = await convertProductVariantsAdapter({
+        store, categories: state.categories, allStoreProducts: state.products, allStorePointEntries: state.pointEntries, mainId, mappings, expected,
+      });
+      dispatch({ type: "UPDATE_PRODUCT", product: result.main });
+      for (const source of result.sources) dispatch({ type: "UPDATE_PRODUCT", product: source });
+    },
     deleteProduct: async (productId) => {
       const currentUser = requireAuthenticatedUser();
       // Look up storeId before dispatch (the reducer drops the product).
@@ -1800,6 +1824,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     registerPointCut: async (params) => {
       requireAuthenticatedUser();
       return registerPointCutTrusted(params);
+    },
+    managePointOperationIntent: async (input) => {
+      requireAuthenticatedUser();
+      return managePointOperationIntentTrusted(input);
     },
     registerPointCutPayment: async (params) => {
       requireAuthenticatedUser();

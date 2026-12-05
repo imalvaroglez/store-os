@@ -6,6 +6,10 @@
 // test fails and the callable must not ship.
 //
 // All money is exact cents; the commission rounds ONCE.
+// #461: the stock dimension is product + color + talla — entries with a
+// talla only answer for their own combination.
+
+import { MAX_TRANSACTION_WRITES, CUT_FIXED_WRITES } from "./firestoreBudget.mjs";
 
 function fifoKey(entry) {
   return [entry.entryDate, entry.createdAt ?? "", entry.id ?? ""].join("|");
@@ -15,15 +19,24 @@ export function planCortePort(entries, lines, writeOffs, commissionRate, effecti
   const errors = [];
   const state = new Map(entries.map((entry) => [entry.id, { entry, left: Math.max(0, entry.quantity - entry.consumedQty) }]));
   const fifoSorted = entries.filter((entry) => !effectiveDate || entry.entryDate <= effectiveDate).sort((a, b) => fifoKey(a).localeCompare(fifoKey(b)));
-  const dimension = (productId, variantId, entry) =>
-    entry.productId === productId && (entry.variantId ?? "") === (variantId ?? "");
+  const dimension = (productId, variantId, variantSizeId, entry) =>
+    entry.productId === productId &&
+    (entry.variantId ?? "") === (variantId ?? "") &&
+    (entry.variantSizeId ?? "") === (variantSizeId ?? "");
+  // Operator-facing name of a dimension (for shortfall errors): built from the
+  // FIRST fifo entry of that dimension — snapshots, no invented labels.
+  const dimensionLabel = (productId, variantId, variantSizeId) => {
+    const entry = fifoSorted.find((candidate) => dimension(productId, variantId, variantSizeId, candidate));
+    if (!entry) return null;
+    return `${entry.productName ?? ""}${entry.variantColor ? ` · ${entry.variantColor}` : ""}${entry.variantSize ? ` · talla ${entry.variantSize}` : ""}`;
+  };
 
-  function consume(productId, variantId, priceCents, qty) {
+  function consume(productId, variantId, variantSizeId, priceCents, qty) {
     const allocations = [];
     let need = qty;
     for (const entry of fifoSorted) {
       if (need <= 0) break;
-      if (!dimension(productId, variantId, entry)) continue;
+      if (!dimension(productId, variantId, variantSizeId, entry)) continue;
       if (priceCents !== undefined && entry.markedPriceCents !== priceCents) continue;
       const cell = state.get(entry.id);
       if (cell.left <= 0) continue;
@@ -38,9 +51,14 @@ export function planCortePort(entries, lines, writeOffs, commissionRate, effecti
   const saleAllocations = [];
   lines.forEach((line, index) => {
     if (line.soldQty <= 0) return;
-    const { allocations, short } = consume(line.productId, line.variantId, line.markedPriceCents, line.soldQty);
+    if (!Number.isSafeInteger(line.soldQty)) {
+      errors.push("La cantidad vendida debe ser entera y segura.");
+      return;
+    }
+    const { allocations, short } = consume(line.productId, line.variantId, line.variantSizeId, line.markedPriceCents, line.soldQty);
     if (short > 0) {
-      errors.push(`No hay suficientes piezas a ese precio para vender ${line.soldQty}: faltan ${short}.`);
+      const label = dimensionLabel(line.productId, line.variantId, line.variantSizeId);
+      errors.push(`${label ? `${label}: ` : ""}No hay suficientes piezas a ese precio para vender ${line.soldQty}: faltan ${short}.`);
       return;
     }
     saleAllocations.push({ lineIndex: index, allocations });
@@ -49,13 +67,31 @@ export function planCortePort(entries, lines, writeOffs, commissionRate, effecti
   const writeOffAllocations = [];
   writeOffs.forEach((writeOff, index) => {
     if (writeOff.qty <= 0) return;
-    const { allocations, short } = consume(writeOff.productId, writeOff.variantId, undefined, writeOff.qty);
+    if (!Number.isSafeInteger(writeOff.qty)) {
+      errors.push("La cantidad de baja debe ser entera y segura.");
+      return;
+    }
+    const { allocations, short } = consume(writeOff.productId, writeOff.variantId, writeOff.variantSizeId, undefined, writeOff.qty);
     if (short > 0) {
-      errors.push(`No hay suficientes piezas para dar de baja ${writeOff.qty}: faltan ${short}.`);
+      const label = dimensionLabel(writeOff.productId, writeOff.variantId, writeOff.variantSizeId);
+      errors.push(`${label ? `${label}: ` : ""}No hay suficientes piezas para dar de baja ${writeOff.qty}: faltan ${short}.`);
       return;
     }
     writeOffAllocations.push({ lineIndex: index, allocations });
   });
+
+  // #605 (H2): one transaction, at most MAX_TRANSACTION_WRITES writes — the
+  // corte itself plus room for its later anulación/corrección. Mirrors
+  // planCorte in src/lib/pointOfSale.ts; pointCutMathPort.test keeps both
+  // sides in lockstep.
+  const touchedEntries = new Set(
+    [...saleAllocations, ...writeOffAllocations].flatMap((group) => group.allocations.map((allocation) => allocation.entryId))
+  );
+  if (touchedEntries.size > MAX_TRANSACTION_WRITES - CUT_FIXED_WRITES) {
+    errors.push(
+      `Este corte toca ${touchedEntries.size} entregas distintas; el máximo por operación es ${MAX_TRANSACTION_WRITES - CUT_FIXED_WRITES}. Regístralo en partes más pequeñas.`
+    );
+  }
 
   const remainingUnits = [...state.values()].reduce((sum, cell) => sum + cell.left, 0);
   return summarizeCutAllocations(entries, lines, saleAllocations, writeOffAllocations, commissionRate, remainingUnits, errors);

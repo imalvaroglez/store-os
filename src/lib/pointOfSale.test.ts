@@ -9,6 +9,8 @@ import {
   planCorte,
   pointSummaries,
   pointValuation,
+  stockTooLarge,
+  withdrawTooLarge,
 } from "./pointOfSale";
 
 // #524 — primer corte verificable: modelo y reglas del primer surtido
@@ -360,6 +362,162 @@ describe("buildFirstSurtidoFromOrder — entradas del primer surtido", () => {
   });
 });
 
+// #461 — tallas del mismo color: la combinación color × talla conserva su
+// identidad exacta desde el pedido convertido hasta la venta en el punto.
+const sizedProduct = (): Product =>
+  product({
+    id: "p3",
+    name: "Anillo Sol",
+    category: "jewelry",
+    variants: [
+      {
+        id: "v-dorado",
+        color: "Dorado",
+        sizes: [
+          { id: "s6", size: "6", sku: "AN-D-6", quantityOnHand: 2, cost: 250, createdAt: NOW, updatedAt: NOW },
+          { id: "s5", size: "5", sku: "AN-D-5", quantityOnHand: 4, cost: 250, createdAt: NOW, updatedAt: NOW },
+        ],
+        createdAt: NOW,
+        updatedAt: NOW,
+      },
+      { id: "v-plateado", color: "Plateado", quantityOnHand: 3, createdAt: NOW, updatedAt: NOW },
+    ],
+  });
+
+const tallaLine = (over: Partial<Order["items"][number]> = {}): Order["items"][number] => ({
+  productName: "Anillo Sol",
+  productId: "p3",
+  variantId: "v-dorado",
+  variantColor: "Dorado",
+  variantSizeId: "s6",
+  variantSize: "6",
+  variantSizeSku: "AN-D-6",
+  quantity: 2,
+  unitPrice: 500,
+  subtotal: 1000,
+  cost: 250,
+  ...over,
+});
+
+describe("#461 tallas del mismo color: identidad de la combinación exacta", () => {
+  it("dos tallas del mismo color viajan como entradas separadas con su identidad y su clave", () => {
+    const order = confirmedOrder({
+      id: "o-tallas",
+      items: [tallaLine(), tallaLine({ variantSizeId: "s5", variantSize: "5", variantSizeSku: "AN-D-5", quantity: 1 })],
+    });
+    const entries = buildFirstSurtidoFromOrder(order, [sizedProduct()], "2026-11-21");
+    expect(entries).toHaveLength(2);
+    const t6 = entries.find((e) => e.variantSizeId === "s6")!;
+    expect(t6).toMatchObject({
+      productId: "p3",
+      variantId: "v-dorado",
+      variantColor: "Dorado",
+      variantSize: "6",
+      variantSizeSku: "AN-D-6",
+      quantity: 2,
+      markedPriceCents: 50000,
+      unitCostCents: 25000,
+    });
+    const t5 = entries.find((e) => e.variantSizeId === "s5")!;
+    expect(t5.quantity).toBe(1);
+    // La fusión sigue aplicando DENTRO de la misma combinación…
+    const merged = buildFirstSurtidoFromOrder(
+      confirmedOrder({ id: "o-tallas", items: [tallaLine(), tallaLine({ quantity: 1 })] }),
+      [sizedProduct()],
+      "2026-11-21"
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0].quantity).toBe(3);
+  });
+
+  it("una talla que ya no existe en el diseño es un impedimento nombrado, no una fusión silenciosa", () => {
+    const order = confirmedOrder({
+      id: "o-fantasma",
+      items: [tallaLine({ variantSizeId: "s-fantasma", variantSize: "9" })],
+    });
+    const check = orderConversionImpediments(order, [sizedProduct()]);
+    expect(check.canConvert).toBe(false);
+    expect(check.lineIssues[0]?.reason).toMatch(/talla 9/);
+  });
+
+  it("una línea con talla sobre un color que ya no vende por talla es impedimento", () => {
+    const order = confirmedOrder({
+      id: "o-incompatible",
+      items: [tallaLine({ variantId: "v-plateado", variantColor: "Plateado" })],
+    });
+    const check = orderConversionImpediments(order, [sizedProduct()]);
+    expect(check.canConvert).toBe(false);
+    expect(check.lineIssues[0]?.reason).toMatch(/talla/i);
+  });
+
+  it("planCorte: la venta de la talla 6 consume SÓLO sus entradas aunque la 5 comparta color y precio", () => {
+    const entries = [
+      {
+        id: "e-t6", productId: "p3", productName: "Anillo Sol", variantId: "v-dorado",
+        variantColor: "Dorado", variantSizeId: "s6", variantSize: "6",
+        entryDate: "2026-11-01", createdAt: NOW, quantity: 2, consumedQty: 0, markedPriceCents: 50000, unitCostCents: 25000,
+      },
+      {
+        id: "e-t5", productId: "p3", productName: "Anillo Sol", variantId: "v-dorado",
+        variantColor: "Dorado", variantSizeId: "s5", variantSize: "5",
+        entryDate: "2026-11-01", createdAt: NOW, quantity: 4, consumedQty: 0, markedPriceCents: 50000, unitCostCents: 25000,
+      },
+    ] as Parameters<typeof planCorte>[0];
+    const plan = planCorte(entries, [
+      { productId: "p3", variantId: "v-dorado", variantSizeId: "s6", markedPriceCents: 50000, soldQty: 2 },
+    ], [], 0.2);
+    expect(plan.errors).toHaveLength(0);
+    expect(plan.saleAllocations[0]?.allocations).toEqual([{ entryId: "e-t6", quantity: 2 }]);
+    // Sin talla en la línea: la dimensión «sin talla» es distinta — no puede
+    // vender piezas de t6 ni de t5.
+    const sinTalla = planCorte(entries, [
+      { productId: "p3", variantId: "v-dorado", markedPriceCents: 50000, soldQty: 1 },
+    ], [], 0.2);
+    expect(sinTalla.errors[0]).toMatch(/talla 6|faltan 1/i);
+    expect(sinTalla.saleAllocations).toHaveLength(0);
+  });
+
+  it("planCorte: vender más tallas 6 de las que hay produce error con la talla nombrada y no marca consumos", () => {
+    const entries = [
+      {
+        id: "e-t6", productId: "p3", productName: "Anillo Sol", variantId: "v-dorado",
+        variantColor: "Dorado", variantSizeId: "s6", variantSize: "6",
+        entryDate: "2026-11-01", createdAt: NOW, quantity: 2, consumedQty: 0, markedPriceCents: 50000, unitCostCents: 25000,
+      },
+      {
+        id: "e-t5", productId: "p3", productName: "Anillo Sol", variantId: "v-dorado",
+        variantColor: "Dorado", variantSizeId: "s5", variantSize: "5",
+        entryDate: "2026-11-02", createdAt: NOW, quantity: 4, consumedQty: 0, markedPriceCents: 50000, unitCostCents: 25000,
+      },
+    ] as Parameters<typeof planCorte>[0];
+    const plan = planCorte(entries, [
+      { productId: "p3", variantId: "v-dorado", variantSizeId: "s6", markedPriceCents: 50000, soldQty: 3 },
+    ], [], 0.2);
+    expect(plan.errors[0]).toMatch(/talla 6/);
+    expect(plan.saleAllocations).toHaveLength(0);
+  });
+
+  it("planCorte: la baja con talla consume su propia talla, nunca la hermana", () => {
+    const entries = [
+      {
+        id: "e-t6", productId: "p3", productName: "Anillo Sol", variantId: "v-dorado",
+        variantColor: "Dorado", variantSizeId: "s6", variantSize: "6",
+        entryDate: "2026-11-01", createdAt: NOW, quantity: 2, consumedQty: 0, markedPriceCents: 50000, unitCostCents: 25000,
+      },
+      {
+        id: "e-t5", productId: "p3", productName: "Anillo Sol", variantId: "v-dorado",
+        variantColor: "Dorado", variantSizeId: "s5", variantSize: "5",
+        entryDate: "2026-11-02", createdAt: NOW, quantity: 4, consumedQty: 0, markedPriceCents: 50000, unitCostCents: 25000,
+      },
+    ] as Parameters<typeof planCorte>[0];
+    const plan = planCorte(entries, [], [
+      { productId: "p3", variantId: "v-dorado", variantSizeId: "s5", markedPriceCents: 50000, qty: 1, reason: "Rayada" },
+    ], 0.2);
+    expect(plan.errors).toHaveLength(0);
+    expect(plan.writeOffAllocations[0]?.allocations).toEqual([{ entryId: "e-t5", quantity: 1 }]);
+  });
+});
+
 describe("consumeFromEntries — FIFO por entrada más antigua", () => {
   const base = [
     { id: "e1", entryDate: "2026-11-01", createdAt: "2026-11-01T10:00:00.000Z", quantity: 5, consumedQty: 0, markedPriceCents: 10000 },
@@ -501,7 +659,7 @@ describe("planCorte (#524): venta, bajas, comisión y resultado con centavos exa
   // El ejemplo de la issue: 10 piezas a $100 (costo $50), comisión 20%,
   // vender 5 y perder 1.
   const entries = [
-    { id: "e1", pointId: "pt1", productId: "p1", productName: "Reloj", entryDate: "2026-11-01", quantity: 10, consumedQty: 0, markedPriceCents: 10000, unitCostCents: 5000, createdAt: NOW },
+    { id: "e1", productId: "p1", productName: "Reloj", entryDate: "2026-11-01", quantity: 10, consumedQty: 0, markedPriceCents: 10000, unitCostCents: 5000, createdAt: NOW },
   ];
 
   it("el ejemplo de la issue: quedan 4, $500 vendidos, $100 comisión, $250 costo, $50 pérdida, $400 por cobrar, $100 resultado", () => {
@@ -579,6 +737,21 @@ describe("planCorte (#524): venta, bajas, comisión y resultado con centavos exa
     expect(plan.errors).toHaveLength(1);
     expect(plan.errors[0]).toContain("11");
     expect(plan.saleAllocations).toEqual([]);
+  });
+
+  it("rechaza cantidades fraccionarias sin calcular importes ni consumos parciales", () => {
+    const sale = planCorte(entries, [{ productId: "p1", markedPriceCents: 10000, soldQty: 1.5 }], [], 0.2);
+    expect(sale.errors.join(" ")).toMatch(/cantidad vendida.*entera/i);
+    expect(sale.saleAllocations).toEqual([]);
+    expect(sale.totals.grossSaleCents).toBe(0);
+    expect(sale.totals.netCents).toBe(0);
+    expect(sale.totals.soldCostCents).toBe(0);
+
+    const writeOff = planCorte(entries, [], [{ productId: "p1", markedPriceCents: 10000, qty: 1.5, reason: "Prueba" }], 0.2);
+    expect(writeOff.errors.join(" ")).toMatch(/cantidad.*entera/i);
+    expect(writeOff.writeOffAllocations).toEqual([]);
+    expect(writeOff.totals.writeOffCostCents).toBe(0);
+    expect(writeOff.totals.remainingUnits).toBe(10);
   });
 
   it("la comisión se redondea UNA vez al centavo", () => {
@@ -700,5 +873,38 @@ describe("corteUndoImpediments (#583): elegibilidad de anular o corregir", () =>
     const operaciones = [original, primera, segunda, correccion, segundaCorreccion];
     expect(corteUndoImpediments(segunda, operaciones, new Set()).reductionOnly).toBe(false);
     expect(corteUndoImpediments(segunda, [...operaciones, cortePosterior], new Set()).reductionOnly).toBe(true);
+  });
+});
+
+describe("#605 (H2): presupuesto de escrituras por transacción", () => {
+  const NOW = "2026-12-01T12:00:00.000Z";
+  const lots = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      id: `lot${i}`, pointId: "pt1", productId: "p1", productName: "Reloj",
+      entryDate: "2026-11-01", quantity: 1, consumedQty: 0, markedPriceCents: 10000,
+      unitCostCents: 5000, createdAt: NOW,
+    }));
+
+  it("un corte que toca 496 entregas cabe (496 + 4 fijas = 500 escrituras)", () => {
+    const plan = planCorte(lots(496), [{ productId: "p1", markedPriceCents: 10000, soldQty: 496 }], [], 0.2);
+    expect(plan.errors).toEqual([]);
+  });
+
+  it("un corte que toca 497 entregas se rechaza: Firestore admite 500 escrituras por transacción", () => {
+    const plan = planCorte(lots(497), [{ productId: "p1", markedPriceCents: 10000, soldQty: 497 }], [], 0.2);
+    expect(plan.errors[0]).toMatch(/497 entregas distintas.*496.*partes más pequeñas/);
+  });
+
+  it("un retiro de 249 productos con una entrada cada uno cabe (249 + 249 + 1 = 499)", () => {
+    expect(withdrawTooLarge(249, 249)).toBe(false);
+  });
+
+  it("un retiro de 250 productos con una entrada cada uno no cabe (250 + 250 + 1 = 501)", () => {
+    expect(withdrawTooLarge(250, 250)).toBe(true);
+  });
+
+  it("un surtido con 249 productos y 250 entregas cabe; agregar otro producto rebasa las 500 escrituras", () => {
+    expect(stockTooLarge(249, 250)).toBe(false);
+    expect(stockTooLarge(250, 250)).toBe(true);
   });
 });
