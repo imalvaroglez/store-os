@@ -233,6 +233,40 @@ describe("monthlyClose (#129 etapa lista)", () => {
     expect(res.coverage.complete).toBe(false);
   });
 
+  it("#716 conserva en la cola de conciliación un anticipo heredado no fechado de un pedido convertido, fuera de los totales", () => {
+    const converted = order({
+      id: "o_converted_legacy_deposit",
+      orderStatus: "confirmed",
+      convertedToPointId: "s1__mostrador",
+      deposit: 150,
+      items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 500, subtotal: 500 }],
+    });
+    const res = monthlyClose(inputs({
+      month: { year: 2026, month: 11 },
+      orders: [converted],
+      paymentsByOrder: { [converted.id]: [] },
+    }));
+    expect(res.salesCents).toBe(0);
+    expect(res.collectionsCents).toBe(0);
+    expect(res.collectionsByMedium.undatedCents).toBe(15000);
+    expect(res.coverage.unconfirmedCollections).toEqual([
+      expect.objectContaining({
+        orderId: converted.id,
+        paymentId: "anticipo_sin_recibo",
+        amountCents: 15000,
+        convertedOrder: true,
+      }),
+    ]);
+    expect(res.details.excludedCollections).toEqual([
+      expect.objectContaining({
+        orderId: converted.id,
+        amountCents: 15000,
+        cause: expect.stringContaining("conciliación"),
+      }),
+    ]);
+    expect(res.coverage.complete).toBe(false);
+  });
+
   it("entrega parcial a fin de mes y el resto al siguiente: cada pieza UNA vez, evento repetido idempotente", () => {
     const o = order({
       id: "o2",
@@ -459,6 +493,31 @@ describe("#456 — detalles trazables y conciliación", () => {
     });
     expect(close.expensesCents).toBe(1500); // $15 UNA vez
     expect(close.details.expenses).toHaveLength(1);
+  });
+
+  it("el cierre sigue disponible si un suministro consumido trae fecha no serializada y deja el gasto pendiente", () => {
+    const consumedSupply = {
+      id: "sup_consumido",
+      storeId: "s1",
+      amount: 341,
+      date: new Date("2026-12-01T12:00:00.000Z"),
+      category: "supplies",
+      supply: { quantityInitial: 600, consumptions: [{ id: "c1", at: "2026-12-20T12:00:00.000Z", by: "u1", quantity: 1, orderId: "order_nov" }] },
+    } as unknown as LooseExpense;
+    const consumedOrder = order({
+      id: "order_nov",
+      saleExpenses: [{
+        id: "sup_c1", at: "2026-12-20T12:00:00.000Z", by: "u1", amountCents: 57,
+        description: "Bolsas", expenseId: "sup_consumido", supplyConsumptionId: "c1",
+      }],
+    });
+
+    const close = monthlyClose(inputs({ orders: [consumedOrder], expenses: [consumedSupply] }));
+
+    expect(close.expensesCents).toBe(0);
+    expect(close.details.expenses).toHaveLength(0);
+    expect(close.coverage.complete).toBe(false);
+    expect(close.coverage.unreadableExpenses).toEqual([{ expenseId: "sup_consumido", reason: "fecha no interpretable" }]);
   });
 
   it("fixture 6: línea sin costo → la fila de costo NO existe (nunca $0 que infle margen) y el periodo queda marcado parcial", () => {
