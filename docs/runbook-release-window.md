@@ -57,17 +57,18 @@ sobre un SHA congelado de `main`). No abre gates nuevos; no relaja ninguno.
 - Para activarlo se requieren secretos **solo de Production**: `CRON_SECRET`
   (autenticación del endpoint) y `GITHUB_RELEASE_TOKEN` (token fine-grained con
   permiso `Actions: read/write` únicamente en este repositorio). Nunca se
-  registran sus valores. La función responde 503 si falta alguno. Por el
-  mandato actual no se crean ni modifican secretos desde esta entrega; el
-  watchdog no estará activo en producción hasta que el PO autorice y configure
-  esos valores y se publique el cambio.
+  registran sus valores. La función responde 503 si falta alguno. El PO ya
+  autorizó configurarlos una vez satisfechas las compuertas; siguen pendientes
+  la verificación del plan Vercel y el gate P0 de respaldos #693 antes de
+  cambiar secretos o publicar la función en producción.
 - El volumen esperado es de dos invocaciones diarias; cada una hace cinco
   consultas pequeñas de estados activos y una lectura del día (con páginas
   adicionales solo si hay más de 100 corridas hoy), más un despacho cuando
   corresponde. Aun en el caso normal son menos de 400 lecturas de API al mes y
   hasta 60 invocaciones de Function, muy por debajo del millón incluido en
-  Hobby. Vercel Cron está disponible sin cargo; no se usa Firestore, Storage ni
-  otro servicio facturable.
+  Hobby. No se usa Firestore, Storage ni otro servicio facturable. La
+  compatibilidad del plan real aún debe confirmarse; Hobby es de uso personal o
+  no comercial y no se debe asumir que aplica a Store OS.
 
 ## Qué hace la ventana, en orden
 
@@ -135,11 +136,43 @@ del runbook Sev-1).
   siguiente ciclo — el bloqueo se ve en el tablero (historias aún en Por
   liberar) y no pierde información.
 
+## Activación, evidencia y confiabilidad
+
+La activación sigue bloqueada hasta que se cumplan los gates independientes de
+#317 y la compuerta P0 de respaldo de producción de [#693](https://github.com/imalvaroglez/store-os/issues/693), que depende de la evidencia protegida de [#647](https://github.com/imalvaroglez/store-os/issues/647). El PR de esa compuerta es [#730](https://github.com/imalvaroglez/store-os/pull/730). El contrato de #693 exige detenerse antes de cualquier mutación productiva si la evidencia de recuperación está ausente, vencida o incompleta; la autorización para configurar estos secretos no sustituye ese gate. No configurar secretos ni publicar esta Function en producción mientras la compuerta no esté activa y satisfecha para el SHA de la ventana.
+
+Antes de habilitarlo, confirmar el plan real del proyecto Vercel y que el uso del proyecto cumple sus términos. La documentación vigente ofrece Cron en todos los planes y limita cada proyecto a 100 entradas; Hobby admite una ejecución diaria por entrada con precisión de hasta ±59 minutos, sin garantía de hora. Hobby incluye 1,000,000 invocaciones de Function al mes, pero está restringido a uso personal o no comercial. Por eso el uso en Store OS no se considera compatible hasta confirmar el plan contratado y su autorización de uso. Referencias: [límites de Hobby](https://vercel.com/docs/plans/hobby), [límites de Cron](https://vercel.com/docs/limits#cron-jobs), [términos de Vercel](https://vercel.com/legal/terms).
+
+Con el plan autorizado y después de satisfacer #693, configurar únicamente en Production:
+
+- `CRON_SECRET`: valor aleatorio de al menos 32 bytes, tipo `Secret` en el panel de Vercel (tipo `sensitive` en la API), solo Production.
+- `GITHUB_RELEASE_TOKEN`: token fine-grained con acceso únicamente a `imalvaroglez/store-os`, permiso `Actions: read/write`, tipo `Secret`/`sensitive`, solo Production y vencimiento de 90 días. No conceder acceso a otros repositorios. Referencias: [permisos de Actions para fine-grained tokens](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens) y [vencimiento de tokens](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens).
+- Mantener ambos valores fuera de consola, logs, comentarios, GitHub, memoria y conversaciones. Rotarlos cada 90 días; iniciar la rotación 15 días antes del vencimiento: crear reemplazos, actualizar las dos variables, publicar una nueva versión por el flujo autorizado, verificar una invocación válida del watchdog y solo entonces revocar credenciales anteriores. Si falta la validación del proyecto, vence el token o falla la rotación, mantener el guard deshabilitado y usar el respaldo manual deliberado.
+
+La evidencia de activación no contiene secretos. Registrar en #317: (1) SHA y URL de la publicación autorizada; (2) que Vercel muestra las dos entradas Cron asociadas a esa publicación; (3) presencia de ambas variables con destino Production y tipo sensible, nunca sus valores; (4) una invocación programada aceptada en el registro de Cron; (5) el run de `release-window` que ese disparo produjo o detectó; (6) SHA, versión, tags y comprobación posdeploy del flujo ordinario. Una solicitud sin Bearer debe responder 401 y no crear un run. No hacer un GET autenticado manual al endpoint: podría despachar un release.
+
+Durante las primeras cinco ventanas observadas, registrar por fecha local: disparador que inició la ventana, hora programada y real, run ID, SHA candidato, resultado (`release`, `sin cambios`, `bloqueado` o `fallo`), hora de verificación productiva y si hubo intervención manual. Comparar inicio y conclusión con el objetivo de 07:00/08:00, retraso por disparador, ventanas sin invocación, duplicados suprimidos, no-op y fallas detectadas; reportar tiempos observados y mediana/p95 sin prometer SLA. Una ventana omitida, un despliegue no verificado, un intento duplicado que alcanza CI o cualquier gate saltado suspende la autonomía y requiere investigar antes de reactivarla.
+
+## Corte de la ventana y trabajo humano restante
+
+El **primer run no-dry-run del día CDMX fija el corte**. El cron actual puede iniciarlo desde las 03:00; por ello, una integración que todavía no esté en `main` cuando llegue el primer disparo espera a la siguiente ventana. Un no-op por falta de candidato, una cancelación o un CI fallido también consume ese corte y no se reintenta automáticamente. Esta decisión aumenta el margen para concluir cerca de las 07:00, pero puede dejar fuera PRs que Testing termine o que Release Management integre después de madrugada. La lista diaria `Por liberar` debe revisarse, con dependencias y notas completas, antes del primer disparo; mide durante las primeras ventanas cuántas historias válidas quedan fuera por el corte. Si ese patrón se confirma, revisar el horario como decisión de proceso en #317 antes de moverlo: retrasarlo amplía el lote, pero reduce el margen para completar y verificar producción antes de la jornada.
+
+El workflow ya automatiza el despacho, los gates, la verificación de versión y los tags. Siguen dependiendo de Release Management humano: comprobar que CI y revisiones son del SHA vigente; confirmar que el lote `Por liberar` está completo antes del corte; investigar intentos fallidos/cancelados y autorizar un reintento manual; reconciliar cada historia del tablero a `Hecho` solo tras verificar producción; revisar la nota copiable para Fer y decidir cuándo compartirla. No se envía ningún mensaje automáticamente: [#319](https://github.com/imalvaroglez/store-os/issues/319) no autorizó un canal de notificación.
+
+La trazabilidad de componentes y la recuperación de despliegues parciales ya tienen trabajo vinculado: [#685](https://github.com/imalvaroglez/store-os/issues/685) aporta evidencia efectiva por componente y [#684](https://github.com/imalvaroglez/store-os/issues/684) define diagnóstico/recuperación; la prevención previa de invocaciones está en [#683](https://github.com/imalvaroglez/store-os/issues/683). La correlación del ID de despacho está cubierta por [#565](https://github.com/imalvaroglez/store-os/issues/565). Esos gates deben permanecer en el flujo antes de ampliar automatización.
+
+La reconciliación posterior de proyectos podría automatizarse después: solo mover una historia a `Hecho` cuando el run exitoso, SHA candidato, versión servida, tags y referencias de PR/issue coincidan, con operación idempotente y una credencial aparte con permiso mínimo de Projects. **No** ampliar `GITHUB_RELEASE_TOKEN` para esa tarea, no automatizar aprobaciones ni reintentos y no enviar notas a Fer. Ninguna historia vigente cubre esa reconciliación; mantenerla manual en #317 hasta que las historias #647, #693 y #683–#685 queden resueltas y se refine una issue específica con permisos y casos de aceptación.
+
 ## Primera vez / adopción
 
-1. Integrar el workflow tras la aprobación de Testing independiente y CI completo en verde.
+1. Integrar el workflow tras la aprobación de Testing independiente y CI completo en verde, y solo después de satisfacer el gate P0 de #693.
 2. **Dry-run**: Actions → `release-window` → Run workflow → `dry_run=true`.
    Debe imprimir candidato+versión y "NO se despachó nada".
+   En el SHA `f3e2b3ee` se validó la ruta de no-op en el run
+   [47547355454](https://github.com/imalvaroglez/store-os/actions/runs/47547355454):
+   no había cambios aptos desde `main`; despacho, verificación y tags quedaron
+   omitidos, y el resumen confirmó que no se despachó ni taggeó. Esto valida el
+   no-op del workflow, no la invocación de los schedulers reales.
 3. **Ventana manual real** (bautismo): Run workflow sin dry_run con un
    candidato válido — valida congelamiento, dispatch, verificación y tags.
 4. Desde entonces el cron gobierna; el tag `release/last` queda sembrado.
