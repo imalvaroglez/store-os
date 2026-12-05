@@ -25,7 +25,10 @@ import {
   where,
   writeBatch,
 } from "firebase/firestore";
+import { httpsCallable } from "firebase/functions";
 import { getFirebase } from "./config";
+import { functionsInstance } from "./functions";
+import { refundCancelledOrderTrusted } from "./cancelledRefund";
 import { reservationDeltasForOrderChange, variantReservationDeltasForOrderChange } from "../../lib/inventory";
 import { applyVariantDelta, isVariantProduct, totalStock } from "../../lib/variants";
 import { mergeProductOperational } from "../../lib/productMerge";
@@ -1104,6 +1107,12 @@ export async function saveOrderWithStockTx(
       creditAppliedCents: typeof docData?.creditAppliedCents === "number" ? docData.creditAppliedCents : undefined,
       creditConsumedCents: typeof docData?.creditConsumedCents === "number" ? docData.creditConsumedCents : undefined,
       creditLedger: Array.isArray(docData?.creditLedger) ? (docData.creditLedger as Order["creditLedger"]) : undefined,
+      incidentRefundCommittedCents: typeof docData?.incidentRefundCommittedCents === "number"
+        ? docData.incidentRefundCommittedCents : undefined,
+      incidentRefundCommitments: docData?.incidentRefundCommitments
+        && typeof docData.incidentRefundCommitments === "object"
+        && !Array.isArray(docData.incidentRefundCommitments)
+        ? docData.incidentRefundCommitments as Order["incidentRefundCommitments"] : undefined,
       // #203: same verbatim discipline — incidents (append-only evidence on
       // this order) belong to the incident transactions, never to a form save.
       incidents: Array.isArray(docData?.incidents) ? (docData.incidents as Order["incidents"]) : undefined,
@@ -1293,6 +1302,13 @@ export async function saveOrderWithStockTx(
 
 export type OrderPaymentsResult = { payments: OrderPayment[]; order: Order };
 
+export class CancelledRefundRequiresTrustedPathError extends Error {
+  constructor() {
+    super("Esta devolución requiere validación segura antes de registrarse.");
+    this.name = "CancelledRefundRequiresTrustedPathError";
+  }
+}
+
 /** Bracket server receipt details with a stable parent version, never cached success. */
 export async function fetchOrderPayments(orderId: string): Promise<OrderPaymentsResult> {
   const { db } = getFirebase();
@@ -1358,7 +1374,7 @@ export async function registerOrderPaymentTx(
     if (existing.exists()) {
       const receipt = existing.data() as OrderPayment;
       if (receipt.amount !== payment.amount || receipt.kind !== payment.kind || receipt.method !== payment.method
-          || (payment.kind === "payment" && receipt.date !== payment.date)
+          || ((payment.kind === "payment" || (payment.kind === "adjustment" && payment.amount < 0)) && receipt.date !== payment.date)
           || (receipt.note ?? "") !== (payment.note ?? "") || receipt.createdBy !== payment.createdBy) {
         throw new Error("Este intento ya tiene otros datos guardados. Revisa los cobros antes de continuar.");
       }
@@ -1374,9 +1390,9 @@ export async function registerOrderPaymentTx(
     if (payment.kind === "payment" && effectiveOrderStatus(order) === "cancelled") {
       throw new Error("Este pedido está cancelado: no se pueden registrar cobros.");
     }
-    // #474 (QA 18-nov): on a CANCELLED order, a refund (negative adjustment) is
-    // the OWNER's call alone. The UI hides the form for members; this is the
-    // authoritative guard for any other client (rules repeat it server-side).
+    // #474 (QA 18-nov): on a CANCELLED order, only the owner or a platform
+    // admin may start a refund. The app boundary then uses the trusted callable
+    // because Firestore rules cannot calculate incident/credit commitments.
     if (payment.kind === "adjustment" && payment.amount < 0 && effectiveOrderStatus(order) === "cancelled") {
       const adminStoreSnap = await tx.get(doc(db, "adminStores", order.storeId));
       const ownerUid = adminStoreSnap.get("ownerUid") as string | undefined;
@@ -1388,6 +1404,10 @@ export async function registerOrderPaymentTx(
       if (ownerUid !== payment.createdBy && !superAdmin) {
         throw new Error("Solo la dueña de la tienda puede registrar la devolución de un pedido cancelado.");
       }
+      // Firestore rules cannot aggregate incident refunds and consumed credit.
+      // Abort this client transaction; the callable repeats authorization and
+      // checks the full ceiling against fresh documents before writing.
+      throw new CancelledRefundRequiresTrustedPathError();
     }
     // Inherited deposit materialization (#123, PO 2026-11-03): only a real
     // payment carries it, and the operator-supplied date/method is required.
@@ -1512,6 +1532,7 @@ export async function registerOrderPaymentTx(
     try {
       return await register();
     } catch (error) {
+      if (error instanceof CancelledRefundRequiresTrustedPathError) throw error;
       // A concurrent first abono can make the immutable reservation/deposit
       // proof stale before the emulator reports ABORTED. Retry PERMISSION_DENIED
       // only when a SERVER read proves that this transaction's parent changed.
@@ -1528,15 +1549,39 @@ export async function registerOrderPaymentTx(
   throw new Error("No se pudo registrar el cobro. Revisa los cobros guardados antes de reintentarlo.");
 }
 
+/** App entry point: cancelled refunds leave the client transaction and use
+ * the trusted callable that can enforce the complete fresh money ceiling. */
+export async function registerOrderPayment(
+  payment: OrderPayment,
+  inherited?: { method: "cash" | "transfer"; date: string },
+): Promise<OrderPaymentsResult> {
+  try {
+    return await registerOrderPaymentTx(payment, inherited);
+  } catch (error) {
+    if (!(error instanceof CancelledRefundRequiresTrustedPathError)) throw error;
+    await refundCancelledOrderTrusted({
+      storeId: payment.storeId,
+      orderId: payment.orderId,
+      paymentId: payment.id,
+      amountCents: -signedAmountCents(payment.amount),
+      method: payment.method as "cash" | "transfer",
+      date: payment.date ?? "",
+      note: payment.note ?? "",
+    });
+    return fetchOrderPayments(payment.orderId);
+  }
+}
+
 /**
  * #455 r5: register the legacy deposit's DATE and METHOD without a new cobro.
  * The "anticipo total al crear" order has nothing left to collect, so no
  * future payment would ever date that money — and the monthly close needs the
  * date to answer "¿cuánto entró de verdad?". Creates the inherited_deposit
  * receipt (operator-supplied date/method, estimated when she does not
- * remember — PO 2026-11-03) and births the accumulator from it, exactly once.
- * The rules accept this shape ONLY here: no accumulator yet, deposit and
- * lastPaymentId untouched, revision +1.
+ * remember — PO 2026-11-03) and adds it to the payment accumulator exactly
+ * once. Existing cobros stay in the accumulator; this receipt adds only the
+ * previously unmaterialized deposit. The rules constrain the transaction to
+ * preserve the deposit and lastPaymentId and bump the revision once.
  */
 export async function materializeInheritedDepositTx(params: {
   orderId: string;
@@ -1554,9 +1599,15 @@ export async function materializeInheritedDepositTx(params: {
     if ((data.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
     // #563: a converted order is history — this transaction is closed for it.
     assertOrderNotConverted(data);
+    const order = migrateOrder({ ...data, id: orderId });
     if (data.inheritedDepositMaterialized === true) throw new Error("El anticipo ya está registrado.");
-    if ("paymentsReceivedCents" in data) {
-      throw new Error("El pedido ya tiene cobros: la fecha del anticipo se registra junto con el siguiente cobro.");
+    const hasAccumulator = Object.prototype.hasOwnProperty.call(data, "paymentsReceivedCents");
+    const previousReceivedCents = hasAccumulator ? data.paymentsReceivedCents : 0;
+    if (typeof previousReceivedCents !== "number" || !Number.isSafeInteger(previousReceivedCents) || previousReceivedCents < 0) {
+      throw new Error("Los cobros del pedido no tienen una precisión válida. Revisa el pedido antes de continuar.");
+    }
+    if (previousReceivedCents > 0 && effectiveOrderStatus(order) !== "cancelled") {
+      throw new Error("El anticipo pendiente debe registrarse junto con el siguiente cobro.");
     }
     const inheritedRef = doc(db, "orders", orderId, "payments", INHERITED_DEPOSIT_PAYMENT_ID);
     const inheritedSnap = await tx.get(inheritedRef);
@@ -1566,9 +1617,14 @@ export async function materializeInheritedDepositTx(params: {
     // returns null when there is nothing to register.
     const record = inheritedDepositRecord(orderId, storeId, deposit, by, input);
     if (!record) throw new Error("Este pedido no tiene un anticipo pendiente de registrar.");
-    tx.set(inheritedRef, stripUndefined({ ...record, amountCents: signedAmountCents(record.amount) }) as Record<string, unknown>);
+    const depositCents = signedAmountCents(record.amount);
+    const receivedCents = previousReceivedCents + depositCents;
+    if (!Number.isSafeInteger(receivedCents)) {
+      throw new Error("El total de cobros excede la precisión admitida.");
+    }
+    tx.set(inheritedRef, stripUndefined({ ...record, amountCents: depositCents }) as Record<string, unknown>);
     tx.update(orderRef, {
-      paymentsReceivedCents: increment(signedAmountCents(record.amount)),
+      paymentsReceivedCents: increment(depositCents),
       inheritedDepositMaterialized: true,
       paymentsRevision: increment(1),
       updatedAt: new Date().toISOString(),
@@ -2627,6 +2683,20 @@ export async function rebuildPublicCatalog(
  * `opened` event) atomically. No inventory effect yet: the piece is still
  * with the clienta. Idempotent by incident id.
  */
+async function ensureIncidentCommitmentSnapshot(orderRef: ReturnType<typeof doc>, storeId: string): Promise<void> {
+  const snapshot = await getDocFromServer(orderRef);
+  if (!snapshot.exists()) throw new Error("No se encontró el pedido.");
+  const saved = snapshot.data();
+  if ((saved.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
+  // Check before the Admin callable: it may write the legacy commitment snapshot.
+  assertOrderNotConverted(saved);
+  if (Object.prototype.hasOwnProperty.call(saved, "incidentRefundCommittedCents")) return;
+  await httpsCallable(functionsInstance(), "ensureOrderIncidentCommitmentSnapshot")({
+    orderId: snapshot.id,
+    storeId,
+  });
+}
+
 export async function openIncidentTx(params: {
   orderId: string;
   storeId: string;
@@ -2635,6 +2705,7 @@ export async function openIncidentTx(params: {
   const { db } = getFirebase();
   const { orderId, storeId, incident } = params;
   const orderRef = doc(db, "orders", orderId);
+  await ensureIncidentCommitmentSnapshot(orderRef, storeId);
   return runTransaction(db, async (tx) => {
     const snap = await tx.get(orderRef);
     if (!snap.exists()) throw new Error("No se encontró el pedido.");
@@ -2681,6 +2752,22 @@ export async function applyIncidentEventTx(params: {
   const { db } = getFirebase();
   const { orderId, storeId, incidentId, event, resolution, replacement } = params;
   const orderRef = doc(db, "orders", orderId);
+  if (event.kind === "resolution_agreed" || event.kind === "closed_no_change") {
+    // The callable writes financial state, so reject converted history before
+    // invoking it. The callable repeats this check transactionally for races.
+    const preflight = await getDocFromServer(orderRef);
+    if (!preflight.exists()) throw new Error("No se encontró el pedido.");
+    const orderData = preflight.data() as Record<string, unknown>;
+    if ((orderData.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
+    assertOrderNotConverted(orderData);
+    await httpsCallable(functionsInstance(), "applyOrderIncidentFinancialEvent")({
+      orderId, storeId, incidentId, event, resolution, replacement,
+    });
+    const saved = await getDocFromServer(orderRef);
+    if (!saved.exists()) throw new Error("No se encontró el pedido.");
+    return { order: migrateOrder({ ...saved.data(), id: orderId }), changedProductIds: [] };
+  }
+  await ensureIncidentCommitmentSnapshot(orderRef, storeId);
   const result = await runTransaction(db, async (tx) => {
     const snap = await tx.get(orderRef);
     if (!snap.exists()) throw new Error("No se encontró el pedido.");
