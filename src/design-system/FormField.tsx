@@ -107,13 +107,14 @@ export function CheckboxField({
   useEffect(() => {
     if (inputRef.current) inputRef.current.indeterminate = indeterminate;
   }, [indeterminate]);
-  // #609 keeps the whole label at a comfortable touch height.
+  // #609/#425: the whole label is the tap target — keep it above 40 CSS px
+  // even when the root font size is reduced for this device.
   return (
-    <label className={`flex min-h-10 items-center gap-2 py-1 ${className}`}>
+    <label className={`flex min-h-11 items-center gap-2 py-1 ${className}`}>
       <input
         ref={inputRef}
         type="checkbox"
-        className="h-5 w-5 accent-ink"
+        className="h-6 w-6 shrink-0 accent-ink"
         checked={checked}
         disabled={disabled}
         onChange={(e) => onChange(e.target.checked)}
