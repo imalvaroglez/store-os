@@ -1,4 +1,5 @@
 name: release-window
+run-name: release-window / ${{ github.event_name == 'schedule' && 'schedule' || inputs.dry_run == true && 'dry-run' || inputs.watchdog == true && 'watchdog' || 'manual' }}
 
 # #317 — Ventana diaria de liberación (PO, 10-nov-2026). Un ORQUESTADOR
 # programado que aprieta el botón QUE YA EXISTÍA: despacha ci.yml sobre main
@@ -7,14 +8,16 @@ name: release-window
 # (check-release.cjs contra lo que producción SIRVE) y el deploy de Vercel
 # production exactamente como el despacho manual.
 #
-#   schedule  13:30 UTC = 07:30 America/Mexico_City (UTC-6 fijo, sin DST;
-#             calendario del guardián diario de liberación, PO 2026-11-16).
-#             La cola de GitHub Actions puede retrasar el arranque (típico
-#             0-15 min); el timeout de 75 min lo absorbe (run completo
-#             medido: 18-25 min). El scheduler SOLO INICIA a esa hora —
-#             no garantiza el minuto exacto de conclusión.
-#   workflow_dispatch  respaldo manual de la ventana (dry_run para validar
-#             guards sin despachar nada).
+#   Vercel Cron  09:00 y 10:00 UTC = 03:00 y 04:00 CDMX; vigila de forma
+#             independiente el scheduler de GitHub. Hobby tiene precisión
+#             por hora (±59 min), así que son oportunidades tempranas, no una
+#             garantía de finalización a las 07:00.
+#   schedule    13:30 UTC = 07:30 CDMX, tercera oportunidad automática.
+#             El historial local incluye días sin run y retrasos de
+#             5 h 49 min–8 h 20 min; el scheduler SOLO INICIA, no garantiza
+#             el minuto de conclusión. Run completo medido: 18–25 min.
+#   workflow_dispatch  respaldo manual deliberado; dry_run valida guards
+#             sin despachar nada.
 #
 # CONGELAMIENTO (revisión #318 B3): se despacha por la RAMA main — nunca por
 # SHA — porque los jobs deploy de ci.yml exigen github.ref_name == 'main'
@@ -32,6 +35,11 @@ on:
     - cron: "30 13 * * *"
   workflow_dispatch:
     inputs:
+      watchdog:
+        description: "Disparo automático del watchdog externo"
+        required: false
+        default: false
+        type: boolean
       dry_run:
         description: "Validar todos los guards e imprimir el plan SIN despachar ni taggear"
         required: false
@@ -58,8 +66,42 @@ jobs:
         with:
           fetch-depth: 0 # el diff contra release/last necesita historial
 
+      - name: Evitar reintento automático de una ventana del mismo día
+        id: automatic-guard
+        if: github.event_name == 'schedule' || inputs.watchdog == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # schedule y watchdog son disparadores autónomos. Si ya hubo un
+          # intento autónomo hoy, se detienen; cualquier retry requiere
+          # workflow_dispatch manual y consciente.
+          LOCAL_DAY="$(TZ=America/Mexico_City date +%F)"
+          CREATED_RANGE="$(LOCAL_DAY="$LOCAL_DAY" node scripts/release-window-run-guard.mjs --range)"
+          RUNS="$(gh api --paginate --slurp --method GET \
+            repos/imalvaroglez/store-os/actions/workflows/release-window.yml/runs \
+            -f branch=main -f per_page=100 -f created="$CREATED_RANGE" | \
+            jq '[.[] | {total_count, workflow_runs: [.workflow_runs[] | {databaseId: .id, createdAt: .created_at, displayTitle: .display_title}]}]')"
+          STATUS=0
+          if RUNS_JSON="$RUNS" LOCAL_DAY="$LOCAL_DAY" CURRENT_RUN_ID="$CURRENT_RUN_ID" node scripts/release-window-run-guard.mjs; then
+            :
+          else
+            STATUS=$?
+          fi
+          if [ "${STATUS:-0}" = "7" ]; then
+            echo "duplicate=true" >> "$GITHUB_OUTPUT"
+            echo "Resultado: ya hubo un intento automático hoy; no se repiten gates." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "${STATUS:-0}" != "0" ]; then
+            echo "No se pudo verificar el historial; fail-closed." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
       - name: Congelar candidato y decidir si hay algo que liberar
         id: candidate
+        if: steps.automatic-guard.outputs.duplicate != 'true'
         run: |
           set -euo pipefail
           # CONGELAMIENTO: este SHA es EL candidato; los guards se evalúan
@@ -109,7 +151,7 @@ jobs:
 
       - name: Despachar el release (ci.yml sobre main, SHA verificado)
         id: dispatch
-        if: steps.candidate.outputs.skip_reason == '' && inputs.dry_run != true
+        if: steps.automatic-guard.outputs.duplicate != 'true' && steps.candidate.outputs.skip_reason == '' && inputs.dry_run != true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FROZEN_SHA: ${{ steps.candidate.outputs.sha }}
@@ -122,7 +164,7 @@ jobs:
         run: node scripts/release-window-dispatch.mjs
 
       - name: Qué entró en esta versión
-        if: steps.candidate.outputs.skip_reason == '' && inputs.dry_run != true
+        if: steps.automatic-guard.outputs.duplicate != 'true' && steps.candidate.outputs.skip_reason == '' && inputs.dry_run != true
         env:
           FROZEN_SHA: ${{ steps.candidate.outputs.sha }}
         run: |
@@ -137,7 +179,7 @@ jobs:
           fi
 
       - name: Verificar producción sirve la versión del candidato
-        if: steps.candidate.outputs.skip_reason == '' && inputs.dry_run != true
+        if: steps.automatic-guard.outputs.duplicate != 'true' && steps.candidate.outputs.skip_reason == '' && inputs.dry_run != true
         env:
           EXPECTED: ${{ steps.candidate.outputs.version }}
         run: |
@@ -157,7 +199,7 @@ jobs:
           exit 1
 
       - name: Trazabilidad — tag release/<version> y release/last
-        if: steps.candidate.outputs.skip_reason == '' && inputs.dry_run != true
+        if: steps.automatic-guard.outputs.duplicate != 'true' && steps.candidate.outputs.skip_reason == '' && inputs.dry_run != true
         env:
           SHA: ${{ steps.candidate.outputs.sha }}
           VERSION: ${{ steps.candidate.outputs.version }}
@@ -169,7 +211,7 @@ jobs:
           echo "- Tags: \`release/$VERSION\` y \`release/last\` → $SHA" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Dry-run — plan sin ejecución
-        if: inputs.dry_run == true
+        if: steps.automatic-guard.outputs.duplicate != 'true' && inputs.dry_run == true
         run: |
           echo "### DRY-RUN — guards evaluados; NO se despachó ni taggeó nada." >> "$GITHUB_STEP_SUMMARY"
           if [ -n "${{ steps.candidate.outputs.skip_reason }}" ]; then
@@ -179,6 +221,6 @@ jobs:
           fi
 
       - name: Reporte de omisión
-        if: steps.candidate.outputs.skip_reason != '' && inputs.dry_run != true
+        if: steps.automatic-guard.outputs.duplicate != 'true' && steps.candidate.outputs.skip_reason != '' && inputs.dry_run != true
         run: |
           echo "Omitido: ${{ steps.candidate.outputs.skip_reason }} — correcto, nunca versión vacía."
