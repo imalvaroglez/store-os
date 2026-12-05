@@ -27,7 +27,8 @@ sobre un SHA congelado de `main`). No abre gates nuevos; no relaja ninguno.
 
 - Se verificó que el workflow estaba `active`, vive en `main` y conservaba el
   cron correcto. En varios días no existía run alguno del evento `schedule`,
-  mientras que otros runs sí aparecieron con retrasos de hasta 8 h 20 min.
+  mientras que otros runs sí aparecieron con retrasos de 5 h 49 min a 8 h
+  20 min.
 - Eso descarta una falla del orquestador después de iniciar: en los días
   ausentes GitHub no materializó el evento en una corrida visible. GitHub
   documenta que la cola `schedule` puede retrasar o descartar eventos durante
@@ -166,6 +167,7 @@ La reconciliación posterior de proyectos podría automatizarse después: solo m
 ## Primera vez / adopción
 
 1. Integrar el workflow tras la aprobación de Testing independiente y CI completo en verde, y solo después de satisfacer el gate P0 de #693.
+   Production sirve actualmente `1.29.0`; por tanto, la primera publicación que incluya el endpoint y los Cron debe ir por el siguiente release normal con versión y notas nuevas. Integrar este PR por sí solo o ejecutar con el mismo candidato `1.29.0` no activa el watchdog: el release guard hará no-op. No inventar una versión o fecha para habilitarlo.
 2. **Dry-run**: Actions → `release-window` → Run workflow → `dry_run=true`.
    Debe imprimir candidato+versión y "NO se despachó nada".
    En el SHA `f3e2b3ee` se validó la ruta de no-op en el run
