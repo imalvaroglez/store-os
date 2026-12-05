@@ -3,7 +3,7 @@ import type { Order, OrderDeliveryLine } from "../../types";
 import { Badge, Button, Dialog, Money, Sheet, StatRow, TextField, useToast } from "../../design-system";
 import { useStore } from "../../app/StoreProvider";
 import { pendingDeliveries, pendingDeliveryPieces, deliveryValidationError } from "../../lib/deliveries";
-import { orderItems, orderTotals } from "../../lib/orders";
+import { orderItems, orderReference, orderTotals } from "../../lib/orders";
 import { todayIso, formatDate } from "../../lib/dates";
 import { uid } from "../../lib/ids";
 import { sanitizeIntegerInput } from "../../lib/money";
@@ -17,6 +17,9 @@ import { formatMoneyExact } from "../../lib/money";
 // uncovered saldo demands the operator's explicit confirmation (#165/#168).
 export function DeliverySheet({ order, open, onClose }: { order: Order; open: boolean; onClose: () => void }) {
   const { registerDelivery, state } = useStore();
+  const customerName = order.customerName || state.customers.find((customer) =>
+    customer.id === order.customerId && customer.storeId === order.storeId
+  )?.name || "Sin cliente";
   const toast = useToast();
   const pending = pendingDeliveries(order);
   const totals = orderTotals(order);
@@ -91,7 +94,7 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
   }
 
   return (
-    <Sheet open={open} onClose={onClose} title="Entrega del pedido">
+    <Sheet open={open} onClose={onClose} title={`Entrega del pedido #${orderReference(order.id)} · ${customerName}`}>
       <div className="space-y-4">
         <div className="grid grid-cols-3 gap-3">
           <StatRow label="Piezas del pedido">{orderedPieces}</StatRow>

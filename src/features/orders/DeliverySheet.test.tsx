@@ -6,6 +6,7 @@ import { ToastProvider } from "../../design-system";
 import { DeliverySheet } from "./DeliverySheet";
 import { DeliveryWithBalanceError } from "../../app/firebase/firestoreData";
 import type { Order } from "../../types";
+import { orderReference } from "../../lib/orders";
 
 // #333: the delivery sheet registers WHAT was handed (per piece, with its
 // effective date). Full delivery completes the order; partial leaves it open;
@@ -54,6 +55,11 @@ beforeEach(() => {
 });
 
 describe("DeliverySheet (#333)", () => {
+  it("identifica el pedido y a la clienta en el título", () => {
+    renderSheet({ ...order, customerName: "Ana QA" });
+    expect(screen.getByRole("heading", { name: `Entrega del pedido #${orderReference(order.id)} · Ana QA` })).toBeTruthy();
+  });
+
   it("muestra total/entregadas/pendientes con nombre y color por dimensión", () => {
     renderSheet();
     expect(screen.getByText("Piezas del pedido")).toBeTruthy();
