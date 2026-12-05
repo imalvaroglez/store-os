@@ -6,19 +6,21 @@ sobre un SHA congelado de `main`). No abre gates nuevos; no relaja ninguno.
 
 ## Horario
 
-- **Vercel Cron `0 9 * * *` y `0 10 * * *` UTC = 03:00 y 04:00 CDMX**. Son
-  dos oportunidades para detectar que no existe un intento de hoy y despachar
-  el workflow existente, independientes del scheduler de GitHub. En Hobby la
-  precisión es por hora (±59 min), así que se adelantan para dejar margen antes
-  de las 07:00; no constituyen una garantía horaria.
+- **Diseño Vercel Cron `0 9 * * *` y `0 10 * * *` UTC = 03:00 y 04:00 CDMX**.
+  Serían dos oportunidades independientes de GitHub para detectar que no hay
+  intento del día. **No están activas en Production**: el plan Hobby actual no
+  permite uso comercial de Store OS y el PO no autorizó cambiar de plan ni
+  añadir servicios. Si en el futuro se autoriza una ruta compatible, Hobby
+  tendría precisión por hora (±59 min), sin garantía horaria.
 - **GitHub Actions conserva `30 13 * * *` UTC = 07:30 CDMX** como tercera
   oportunidad. Su historial en este repo mostró retrasos de 5 h 49 min a
   8 h 20 min, por lo que no se usa como único reloj de la ventana.
 - Duración medida del release dispatch: **18–25 min** (suites + deploy-rules +
-  deploy + verificación). Si el primer cron Vercel arranca dentro de su
-  precisión documentada, la verificación normalmente ocurre antes de las
-  05:00; el segundo deja otra oportunidad de concluir antes de las 06:00. Una
-  caída compartida de los schedulers todavía puede retrasar la liberación.
+  deploy + verificación). Si una ruta Vercel compatible se autorizara y el
+  primer cron arrancara dentro de su precisión, la verificación normalmente
+  ocurriría antes de las 05:00; el segundo dejaría otra oportunidad antes de
+  las 06:00. Una caída compartida de schedulers todavía podría retrasar la
+  liberación.
 - El candidato se congela al iniciar el primer intento que llega a GitHub. Los
   merges posteriores esperan a la siguiente ventana. Los gates nunca se
   acortan para cumplir el reloj.
@@ -35,26 +37,31 @@ sobre un SHA congelado de `main`). No abre gates nuevos; no relaja ninguno.
   alta carga; la API del repositorio no expone un registro del evento que se
   perdió, así que no se puede atribuir cada ausencia a una causa interna más
   precisa.
-- La solución registra el intento en la API de Actions y consulta ese
-  historial desde Vercel. No depende de una sesión interactiva ni de una
-  terminal abierta.
+- El diseño de solución registra el intento en la API de Actions y consulta
+  ese historial desde Vercel. Una vez activado no dependería de una sesión
+  interactiva ni de una terminal abierta; hoy sigue inactivo por la
+  incompatibilidad del plan.
 
 ## Watchdog persistente
 
-- `vercel.json` programa dos invocaciones diarias de
+- `vercel.json` declara dos invocaciones diarias de
   `/api/release-window-watchdog`; la función es Node.js sin almacenamiento
   adicional. Lee las corridas del workflow `release-window.yml` en `main`
   usando la API de GitHub y solo despacha ese mismo workflow si no existe un
   intento hoy ni uno activo. El workflow conserva su congelamiento de SHA,
   release guard, CI, deploy-rules/paridad, verificación posdeploy y tags.
+  Estas entradas solo operarían después de incluirse en un release autorizado
+  y compatible; con el estado actual no están publicadas en Production.
 - Un intento fallido del día bloquea nuevos despachos automáticos. El watchdog
   no reintenta CI ni un deploy fallido; el runbook conserva la recuperación
   manual tras revisar la causa. Si el primer POST de GitHub queda ambiguo, el
   siguiente chequeo vuelve a leer el historial antes de despachar y el guard
   dentro de GitHub evita un segundo intento automático.
-- Vercel Cron no reintenta una invocación fallida. El segundo cron recupera una
-  primera invocación ausente; el schedule de GitHub sigue siendo la tercera
-  oportunidad. Si ambos proveedores fallan, se mantiene el despacho manual.
+- Cuando se habilite, Vercel Cron no reintentará una invocación fallida. El
+  segundo cron recuperaría una primera invocación ausente; el schedule de
+  GitHub es la tercera oportunidad. Si ambos proveedores fallan, se mantiene
+  el despacho manual. Hoy el watchdog está inactivo y solo quedan el schedule
+  de GitHub (no confiable) y la recuperación manual.
 - Para activarlo se requieren secretos **solo de Production**: `CRON_SECRET`
   (autenticación del endpoint) y `GITHUB_RELEASE_TOKEN` (token fine-grained con
   permiso `Actions: read/write` únicamente en este repositorio). Nunca se
@@ -162,7 +169,7 @@ Durante las primeras cinco ventanas observadas, registrar por fecha local: dispa
 
 ## Corte de la ventana y trabajo humano restante
 
-El **primer run no-dry-run del día CDMX fija el corte**. El cron actual puede iniciarlo desde las 03:00; por ello, una integración que todavía no esté en `main` cuando llegue el primer disparo espera a la siguiente ventana. Un no-op por falta de candidato, una cancelación o un CI fallido también consume ese corte y no se reintenta automáticamente. Esta decisión aumenta el margen para concluir cerca de las 07:00, pero puede dejar fuera PRs que Testing termine o que Release Management integre después de madrugada. La lista diaria `Por liberar` debe revisarse, con dependencias y notas completas, antes del primer disparo; mide durante las primeras ventanas cuántas historias válidas quedan fuera por el corte. Si ese patrón se confirma, revisar el horario como decisión de proceso en #317 antes de moverlo: retrasarlo amplía el lote, pero reduce el margen para completar y verificar producción antes de la jornada.
+El **primer run no-dry-run del día CDMX fija el corte**. En el diseño aceptado, el primer Cron Vercel podría iniciarlo desde las 03:00; hoy esos Cron están inactivos. Una integración que no esté en `main` cuando llegue el primer intento espera a la siguiente ventana. Un no-op por falta de candidato, una cancelación o un CI fallido también consume ese corte y no se reintenta automáticamente. El corte temprano aumenta el margen para concluir cerca de las 07:00, pero puede dejar fuera PRs que Testing termine o que Release Management integre después de madrugada. La lista diaria `Por liberar` debe revisarse, con dependencias y notas completas, antes del primer disparo; cuando una ruta compatible se active, medir cuántas historias válidas quedan fuera por el corte. Si ese patrón se confirma, revisar el horario como decisión de proceso en #317 antes de moverlo: retrasarlo amplía el lote, pero reduce el margen para completar y verificar producción antes de la jornada.
 
 El workflow ya automatiza el despacho, los gates, la verificación de versión y los tags. Siguen dependiendo de Release Management humano: comprobar que CI y revisiones son del SHA vigente; confirmar que el lote `Por liberar` está completo antes del corte; investigar intentos fallidos/cancelados y autorizar un reintento manual; reconciliar cada historia del tablero a `Hecho` solo tras verificar producción; revisar la nota copiable para Fer y decidir cuándo compartirla. No se envía ningún mensaje automáticamente: [#319](https://github.com/imalvaroglez/store-os/issues/319) no autorizó un canal de notificación.
 
@@ -172,8 +179,10 @@ La reconciliación posterior de proyectos podría automatizarse después: solo m
 
 ## Primera vez / adopción
 
-1. Integrar el workflow tras la aprobación de Testing independiente y CI completo en verde, y solo después de satisfacer el gate P0 de #693.
-   Production sirve actualmente `1.29.0`; por tanto, la primera publicación que incluya el endpoint y los Cron debe ir por el siguiente release normal con versión y notas nuevas. Integrar este PR por sí solo o ejecutar con el mismo candidato `1.29.0` no activa el watchdog: el release guard hará no-op. No inventar una versión o fecha para habilitarlo.
+Estado actual: **no activar**. El equipo Vercel usa Hobby (no permitido para el uso comercial de Store OS), el PO no autorizó cambios de plan/servicio y #693/#647 siguen siendo compuertas obligatorias. Mantener el despacho manual deliberado; el workflow `schedule` de GitHub puede iniciar tarde o no aparecer. Los pasos siguientes son solo para una futura reanudación autorizada.
+
+1. Antes de publicar el endpoint/Cron en Production, debe existir una ruta de hosting comercialmente elegible autorizada por el PO, Testing independiente debe aprobar el SHA exacto, CI debe estar verde y #693 debe estar satisfecho.
+   Production sirve actualmente `1.29.0`; esa publicación requeriría el siguiente release normal con versión y notas nuevas. Integrar este PR por sí solo o ejecutar con el mismo candidato `1.29.0` no activa el watchdog: el release guard hará no-op. No inventar una versión o fecha para habilitarlo.
 2. **Dry-run**: Actions → `release-window` → Run workflow → `dry_run=true`.
    Debe imprimir candidato+versión y "NO se despachó nada".
    En el SHA `f3e2b3ee` se validó la ruta de no-op en el run
@@ -181,6 +190,10 @@ La reconciliación posterior de proyectos podría automatizarse después: solo m
    no había cambios aptos desde `main`; despacho, verificación y tags quedaron
    omitidos, y el resumen confirmó que no se despachó ni taggeó. Esto valida el
    no-op del workflow, no la invocación de los schedulers reales.
-3. **Ventana manual real** (bautismo): Run workflow sin dry_run con un
-   candidato válido — valida congelamiento, dispatch, verificación y tags.
-4. Desde entonces el cron gobierna; el tag `release/last` queda sembrado.
+3. Después de cumplir las compuertas anteriores, ejecutar una ventana manual
+   real con candidato válido para validar congelamiento, dispatch, verificación
+   y tags.
+4. Solo tras la evidencia de activación y una invocación programada aceptada
+   pueden gobernar los Cron; hasta entonces los despachos siguen siendo
+   deliberados/manuales. El tag `release/last` queda sembrado por la ventana
+   real.
