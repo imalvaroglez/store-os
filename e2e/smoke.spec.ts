@@ -631,9 +631,11 @@ test("copy the saved order detail", async ({ sharedPage: page }) => {
 test("recorded payments survive reload and an adjustment updates card and history", async ({ sharedPage: page }) => {
   await gotoSantiHome(page);
   await gotoClean(page, "/pedidos"); // #454: hoja dentro del área Ventas — ruta estable
-  const card = page.getByRole("heading", { name: /^#SANTI1 ·/ }).locator("../../..");
+  const cardHeading = page.getByRole("heading", { name: /^#SANTI1 ·/ });
+  const cardIdentity = (await cardHeading.innerText()).trim();
+  const card = cardHeading.locator("../../..");
   await card.getByRole("button", { name: "Cobros", exact: true }).click();
-  const sheet = page.getByRole("dialog", { name: "Cobros del pedido" });
+  const sheet = page.getByRole("dialog", { name: `Cobros del pedido ${cardIdentity}` });
   await expect(sheet.getByRole("button", { name: "Registrar cobro", exact: true })).toBeEnabled();
   await expect(sheet.getByText("$1,000.00", { exact: true }).first()).toBeVisible();
   // PO 2026-11-03: the pending inherited deposit demands its (estimated)
