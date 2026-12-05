@@ -316,7 +316,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 1 }],
       expectedSaleAllocations: [{ lineIndex: 0, allocations: [{ entryId, quantity: 1 }] }],
       expectedWriteOffAllocations: [],
-    })).rejects.toThrow(/faltan/i);
+    })).rejects.toThrow(/Cambió el inventario del corte/i);
 
     expect((await getDoc(doc(holder.db, "pointOperations/corte_cut-price-changed-to-zero"))).exists()).toBe(false);
     expect((await getDoc(entryRef)).data()!.consumedQty).toBe(0);
