@@ -131,7 +131,7 @@ describe("#552 — recuperar la captura cuando el pedido ya existe", () => {
       </ToastProvider>
     );
     fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
-    expect(await screen.findByText(/se convirtió en surtido de un punto de venta/i)).toBeInTheDocument();
+    expect(await screen.findByText(/se convirtió en surtido después de que abriste esta captura/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Ir a Puntos de venta" }));
     expect(mockNavigate).toHaveBeenCalledWith("/ventas/puntos");
     expect((screen.getByRole("button", { name: "Guardar pedido" }) as HTMLButtonElement).disabled).toBe(false);
