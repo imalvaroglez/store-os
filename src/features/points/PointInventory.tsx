@@ -159,6 +159,7 @@ export function PointInventory({
   busy?: boolean;
 }) {
   const [query, setQuery] = useState("");
+  const [onlyChanged, setOnlyChanged] = useState(false);
   const [view, setView] = useState<ViewFilter>("existencia");
   const [order, setOrder] = useState<SortOrder>("nombre");
   // The selection lives by row key, so hiding rows (search/filters) never
@@ -322,10 +323,11 @@ export function PointInventory({
       )
       .filter(
         (row) =>
-          needle === "" ||
-          looseText(row.productName).includes(needle) ||
-          looseText(row.variantColor ?? "").includes(needle) ||
-          looseText(row.variantSize ?? "").includes(needle)
+          (!onlyChanged || Number(qty[row.key] ?? "") > 0) &&
+          (needle === "" ||
+            looseText(row.productName).includes(needle) ||
+            looseText(row.variantColor ?? "").includes(needle) ||
+            looseText(row.variantSize ?? "").includes(needle))
       )
       .sort((a, b) => {
         const descending = order.endsWith("-desc");
@@ -350,7 +352,7 @@ export function PointInventory({
         if (right === undefined) return -1;
         return direction * (left - right) || nameOrder;
       });
-  }, [rows, view, query, order]);
+  }, [rows, view, query, order, onlyChanged, qty]);
 
   // Availability is re-resolved from the CURRENT entries on every render, so
   // a concurrent cut that lowered the stock surfaces as an explicit problem.
@@ -761,6 +763,11 @@ export function PointInventory({
         <SelectField label="Ver" value={view} onChange={(value) => setView(value)} options={VIEW_OPTIONS} />
         <SelectField label="Ordenar" value={order} onChange={(value) => setOrder(value)} options={ORDER_OPTIONS} />
       </div>
+      <CheckboxField
+        label="Ver sólo filas con cambios"
+        checked={onlyChanged}
+        onChange={setOnlyChanged}
+      />
 
       {rows.length === 0 ? (
         <p className="text-sm text-on-surface-soft">Este punto todavía no tiene mercancía.</p>
