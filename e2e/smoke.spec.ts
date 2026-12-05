@@ -120,7 +120,7 @@ test("#664 el toast no tapa la acción de preparar del pedido en Inicio", async 
   if (await activeToasts.count()) {
     await expect(activeToasts.last()).toBeVisible();
     await expect.poll(() => host.evaluate((node) => {
-      const sheet = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Cobros del pedido"]');
+      const sheet = document.querySelector<HTMLElement>('[role="dialog"][aria-label^="Cobros del pedido #"]');
       if (!sheet) return false;
       const boxes = (root: Element, selector: string) => [...root.querySelectorAll<HTMLElement>(selector)]
         .filter((element) => element.getClientRects().length > 0)
