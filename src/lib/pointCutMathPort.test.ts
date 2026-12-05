@@ -48,6 +48,11 @@ describe("planCorte TS ↔ mjs port lockstep (#524)", () => {
     { name: "#599 texto decimal «0.58» = número 0.58", entries: [entry("e1", { quantity: 3, markedPriceCents: 25, unitCostCents: 10 })], lines: [{ productId: "p1", markedPriceCents: 25, soldQty: 1 }], writeOffs: [], rate: "0.58" },
     { name: "#599 límite inferior: comisión 0%", entries: [entry("e1")], lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 2 }], writeOffs: [], rate: 0 },
     { name: "#599 límite superior: comisión 100% entrega todo el bruto", entries: [entry("e1")], lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 2 }], writeOffs: [], rate: 1 },
+    // #461: tallas del mismo color — la dimensión incluye la talla y el error
+    // de faltante la nombra.
+    { name: "tallas del mismo color: la venta consume sólo su talla", entries: [entry("e-t6", { variantId: "v-dorado", variantColor: "Dorado", variantSizeId: "s6", variantSize: "6", quantity: 2 }), entry("e-t5", { variantId: "v-dorado", variantColor: "Dorado", variantSizeId: "s5", variantSize: "5", quantity: 4, entryDate: "2026-11-02" })], lines: [{ productId: "p1", variantId: "v-dorado", variantSizeId: "s6", markedPriceCents: 10000, soldQty: 2 }], writeOffs: [], rate: 0.2 },
+    { name: "tallas: faltante nombra la talla y no marca consumos", entries: [entry("e-t6", { variantId: "v-dorado", variantColor: "Dorado", variantSizeId: "s6", variantSize: "6", quantity: 2 }), entry("e-t5", { variantId: "v-dorado", variantColor: "Dorado", variantSizeId: "s5", variantSize: "5", quantity: 4, entryDate: "2026-11-02" })], lines: [{ productId: "p1", variantId: "v-dorado", variantSizeId: "s6", markedPriceCents: 10000, soldQty: 3 }], writeOffs: [], rate: 0.2 },
+    { name: "tallas: baja de una talla y línea sin talla no toca las entradas con talla", entries: [entry("e-t6", { variantId: "v-dorado", variantColor: "Dorado", variantSizeId: "s6", variantSize: "6", quantity: 2 }), entry("e-sin", { variantId: "v-dorado", variantColor: "Dorado", quantity: 3, entryDate: "2026-11-03" })], lines: [{ productId: "p1", variantId: "v-dorado", markedPriceCents: 10000, soldQty: 1 }], writeOffs: [{ productId: "p1", variantId: "v-dorado", variantSizeId: "s6", markedPriceCents: 10000, qty: 1, reason: "Rayada" }], rate: 0.2 },
   ];
 
   for (const testCase of cases) {

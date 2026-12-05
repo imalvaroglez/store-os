@@ -24,15 +24,17 @@ export type InventoryLot = {
   unitCostCents?: number;
 };
 
-/** A consolidated inventory row: one per product + variant. */
+/** A consolidated inventory row: one per product + variant + size. */
 export type InventoryRow = {
-  /** `${productId}|${variantId ?? ""}` — stable across filters and re-renders. */
+  /** `${productId}|${variantId ?? ""}|${variantSizeId ?? ""}` — stable across filters and re-renders. */
   key: string;
   productId: string;
   variantId?: string;
+  variantSizeId?: string;
   productName: string;
   variantColor?: string;
-  /** `${productName}${variantColor ? ` · ${variantColor}` : ""}`. */
+  variantSize?: string;
+  /** `${productName}${variantColor ? ` · ${variantColor}` : ""}${variantSize ? ` · talla ${variantSize}` : ""}`. */
   label: string;
   /** Lots still holding pieces, FIFO order — the consolidated detail. */
   lots: InventoryLot[];
@@ -54,8 +56,8 @@ function remaining(entry: Pick<PointEntry, "quantity" | "consumedQty">): number 
 
 /** FIFO order: oldest physical date, then creation, then id (stable). */
 /**
- * Build the consolidated rows (#597): group the point's entries by product +
- * variant — coexisting prices stay in their own lots inside the row — and
+ * Build the consolidated rows (#597): group entries by product + variant +
+ * size — coexisting prices stay in their own lots inside the row — and
  * derive Vendidas from ACTIVE cortes only (an annulled corte's pieces came
  * back, so they never count). `lastSoldCorteId` targets the most recent
  * active corte that sold the dimension, so the link lands on the cut that
@@ -64,7 +66,7 @@ function remaining(entry: Pick<PointEntry, "quantity" | "consumedQty">): number 
 export function buildInventoryRows(entries: PointEntry[], operations: PointOperation[]): InventoryRow[] {
   const byKey = new Map<string, InventoryRow>();
   for (const entry of entries) {
-    const key = `${entry.productId}|${entry.variantId ?? ""}`;
+    const key = `${entry.productId}|${entry.variantId ?? ""}${entry.variantSizeId ? `|${entry.variantSizeId}` : ""}`;
     let row = byKey.get(key);
     if (!row) {
       // The entry snapshot names the row even when every piece is gone — a
@@ -73,9 +75,11 @@ export function buildInventoryRows(entries: PointEntry[], operations: PointOpera
         key,
         productId: entry.productId,
         ...(entry.variantId ? { variantId: entry.variantId } : {}),
+        ...(entry.variantSizeId ? { variantSizeId: entry.variantSizeId } : {}),
         productName: entry.productName,
         ...(entry.variantColor ? { variantColor: entry.variantColor } : {}),
-        label: `${entry.productName}${entry.variantColor ? ` · ${entry.variantColor}` : ""}`,
+        ...(entry.variantSize ? { variantSize: entry.variantSize } : {}),
+        label: `${entry.productName}${entry.variantColor ? ` · ${entry.variantColor}` : ""}${entry.variantSize ? ` · talla ${entry.variantSize}` : ""}`,
         lots: [],
         available: 0,
         soldQty: 0,
@@ -102,7 +106,7 @@ export function buildInventoryRows(entries: PointEntry[], operations: PointOpera
     .sort((a, b) => (b.effectiveDate ?? b.confirmedAt).localeCompare(a.effectiveDate ?? a.confirmedAt) || b.id.localeCompare(a.id));
   for (const corte of activeCortes) {
     for (const line of corte.lines ?? []) {
-      const key = `${line.productId}|${line.variantId ?? ""}`;
+      const key = `${line.productId}|${line.variantId ?? ""}${line.variantSizeId ? `|${line.variantSizeId}` : ""}`;
       const row = byKey.get(key);
       if (!row) continue;
       row.soldQty += line.soldQty;
@@ -123,17 +127,18 @@ export function buildInventoryRows(entries: PointEntry[], operations: PointOpera
   return [...byKey.values()].filter((row) => row.available > 0 || row.soldQty > 0);
 }
 
-/** #597: the pieces an ACTIVE corte sold of one product + variant — lines at
+/** #597: the pieces an ACTIVE corte sold of one product + variant + size — lines at
  * several prices add up. 0 when it sold none of that variety or was annulled
  * (its pieces came back), exactly like the «Vendidas» count. */
 export function soldInCorte(
   corte: Pick<PointOperation, "lines" | "status">,
   productId: string,
-  variantId?: string
+  variantId?: string,
+  variantSizeId?: string
 ): number {
   if (corte.status === "anulado") return 0;
   return (corte.lines ?? [])
-    .filter((line) => line.productId === productId && (line.variantId || undefined) === (variantId || undefined))
+    .filter((line) => line.productId === productId && (line.variantId || undefined) === (variantId || undefined) && (line.variantSizeId || undefined) === (variantSizeId || undefined))
     .reduce((sum, line) => sum + (line.soldQty ?? 0), 0);
 }
 
@@ -161,6 +166,7 @@ export function splitPricesOf(row: InventoryRow, split: Record<string, string> |
 export type PointSelectionLine = {
   productId: string;
   variantId?: string;
+  variantSizeId?: string;
   markedPriceCents: number;
   quantity: number;
 };
@@ -170,6 +176,7 @@ export type PointSelectionLine = {
 export type PointSelectionDimension = {
   productId: string;
   variantId?: string;
+  variantSizeId?: string;
   quantity: number;
 };
 
@@ -177,8 +184,8 @@ export type PointSelectionDimension = {
 export type PointSelection = {
   /** Last reviewed total when the operator explicitly reallocates stale-price pieces. */
   comparisonGrossCents?: number;
-  writeOffs?: Array<{ productId: string; variantId?: string; markedPriceCents: number; qty: number; reason: string }>;
-  /** One line per product + variant + price with assigned pieces. The
+  writeOffs?: Array<{ productId: string; variantId?: string; variantSizeId?: string; markedPriceCents: number; qty: number; reason: string }>;
+  /** One line per product + variant + size + price with assigned pieces. The
    * callable consumes them FIFO at that price — allocation stays server-side. */
   lines: PointSelectionLine[];
   /** Per-dimension totals (any price) for the warehouse retreat. */
@@ -247,6 +254,7 @@ export function resolveSelection(rows: InventoryRow[], draft: SelectionDraft): P
     const dimension = dimensionTotals.get(row.key) ?? {
       productId: row.productId,
       ...(row.variantId ? { variantId: row.variantId } : {}),
+      ...(row.variantSizeId ? { variantSizeId: row.variantSizeId } : {}),
       quantity: 0,
     };
     dimension.quantity += qty;
@@ -264,7 +272,7 @@ export function resolveSelection(rows: InventoryRow[], draft: SelectionDraft): P
       if (markedPriceCents > 0) {
         const pricedCapacity = availableAtPrice(row, markedPriceCents);
         const pricedQty = Math.min(qty, pricedCapacity);
-        if (pricedQty > 0) lines.push({ productId: row.productId, ...(row.variantId ? { variantId: row.variantId } : {}), markedPriceCents, quantity: pricedQty });
+        if (pricedQty > 0) lines.push({ productId: row.productId, ...(row.variantId ? { variantId: row.variantId } : {}), ...(row.variantSizeId ? { variantSizeId: row.variantSizeId } : {}), markedPriceCents, quantity: pricedQty });
         unpricedUnits += qty - pricedQty;
       } else {
         unpricedUnits += qty;
@@ -294,7 +302,7 @@ export function resolveSelection(rows: InventoryRow[], draft: SelectionDraft): P
           ? `${row.label}: seleccionaste ${priceQty} ${priceQty === 1 ? "pieza" : "piezas"} a ${money} y ya no queda ninguna a este precio.`
           : `${row.label}: a ${money} sólo hay ${capacity} ${capacity === 1 ? "pieza" : "piezas"}.`);
       }
-      lines.push({ productId: row.productId, ...(row.variantId ? { variantId: row.variantId } : {}), markedPriceCents: priceCents, quantity: priceQty });
+      lines.push({ productId: row.productId, ...(row.variantId ? { variantId: row.variantId } : {}), ...(row.variantSizeId ? { variantSizeId: row.variantSizeId } : {}), markedPriceCents: priceCents, quantity: priceQty });
     }
     if (assigned > qty) {
       problems.push(`${row.label}: los precios suman ${assigned} y seleccionaste ${qty}.`);
