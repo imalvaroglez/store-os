@@ -67,9 +67,10 @@ sobre un SHA congelado de `main`). No abre gates nuevos; no relaja ninguno.
   adicionales solo si hay más de 100 corridas hoy), más un despacho cuando
   corresponde. Aun en el caso normal son menos de 400 lecturas de API al mes y
   hasta 60 invocaciones de Function, muy por debajo del millón incluido en
-  Hobby. No se usa Firestore, Storage ni otro servicio facturable. La
-  compatibilidad del plan real aún debe confirmarse; Hobby es de uso personal o
-  no comercial y no se debe asumir que aplica a Store OS.
+  Hobby. Cron no tiene un cargo separado, pero sus requests consumen la cuota
+  de Functions. No se usa Firestore ni Storage para esta tarea. El reporte de
+  uso/cargos de la cuenta no estuvo disponible, así que esta estimación no
+  confirma el consumo total ni que la factura de toda la cuenta sea cero.
 
 ## Qué hace la ventana, en orden
 
@@ -142,7 +143,9 @@ del runbook Sev-1).
 La activación sigue bloqueada hasta que se cumplan los gates independientes de
 #317 y la compuerta P0 de respaldo de producción de [#693](https://github.com/imalvaroglez/store-os/issues/693), que depende de la evidencia protegida de [#647](https://github.com/imalvaroglez/store-os/issues/647). El PR de esa compuerta es [#730](https://github.com/imalvaroglez/store-os/pull/730). El contrato de #693 exige detenerse antes de cualquier mutación productiva si la evidencia de recuperación está ausente, vencida o incompleta; la autorización para configurar estos secretos no sustituye ese gate. No configurar secretos ni publicar esta Function en producción mientras la compuerta no esté activa y satisfecha para el SHA de la ventana.
 
-Antes de habilitarlo, confirmar el plan real del proyecto Vercel y que el uso del proyecto cumple sus términos. La documentación vigente ofrece Cron en todos los planes y limita cada proyecto a 100 entradas; Hobby admite una ejecución diaria por entrada con precisión de hasta ±59 minutos, sin garantía de hora. Hobby incluye 1,000,000 invocaciones de Function al mes, pero está restringido a uso personal o no comercial. Por eso el uso en Store OS no se considera compatible hasta confirmar el plan contratado y su autorización de uso. Referencias: [límites de Hobby](https://vercel.com/docs/plans/hobby), [límites de Cron](https://vercel.com/docs/limits#cron-jobs), [términos de Vercel](https://vercel.com/legal/terms).
+Verificación del 5-dic-2026: `vercel whoami --format json` confirma que el equipo del proyecto `store-os` tiene plan **Hobby**. Este plan permite 100 cron por proyecto y una ejecución diaria por entrada con precisión por hora (±59 min); los dos cron configurados caben en ese límite. Las hasta 60 invocaciones mensuales estimadas están por debajo del millón de invocaciones de Function incluido; Cron no tiene cargo separado, aunque usa la cuota de Functions. El reporte de uso/cargos de esta cuenta no estuvo disponible, por lo que no se afirma que el consumo total sea cero.
+
+La compatibilidad comercial **no se cumple**: los términos de Hobby limitan el uso a personal o no comercial, mientras Store OS se usa para administrar tiendas comerciales. En consecuencia, el plan actual no autoriza activar estos Cron para Store OS. El PO indicó no cambiar de plan ni contratar otro servicio; por ello no configurar `CRON_SECRET` ni `GITHUB_RELEASE_TOKEN`, no publicar esta Function en producción y mantener el respaldo manual deliberado. El plan también afecta al proyecto actual alojado en ese equipo; resolver ese alcance existente queda fuera de esta autorización. Referencias vigentes: [plan Hobby](https://vercel.com/docs/plans/hobby), [uso y precios de Cron](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing), [términos de Vercel](https://vercel.com/legal/terms).
 
 Con el plan autorizado y después de satisfacer #693, configurar únicamente en Production:
 
