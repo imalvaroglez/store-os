@@ -2,7 +2,9 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../design-system";
+import { CONVERTED_ORDER_MESSAGE, StaleOrderError } from "../../app/firebase/firestoreData";
 import { OrderPaymentsSheet } from "./OrderPaymentsSheet";
+import { orderReference } from "../../lib/orders";
 import type { Order, OrderPayment } from "../../types";
 
 const store = vi.hoisted(() => ({
@@ -10,7 +12,7 @@ const store = vi.hoisted(() => ({
   loadOrderPayments: vi.fn(),
   registerOrderPayment: vi.fn(),
   materializeInheritedDeposit: vi.fn(),
-  state: { stores: [{ id: "s1", ownerUid: "owner-1" }], orders: [] as Order[] },
+  state: { stores: [{ id: "s1", ownerUid: "owner-1" }], orders: [] as Order[], customers: [] },
   authUser: { uid: "owner-1", role: "member" } as { uid: string; role: string } | null,
 }));
 vi.mock("../../app/StoreProvider", () => ({ useStore: () => store }));
@@ -43,15 +45,19 @@ const transfer = (amount: number, date: string, id: string): OrderPayment => ({
   createdBy: "u1",
 });
 
-function renderSheet(o: Order = order) {
+function renderSheet(o: Order = order, onConverted?: (pointId: string) => void) {
   return render(
     <ToastProvider>
-      <OrderPaymentsSheet order={o} open onClose={() => {}} />
+      <OrderPaymentsSheet order={o} open onClose={() => {}} onConverted={onConverted} />
     </ToastProvider>
   );
 }
 
 describe("OrderPaymentsSheet", () => {
+  it("identifica el pedido y a la clienta en el título", () => {
+    renderSheet({ ...order, customerName: "Ana QA" });
+    expect(screen.getByRole("heading", { name: `Cobros del pedido #${orderReference(order.id)} · Ana QA` })).toBeTruthy();
+  });
   beforeEach(() => {
     store.payments = [];
     store.state.orders = [];
@@ -76,6 +82,17 @@ describe("OrderPaymentsSheet", () => {
     expect(store.loadOrderPayments).toHaveBeenCalledWith("o1");
   });
 
+  it("keeps a converted balance historical and excludes it from the collectible total", async () => {
+    const converted: Order = { ...order, convertedToPointId: "point-1", items: [{ ...order.items[0], unitPrice: 800, subtotal: 800 }] };
+    store.state.orders = [converted, { ...order, id: "o2", items: [{ ...order.items[0], unitPrice: 800, subtotal: 800 }] }];
+    renderSheet(converted);
+
+    expect(await screen.findByText("Saldo histórico")).toBeInTheDocument();
+    expect(screen.getByText(/El saldo histórico no se incluye en el total por cobrar; el cobro se registra en el corte del punto/)).toBeInTheDocument();
+    expect(screen.getByText("Por cobrar en total").parentElement).toHaveTextContent("$800.00");
+    expect(screen.getByText("Por cobrar en total").parentElement).not.toHaveTextContent("$1,600.00");
+  });
+
   it("registers a cobro with amount, method and date through the store action", async () => {
     renderSheet();
     await waitFor(() => expect(screen.getByRole("button", { name: "Registrar cobro" })).toBeEnabled());
@@ -87,6 +104,17 @@ describe("OrderPaymentsSheet", () => {
       order,
       expect.objectContaining({ kind: "payment", method: "cash", amountText: "150", date: "2026-11-02" })
     );
+  });
+
+  it("propaga a la tarjeta que el pedido se convirtió durante el guardado de Cobros", async () => {
+    const onConverted = vi.fn();
+    store.registerOrderPayment.mockRejectedValueOnce(new StaleOrderError({ ...order, convertedToPointId: "point-1" }));
+    renderSheet(order, onConverted);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Registrar cobro" })).toBeEnabled());
+    fireEvent.change(screen.getByLabelText("Monto"), { target: { value: "150" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
+    await waitFor(() => expect(onConverted).toHaveBeenCalledWith("point-1"));
+    expect(await screen.findByText(CONVERTED_ORDER_MESSAGE)).toBeInTheDocument();
   });
 
   it("sanitizes the Monto field to two decimals while typing (#168 F6)", async () => {
@@ -775,7 +803,7 @@ describe("#474 QA — devolución en pedido cancelado (hallazgos de la revisora)
     renderSheet(cancelled);
 
     const refundSummary = await screen.findByText("Por devolver");
-    expect(screen.getByRole("dialog", { name: "Cobros del pedido #O1" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Cobros del pedido #O1 · Clienta de prueba" })).toBeInTheDocument();
     expect(screen.getByText("Cliente: Clienta de prueba")).toBeInTheDocument();
     expect(refundSummary.parentElement).toHaveTextContent("$100.00");
     expect(screen.getByText("Total recibido").parentElement).toHaveTextContent("$100.00");

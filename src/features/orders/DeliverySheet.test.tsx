@@ -3,9 +3,10 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../design-system";
-import { DeliverySheet } from "./DeliverySheet";
+import { DeliverySheet, deliveryProgressLabel } from "./DeliverySheet";
 import { DeliveryWithBalanceError } from "../../app/firebase/firestoreData";
 import type { Order } from "../../types";
+import { orderReference } from "../../lib/orders";
 
 // #333: the delivery sheet registers WHAT was handed (per piece, with its
 // effective date). Full delivery completes the order; partial leaves it open;
@@ -54,6 +55,11 @@ beforeEach(() => {
 });
 
 describe("DeliverySheet (#333)", () => {
+  it("identifica el pedido y a la clienta en el título", () => {
+    renderSheet({ ...order, customerName: "Ana QA" });
+    expect(screen.getByRole("heading", { name: `Entrega del pedido #${orderReference(order.id)} · Ana QA` })).toBeTruthy();
+  });
+
   it("muestra total/entregadas/pendientes con nombre y color por dimensión", () => {
     renderSheet();
     expect(screen.getByText("Piezas del pedido")).toBeTruthy();
@@ -169,5 +175,21 @@ describe("DeliverySheet (#333)", () => {
     expect(screen.getByRole("list", { name: "Entregas registradas" })).toBeTruthy();
     expect(screen.getByText(/28 nov/)).toBeTruthy();
     expect(screen.getByText("Pendientes")).toBeTruthy();
+  });
+
+  it("presenta las entregas de un pedido convertido como historia, no como tarea pendiente", () => {
+    const converted: Order = {
+      ...order,
+      convertedToPointId: "point-1",
+      deliveries: [{ id: "dev1", orderId: "o1", storeId: "s1", deliveredAt: "2026-11-28", recordedAt: "2026-11-28T10:00:00.000Z", by: "u1", lines: [{ productId: "p1", quantity: 1 }] }],
+    };
+    renderSheet(converted);
+
+    expect(screen.getByRole("heading", { name: "Historial de entregas" })).toBeTruthy();
+    expect(screen.getByText("Pendientes al convertir")).toBeTruthy();
+    expect(screen.getByText(/Este conteo y el saldo son históricos del pedido al convertirse; las ventas y entregas posteriores de la mercancía se administran en Puntos de venta\./)).toBeTruthy();
+    expect(screen.queryByText("Pendientes", { exact: true })).toBeNull();
+    expect(screen.getByRole("button", { name: "Ir a Puntos de venta" })).toBeTruthy();
+    expect(deliveryProgressLabel(converted)).toBe("Historial al convertir: 1 de 3 piezas entregadas");
   });
 });

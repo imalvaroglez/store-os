@@ -10,6 +10,7 @@ import {
 const PLATFORM_ADMIN_EMAILS = new Set(["admin@store.os", "imalvaroglez@gmail.com"]);
 const INCIDENT_RESOLUTIONS = new Set(["replacement_equivalent", "replacement_with_difference", "wait_restock", "refund"]);
 const CALLABLE_OPTIONS = { region: "us-east1", maxInstances: 3, retry: false, memory: "256MiB", timeoutSeconds: 30, minInstances: 0 };
+const CONVERTED_ORDER_MESSAGE = "Este pedido se convirtió en surtido de un punto de venta; su mercancía se administra en Puntos de venta.";
 
 function isPlatformAdmin(auth) {
   const email = String(auth?.token?.email ?? "").trim().toLowerCase();
@@ -107,6 +108,9 @@ export const applyOrderIncidentFinancialEvent = onCall(
       if (!orderSnap.exists) throw new HttpsError("not-found", "No se encontró el pedido.");
       const order = orderSnap.data();
       if (order.storeId !== storeId) throw new HttpsError("permission-denied", "El pedido pertenece a otra tienda.");
+      if (typeof order.convertedToPointId === "string" && order.convertedToPointId) {
+        throw new HttpsError("failed-precondition", CONVERTED_ORDER_MESSAGE);
+      }
       if (!isPlatformAdmin(req.auth) && storeSnap.get("ownerUid") !== req.auth.uid
         && !(storeSnap.get("memberUids") ?? []).includes(req.auth.uid)) {
         throw new HttpsError("permission-denied", "No tienes acceso a esta tienda.");
@@ -208,6 +212,9 @@ export const ensureOrderIncidentCommitmentSnapshot = onCall(
       if (!orderSnap.exists) throw new HttpsError("not-found", "No se encontró el pedido.");
       const order = orderSnap.data();
       if (order.storeId !== storeId) throw new HttpsError("permission-denied", "El pedido pertenece a otra tienda.");
+      if (typeof order.convertedToPointId === "string" && order.convertedToPointId) {
+        throw new HttpsError("failed-precondition", CONVERTED_ORDER_MESSAGE);
+      }
       if (!isPlatformAdmin(req.auth) && storeSnap.get("ownerUid") !== req.auth.uid
         && !(storeSnap.get("memberUids") ?? []).includes(req.auth.uid)) {
         throw new HttpsError("permission-denied", "No tienes acceso a esta tienda.");

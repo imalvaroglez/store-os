@@ -966,6 +966,23 @@ export function creditEditCoverageError(docData: Record<string, unknown> | undef
 export class CreditCoverageError extends Error {}
 export class CreditCustomerChangeError extends Error {}
 
+/**
+ * #563: a converted order is HISTORY — its merchandise, sale and cobro live
+ * in the point of sale's cut. Every commercial/evidence transaction rejects
+ * it with the same explanation (where it is administered), BEFORE writing
+ * anything. The rules repeat the lock for direct client writes to
+ * `convertedToPointId`; only the conversion callable (Admin SDK) may set it.
+ */
+export const CONVERTED_ORDER_MESSAGE =
+  "Este pedido se convirtió en surtido de un punto de venta; su mercancía se administra en Puntos de venta.";
+export class ConvertedOrderError extends Error {}
+
+export function assertOrderNotConverted(data: Record<string, unknown>): void {
+  if (typeof data.convertedToPointId === "string" && data.convertedToPointId) {
+    throw new ConvertedOrderError(CONVERTED_ORDER_MESSAGE);
+  }
+}
+
 export async function saveOrderWithStockTx(
   user: AppUser,
   order: Order,
@@ -996,6 +1013,11 @@ export async function saveOrderWithStockTx(
     // removes or reshapes it re-derives a smaller effective total and invents
     // saldo a favor; fail closed BEFORE any money/stock math runs. Edits
     // unrelated to the evidence (notes, other lines) pass untouched.
+    // #563: a converted order is history — the ordinary save is one of the
+    // paths that must reject it (the editor shows a read-only notice). It runs
+    // FIRST so the operator always gets the «where it is managed» explanation,
+    // not a line-level evidence error for a document that no longer edits.
+    if (previous) assertOrderNotConverted(snap.data() as Record<string, unknown>);
     const evidenceError = incidentEvidenceError(previous, orderItems(order));
     if (evidenceError) throw new IncidentEvidenceError(evidenceError);
     // #584: delivered pieces are evidence of what the clienta received — an
@@ -1358,6 +1380,9 @@ export async function registerOrderPaymentTx(
       }
       return { payments: [receipt], order };
     }
+    // #563: a converted order's cobro lives in the point's cut — reject the
+    // write with the Spanish explanation before any money math runs.
+    assertOrderNotConverted(orderSnap.data() as Record<string, unknown>);
     // #369: a cancelled order admits NO new cobros — the money has no exit
     // (compensations exclude cancelled orders, incidents reject them, and it
     // cannot be deleted with evidence). Signed adjustments (a devolución's
@@ -1572,6 +1597,8 @@ export async function materializeInheritedDepositTx(params: {
     if (!snap.exists()) throw new Error("No se encontró el pedido.");
     const data = snap.data() as Record<string, unknown>;
     if ((data.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
+    // #563: a converted order is history — this transaction is closed for it.
+    assertOrderNotConverted(data);
     const order = migrateOrder({ ...data, id: orderId });
     if (data.inheritedDepositMaterialized === true) throw new Error("El anticipo ya está registrado.");
     const hasAccumulator = Object.prototype.hasOwnProperty.call(data, "paymentsReceivedCents");
@@ -1714,6 +1741,10 @@ export async function deleteOrderWithStockTx(
     })) {
       throw new Error("El pedido tiene una incidencia con pieza retenida. Líbrala (autorizar venta, baja o reemplazo del proveedor) antes de borrar el pedido.");
     }
+    // #563: a converted order backs the point of sale's entries and cuts —
+    // deleting it would strand that evidence. Same Spanish explanation the
+    // rules denial would lack.
+    assertOrderNotConverted(snap.data() as Record<string, unknown>);
     const previous = migrateOrder({ ...snap.data(), id: orderId });
     if ((previous.revision ?? 0) !== expectedRevision) throw new StaleOrderError();
     // A zero accumulator can still have payments and offsetting adjustments.
@@ -2656,6 +2687,9 @@ async function ensureIncidentCommitmentSnapshot(orderRef: ReturnType<typeof doc>
   const snapshot = await getDocFromServer(orderRef);
   if (!snapshot.exists()) throw new Error("No se encontró el pedido.");
   const saved = snapshot.data();
+  if ((saved.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
+  // Check before the Admin callable: it may write the legacy commitment snapshot.
+  assertOrderNotConverted(saved);
   if (Object.prototype.hasOwnProperty.call(saved, "incidentRefundCommittedCents")) return;
   await httpsCallable(functionsInstance(), "ensureOrderIncidentCommitmentSnapshot")({
     orderId: snapshot.id,
@@ -2678,6 +2712,8 @@ export async function openIncidentTx(params: {
     const data = snap.data() as Record<string, unknown>;
     if ((data.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
     if (data.orderStatus === "cancelled") throw new Error("Un pedido cancelado no admite incidencias.");
+    // #563: a converted order's merchandise moves live in the point's cut.
+    assertOrderNotConverted(data);
     const incidents = Array.isArray(data.incidents) ? [...(data.incidents as OrderIncident[])] : [];
     if (incidents.some((existing) => existing.id === incident.id)) return migrateOrder({ ...data, id: orderId });
     if (!incident.events?.some((event) => event.kind === "opened")) {
@@ -2717,6 +2753,13 @@ export async function applyIncidentEventTx(params: {
   const { orderId, storeId, incidentId, event, resolution, replacement } = params;
   const orderRef = doc(db, "orders", orderId);
   if (event.kind === "resolution_agreed" || event.kind === "closed_no_change") {
+    // The callable writes financial state, so reject converted history before
+    // invoking it. The callable repeats this check transactionally for races.
+    const preflight = await getDocFromServer(orderRef);
+    if (!preflight.exists()) throw new Error("No se encontró el pedido.");
+    const orderData = preflight.data() as Record<string, unknown>;
+    if ((orderData.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
+    assertOrderNotConverted(orderData);
     await httpsCallable(functionsInstance(), "applyOrderIncidentFinancialEvent")({
       orderId, storeId, incidentId, event, resolution, replacement,
     });
@@ -2730,6 +2773,8 @@ export async function applyIncidentEventTx(params: {
     if (!snap.exists()) throw new Error("No se encontró el pedido.");
     const data = snap.data() as Record<string, unknown>;
     if ((data.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
+    // #563: a converted order is history — this transaction is closed for it.
+    assertOrderNotConverted(data);
     const incidents = Array.isArray(data.incidents) ? (data.incidents as OrderIncident[]) : [];
     const index = incidents.findIndex((existing) => existing.id === incidentId);
     if (index < 0) throw new Error("No se encontró la incidencia.");
@@ -3117,6 +3162,8 @@ export async function assignExpenseTx(params: {
       if (!orderSnap.exists()) throw new Error("No se encontró el pedido.");
       const orderData = orderSnap.data() as Record<string, unknown>;
       if ((orderData.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
+      // #563: a converted order is history — this transaction is closed for it.
+      assertOrderNotConverted(orderData);
       const charge: OrderSaleExpense = {
         id: `asg_${assignment.id}`,
         at: assignment.at,
@@ -3173,6 +3220,8 @@ export async function consumeSupplyTx(params: {
       if (!orderSnap.exists()) throw new Error("No se encontró el pedido.");
       const orderData = orderSnap.data() as Record<string, unknown>;
       if ((orderData.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
+      // #563: a converted order is history — this transaction is closed for it.
+      assertOrderNotConverted(orderData);
     }
     const updatedAt = consumption.at;
     const nextSupply = {
@@ -3222,6 +3271,8 @@ export async function registerDeliveryTx(params: {
     if (!snap.exists()) throw new Error("No se encontró el pedido.");
     const data = snap.data() as Record<string, unknown>;
     if ((data.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
+    // #563: a converted order is history — this transaction is closed for it.
+    assertOrderNotConverted(data);
     if (data.orderStatus === "cancelled") throw new Error("Un pedido cancelado no admite entregas.");
     const deliveries = Array.isArray(data.deliveries) ? [...(data.deliveries as OrderDelivery[])] : [];
     // Idempotent retry: the same intent id already landed — nothing to do.

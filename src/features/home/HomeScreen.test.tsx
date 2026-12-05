@@ -5,7 +5,7 @@ import { ToastProvider } from "../../design-system";
 import { HomeScreen } from "./HomeScreen";
 import { fixtureState } from "../../lib/testFixtures";
 import { orderReference } from "../../lib/orders";
-import { StaleOrderError } from "../../app/firebase/firestoreData";
+import { CONVERTED_ORDER_MESSAGE, StaleOrderError } from "../../app/firebase/firestoreData";
 import { resetReturnOriginForTests, takeReturnOrigin } from "../../lib/returnOrigin";
 import { currentMonth } from "../../lib/resellerRanking";
 import type { AppState, Order, Product } from "../../types";
@@ -330,7 +330,7 @@ describe("HomeScreen alertas de existencias (FER-09)", () => {
     await screen.findByText("Cobrar");
     fireEvent.click(screen.getByRole("button", { name: "Cobrar" }));
     // The cobros sheet opens; NO order write, NO success toast.
-    expect(await screen.findByRole("dialog", { name: /^Cobros del pedido/ })).toBeTruthy();
+    expect(await screen.findByRole("dialog", { name: new RegExp(`^Cobros del pedido #${orderReference(withRecords.id)} · `) })).toBeTruthy();
     expect(mocks.upsertOrder).not.toHaveBeenCalled();
   });
 
@@ -349,7 +349,7 @@ describe("HomeScreen alertas de existencias (FER-09)", () => {
 
     await screen.findByText("Cobrar");
     fireEvent.click(screen.getByRole("button", { name: "Cobrar" }));
-    const sheet = await screen.findByRole("dialog", { name: /^Cobros del pedido/ });
+    const sheet = await screen.findByRole("dialog", { name: new RegExp(`^Cobros del pedido #${orderReference(order.id)} · `) });
     expect(within(sheet).getByText("$400.00")).toBeTruthy(); // Recibido inicial
 
     // The canonical order updates (an abono landed elsewhere / sync arrived).
@@ -363,7 +363,7 @@ describe("HomeScreen alertas de existencias (FER-09)", () => {
     // If the order leaves the current store context, the sheet closes.
     mocks.state = { ...state, orders: [] };
     view.rerender(<Wrapper><HomeScreen /></Wrapper>);
-    expect(screen.queryByRole("dialog", { name: /^Cobros del pedido/ })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: new RegExp(`^Cobros del pedido #${orderReference(order.id)} · `) })).toBeNull();
   });
 
   it("Cobrar on a legacy deposit-only order keeps the one-tap collect", async () => {
@@ -381,7 +381,7 @@ describe("HomeScreen alertas de existencias (FER-09)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cobrar" }));
     // #279 r4: evidence rule everywhere — the sheet opens with the net
     // prefilled; a bare deposit (upsertOrder) never happens from Inicio.
-    expect(await screen.findByRole("dialog", { name: /^Cobros del pedido/ })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: new RegExp(`^Cobros del pedido #${orderReference(legacy.id)} · `) })).toBeInTheDocument();
     const amount = await screen.findByLabelText(/Monto/i);
     expect((amount as HTMLInputElement).value).toBe("500");
     expect(mocks.upsertOrder).not.toHaveBeenCalled();
@@ -406,7 +406,7 @@ describe("HomeScreen alertas de existencias (FER-09)", () => {
     await screen.findByText("Cobrar");
     fireEvent.click(screen.getByRole("button", { name: "Cobrar" }));
     // #279 r4: NET prefilled ($500, never the gross $1,000) via evidence.
-    expect(await screen.findByRole("dialog", { name: /^Cobros del pedido/ })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: new RegExp(`^Cobros del pedido #${orderReference(legacy.id)} · `) })).toBeInTheDocument();
     const amount = await screen.findByLabelText(/Monto/i);
     expect((amount as HTMLInputElement).value).toBe("500");
     expect(mocks.upsertOrder).not.toHaveBeenCalled();
@@ -425,7 +425,7 @@ it("opens Cobros with honest feedback when a stale home collection is pinned (#2
   // #279 r4: the sheet opens directly with the net prefilled; concurrent
   // cobros reconcile inside registerOrderPaymentTx (#218), never by a
   // deposit write that ignores them.
-  expect(await screen.findByRole("dialog", { name: /^Cobros del pedido/ })).toBeInTheDocument();
+  expect(await screen.findByRole("dialog", { name: new RegExp(`^Cobros del pedido #${orderReference(legacy.id)} · `) })).toBeInTheDocument();
   expect(screen.queryByText("Pedido cobrado")).toBeNull();
   expect(mocks.upsertOrder).not.toHaveBeenCalled();
 });
@@ -630,6 +630,17 @@ describe("#539 Inicio → pedido exacto y «Preparar» con confirmación", () =>
     mocks.upsertOrder.mockRejectedValueOnce(new StaleOrderError());
     fireEvent.click(await screen.findByRole("button", { name: "Marcar listo" }));
     expect(await screen.findByText("El pedido cambió en otro dispositivo. Vuelve a entrar para ver la versión reciente.")).toBeTruthy();
+  });
+
+  it("si Preparar descubre la conversión, Inicio quita el pedido de las acciones cobrables", async () => {
+    const order = confirmedOrder();
+    mocks.upsertOrder.mockRejectedValueOnce(new StaleOrderError({ ...order, convertedToPointId: "point-1" }));
+    mountWith(order);
+    fireEvent.click(await screen.findByRole("button", { name: "Preparar" }));
+    await settle();
+    fireEvent.click(confirmButton());
+    expect(await screen.findByText(CONVERTED_ORDER_MESSAGE)).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Preparar" })).toBeNull());
   });
 
   it("si el pedido de la confirmación sale de la tienda mientras el diálogo está abierto, se cierra y no reaparece al volver", async () => {
