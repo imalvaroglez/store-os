@@ -94,6 +94,7 @@ export interface RegisterPointCutParams {
   observations?: string;
   expectedWriteOffAllocations: Array<{ lineIndex: number; allocations: ExpectedPointAllocation[] }>;
   expectedSaleAllocations: Array<{ lineIndex: number; allocations: ExpectedPointAllocation[] }>;
+  commissionRateDecimal?: string;
   /** #461: lines/write-offs carry the exact color×talla combination they
    * moved — consumption targets entries of THAT combination only. */
   lines: Array<{ productId: string; variantId?: string; variantSizeId?: string; markedPriceCents: number; soldQty: number }>;
@@ -183,6 +184,9 @@ export interface CorrectPointCutParams {
   corteId: string;
   intentId: string;
   motive: string;
+  observations?: string;
+  commissionRate?: number;
+  commissionRateDecimal?: string;
   lines: Array<{ productId: string; variantId?: string; variantSizeId?: string; markedPriceCents: number; soldQty: number }>;
   writeOffs: Array<{ productId: string; variantId?: string; variantSizeId?: string; qty: number; reason: string }>;
 }
