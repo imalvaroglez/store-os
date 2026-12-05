@@ -60,6 +60,10 @@ function PointRowIdentity({ name, variant, detail }: {
   );
 }
 
+function pointVariantLabel(color?: string, size?: string) {
+  return [color, size ? `talla ${size}` : undefined].filter(Boolean).join(" · ") || undefined;
+}
+
 /** One sellable row per product + color + marked price with pieces left —
  * the shared aggregation of the corte capture and the #583 correction. */
 type SellableRow = { key: string; entry: PointEntry; label: string; left: number };
@@ -68,14 +72,14 @@ function sellableRows(entries: PointEntry[]): SellableRow[] {
   for (const entry of entries) {
     const left = Math.max(0, entry.quantity - entry.consumedQty);
     if (left <= 0) continue;
-    const key = `${entry.productId}|${entry.variantId ?? ""}|${entry.markedPriceCents}`;
+    const key = `${entry.productId}|${entry.variantId ?? ""}${entry.variantSizeId ? `|${entry.variantSizeId}` : ""}|${entry.markedPriceCents}`;
     const existing = byKey.get(key);
     if (existing) existing.left += left;
     else
       byKey.set(key, {
         key,
         entry,
-        label: `${entry.productName}${entry.variantColor ? ` · ${entry.variantColor}` : ""}`,
+        label: `${entry.productName}${entry.variantColor ? ` · ${entry.variantColor}` : ""}${entry.variantSize ? ` · talla ${entry.variantSize}` : ""}`,
         left,
       });
   }
@@ -618,7 +622,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const originalSaleQty = useMemo(() => {
     const amounts = new Map<string, number>();
     for (const line of correctTarget?.lines ?? []) {
-      const key = `${line.productId}|${line.variantId ?? ""}|${line.markedPriceCents}`;
+      const key = `${line.productId}|${line.variantId ?? ""}${line.variantSizeId ? `|${line.variantSizeId}` : ""}|${line.markedPriceCents}`;
       amounts.set(key, (amounts.get(key) ?? 0) + line.soldQty);
     }
     return amounts;
@@ -645,7 +649,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         .some((group) => group.allocations.some((allocation) => allocation.entryId === entry.id))
     )).filter((row) => !reductionOnly ||
       originalSaleQty.has(row.key) ||
-      correctTarget.writeOffs?.some((line) => row.key === `${line.productId}|${line.variantId ?? ""}|${line.markedPriceCents}`)
+      correctTarget.writeOffs?.some((line) => row.key === `${line.productId}|${line.variantId ?? ""}${line.variantSizeId ? `|${line.variantSizeId}` : ""}|${line.markedPriceCents ?? 0}`)
     ) : [],
     [correctTarget, correctedEntries, reductionOnly, originalSaleQty]
   );
@@ -658,6 +662,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       .map((item) => ({
         productId: item.row.entry.productId,
         ...(item.row.entry.variantId ? { variantId: item.row.entry.variantId } : {}),
+        ...(item.row.entry.variantSizeId ? { variantSizeId: item.row.entry.variantSizeId } : {}),
         markedPriceCents: item.row.entry.markedPriceCents,
         soldQty: Math.floor(item.sold),
       }));
@@ -669,6 +674,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         return {
           productId: row.entry.productId,
           ...(row.entry.variantId ? { variantId: row.entry.variantId } : {}),
+          ...(row.entry.variantSizeId ? { variantSizeId: row.entry.variantSizeId } : {}),
           markedPriceCents: row.entry.markedPriceCents,
           qty: Math.floor(qty),
           reason: baja.reason.trim(),
@@ -972,12 +978,14 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const withdrawal = useMemo(() => (withdrawing ? selection?.dimensions ?? [] : []).map((dimension) => {
     const withdrawalEntries = withdrawAttempt?.snapshot ? confirmEntries : pointEntries;
     const entries = withdrawalEntries.filter((entry) =>
-      entry.productId === dimension.productId && entry.variantId === dimension.variantId);
+      entry.productId === dimension.productId && entry.variantId === dimension.variantId && entry.variantSizeId === dimension.variantSizeId);
     const { allocations, shortUnits } = consumeFromEntries(entries, dimension.quantity);
     const available = entries.reduce((sum, entry) => sum + entry.quantity - entry.consumedQty, 0);
     const product = state.products.find((item) => item.id === dimension.productId && item.storeId === storeId);
     const warehouse = dimension.variantId
-      ? product?.variants?.find((variant) => variant.id === dimension.variantId)?.quantityOnHand
+      ? dimension.variantSizeId
+        ? product?.variants?.find((variant) => variant.id === dimension.variantId)?.sizes?.find((size) => size.id === dimension.variantSizeId)?.quantityOnHand
+        : product?.variants?.find((variant) => variant.id === dimension.variantId)?.quantityOnHand
       : product?.quantityOnHand;
     return { dimension, entries, allocations, shortUnits, available, warehouse };
   }), [withdrawing, selection, confirmEntries, withdrawAttempt?.snapshot, pointEntries, state.products, storeId]);
@@ -1462,17 +1470,17 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
    * motives) over the restored availability, and the intent is minted here
    * so a retry after a lost response reuses it. */
   function openCorrection(corte: PointOperation) {
-    const keyOf = (productId: string, variantId: string | undefined, price: number) =>
-      `${productId}|${variantId ?? ""}|${price}`;
+    const keyOf = (productId: string, variantId: string | undefined, price: number, variantSizeId?: string) =>
+      `${productId}|${variantId ?? ""}${variantSizeId ? `|${variantSizeId}` : ""}|${price}`;
     const qty: Record<string, string> = {};
     for (const line of corte.lines ?? []) {
-      const key = keyOf(line.productId, line.variantId, line.markedPriceCents);
+      const key = keyOf(line.productId, line.variantId, line.markedPriceCents, line.variantSizeId);
       qty[key] = String(Number(qty[key] ?? 0) + line.soldQty);
     }
     setCorrectQtyByRow(qty);
     setCorrectBajas(
       (corte.writeOffs ?? []).map((writeOff) => ({
-        rowKey: keyOf(writeOff.productId, writeOff.variantId, writeOff.markedPriceCents),
+        rowKey: keyOf(writeOff.productId, writeOff.variantId, writeOff.markedPriceCents ?? 0, writeOff.variantSizeId),
         qty: String(writeOff.qty),
         reason: writeOff.reason,
       }))
@@ -1494,6 +1502,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         .map((item) => ({
           productId: item.row.entry.productId,
           ...(item.row.entry.variantId ? { variantId: item.row.entry.variantId } : {}),
+          ...(item.row.entry.variantSizeId ? { variantSizeId: item.row.entry.variantSizeId } : {}),
           markedPriceCents: item.row.entry.markedPriceCents,
           soldQty: Math.floor(item.sold),
         }));
@@ -1505,6 +1514,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           return {
             productId: row.entry.productId,
             ...(row.entry.variantId ? { variantId: row.entry.variantId } : {}),
+            ...(row.entry.variantSizeId ? { variantSizeId: row.entry.variantSizeId } : {}),
             markedPriceCents: row.entry.markedPriceCents,
             qty: Math.floor(qty),
             reason: baja.reason.trim(),
@@ -2239,7 +2249,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 <div key={index} className="flex flex-wrap items-baseline justify-between gap-2 border-b border-rule pb-1 text-sm last:border-0">
                   <span className="min-w-0 basis-full grow break-words sm:basis-auto">
                     {entry.productName}
-                    {entry.variantColor ? ` · ${entry.variantColor}` : ""}
+                    {entry.variantColor ? ` · ${entry.variantColor}` : ""}{entry.variantSize ? ` · talla ${entry.variantSize}` : ""}
                   </span>
                   <span className="text-on-surface-soft">{entry.quantity} pzas</span>
                   <span className="font-semibold text-on-surface"><Money exact amount={pesos(entry.markedPriceCents)} /></span>
@@ -2424,14 +2434,14 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   <div key={row.key} className="grid grid-cols-[minmax(0,1fr)_6rem] items-center gap-2 border-b border-rule pb-1 last:border-0 sm:grid-cols-[minmax(0,1fr)_7rem]">
                     <PointRowIdentity
                       name={row.entry.productName}
-                      variant={row.entry.variantColor ?? undefined}
+                      variant={pointVariantLabel(row.entry.variantColor, row.entry.variantSize)}
                       detail={<>{reductionOnly ? `${originalSaleQty.get(row.key)} en el corte` : `${row.left} disponibles`} · <Money exact amount={pesos(row.entry.markedPriceCents)} /></>}
                     />
                     <div className="w-28">
                       <TextField
                         label="Vendidas"
                         labelClassName="sr-only"
-                        aria-label={`Vendidas · ${row.entry.productName}${row.entry.variantColor ? ` ${row.entry.variantColor}` : ""}`}
+                        aria-label={`Vendidas · ${row.entry.productName}${row.entry.variantColor ? ` ${row.entry.variantColor}` : ""}${row.entry.variantSize ? ` talla ${row.entry.variantSize}` : ""}`}
                         inputMode="numeric"
                         placeholder="0"
                         value={correctQtyByRow[row.key] ?? ""}
@@ -2623,12 +2633,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           )}
           <ul className="space-y-1">
             {cutLines.map((line) => {
-              const entry = cutValidationEntries.find((item) => item.productId === line.productId && item.variantId === line.variantId);
+              const entry = cutValidationEntries.find((item) => item.productId === line.productId && item.variantId === line.variantId && item.variantSizeId === line.variantSizeId);
               return (
                 <li key={JSON.stringify(line)} className="flex flex-wrap justify-between gap-x-3">
                   <span>
                     {entry?.productName ?? "Producto"}
-                    {entry?.variantColor ? ` · ${entry.variantColor}` : ""}
+                    {entry?.variantColor ? ` · ${entry.variantColor}` : ""}{entry?.variantSize ? ` · talla ${entry.variantSize}` : ""}
                   </span>
                   <span>
                     {line.soldQty} × {formatMoneyExact(pesos(line.markedPriceCents))}
@@ -2641,11 +2651,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             // Each baja names its piece: two losses with the same motive must
             // still be told apart at the last step.
             const lossEntry = cutValidationEntries.find(
-              (item) => item.productId === loss.productId && item.variantId === loss.variantId
+              (item) => item.productId === loss.productId && item.variantId === loss.variantId && item.variantSizeId === loss.variantSizeId
             );
             return (
               <p key={index}>
-                Baja · {lossEntry ? `${lossEntry.productName}${lossEntry.variantColor ? ` · ${lossEntry.variantColor}` : ""}` : "Producto"} ·{" "}
+                Baja · {lossEntry ? `${lossEntry.productName}${lossEntry.variantColor ? ` · ${lossEntry.variantColor}` : ""}${lossEntry.variantSize ? ` · talla ${lossEntry.variantSize}` : ""}` : "Producto"} ·{" "}
                 {loss.qty} {loss.qty === 1 ? "pieza" : "piezas"} · {loss.reason}
               </p>
             );

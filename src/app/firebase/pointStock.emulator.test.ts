@@ -433,6 +433,37 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#598 revalidación del re
   const retiroDoc = async (id: string) => getDoc(doc(reader, `pointOperations/${id}`)).then((snap) => snap.data());
   const withdraw = (data: Record<string, unknown>) =>
     callStock(operator.app, "withdrawFromPoint", { storeId: STORE, pointId: RW, ...data });
+  const withdrawAtSizePoint = async (data: { intentId: string; lines: Array<{ productId: string; variantId?: string; variantSizeId?: string; qty: number }> }) => {
+    const prior = (await getDoc(doc(reader, `pointOperations/reti_${data.intentId}`))).data();
+    let expectedAllocations = prior?.entryAllocations;
+    if (!expectedAllocations) {
+      let entries: Array<Record<string, any> & { id: string }> = [];
+      await env2.withSecurityRulesDisabled(async (ctx) => {
+        const snapshot = await ctx.firestore().collection("pointEntries").where("pointId", "==", PT).get();
+        entries = snapshot.docs.map((item) => ({ id: item.id, ...item.data() }));
+      });
+      const left = new Map(entries.map((item) => [item.id, Math.max(0, item.quantity - item.consumedQty)]));
+      expectedAllocations = [] as Array<{ entryId: string; quantity: number }>;
+      entries.sort((a, b) => `${a.entryDate}|${a.createdAt ?? ""}|${a.id}`.localeCompare(`${b.entryDate}|${b.createdAt ?? ""}|${b.id}`));
+      for (const line of data.lines) {
+        let need = line.qty;
+        for (const entry of entries) {
+          if (!need) break;
+          if (entry.productId !== line.productId || (entry.variantId ?? "") !== (line.variantId ?? "") || (entry.variantSizeId ?? "") !== (line.variantSizeId ?? "")) continue;
+          const take = Math.min(left.get(entry.id) ?? 0, need);
+          if (!take) continue;
+          const allocation = expectedAllocations.find((item: { entryId: string; quantity: number }) => item.entryId === entry.id);
+          if (allocation) allocation.quantity += take;
+          else expectedAllocations.push({ entryId: entry.id, quantity: take });
+          left.set(entry.id, (left.get(entry.id) ?? 0) - take);
+          need -= take;
+        }
+      }
+    }
+    return callStock(operator.app, "withdrawFromPoint", {
+      storeId: "pt-store", pointId: PT, ...data, expectedAllocations,
+    });
+  };
   const resData = (res: { data: unknown }) => res.data as Record<string, unknown>;
 
   beforeAll(async () => {
@@ -448,6 +479,11 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#598 revalidación del re
       const fs = ctx.firestore();
       await setDoc(doc(fs, "users/rw-user"), { role: "member" });
       await setDoc(doc(fs, `adminStores/${STORE}`), { ownerUid: "rw-user", memberUids: ["rw-user", operator.uid, concurrentOperator.uid] });
+      await setDoc(doc(fs, "adminStores/pt-store"), { ownerUid: "rw-user", memberUids: ["rw-user", operator.uid] });
+      await setDoc(doc(fs, `points/${PT}`), {
+        id: PT, storeId: "pt-store", name: "Mostrador tallas", active: true,
+        priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+      });
       await setDoc(doc(fs, `points/${RW}`), {
         id: RW, storeId: STORE, name: "Mostrador", active: true,
         priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
@@ -580,6 +616,249 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#598 revalidación del re
     expect(await getDoc(doc(reader, "pointEntries/pe-rw-e")).then((snap) => snap.data()!.consumedQty)).toBe(1);
     expect((await getDoc(doc(reader, "products/rw-p3"))).data()!.quantityOnHand).toBe(11);
     expect((await retiroDoc("reti_rw-payload"))!.lines).toEqual(request(1).lines);
+  });
+
+  // --- #461: tallas del mismo color. El estante vive en
+  // sizes[].quantityOnHand; cada movimiento toca SÓLO la combinación exacta.
+  it("#461 surtir dos tallas del mismo color descuenta cada talla exacta y crea entradas con identidad", async () => {
+    await env2.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "products/p5"), {
+        storeId: "pt-store", name: "Anillo Sol", sku: "AN", category: "jewelry", isPublic: true,
+        variants: [{
+          id: "v-dorado", color: "Dorado",
+          sizes: [
+            { id: "s6", size: "6", sku: "AN-D-6", quantityOnHand: 5, cost: 250, createdAt: NOW, updatedAt: NOW },
+            { id: "s5", size: "5", sku: "AN-D-5", quantityOnHand: 3, cost: 260, createdAt: NOW, updatedAt: NOW },
+          ],
+          createdAt: NOW, updatedAt: NOW,
+        }],
+        createdAt: NOW, updatedAt: NOW,
+      });
+    });
+    const res = await callStock(operator.app, "stockPointFromWarehouse", {
+      storeId: "pt-store", pointId: PT, intentId: "sur-size-1", physicalDate: "2026-11-22",
+      lines: [
+        { productId: "p5", variantId: "v-dorado", variantSizeId: "s6", qty: 2, markedPriceCents: 50000 },
+        { productId: "p5", variantId: "v-dorado", variantSizeId: "s5", qty: 1, markedPriceCents: 50000 },
+      ],
+    });
+    expect(res.data).toMatchObject({ stocked: true, entryCount: 2, units: 3 });
+    const anillo = (await getDoc(doc(reader, "products/p5"))).data()!;
+    const dorado = anillo.variants[0];
+    // Cada talla movió SÓLO su estante…
+    expect(dorado.sizes.find((s: { id: string }) => s.id === "s6").quantityOnHand).toBe(3); // 5 − 2
+    expect(dorado.sizes.find((s: { id: string }) => s.id === "s5").quantityOnHand).toBe(2); // 3 − 1
+    // …y el nivel del color no se escribe (sigue siendo la referencia derivada).
+    expect(dorado.quantityOnHand).toBeUndefined();
+    // Las entradas conservan la identidad exacta y el costo CONFIRMADO de su talla.
+    const e6 = (await getDoc(doc(reader, "pointEntries/pe_sur-size-1_0"))).data()!;
+    expect(e6).toMatchObject({
+      productId: "p5", variantId: "v-dorado", variantColor: "Dorado",
+      variantSizeId: "s6", variantSize: "6", variantSizeSku: "AN-D-6",
+      quantity: 2, markedPriceCents: 50000, unitCostCents: 25000,
+    });
+    const e5 = (await getDoc(doc(reader, "pointEntries/pe_sur-size-1_1"))).data()!;
+    expect(e5).toMatchObject({ variantSizeId: "s5", variantSize: "5", unitCostCents: 26000 });
+  });
+
+  it("#461 reintentar el mismo surtido con tallas no duplica piezas", async () => {
+    const res = await callStock(operator.app, "stockPointFromWarehouse", {
+      storeId: "pt-store", pointId: PT, intentId: "sur-size-1", physicalDate: "2026-11-22",
+      lines: [
+        { productId: "p5", variantId: "v-dorado", variantSizeId: "s6", qty: 2, markedPriceCents: 50000 },
+        { productId: "p5", variantId: "v-dorado", variantSizeId: "s5", qty: 1, markedPriceCents: 50000 },
+      ],
+    });
+    expect(res.data).toMatchObject({ stocked: false, alreadyStocked: true, units: 3 });
+    const anillo = (await getDoc(doc(reader, "products/p5"))).data()!;
+    expect(anillo.variants[0].sizes.find((s: { id: string }) => s.id === "s6").quantityOnHand).toBe(3);
+  });
+
+  it("#461 surtir más piezas que la talla se rechaza aunque el COLOR alcance", async () => {
+    // s5 tiene 2; el color en total tiene 5. Pedir 4 de la talla 5 no cabe.
+    await expect(callStock(operator.app, "stockPointFromWarehouse", {
+      storeId: "pt-store", pointId: PT, intentId: "sur-size-2", physicalDate: "2026-11-22",
+      lines: [{ productId: "p5", variantId: "v-dorado", variantSizeId: "s5", qty: 4, markedPriceCents: 50000 }],
+    })).rejects.toThrow(/talla|almac[eé]n/i);
+    const anillo = (await getDoc(doc(reader, "products/p5"))).data()!;
+    const dorado = anillo.variants[0];
+    expect(dorado.sizes.find((s: { id: string }) => s.id === "s5").quantityOnHand).toBe(2);
+    expect(dorado.sizes.find((s: { id: string }) => s.id === "s6").quantityOnHand).toBe(3);
+    expect((await getDoc(doc(reader, "pointOperations/surt_sur-size-2"))).exists()).toBe(false);
+  });
+
+  it("#461 una talla inexistente o un color sin tallas detienen el surtido explicando", async () => {
+    await expect(callStock(operator.app, "stockPointFromWarehouse", {
+      storeId: "pt-store", pointId: PT, intentId: "sur-size-3", physicalDate: "2026-11-22",
+      lines: [{ productId: "p5", variantId: "v-dorado", variantSizeId: "s-fantasma", qty: 1, markedPriceCents: 50000 }],
+    })).rejects.toThrow(/talla/i);
+    await expect(callStock(operator.app, "stockPointFromWarehouse", {
+      storeId: "pt-store", pointId: PT, intentId: "sur-size-4", physicalDate: "2026-11-22",
+      // p3 (Cinturón) sigue vendiendo por color SIN tallas: la talla no existe ahí.
+      lines: [{ productId: "p3", variantId: "v-negra", variantSizeId: "s6", qty: 1, markedPriceCents: 68000 }],
+    })).rejects.toThrow(/talla/i);
+    const anillo = (await getDoc(doc(reader, "products/p5"))).data()!;
+    expect(anillo.variants[0].sizes.find((s: { id: string }) => s.id === "s6").quantityOnHand).toBe(3);
+  });
+
+  it("#461 líneas duplicadas de la MISMA talla acumulan el guard (sin deriva)", async () => {
+    // s6 tiene 3: 2 + 2 no cabe junto.
+    await expect(callStock(operator.app, "stockPointFromWarehouse", {
+      storeId: "pt-store", pointId: PT, intentId: "sur-size-5", physicalDate: "2026-11-22",
+      lines: [
+        { productId: "p5", variantId: "v-dorado", variantSizeId: "s6", qty: 2, markedPriceCents: 50000 },
+        { productId: "p5", variantId: "v-dorado", variantSizeId: "s6", qty: 2, markedPriceCents: 50000 },
+      ],
+    })).rejects.toThrow(/talla|almac[eé]n/i);
+    const anillo = (await getDoc(doc(reader, "products/p5"))).data()!;
+    expect(anillo.variants[0].sizes.find((s: { id: string }) => s.id === "s6").quantityOnHand).toBe(3);
+  });
+
+  it("#461 surtir sin talla de un color CON tallas mueve el estante «sin talla» del color", async () => {
+    await env2.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "products/p6"), {
+        storeId: "pt-store", name: "Aretón", sku: "AR", category: "jewelry", isPublic: true,
+        variants: [{
+          id: "v-oro", color: "Oro",
+          quantityOnHand: 4, // piezas contadas antes de activar tallas
+          sizes: [
+            { id: "s-ch", size: "Chica", sku: "AR-O-CH", quantityOnHand: 2, cost: 100, createdAt: NOW, updatedAt: NOW },
+          ],
+          createdAt: NOW, updatedAt: NOW,
+        }],
+        createdAt: NOW, updatedAt: NOW,
+      });
+    });
+    const res = await callStock(operator.app, "stockPointFromWarehouse", {
+      storeId: "pt-store", pointId: PT, intentId: "sur-size-6", physicalDate: "2026-11-22",
+      lines: [{ productId: "p6", variantId: "v-oro", qty: 2, markedPriceCents: 30000 }],
+    });
+    expect(res.data).toMatchObject({ stocked: true, units: 2 });
+    const areton = (await getDoc(doc(reader, "products/p6"))).data()!;
+    // La línea sin talla movió el estante sin-talla del color, no la talla.
+    expect(areton.variants[0].quantityOnHand).toBe(2);
+    expect(areton.variants[0].sizes[0].quantityOnHand).toBe(2);
+  });
+
+  it("#461 retirar devuelve cada talla a su combinación exacta (FIFO por dimensión)", async () => {
+    const res = await withdrawAtSizePoint({
+      intentId: "wd-size-1",
+      lines: [{ productId: "p5", variantId: "v-dorado", variantSizeId: "s6", qty: 2 }],
+    });
+    expect(res.data).toMatchObject({ withdrawn: true, units: 2 });
+    const anillo = (await getDoc(doc(reader, "products/p5"))).data()!;
+    const dorado = anillo.variants[0];
+    // Sólo s6 recuperó sus piezas…
+    expect(dorado.sizes.find((s: { id: string }) => s.id === "s6").quantityOnHand).toBe(5); // 3 + 2
+    expect(dorado.sizes.find((s: { id: string }) => s.id === "s5").quantityOnHand).toBe(2);
+    // …y el consumo cayó en la entrada de SU talla.
+    const e6 = (await getDoc(doc(reader, "pointEntries/pe_sur-size-1_0"))).data()!;
+    expect(e6.consumedQty).toBe(2);
+    const e5 = (await getDoc(doc(reader, "pointEntries/pe_sur-size-1_1"))).data()!;
+    expect(e5.consumedQty).toBe(0);
+  });
+
+  it("#461 retirar una talla eliminada tras el surtido se detiene explicando, sin mover nada", async () => {
+    // Realista: el surtido se lleva TODO el estante de la talla 5 (queda en
+    // 0), así que Fer puede quitar esa talla de la ficha; el punto aún tiene
+    // sus piezas y el retiro ya no tiene a dónde regresar.
+    await callStock(operator.app, "stockPointFromWarehouse", {
+      storeId: "pt-store", pointId: PT, intentId: "sur-size-7", physicalDate: "2026-11-22",
+      lines: [{ productId: "p5", variantId: "v-dorado", variantSizeId: "s5", qty: 2, markedPriceCents: 50000 }],
+    });
+    await env2.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      const snap = doc(fs, "products/p5");
+      const current = (await getDoc(snap)).data()!;
+      current.variants[0].sizes = current.variants[0].sizes.filter((s: { id: string }) => s.id !== "s5");
+      await setDoc(snap, current);
+    });
+    await expect(withdrawAtSizePoint({
+      intentId: "wd-size-2",
+      lines: [{ productId: "p5", variantId: "v-dorado", variantSizeId: "s5", qty: 1 }],
+    })).rejects.toThrow(/talla/i);
+    const anillo = (await getDoc(doc(reader, "products/p5"))).data()!;
+    expect(anillo.variants[0].sizes.find((s: { id: string }) => s.id === "s6").quantityOnHand).toBe(5);
+    expect(anillo.variants[0].sizes.find((s: { id: string }) => s.id === "s5")).toBeUndefined();
+    const e5 = (await getDoc(doc(reader, "pointEntries/pe_sur-size-1_1"))).data()!;
+    expect(e5.consumedQty).toBe(0);
+    expect((await getDoc(doc(reader, "pointOperations/wd_wd-size-2"))).exists()).toBe(false);
+  });
+
+  it("#461 retirar sin talla desde un color con tallas devuelve al estante sin talla", async () => {
+    const res = await withdrawAtSizePoint({
+      intentId: "wd-size-3",
+      lines: [{ productId: "p6", variantId: "v-oro", qty: 1 }],
+    });
+    expect(res.data).toMatchObject({ withdrawn: true, units: 1 });
+    const areton = (await getDoc(doc(reader, "products/p6"))).data()!;
+    expect(areton.variants[0].quantityOnHand).toBe(3); // 2 + 1
+    expect(areton.variants[0].sizes[0].quantityOnHand).toBe(2); // intacta
+  });
+
+  // --- Dictamen de código (25-nov): el patrón de acumulación del bug crítico
+  // histórico, cubierto para tallas en surtido y retiro dentro de UNA llamada.
+  it("#461 retiro de DOS tallas del mismo color en una llamada devuelve cada estante exacto", async () => {
+    await env2.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "products/p7"), {
+        storeId: "pt-store", name: "Aretón Luna", sku: "AL", category: "jewelry", isPublic: true,
+        variants: [{
+          id: "v-oro2", color: "Oro",
+          quantityOnHand: 4, // piezas «sin talla»
+          sizes: [
+            { id: "t8", size: "8", sku: "AL-O-8", quantityOnHand: 3, cost: 120, createdAt: NOW, updatedAt: NOW },
+            { id: "t9", size: "9", sku: "AL-O-9", quantityOnHand: 2, cost: 120, createdAt: NOW, updatedAt: NOW },
+          ],
+          createdAt: NOW, updatedAt: NOW,
+        }],
+        createdAt: NOW, updatedAt: NOW,
+      });
+    });
+    // Surtido que MEZCLA línea sin talla + tallas del mismo color en UNA llamada.
+    const sur = await callStock(operator.app, "stockPointFromWarehouse", {
+      storeId: "pt-store", pointId: PT, intentId: "sur-size-8", physicalDate: "2026-11-22",
+      lines: [
+        { productId: "p7", variantId: "v-oro2", qty: 2, markedPriceCents: 30000 }, // sin talla
+        { productId: "p7", variantId: "v-oro2", variantSizeId: "t8", qty: 3, markedPriceCents: 30000 },
+        { productId: "p7", variantId: "v-oro2", variantSizeId: "t9", qty: 1, markedPriceCents: 30000 },
+      ],
+    });
+    expect(sur.data).toMatchObject({ stocked: true, units: 6 });
+    let areton = (await getDoc(doc(reader, "products/p7"))).data()!;
+    expect(areton.variants[0].quantityOnHand).toBe(2); // 4 − 2 (sólo el estante sin talla)
+    expect(areton.variants[0].sizes.find((s: { id: string }) => s.id === "t8").quantityOnHand).toBe(0); // 3 − 3
+    expect(areton.variants[0].sizes.find((s: { id: string }) => s.id === "t9").quantityOnHand).toBe(1); // 2 − 1
+    // Retiro de dos tallas del mismo color en UNA llamada.
+    const wd = await withdrawAtSizePoint({
+      intentId: "wd-size-4",
+      lines: [
+        { productId: "p7", variantId: "v-oro2", variantSizeId: "t8", qty: 1 },
+        { productId: "p7", variantId: "v-oro2", variantSizeId: "t9", qty: 1 },
+      ],
+    });
+    expect(wd.data).toMatchObject({ withdrawn: true, units: 2 });
+    areton = (await getDoc(doc(reader, "products/p7"))).data()!;
+    expect(areton.variants[0].sizes.find((s: { id: string }) => s.id === "t8").quantityOnHand).toBe(1); // 0 + 1
+    expect(areton.variants[0].sizes.find((s: { id: string }) => s.id === "t9").quantityOnHand).toBe(2); // 1 + 1
+    expect(areton.variants[0].quantityOnHand).toBe(2); // sin talla intacto
+  });
+
+  it("#461 retiro con líneas duplicadas de la MISMA talla acumula sin deriva", async () => {
+    // t8 quedó con entrada 3−1=2 disponibles; 1 + 1 debe caber junto.
+    const res = await withdrawAtSizePoint({
+      intentId: "wd-size-5",
+      lines: [
+        { productId: "p7", variantId: "v-oro2", variantSizeId: "t8", qty: 1 },
+        { productId: "p7", variantId: "v-oro2", variantSizeId: "t8", qty: 1 },
+      ],
+    });
+    expect(res.data).toMatchObject({ withdrawn: true, units: 2 });
+    const areton = (await getDoc(doc(reader, "products/p7"))).data()!;
+    expect(areton.variants[0].sizes.find((s: { id: string }) => s.id === "t8").quantityOnHand).toBe(3); // 1 + 2
+    expect(areton.variants[0].sizes.find((s: { id: string }) => s.id === "t9").quantityOnHand).toBe(2); // intacta
   });
 });
 
