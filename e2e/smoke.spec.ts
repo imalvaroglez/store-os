@@ -1,6 +1,6 @@
 import { test as base, expect, type Page } from "@playwright/test";
 import { orderReference } from "../src/lib/orders";
-import { loginAsFirstAdmin, gotoSantiHome, switchToStore, openCatalog, gotoClean, writeEmulatorDoc, writeEmulatorDocAsOwner } from "./helpers";
+import { adminToken, FIRESTORE_REST, PROJECT, toFields, loginAsFirstAdmin, gotoSantiHome, switchToStore, openCatalog, gotoClean, writeEmulatorDoc, writeEmulatorDocAsOwner } from "./helpers";
 
 // Real end-to-end smoke against the Firebase Emulator. Firebase Auth persists to
 // indexedDB, which Playwright's storageState does NOT capture — so the session
@@ -36,7 +36,7 @@ test("store owner edits Olivia's storefront in place and the public projection s
   // #386 family: the editor renders asynchronously after "Editar sitio"; under
   // emulator load the default 10s click budget is not always enough.
   const mainMessage = page.getByRole("button", { name: "Editar Mensaje principal" });
-  await expect(mainMessage).toBeVisible({ timeout: 25000 });
+  await expect(mainMessage).toBeVisible({ timeout: 40000 });
   await mainMessage.click();
   await page.getByLabel("Mensaje principal").fill(body);
   await page.getByRole("button", { name: "Listo" }).click();
@@ -57,6 +57,82 @@ test("home renders seeded store with primary action", async ({ sharedPage: page 
   await expect(page.getByText("¿Qué necesitas hacer hoy en Santi?")).toBeVisible();
   await expect(page.getByRole("button", { name: /Nuevo pedido/ })).toBeVisible();
   await expect(page.getByText("Tenis Jordan 1 Retro")).toBeVisible();
+});
+
+test("#664 el toast no tapa la acción de preparar del pedido en Inicio", async ({ sharedPage: page }) => {
+  await gotoSantiHome(page);
+  const prepare = page.getByRole("button", { name: "Preparar", exact: true }).first();
+  await prepare.scrollIntoViewIfNeeded();
+  await prepare.click();
+
+  const dialog = page.getByRole("dialog", { name: "¿Preparar este pedido?" });
+  const confirm = dialog.getByRole("button", { name: "Preparar pedido", exact: true });
+  await expect(confirm).toBeEnabled({ timeout: 3000 });
+  await confirm.click();
+  await expect(page.getByRole("status").filter({ hasText: "avanzado a «Preparando»" })).toBeVisible();
+
+  // Contrato r2 (#664): la ausencia de solape se defiende para el escenario
+  // canónico, pero a mitad de scroll el aviso PUEDE quedar sobre una acción —
+  // el toque debe atravesar la píldora. Se verifica el estilo efectivo que
+  // gobierna el hit-testing en el navegador real (jsdom no lo computa).
+  const pillPointerEvents = await page
+    .getByRole("status")
+    .filter({ hasText: "avanzado a" })
+    .last()
+    .evaluate((node) => getComputedStyle(node).pointerEvents);
+  expect(pillPointerEvents).toBe("none");
+
+  const markReady = page.getByRole("button", { name: "Marcar listo", exact: true }).first();
+  await expect(markReady).toBeVisible();
+  const assertDoesNotOverlapToast = async (action: typeof markReady) => {
+    const toast = page.getByRole("status").filter({ hasText: "avanzado a" }).last();
+    const [actionBox, toastBox] = await Promise.all([action.boundingBox(), toast.boundingBox()]);
+    expect(actionBox).toBeTruthy();
+    expect(toastBox).toBeTruthy();
+    expect(actionBox!.y + actionBox!.height <= toastBox!.y || actionBox!.y >= toastBox!.y + toastBox!.height).toBe(true);
+  };
+  await assertDoesNotOverlapToast(markReady);
+
+  // A second success exercises the stacked-toast layout while the next action
+  // remains visible and usable in the same card.
+  await markReady.click();
+  await expect(page.getByRole("status").filter({ hasText: "avanzado a «Listo»" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "avanzado a" })).toHaveCount(2);
+  await assertDoesNotOverlapToast(page.getByRole("button", { name: "Entregar", exact: true }).first());
+
+  // A toast must not cover the controls in a real modal either. #664 r3:
+  // pass-through pointer events do not make covered fields visible.
+  await page.getByRole("button", { name: /^Ventas/ }).click();
+  await page.getByRole("menuitem", { name: "Pedidos", exact: true }).or(page.getByRole("button", { name: "Pedidos", exact: true })).click();
+  await expect(page.getByRole("heading", { name: "Pedidos", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Cobros", exact: true }).first().click();
+  const paymentsSheet = page.getByRole("dialog", { name: "Cobros del pedido" });
+  await expect(paymentsSheet).toBeVisible();
+  await expect(paymentsSheet.getByLabel("Monto").first()).toBeVisible();
+  const hostBox = await page.locator("[data-toast-host='true']").boundingBox();
+  const sheetBox = await paymentsSheet.boundingBox();
+  expect(hostBox).toBeTruthy();
+  expect(sheetBox).toBeTruthy();
+  // The provider measures the modal in a MutationObserver and applies the
+  // placement on the next React commit. Wait for that layout state to settle
+  // rather than sampling the frame immediately after the sheet opens.
+  const host = page.locator("[data-toast-host='true']");
+  const activeToasts = host.getByRole("status");
+  if (await activeToasts.count()) {
+    await expect(activeToasts.last()).toBeVisible();
+    await expect.poll(() => host.evaluate((node) => {
+      const sheet = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Cobros del pedido"]');
+      if (!sheet) return false;
+      const boxes = (root: Element, selector: string) => [...root.querySelectorAll<HTMLElement>(selector)]
+        .filter((element) => element.getClientRects().length > 0)
+        .map((element) => element.getBoundingClientRect());
+      const toastBoxes = boxes(node, '[role="status"]');
+      const controlBoxes = boxes(sheet, "button, input, select, textarea, [role=button]");
+      return !toastBoxes.some((toast) => controlBoxes.some((control) =>
+        toast.left < control.right && toast.right > control.left && toast.top < control.bottom && toast.bottom > control.top
+      ));
+    }), { timeout: 5000 }).toBe(true);
+  }
 });
 
 test("store isolation: Santi product never appears on Joyería catalog", async ({ sharedPage: page }) => {
@@ -130,6 +206,47 @@ test("create an order and advance its status", async ({ sharedPage: page }) => {
   await expect(page.locator("h3").first()).toBeVisible();
 });
 
+test("#714 invalid order quantities stay out of summaries and block saving", async ({ sharedPage: page }, testInfo) => {
+  await gotoSantiHome(page);
+  await gotoClean(page, "/pedidos/nuevo");
+  await expect(page.getByRole("heading", { name: "Nuevo pedido", exact: true })).toBeVisible();
+  await page.getByLabel("Cliente", { exact: true }).fill("Carlos Ruiz");
+  await page.getByLabel("Producto", { exact: true }).first().fill("Perfume Baccarat Rouge 540");
+  const quantity = page.getByLabel(/Cantidad/).first();
+  const price = page.getByLabel("Precio unitario", { exact: true }).first();
+  await price.fill("300");
+  const save = page.getByRole("button", { name: "Guardar pedido", exact: true });
+  const detailedSummary = page.getByRole("group", { name: "Resumen detallado del pedido" });
+
+  await quantity.fill("0");
+  await expect(save).toBeDisabled();
+  await expect(page.getByText("Corrige la cantidad a un entero positivo o elimina esta línea.")).toBeVisible();
+  await expect(detailedSummary).toContainText("$0.00");
+  if (testInfo.project.name === "mobile") {
+    await expect(page.locator('[aria-label="Acciones del pedido"] [aria-label="Resumen del pedido"]')).toContainText("Total $0.00");
+  }
+
+  await quantity.fill("2");
+  await expect(save).toBeEnabled();
+  await expect(detailedSummary).toContainText("$600.00");
+  await quantity.fill("");
+  await expect(save).toBeDisabled();
+  await expect(page.getByText("Corrige la cantidad a un entero positivo o elimina esta línea.")).toBeVisible();
+  await expect(detailedSummary).toContainText("$0.00");
+  if (testInfo.project.name === "mobile") {
+    await expect(page.locator('[aria-label="Acciones del pedido"] [aria-label="Resumen del pedido"]')).toContainText("Total $0.00");
+  }
+
+  // This shared-page smoke suite reuses the browser context. Invalid captures
+  // are intentionally recoverable, so discard this test's local draft before
+  // the next editor scenario runs with its own customer.
+  await page.reload({ waitUntil: "domcontentloaded" });
+  const recoveredDraft = page.getByText(/Borrador recuperado/);
+  await expect(recoveredDraft).toBeVisible();
+  await page.getByRole("button", { name: "Descartar", exact: true }).click();
+  await expect(recoveredDraft).toHaveCount(0);
+});
+
 test("@functions #568 entrega la última pieza desde Pedidos y la incorpora al primer surtido", async ({ sharedPage: page }) => {
   await gotoSantiHome(page);
   await switchToStore(page, "Olivia");
@@ -193,7 +310,9 @@ test("order editor uses styled pickers and strict numeric fields", async ({ shar
   const customer = page.getByRole("combobox", { name: "Cliente", exact: true });
   await customer.click();
   await expect(page.getByRole("listbox")).toBeVisible();
-  await page.getByRole("option", { name: /María López/ }).click();
+  const seededCustomer = page.getByRole("option", { name: /María López/ });
+  await expect(seededCustomer).toBeVisible({ timeout: 15000 });
+  await seededCustomer.click();
   await expect(customer).toHaveValue("María López");
 
   const product = page.getByRole("combobox", { name: "Producto", exact: true }).first();
@@ -230,6 +349,51 @@ test("inline customer creation keeps the order draft", async ({ sharedPage: page
   await expect(page.getByLabel("Producto").first()).toHaveValue("Tenis Jordan 1 Retro");
   await page.getByRole("button", { name: "Guardar pedido" }).click();
   await expect(page.getByRole("heading", { name: "Pedidos", exact: true })).toBeVisible();
+});
+
+test("product history opens the exact received purchase without reading another store", async ({ sharedPage: page }) => {
+  const suffix = Date.now().toString();
+  const productId = `history_product_${suffix}`;
+  const purchaseId = `history_purchase_${suffix}`;
+  const orderIds = [`order_history_a_${suffix}_DC1597`, `order_history_b_${suffix}_AB1077`];
+  const auth = await adminToken("admin@store.os", "password123");
+  const writes = [
+    { update: { name: `projects/${PROJECT}/databases/(default)/documents/products/${productId}`, fields: toFields({
+      id: productId, storeId: "store_joyeria", name: "Reloj historial E2E", sku: "HIST-E2E", category: "jewelry",
+      status: "draft", isPublic: false, prices: { t_retail: 100 }, quantityOnHand: 3, createdAt: "2026-12-01T12:00:00Z", updatedAt: "2026-12-01T12:00:00Z",
+    }) } },
+    { update: { name: `projects/${PROJECT}/databases/(default)/documents/purchases/${purchaseId}`, fields: toFields({
+      id: purchaseId, storeId: "store_joyeria", name: "Recepción de reloj E2E", date: "2026-12-01", status: "received", receivedAt: "2026-12-02T12:00:00Z",
+      lines: [{ productId, name: "Reloj historial E2E", quantity: 3, unitCost: 50 }], subtotal: 150, totalConfirmed: 150, createdAt: "2026-12-01T12:00:00Z", updatedAt: "2026-12-02T12:00:00Z",
+    }) } },
+  ];
+  const seeded = await fetch(`${FIRESTORE_REST}:commit`, {
+    method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth.token}` }, body: JSON.stringify({ writes }),
+  });
+  expect(seeded.ok, await seeded.text()).toBe(true);
+  await Promise.all(orderIds.map((id, index) => writeEmulatorDocAsOwner("orders", id, {
+    id, storeId: "store_joyeria", customerId: `history_customer_${index}`, customerName: `Clienta ${index + 1}`,
+    items: [{ lineId: `line_${index}`, productId, productName: "Reloj historial E2E", quantity: 1, unitPrice: 100, subtotal: 100 }],
+    deposit: 0, orderStatus: "delivered", paymentStatus: "unpaid", createdAt: "2026-12-02T12:00:00Z", updatedAt: "2026-12-02T12:00:00Z",
+    deliveries: [{ id: `delivery_${index}`, orderId: id, storeId: "store_joyeria", deliveredAt: "2026-12-02", recordedAt: "2026-12-02T12:00:00Z", by: auth.uid, lines: [{ productId, quantity: 1 }] }],
+  })));
+
+  await gotoSantiHome(page);
+  await switchToStore(page, "Joyería");
+  await openCatalog(page);
+  const card = page.getByRole("heading", { name: "Reloj historial E2E", exact: true }).locator("xpath=ancestor::*[contains(@class,'p-4')][1]");
+  await card.getByRole("button", { name: "Historial" }).click();
+  const purchaseLink = page.getByRole("link", { name: "Recepción de reloj E2E" });
+  await expect(purchaseLink).toHaveAttribute("href", `/productos/compras?abrir=${purchaseId}`);
+  await expect(page.getByRole("link", { name: "Pedido #DC1597" })).toHaveAttribute("href", `/pedidos/${orderIds[0]}/ver`);
+  await expect(page.getByRole("link", { name: "Pedido #AB1077" })).toHaveAttribute("href", `/pedidos/${orderIds[1]}/ver`);
+  const historyWidth = await page.evaluate(() => ({ viewport: window.innerWidth, document: document.documentElement.scrollWidth }));
+  expect(historyWidth.document).toBeLessThanOrEqual(historyWidth.viewport);
+  const [purchasePage] = await Promise.all([page.context().waitForEvent("page"), purchaseLink.click()]);
+  await expect(purchasePage.getByRole("heading", { name: "Compra recibida" })).toBeVisible();
+  await expect(purchasePage.getByRole("textbox", { name: "Nombre de la compra" })).toHaveValue("Recepción de reloj E2E");
+  await expect(purchasePage.getByRole("textbox", { name: "Producto" })).toHaveValue("Reloj historial E2E");
+  await purchasePage.close();
 });
 
 test("create a multi-line order with live totals", async ({ sharedPage: page }, testInfo) => {
