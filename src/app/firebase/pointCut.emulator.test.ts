@@ -4,7 +4,7 @@
 // production would. The happy path is the issue's own worked example.
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
-import { connectFirestoreEmulator, deleteDoc, doc, getDoc, setDoc, type Firestore } from "firebase/firestore";
+import { connectFirestoreEmulator, deleteDoc, doc, getDoc, setDoc, updateDoc, type Firestore } from "firebase/firestore";
 import { initializeFirestore } from "firebase/firestore";
 import { initializeApp, type FirebaseApp } from "firebase/app";
 import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from "firebase/auth";
@@ -276,6 +276,50 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
 
     expect((await getDoc(doc(holder.db, "pointOperations/corte_cut-zero-quantity"))).exists()).toBe(false);
     expect((await getDoc(doc(holder.db, "pointEntries/pe-cut-1"))).data()!.consumedQty).toBe(consumedBefore);
+  });
+
+  it.each([
+    ["precio cero", { markedPriceCents: 0, soldQty: 1 }, /precio marcado/i],
+    ["cantidad fraccional", { markedPriceCents: 10000, soldQty: 1.5 }, /entera/i],
+  ])("rechaza %s sin crear operación ni alterar inventario", async (_label, line, error) => {
+    const consumedBefore = (await getDoc(doc(holder.db, "pointEntries/pe-cut-1"))).data()!.consumedQty;
+    const intentId = `cut-invalid-${String(line.markedPriceCents)}-${String(line.soldQty).replace(".", "-")}`;
+    await expect(callCut(operator.app, "registerPointCut", {
+      storeId: "pt-store", pointId: PT, intentId, effectiveDate: "2026-11-26",
+      commissionRate: 0.2, lines: [{ productId: "p1", ...line }],
+      expectedSaleAllocations: [], expectedWriteOffAllocations: [],
+    })).rejects.toThrow(error);
+
+    expect((await getDoc(doc(holder.db, `pointOperations/corte_${intentId}`))).exists()).toBe(false);
+    expect((await getDoc(doc(holder.db, "pointEntries/pe-cut-1"))).data()!.consumedQty).toBe(consumedBefore);
+  });
+
+  it("rechaza el precio que cambió a cero después de revisar, sin escribir ni consumir", async () => {
+    const entryId = "pe-cut-price-changed-to-zero";
+    const entryRef = doc(holder.db, `pointEntries/${entryId}`);
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), `pointEntries/${entryId}`), {
+        id: entryId, storeId: "pt-store", pointId: PT, productId: "p1",
+        productName: "Reloj", entryDate: "2026-11-01", quantity: 2, consumedQty: 0,
+        markedPriceCents: 10000, unitCostCents: 5000, createdAt: NOW, updatedAt: NOW,
+      });
+    });
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), `pointEntries/${entryId}`), { markedPriceCents: 0 });
+    });
+
+    await expect(callCut(operator.app, "registerPointCut", {
+      storeId: "pt-store", pointId: PT, intentId: "cut-price-changed-to-zero", effectiveDate: "2026-11-26",
+      commissionRate: 0.2,
+      // The operator reviewed this valid price and exact allocation. Before
+      // confirmation the entry's price was corrected to zero.
+      lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 1 }],
+      expectedSaleAllocations: [{ lineIndex: 0, allocations: [{ entryId, quantity: 1 }] }],
+      expectedWriteOffAllocations: [],
+    })).rejects.toThrow(/faltan/i);
+
+    expect((await getDoc(doc(holder.db, "pointOperations/corte_cut-price-changed-to-zero"))).exists()).toBe(false);
+    expect((await getDoc(entryRef)).data()!.consumedQty).toBe(0);
   });
 
   it("una operadora ajena a la tienda no puede registrar cortes", async () => {
