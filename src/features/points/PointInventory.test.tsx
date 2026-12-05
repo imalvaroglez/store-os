@@ -80,6 +80,27 @@ const priceQty = (label: string, money: string) =>
   screen.getAllByLabelText(`Piezas de ${label} a ${money}`)[0] as HTMLInputElement;
 
 describe("PointInventory · inventario consolidado (#597)", () => {
+  it("filtra la captura por búsqueda y por filas con cambios sin perder la selección", () => {
+    const entries = [
+      entryOf("e-cartera", { productName: "Cartera de piel", quantity: 3 }),
+      entryOf("e-bolsa", { productId: "p_bolsa", productName: "Bolsa de mano", quantity: 2 }),
+    ];
+    mountInventory({ entries });
+
+    const cartera = "Cartera de piel";
+    fireEvent.click(selectRow(cartera));
+    fireEvent.change(rowQty(cartera), { target: { value: "2" } });
+    fireEvent.click(screen.getByLabelText("Ver sólo filas con cambios"));
+    expect(screen.getByLabelText(`Seleccionar ${cartera}`)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Seleccionar Bolsa de mano")).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Buscar en el punto"), { target: { value: "bolsa" } });
+    expect(screen.getByText("Sin resultados para esta búsqueda.")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Ver sólo filas con cambios"));
+    expect(screen.getByLabelText("Seleccionar Bolsa de mano")).toBeInTheDocument();
+    expect(screen.getByText("1 fuera de la vista")).toBeInTheDocument();
+  });
+
   it("consolida dos entregas del mismo producto y variante en una fila con disponibilidad absoluta", () => {
     mountInventory({
       entries: [
