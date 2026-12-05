@@ -12,9 +12,11 @@ sobre un SHA congelado de `main`). No abre gates nuevos; no relaja ninguno.
   permite uso comercial de Store OS y el PO no autorizó cambiar de plan ni
   añadir servicios. Si en el futuro se autoriza una ruta compatible, Hobby
   tendría precisión por hora (±59 min), sin garantía horaria.
-- **GitHub Actions conserva `30 13 * * *` UTC = 07:30 CDMX** como tercera
-  oportunidad. Su historial en este repo mostró retrasos de 5 h 49 min a
-  8 h 20 min, por lo que no se usa como único reloj de la ventana.
+- **GitHub Actions mantiene `30 13 * * *` UTC = 07:30 CDMX** como la única
+  automatización programada activa actualmente; su historial en este repo
+  mostró retrasos de 5 h 49 min a 8 h 20 min, así que no garantiza el inicio
+  diario. Sería la tercera oportunidad solo si en el futuro se activara el
+  diseño Vercel.
 - Duración medida del release dispatch: **18–25 min** (suites + deploy-rules +
   deploy + verificación). Si una ruta Vercel compatible se autorizara y el
   primer cron arrancara dentro de su precisión, la verificación normalmente
