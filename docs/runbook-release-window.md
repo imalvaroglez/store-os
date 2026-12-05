@@ -59,9 +59,10 @@ sobre un SHA congelado de `main`). No abre gates nuevos; no relaja ninguno.
   (autenticación del endpoint) y `GITHUB_RELEASE_TOKEN` (token fine-grained con
   permiso `Actions: read/write` únicamente en este repositorio). Nunca se
   registran sus valores. La función responde 503 si falta alguno. El PO ya
-  autorizó configurarlos una vez satisfechas las compuertas; siguen pendientes
-  la verificación del plan Vercel y el gate P0 de respaldos #693 antes de
-  cambiar secretos o publicar la función en producción.
+  autorizó configurarlos solo cuando se satisfagan las compuertas y el hosting
+  sea elegible. El plan Hobby de Vercel fue verificado el 5-dic y no permite el
+  uso comercial de Store OS; además sigue pendiente el gate P0 de respaldos
+  #693. No cambiar secretos ni publicar la función en producción.
 - El volumen esperado es de dos invocaciones diarias; cada una hace cinco
   consultas pequeñas de estados activos y una lectura del día (con páginas
   adicionales solo si hay más de 100 corridas hoy), más un despacho cuando
@@ -147,7 +148,9 @@ Verificación del 5-dic-2026: `vercel whoami --format json` confirma que el equi
 
 La compatibilidad comercial **no se cumple**: los términos de Hobby limitan el uso a personal o no comercial, mientras Store OS se usa para administrar tiendas comerciales. En consecuencia, el plan actual no autoriza activar estos Cron para Store OS. El PO indicó no cambiar de plan ni contratar otro servicio; por ello no configurar `CRON_SECRET` ni `GITHUB_RELEASE_TOKEN`, no publicar esta Function en producción y mantener el respaldo manual deliberado. El plan también afecta al proyecto actual alojado en ese equipo; resolver ese alcance existente queda fuera de esta autorización. Referencias vigentes: [plan Hobby](https://vercel.com/docs/plans/hobby), [uso y precios de Cron](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing), [términos de Vercel](https://vercel.com/legal/terms).
 
-Con el plan autorizado y después de satisfacer #693, configurar únicamente en Production:
+La lista siguiente solo aplica si en el futuro existe una ruta de hosting
+comercialmente elegible y se satisface #693. No aplicar mientras rija el plan
+Hobby actual ni cambiar de plan o contratar servicios para habilitarla:
 
 - `CRON_SECRET`: valor aleatorio de al menos 32 bytes, tipo `Secret` en el panel de Vercel (tipo `sensitive` en la API), solo Production.
 - `GITHUB_RELEASE_TOKEN`: token fine-grained con acceso únicamente a `imalvaroglez/store-os`, permiso `Actions: read/write`, tipo `Secret`/`sensitive`, solo Production y vencimiento de 90 días. No conceder acceso a otros repositorios. Referencias: [permisos de Actions para fine-grained tokens](https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens) y [vencimiento de tokens](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens).
