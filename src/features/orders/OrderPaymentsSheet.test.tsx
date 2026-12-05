@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../design-system";
 import { CONVERTED_ORDER_MESSAGE, StaleOrderError } from "../../app/firebase/firestoreData";
 import { OrderPaymentsSheet } from "./OrderPaymentsSheet";
+import { orderReference } from "../../lib/orders";
 import type { Order, OrderPayment } from "../../types";
 
 const store = vi.hoisted(() => ({
@@ -11,7 +12,7 @@ const store = vi.hoisted(() => ({
   loadOrderPayments: vi.fn(),
   registerOrderPayment: vi.fn(),
   materializeInheritedDeposit: vi.fn(),
-  state: { stores: [{ id: "s1", ownerUid: "owner-1" }], orders: [] as Order[] },
+  state: { stores: [{ id: "s1", ownerUid: "owner-1" }], orders: [] as Order[], customers: [] },
   authUser: { uid: "owner-1", role: "member" } as { uid: string; role: string } | null,
 }));
 vi.mock("../../app/StoreProvider", () => ({ useStore: () => store }));
@@ -49,6 +50,10 @@ function renderSheet(o: Order = order, onConverted?: (pointId: string) => void) 
 }
 
 describe("OrderPaymentsSheet", () => {
+  it("identifica el pedido y a la clienta en el título", () => {
+    renderSheet({ ...order, customerName: "Ana QA" });
+    expect(screen.getByRole("heading", { name: `Cobros del pedido #${orderReference(order.id)} · Ana QA` })).toBeTruthy();
+  });
   beforeEach(() => {
     store.payments = [];
     store.state.orders = [];
@@ -451,7 +456,7 @@ describe("#455 r4 — anticipo sin doble conteo", () => {
     const partial: Order = { ...inheritedOrder, items: [{ lineId: "l1", productName: "Caja adviento", quantity: 1, unitPrice: 2500, subtotal: 2500 }] };
     store.registerOrderPayment.mockClear();
     renderSheet(partial);
-    await waitFor(() => expect(screen.getByRole("dialog", { name: "Cobros del pedido" })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("dialog", { name: /Cobros del pedido/ })).toBeInTheDocument());
     fireEvent.change(screen.getByLabelText("Fecha del anticipo"), { target: { value: "2026-10-31" } });
     fireEvent.change(screen.getByLabelText("Monto"), { target: { value: "2500" } });
     fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
@@ -461,7 +466,7 @@ describe("#455 r4 — anticipo sin doble conteo", () => {
 
   it("con el anticipo cubriendo todo, el formulario de cobro desaparece (el caso se cierra solo)", async () => {
     renderSheet(inheritedOrder);
-    await waitFor(() => expect(screen.getByRole("dialog", { name: "Cobros del pedido" })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("dialog", { name: /Cobros del pedido/ })).toBeInTheDocument());
     expect(screen.getByText(/no hay nada nuevo que cobrar/i)).toBeInTheDocument();
     expect(screen.queryByLabelText("Monto")).toBeNull();
   });
@@ -516,7 +521,7 @@ describe("#369 pedido cancelado: Cobros en modo consulta", () => {
         <OrderPaymentsSheet order={cancelled} open onClose={() => {}} />
       </ToastProvider>
     );
-    await screen.findByText("Cobros del pedido");
+    await screen.findByRole("heading", { name: /Cobros del pedido/ });
     expect(screen.queryByRole("button", { name: "Registrar cobro" })).toBeNull();
     expect(screen.queryByLabelText("Monto")).toBeNull();
     expect(screen.getByText(/pedido cancelado/i)).toBeInTheDocument();

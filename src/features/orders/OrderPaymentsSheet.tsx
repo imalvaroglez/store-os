@@ -57,6 +57,9 @@ export function OrderPaymentsSheet({
   prefillAmountCents?: number | null;
 }) {
   const { payments, loadOrderPayments, registerOrderPayment, materializeInheritedDeposit, draftOwnerId, state, authUser } = useStore();
+  const customerName = order.customerName || state.customers.find((customer) =>
+    customer.id === order.customerId && customer.storeId === order.storeId
+  )?.name || "Sin cliente";
   const toast = useToast();
   const [amountText, setAmountText] = useState("");
   useEffect(() => {
@@ -278,7 +281,7 @@ export function OrderPaymentsSheet({
         setAdjustOpen(false);
         onClose();
       }}
-      title="Cobros del pedido"
+      title={`Cobros del pedido #${orderReference(order.id)} · ${customerName}`}
     >
       <div className="space-y-4">
         <div className="grid grid-cols-3 gap-3">

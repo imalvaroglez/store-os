@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../design-system";
 import { OrderCard } from "./OrderCard";
 import { cdmxToday } from "../../lib/monthlyClose";
+import { orderReference } from "../../lib/orders";
 import type { Order, OrderPayment, Purchase } from "../../types";
 
 const { state, activeStore, holder } = vi.hoisted(() => ({
@@ -190,7 +191,7 @@ it("opens receipt capture instead of declaring a legacy deposit collection succe
   const edit = vi.fn();
   render(<ToastProvider><OrderCard order={{ ...order, items: [{ productName: "Pieza", quantity: 1, unitPrice: 1000, subtotal: 1000 }], paymentsReceivedCents: 40000 }} onEdit={edit} /></ToastProvider>);
   fireEvent.click(screen.getByRole("button", { name: "Cobrar" }));
-  expect(screen.getByRole("dialog", { name: "Cobros del pedido" })).toBeInTheDocument();
+  expect(screen.getByRole("dialog", { name: `Cobros del pedido #${orderReference(order.id)} · Sofía` })).toBeInTheDocument();
   await waitFor(() => expect(screen.getByRole("button", { name: "Registrar cobro" })).toBeEnabled());
   expect(holder.upsertOrder).not.toHaveBeenCalled();
   expect(edit).not.toHaveBeenCalled();
@@ -270,7 +271,7 @@ describe("one-tap collection reconciliation (#218, contrato r4)", () => {
     holder.registerOrderPayment.mockReset();
     render(<ToastProvider><OrderCard order={withRecords} onEdit={() => {}} /></ToastProvider>);
     fireEvent.click(screen.getByRole("button", { name: "Cobrar" }));
-    expect(await screen.findByRole("dialog", { name: "Cobros del pedido" })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: `Cobros del pedido #${orderReference(order.id)} · Sofía` })).toBeInTheDocument();
     expect(holder.registerOrderPayment).not.toHaveBeenCalled();
   });
 
@@ -354,7 +355,7 @@ describe("entregar con evidencia (#333)", () => {
     };
     const rendered = render(<ToastProvider><OrderCard order={withProduct} onEdit={() => {}} /></ToastProvider>);
     fireEvent.click(screen.getByRole("button", { name: "Entregar" }));
-    expect(await screen.findByRole("dialog", { name: "Entrega del pedido" })).toBeTruthy();
+    expect(await screen.findByRole("dialog", { name: `Entrega del pedido #${orderReference(order.id)} · Sofía` })).toBeTruthy();
     // The plain status advance did NOT happen — the evidence flow owns it now.
     expect(holder.upsertOrder).not.toHaveBeenCalled();
     rendered.unmount();

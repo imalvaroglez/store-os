@@ -9,11 +9,15 @@ import { Button, Dialog, Sheet, TextField, useToast } from "../../design-system"
 import { supplyAvailableQuantity, supplyAverageUnitCostCents } from "../../lib/expenses";
 import { formatMoneyExact } from "../../lib/money";
 import { uid } from "../../lib/ids";
+import { orderReference } from "../../lib/orders";
 import { suggestOrderPackaging, type PackagingSuggestionLine } from "../../lib/packaging";
 import type { Order } from "../../types";
 
 export function PackagingSheet({ order, onClose }: { order: Order; onClose: () => void }) {
   const { state, activeStore, consumeSupply } = useStore();
+  const customerName = order.customerName || state.customers.find((customer) =>
+    customer.id === order.customerId && customer.storeId === order.storeId
+  )?.name || "Sin cliente";
   const toast = useToast();
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -102,7 +106,7 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
   }
 
   return (
-    <Sheet open onClose={onClose} title="Empaques del pedido">
+    <Sheet open onClose={onClose} title={`Empaques del pedido #${orderReference(order.id)} · ${customerName}`}>
       <div className="space-y-4">
         {/* #563: a converted order's packaging records are history — the
             sheet consults what was consumed; new consumptions would charge
