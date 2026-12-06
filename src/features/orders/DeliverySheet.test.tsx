@@ -170,6 +170,33 @@ describe("DeliverySheet (#333)", () => {
     expect(screen.getByText(/28 nov/)).toBeTruthy();
     expect(screen.getByText("Pendientes")).toBeTruthy();
   });
+
+  it("no muestra una captura vacía cuando ya se entregaron todas las piezas", () => {
+    const delivered: Order = {
+      ...order,
+      deliveries: [
+        {
+          id: "dev1",
+          orderId: "o1",
+          storeId: "s1",
+          deliveredAt: "2026-11-28",
+          recordedAt: "2026-11-28T10:00:00.000Z",
+          by: "u1",
+          lines: [
+            { productId: "p1", quantity: 2 },
+            { productId: "p2", variantId: "v_dorado", quantity: 1 },
+          ],
+        },
+      ],
+    };
+
+    renderSheet(delivered);
+
+    expect(screen.getByRole("list", { name: "Entregas registradas" })).toBeTruthy();
+    expect(screen.queryByLabelText("Entregar")).toBeNull();
+    expect(screen.queryByLabelText("Fecha de entrega")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Registrar entrega" })).toBeNull();
+  });
 });
 
 // #667 — la hoja de entrega y sus acciones con dimensiones proporcionadas:
@@ -184,5 +211,7 @@ describe("DeliverySheet geometría (#667)", () => {
     expect(registrar.className).toContain("sm:w-auto");
     expect(registrar.parentElement?.className).toContain("flex");
     expect(registrar.parentElement?.className).toContain("justify-end");
+    const date = screen.getByLabelText("Fecha de entrega");
+    expect(date.closest(".max-w-xs")).toBeTruthy();
   });
 });

@@ -117,44 +117,46 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
             ))}
           </ul>
         )}
-        <div className="space-y-3 rounded-xl bg-surface p-3 ring-1 ring-edge">
-          {pending.map((line) => (
-            <div key={line.key} className="flex items-end justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-sm text-on-surface wrap-break-word">{nameFor(line.productId, line.variantId)}</p>
-                <p className="text-xs text-on-surface-soft">Pendientes: {line.quantity}</p>
+        {pending.length > 0 && (
+          <>
+            <div className="space-y-3 rounded-xl bg-surface p-3 ring-1 ring-edge">
+              {pending.map((line) => (
+                <div key={line.key} className="flex items-end justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm text-on-surface wrap-break-word">{nameFor(line.productId, line.variantId)}</p>
+                    <p className="text-xs text-on-surface-soft">Pendientes: {line.quantity}</p>
+                  </div>
+                  <div className="w-28 shrink-0">
+                    <TextField
+                      label="Entregar"
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      value={quantityFor(line.key, line.quantity)}
+                      onChange={(event) =>
+                        setQuantityText((current) => ({ ...current, [line.key]: sanitizeIntegerInput(event.target.value) }))
+                      }
+                    />
+                  </div>
+                </div>
+              ))}
+              <div className="w-full max-w-xs">
+                <TextField label="Fecha de entrega" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
               </div>
-              <div className="w-28 shrink-0">
-                <TextField
-                  label="Entregar"
-                  type="text"
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  value={quantityFor(line.key, line.quantity)}
-                  onChange={(event) =>
-                    setQuantityText((current) => ({ ...current, [line.key]: sanitizeIntegerInput(event.target.value) }))
-                  }
-                />
-              </div>
-            </div>
-          ))}
-          {pending.length > 0 && (
-            <>
-              <TextField label="Fecha de entrega" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
               <p className="text-xs text-on-surface-soft">
                 La fecha es la del día en que la clienta recibió las piezas; si registras tarde, escribe la fecha real.
               </p>
-            </>
-          )}
-        </div>
-        {/* #667: full-width keeps the comfortable mobile target; on desktop
-            the action sizes to its content instead of stretching across the
-            whole sheet. */}
-        <div className="flex justify-end">
-          <Button full className="sm:w-auto" disabled={saving || pending.length === 0} onClick={() => void submit()}>
-            {saving ? "Registrando…" : "Registrar entrega"}
-          </Button>
-        </div>
+            </div>
+            {/* #667: full-width keeps the comfortable mobile target; on desktop
+                the action sizes to its content instead of stretching across the
+                whole sheet. */}
+            <div className="flex justify-end">
+              <Button full className="sm:w-auto" disabled={saving} onClick={() => void submit()}>
+                {saving ? "Registrando…" : "Registrar entrega"}
+              </Button>
+            </div>
+          </>
+        )}
         <Dialog
           open={balanceConfirmCents !== null}
           title="Entregar con saldo pendiente"
