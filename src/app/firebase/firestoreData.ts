@@ -39,7 +39,7 @@ import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../feature
 import { DeliveryEvidenceError, deliveryEvidenceError, deliveryValidationError, orderFullyDelivered } from "../../lib/deliveries";
 import { buildManualPriceEvents, priceChangeEvent, type PriceChangeEvent, type RuleChangeEvent } from "../../lib/priceDiagnostics";
 import { buildCloseSnapshot, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
-import { buildProfitDistributionDoc, type ProfitDistributionDoc } from "../../lib/profitDistribution";
+import type { ProfitDistributionDoc } from "../../lib/profitDistribution";
 import {
   INHERITED_DEPOSIT_PAYMENT_ID,
   docReceivedCents,
@@ -52,6 +52,7 @@ import { normalizeEmail, type AppUser } from "./auth";
 import type { AppState, Store, Storefront, Product, ProductVariant, Customer, Order, Category, Supplier, Purchase, OrderPayment, OrderCreditLedgerEntry, LooseExpense, ExpenseAssignment, OrderSaleExpense, SupplyConsumption, StorePackaging, PricingRulesConfig, PricingRule, OrderDelivery, CardPayment, StoreFinancials } from "../../types";
 import { applyCreditTrusted, releaseCreditTrusted } from "./creditFunctions";
 import { convertOrderTrusted, type ConvertOrderResult } from "./pointFunctions";
+import { authorizeProfitDistributionTrusted, type AuthorizeProfitDistributionInput } from "./profitDistributionFunctions";
 import { IncidentEvidenceError, incidentEvidenceError, incidentState } from "../../features/orders/incidents";
 import { reconcileIncidentMoney, restitutionReleasedCents } from "../../features/orders/incidentMoney";
 import type { OrderIncident, OrderIncidentEvent, RankingConfirmation, PointEntry, PointOfSale, PointExhibitor, PointOperation } from "../../types";
@@ -565,40 +566,14 @@ export async function loadProfitDistributions(
     .sort((a, b) => (a.authorizedAt < b.authorizedAt ? -1 : 1));
 }
 
-/** #459: authorize a distribution — IDEMPOTENT per period; rules enforce
- * OWNER-ONLY (same contract as closes).
- * #459 r4 (CRÍTICO): existence is checked with the store-scoped QUERY — a
- * direct get of a not-yet-existing doc makes the rules dereference
- * resource.data on null and EVERY first authorization died with
- * permission-denied (verified by the review's emulator probes). The query
- * also makes a RETRY idempotent in business terms: the period's existing
- * authorization is returned untouched instead of minting a second doc with
- * a fresh timestamp id. */
+/** #632: money authorizations go through the trusted callable, which confirms
+ * the owner, current official close, exact split, pending period cap and
+ * idempotent attempt before creating the append-only record. Rules reject SDK
+ * writes, including those made directly by the owner. */
 export async function authorizeProfitDistribution(
-  doc_: ReturnType<typeof buildProfitDistributionDoc>
+  doc_: AuthorizeProfitDistributionInput
 ): Promise<{ id: string }> {
-  const { db } = getFirebase();
-  // #459 r6: idempotency is per INTENT (the doc id itself is deterministic
-  // in tienda+periodo+intentId). A retry after a lost response re-reads the
-  // existing doc; two LEGITIMATE authorizations — even of the SAME amount —
-  // carry different intents and both write. A same-intent race loses exactly
-  // one writer to the immutable-doc rule and resolves to the winner.
-  const ref = doc(db, "profitDistributions", doc_.id);
-  const existing = await getDoc(ref);
-  if (existing.exists()) return { id: doc_.id };
-  try {
-    await setDoc(ref, doc_ as unknown as Record<string, unknown>);
-    return { id: doc_.id };
-  } catch (error) {
-    const code = error && typeof error === "object" && "code" in error ? (error as { code?: string }).code : undefined;
-    if (code === "permission-denied") {
-      // The concurrent twin of THIS intent already wrote it (rules: update
-      // false) — the retry contract holds.
-      const winner = await getDoc(ref);
-      if (winner.exists()) return { id: doc_.id };
-    }
-    throw error;
-  }
+  return authorizeProfitDistributionTrusted(doc_);
 }
 
 /** #458: read the latest AUTHORIZED close snapshot for a period (if any). */
@@ -3577,7 +3552,7 @@ export async function loadCloseReconciliation(
  * a save from a stale clone throws a typed conflict instead of silently
  * winning. Rules enforce owner-only writes for the store. */
 export async function saveCloseReconciliation(
-  doc_: CloseReconciliationDoc
+  doc_: CloseReconciliationDoc & { deleteFields?: Array<"observed" | "personalCardCharges" | "priorDistributionTransfers"> }
 ): Promise<CloseReconciliationDoc> {
   const { db } = getFirebase();
   const ref = doc(db, "closeReconciliations", doc_.id);
@@ -3586,9 +3561,30 @@ export async function saveCloseReconciliation(
     if (current.exists() && (current.get("revision") as number) !== doc_.revision) {
       throw new Error("CONFLICT: la conciliación cambió en otra sesión; recarga y vuelve a intentar.");
     }
-    const next = { ...doc_, revision: doc_.revision + 1 };
+    // #632: an older build (e.g. the one still serving production during a
+    // deploy) saves from ITS OWN document shape — a full replace would erase
+    // fields it does not know about, like the statement confirmation. Merge:
+    // keep every stored key this build does not manage, then overlay ours.
+    const currentData = current.exists() ? ((current.data() as Record<string, unknown>) ?? {}) : {};
+    const { deleteFields = [], ...document } = doc_;
+    const next: Record<string, unknown> = { ...currentData, ...document, revision: doc_.revision + 1 };
+    // A known field can be intentionally cleared. Keep forward-compatible
+    // unknown keys by default, but honor explicit deletions from this editor.
+    for (const field of deleteFields) delete next[field];
     tx.set(ref, next as unknown as Record<string, unknown>);
     return next;
   });
   return saved as CloseReconciliationDoc;
+}
+
+/** #632: every reconciliation of the store (for the card-cycle view: personal
+ * charges and statement confirmations across periods). */
+export async function loadCloseReconciliations(
+  storeId: string
+): Promise<Array<CloseReconciliationDoc>> {
+  const { db } = getFirebase();
+  const snap = await getDocs(
+    query(collection(db, "closeReconciliations"), where("storeId", "==", storeId))
+  );
+  return snap.docs.map((d) => ({ ...(d.data() as CloseReconciliationDoc), id: d.id }));
 }
