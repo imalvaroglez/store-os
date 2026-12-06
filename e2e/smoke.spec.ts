@@ -1,3 +1,4 @@
+import { test as base, expect, type Page } from "@playwright/test";
 import {
   adminToken,
   FIRESTORE_REST,
