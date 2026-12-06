@@ -30,7 +30,7 @@ import { hasVisibleText, looseText } from "../../lib/text";
 import { landScrollTop, useListRestore } from "../../lib/listRestore";
 import { loadClosesForStore } from "../../app/firebase/firestoreData";
 import { formatDate, todayIso } from "../../lib/dates";
-import { orderTotals } from "../../lib/orders";
+import { orderItems, orderTotals } from "../../lib/orders";
 import { formatMoneyExact, parseAmount } from "../../lib/money";
 import { orderAmountCents } from "../../lib/orderMoney";
 import { REGULAR_TIER_ID, tiersForStore } from "../../lib/pricing";
@@ -245,6 +245,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [surtidoOrder, setSurtidoOrder] = useState<Order | null>(null);
   const [pickingOrder, setPickingOrder] = useState(false);
   const [physicalDate, setPhysicalDate] = useState(todayIso());
+  const [conversionError, setConversionError] = useState<string | null>(null);
+  // #568 (contrato 28-nov): Fer's explicit confirmation that every piece of
+  // the picked order stayed at the point to sell later. Only asked (and only
+  // sent) when the order carries a delivery ledger; reset on every pick so a
+  // previous confirmation never leaks into a new preview.
+  const [piecesStayed, setPiecesStayed] = useState(false);
   // #524 corte capture: per-row sold quantities, write-off rows, live plan.
   const [cutOpen, setCutOpen] = useState(false);
   const [soldByRow, setSoldByRow] = useState<Record<string, string>>({});
@@ -263,14 +269,16 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [editError, setEditError] = useState<string | null>(null);
   const createNameRef = useRef<HTMLInputElement>(null);
   const editNameRef = useRef<HTMLInputElement>(null);
-  // A refusal drops the focus when the saving button disables: send it back to
-  // the name, where the operator corrects it.
+  // A refusal drops the focus when the saving field disables: send it back to
+  // the name, where the operator corrects it. #611: per ATTEMPT — a second
+  // refusal with the same text must refocus too, so the deps include the end
+  // of the save, not only the message.
   useEffect(() => {
-    if (createError) createNameRef.current?.focus();
-  }, [createError]);
+    if (!busy && createError) createNameRef.current?.focus();
+  }, [busy, createError]);
   useEffect(() => {
-    if (editError) editNameRef.current?.focus();
-  }, [editError]);
+    if (!busy && editError) editNameRef.current?.focus();
+  }, [busy, editError]);
   const [cutQuery, setCutQuery] = useState("");
   const [onlyChanged, setOnlyChanged] = useState(false);
   const [cutDate, setCutDate] = useState(todayIso());
@@ -856,6 +864,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       toast.success(`Punto «${clean}» creado.`);
       setCreating(false);
       setName("");
+      // #611: the success path retires the reason — reopening «Nuevo punto»
+      // starts clean, never marked by an old refusal.
+      setCreateError(null);
       openPointById(point.id, "points-create");
     } catch (error) {
       setCreateError(pointIdentityRefusal(error, "No se pudo crear el punto de venta. Intenta de nuevo."));
@@ -886,6 +897,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         }
         toast.success("Punto renombrado.");
         setEditingPoint(null);
+        // #611: same retirement of the reason on the success path.
+        setEditError(null);
       } catch (error) {
         setEditError(pointIdentityRefusal(error, "No se pudo renombrar el punto. Intenta de nuevo."));
       } finally {
@@ -899,12 +912,20 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   }, [openPointId]);
   // #524 review (Mayor 1): candidates are the OPEN confirmed orders, newest
   // first, with a search — never an arbitrary cap over a set that grows with
-  // every conversion (the 1.11.0 class of defect).
+  // every conversion (the 1.11.0 class of defect). #568 (contrato 28-nov):
+  // «Entregado» orders join the list — the Pedidos flow flips the status when
+  // the last piece is registered, and such an order can still be the first
+  // surtido when Fer confirms the pieces stayed at the point.
   const candidateOrders = useMemo(() => {
     if (surtidoOrder !== null || !openPoint) return [];
     const needle = orderQuery.trim().toLowerCase();
     return state.orders
-      .filter((o) => o.storeId === storeId && o.orderStatus === "confirmed" && !o.convertedToPointId)
+      .filter(
+        (o) =>
+          o.storeId === storeId &&
+          (o.orderStatus === "confirmed" || o.orderStatus === "delivered") &&
+          !o.convertedToPointId
+      )
       .filter(
         (o) =>
           needle === "" ||
@@ -936,6 +957,18 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         : [],
     [surtidoOrder, openPoint, state.products, storeId, physicalDate]
   );
+  // #568 (contrato 28-nov): the preview asks for the destination confirmation
+  // exactly when the order carries delivery evidence.
+  // #568 r2: delivered WITHOUT a ledger needs the confirmation too.
+  const needsPiecesStayed = (surtidoOrder?.deliveries ?? []).length > 0 || surtidoOrder?.orderStatus === "delivered";
+  const conversionCheck = surtidoOrder
+    ? orderConversionImpediments(surtidoOrder, state.products.filter((product) => product.storeId === storeId), {
+        physicalDate,
+        sealedPeriods,
+        piecesStayedAtPoint: needsPiecesStayed ? piecesStayed : true,
+      })
+    : null;
+  const conversionReason = conversionCheck?.reasons[0] ?? conversionCheck?.lineIssues[0]?.reason ?? null;
 
   async function confirmConversion() {
     if (!surtidoOrder || !openPoint) return;
@@ -948,9 +981,30 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       return;
     }
     if (!isRealDate(physicalDate)) {
-      toast.error("La fecha física de entrega no es una fecha real.");
+      setConversionError("La fecha física de entrega no es una fecha real.");
       return;
     }
+    // #568 (contrato 28-nov): a ledger on the order means the delivered
+    // quantities alone prove nothing — the save carries Fer's explicit
+    // confirmation or it does not happen at all.
+    const hasDeliveryLedger = (surtidoOrder.deliveries ?? []).length > 0;
+    // #568 r2: «Entregado» sin registro de entregas tampoco prueba destino —
+    // la confirmación explícita se exige igual (hallazgo Testing 2-dic).
+    const needsStayConfirmation = hasDeliveryLedger || surtidoOrder.orderStatus === "delivered";
+    if (needsStayConfirmation && !piecesStayed) {
+      setConversionError("Confirma que todas las piezas quedaron en este punto para venderse después.");
+      return;
+    }
+    const currentCheck = orderConversionImpediments(surtidoOrder, state.products.filter((product) => product.storeId === storeId), {
+      physicalDate,
+      sealedPeriods,
+      piecesStayedAtPoint: needsStayConfirmation ? piecesStayed : true,
+    });
+    if (!currentCheck.canConvert) {
+      setConversionError(currentCheck.reasons[0] ?? currentCheck.lineIssues[0]?.reason ?? "El pedido requiere revisión antes de convertirlo.");
+      return;
+    }
+    setConversionError(null);
     setBusy(true);
     try {
       const result = await convertOrderToFirstSurtido({
@@ -959,6 +1013,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         orderId: surtidoOrder.id,
         physicalDate,
         intentId,
+        ...(needsStayConfirmation ? { piecesStayedAtPoint: true } : {}),
       });
       toast.success(
         result.converted
@@ -969,8 +1024,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       setPickingOrder(false);
     } catch (error) {
       // The callable re-validates authoritatively; its Spanish message names
-      // the real impediment — surface it, never fake a success.
-      toast.error(error instanceof Error ? error.message : "No se pudo convertir el pedido.");
+      // the real impediment — surface it inside the open dialog, never behind its veil.
+      setConversionError(error instanceof Error ? error.message : "No se pudo convertir el pedido.");
     } finally {
       setBusy(false);
     }
@@ -1919,14 +1974,25 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         <TextField
           label="Nombre del punto"
           inputRef={createNameRef}
+          disabled={busy}
           placeholder="Mostrador centro, vitrina plaza…"
           error={createError ?? undefined}
+          aria-describedby={name.length > 0 && !hasVisibleText(name) ? "points-name-invisible-help" : undefined}
           value={name}
           onChange={(e) => { setName(e.target.value); setCreateError(null); }}
           // #612: Enter equivale a la acción principal, con sus mismas guardas
           // (createPoint no envía un nombre vacío o en curso de guardado).
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void createPoint(); } }}
         />
+        {/* #611 r2 (dictamen UX): pegar un nombre de sólo caracteres invisibles
+            dejaba el botón deshabilitado sin explicación. Fuera del <label>
+            para no mutar el nombre accesible del campo. */}
+        {name.length > 0 && !hasVisibleText(name) && (
+          <p id="points-name-invisible-help" role="status" className="text-xs text-on-surface-soft mt-1">
+            El nombre quedó sólo con caracteres que no se ven (espacios o signos invisibles).
+            Escríbelo de nuevo dejando letras o números visibles para poder crear el punto.
+          </p>
+        )}
         <p className="text-xs text-on-surface-soft">
           Para el piloto, el punto vende al nivel Regular y sugiere una comisión del 20%; se confirman en cada corte.
         </p>
@@ -1938,7 +2004,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         title="Usar como surtido inicial"
       >
         <p className="text-sm text-on-surface-soft">
-          Elige un pedido confirmado sin cobros: sus piezas reservadas pasan a este punto con el precio y el costo que ya trae.
+          Elige un pedido confirmado sin cobros — o entregado completo, si sus piezas quedaron en el punto —: sus piezas
+          reservadas pasan a este punto con el precio y el costo que ya trae.
         </p>
         <TextField
           label="Buscar"
@@ -1946,13 +2013,20 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           value={orderQuery}
           onChange={(e) => setOrderQuery(e.target.value)}
         />
-        <p className="text-xs text-on-surface-soft">{candidateOrders.length} pedido(s) confirmado(s) abierto(s)</p>
+        <p className="text-xs text-on-surface-soft">{candidateOrders.length} pedido(s) disponible(s)</p>
         <div className="space-y-1">
           {candidateOrders.length === 0 ? (
-            <p className="text-sm text-on-surface-soft">No hay pedidos confirmados disponibles.</p>
+            <p className="text-sm text-on-surface-soft">No hay pedidos disponibles para surtir.</p>
           ) : (
             candidateOrders.map((order) => {
-              const check = orderConversionImpediments(order, state.products.filter((p) => p.storeId === storeId));
+              // Optimistic verdict: the explicit destination confirmation is
+              // asked later, in the preview — here it only hides real
+              // impediments (money, pending pieces, incidents…).
+              const check = orderConversionImpediments(order, state.products.filter((p) => p.storeId === storeId), {
+                physicalDate,
+                sealedPeriods,
+                piecesStayedAtPoint: true,
+              });
               return (
                 <Button
                   key={order.id}
@@ -1961,6 +2035,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   className="flex w-full flex-wrap items-baseline justify-between gap-2 text-left text-sm"
                   onClick={() => {
                     setIntentId(uid());
+                    setPiecesStayed(false);
+                    setConversionError(null);
                     setSurtidoOrder(order);
                   }}
                 >
@@ -1983,10 +2059,14 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         open={!!surtidoOrder}
         onClose={() => setSurtidoOrder(null)}
         title="Vista previa del surtido inicial"
+        wide
         footer={
           <>
             <Button variant="ghost" onClick={() => setSurtidoOrder(null)}>Cancelar</Button>
-            <Button disabled={busy || previewEntries.length === 0 || !isRealDate(physicalDate)} onClick={() => void confirmConversion()}>
+            <Button
+              disabled={busy || previewEntries.length === 0 || !isRealDate(physicalDate) || (needsPiecesStayed && !piecesStayed) || (conversionCheck !== null && !conversionCheck.canConvert)}
+              onClick={() => void confirmConversion()}
+            >
               Surtir {previewEntries.reduce((sum, e) => sum + e.quantity, 0)} piezas
             </Button>
           </>
@@ -1995,14 +2075,41 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         {surtidoOrder && openPoint ? (
           <div className="space-y-3">
             <TextField label="Fecha física de entrega" inputMode="numeric" placeholder="AAAA-MM-DD" value={physicalDate} onChange={(e) => setPhysicalDate(e.target.value)} />
+            {conversionError || conversionReason ? (
+              <p role="alert" className="rounded-lg bg-danger/10 p-3 text-sm text-danger">
+                {conversionError ?? conversionReason}
+              </p>
+            ) : null}
             <p className="text-sm text-on-surface-soft">
               Destino: <span className="font-semibold text-on-surface">{openPoint.name}</span> · pedido {orderReference(surtidoOrder.id)}.
-              El pedido deja de contar como comprometido y por cobrar; el almacén no vuelve a descontar.
+              La reserva deja de contar como comprometida; el saldo del pedido y sus cobros se conservan. El almacén no vuelve a descontar.
             </p>
+            {/* #568 (PO 28-nov): the delivered-pieces scenario — reconcile the
+                delivery ledger IN the preview: every piece is counted once
+                (reservation → point merchandise) and the history survives.
+                The destination of the pieces is NOT implied by the ledger:
+                Fer confirms it explicitly before the save. */}
+            {needsPiecesStayed ? (
+              <div className="space-y-2 rounded-xl bg-surface p-3 text-xs text-on-surface ring-1 ring-edge">
+                <p>
+                  {(surtidoOrder.deliveries ?? []).length > 0
+                    ? `Este pedido registra entregas (${orderItems(surtidoOrder).filter((item) => item.productId).reduce((sum, item) => sum + item.quantity, 0)} piezas).`
+                    : "Este pedido está marcado «Entregado» sin registro de entregas."}{" "}
+                  Con el surtido, la reserva completa se vuelve mercancía del punto — cada pieza se cuenta una sola
+                  vez — y el historial de entregas queda consultable en el pedido. El destino de las piezas no se deduce del
+                  estado: confírmalo explícitamente.
+                </p>
+                <CheckboxField
+                  label="Confirmo que todas las piezas quedaron en este punto para venderse después"
+                  checked={piecesStayed}
+                  onChange={setPiecesStayed}
+                />
+              </div>
+            ) : null}
             <div className="space-y-1">
               {previewEntries.map((entry, index) => (
                 <div key={index} className="flex flex-wrap items-baseline justify-between gap-2 border-b border-rule pb-1 text-sm last:border-0">
-                  <span className="min-w-0 flex-1 truncate">
+                  <span className="min-w-0 basis-full grow break-words sm:basis-auto">
                     {entry.productName}
                     {entry.variantColor ? ` · ${entry.variantColor}` : ""}
                   </span>
@@ -2040,11 +2147,19 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           inputRef={editNameRef}
           disabled={busy}
           error={editError ?? undefined}
+          aria-describedby={editName.length > 0 && !hasVisibleText(editName) ? "points-editname-invisible-help" : undefined}
           value={editName}
           onChange={(e) => { setEditName(e.target.value); setEditError(null); }}
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); renameFromDialog(); } }}
           hint="El punto conserva sus existencias, exhibidores, movimientos y cortes; el cambio de nombre no genera movimientos ni importes."
         />
+        {/* #611 r2 (dictamen UX): misma orientación al renombrar. */}
+        {editName.length > 0 && !hasVisibleText(editName) && (
+          <p id="points-editname-invisible-help" role="status" className="text-xs text-on-surface-soft mt-1">
+            El nombre quedó sólo con caracteres que no se ven (espacios o signos invisibles).
+            Escríbelo de nuevo dejando letras o números visibles para poder guardar.
+          </p>
+        )}
       </Dialog>
       <Dialog
         open={!!annulTarget}

@@ -35,6 +35,8 @@ const inputs = (over: Partial<QueueInputs> = {}): QueueInputs => ({
     ],
     deliveredWithoutLine: [],
     unreadableData: [],
+    linesWithInheritedCost: [],
+    unreadableExpenses: [],
     pointCortesWithoutCost: [],
     complete: false,
   },
@@ -96,6 +98,29 @@ describe("#457 r2 — deep links y conteo por piezas", () => {
     }
   });
 
+  it("#716 identifica el anticipo heredado de un pedido convertido como excepción de conciliación", () => {
+    const source = order("order_converted_legacy", { convertedToPointId: "s1__mostrador", deposit: 150 });
+    const queues = pendingQueues(inputs({
+      coverage: {
+        ...inputs().coverage,
+        unconfirmedCollections: [{
+          orderId: source.id,
+          reference: "#CONV",
+          paymentId: "anticipo_sin_recibo",
+          amountCents: 15000,
+          convertedOrder: true,
+        }],
+      },
+      orders: [source],
+    }));
+    expect(queues.cobrosSinFecha.rows).toContainEqual(expect.objectContaining({
+      orderId: source.id,
+      amountCents: 15000,
+      concept: expect.stringContaining("conciliación"),
+      linkPath: `/pedidos/${source.id}`,
+    }));
+  });
+
   it("dos cobros sin fecha del MISMO pedido: paymentId distingue filas y keys", () => {
     const two = pendingQueues({
       ...inputs(),
@@ -127,7 +152,8 @@ describe("#629 — referencia estimada en la cola de pedidos sin fecha", () => {
       coverage: {
         deliveredWithoutDate: [{ orderId: "o1", reference: "#O1" }],
         linesWithoutCost: [], unconfirmedCollections: [], deliveredWithoutLine: [],
-        unreadableData: [], pointCortesWithoutCost: [], complete: false,
+        unreadableData: [], unreadableExpenses: [], linesWithInheritedCost: [],
+        pointCortesWithoutCost: [], complete: false,
       },
       orders,
       customers: [],

@@ -4,6 +4,7 @@
 // «Usar como surtido inicial» preview + trusted conversion call.
 import { useEffect, useState } from "react";
 import { matchRoute, navigate } from "../../lib/router";
+import { todayIso } from "../../lib/dates";
 import { resetListRestoreForTests } from "../../lib/listRestore";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, fireEvent, cleanup, within, waitFor, act } from "@testing-library/react";
@@ -232,6 +233,207 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     expect(mocks.convertOrderToFirstSurtido.mock.calls[0][0].physicalDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
+  it("muestra dentro de la vista previa que una fecha de entrega pertenece a un mes cerrado y bloquea el surtido", async () => {
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, createdAt: NOW, updatedAt: NOW },
+    ];
+    state.orders = [orderDoc("order-closed", {
+      deliveries: [{ id: "d-closed", orderId: "order-closed", storeId: "store_olivia", deliveredAt: "2026-10-20", recordedAt: NOW, by: "u1", lines: [
+        { productId: "p1", quantity: 2 }, { productId: "p2", variantId: "v-cafe", quantity: 3 },
+      ] }],
+    })];
+    mocks.closes = [{ period: "2026-10" }];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Usar como surtido inicial" }));
+    fireEvent.click(screen.getByText(/Listo para surtir/).closest("button") ?? screen.getByText(/Listo para surtir/));
+    fireEvent.click(screen.getByRole("checkbox", { name: /quedaron en este punto para venderse después/ }));
+    expect((await screen.findByRole("alert")).textContent).toContain("cerrado y autorizado");
+    expect(screen.getByRole("button", { name: /Surtir 5 piezas/ })).toBeDisabled();
+    expect(mocks.convertOrderToFirstSurtido).not.toHaveBeenCalled();
+  });
+
+  it("#568: pedido con entrega COMPLETA es elegible y la vista previa exige la confirmación de Fer", async () => {
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, createdAt: NOW, updatedAt: NOW },
+    ];
+    // El escenario confirmado por el PO: las piezas del pedido quedaron en el
+    // punto y su entrega está registrada completa (2 + 3 = las 5 del pedido).
+    state.orders = [
+      {
+        ...orderDoc("order-ok"),
+        deliveries: [
+          {
+            id: "dev1", orderId: "order-ok", storeId: "store_olivia", deliveredAt: "2026-11-20",
+            recordedAt: NOW, by: "fer",
+            lines: [
+              { productId: "p1", quantity: 2 },
+              { productId: "p2", variantId: "v-cafe", quantity: 3 },
+            ],
+          },
+        ],
+      } as Order,
+    ];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Usar como surtido inicial" }));
+    const candidato = screen.getByText(/order-ok|Listo para surtir/).closest("button") ?? screen.getByText(/Listo para surtir/);
+    expect(candidato).not.toBeDisabled();
+    fireEvent.click(screen.getByText(/Listo para surtir/).closest("button") ?? screen.getByText(/Listo para surtir/));
+    // Conciliación visible: entregas registradas, una sola cuenta, historial.
+    expect(screen.getByText(/registra entregas \(5 piezas\)/)).toBeTruthy();
+    expect(document.body.textContent).toContain("el saldo del pedido y sus cobros se conservan");
+    expect(document.body.textContent).not.toContain("El pedido deja de contar como comprometido y por cobrar");
+    expect(screen.getByText(/cada pieza se cuenta una sola vez/)).toBeTruthy();
+    expect(screen.getByText(/historial de entregas queda consultable/)).toBeTruthy();
+    // La confirmación explícita gobierna el guardado: sin ella, el botón no
+    // se puede siquiera pulsar y el callable NO se llama.
+    const surtir = screen.getByRole("button", { name: /Surtir 5 piezas/ });
+    expect(surtir).toBeDisabled();
+    const confirmacion = screen.getByRole("checkbox", { name: /quedaron en este punto para venderse después/ });
+    fireEvent.click(confirmacion);
+    expect(screen.getByRole("button", { name: /Surtir 5 piezas/ })).not.toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: /Surtir 5 piezas/ }));
+    await screen.findByText(/Surtido inicial listo/i);
+    expect(mocks.convertOrderToFirstSurtido).toHaveBeenCalledTimes(1);
+    expect(mocks.convertOrderToFirstSurtido.mock.calls[0][0]).toMatchObject({
+      orderId: "order-ok",
+      piecesStayedAtPoint: true,
+    });
+  });
+
+  it("#568 (contrato 28-nov): pedido «Entregado» con registro completo aparece en el selector y se surte confirmado", async () => {
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, createdAt: NOW, updatedAt: NOW },
+    ];
+    // El flujo real de Pedidos: al registrar la última pieza el pedido queda
+    // «Entregado» — y aun así Fer puede incorporarlo al punto.
+    state.orders = [
+      {
+        ...orderDoc("order-flujo", { orderStatus: "delivered" }),
+        deliveries: [
+          {
+            id: "dev1", orderId: "order-flujo", storeId: "store_olivia", deliveredAt: "2026-11-20",
+            recordedAt: NOW, by: "fer",
+            lines: [
+              { productId: "p1", quantity: 2 },
+              { productId: "p2", variantId: "v-cafe", quantity: 3 },
+            ],
+          },
+        ],
+      } as Order,
+    ];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Usar como surtido inicial" }));
+    expect(screen.getByText(/Listo para surtir/)).toBeTruthy();
+    fireEvent.click(screen.getByText(/Listo para surtir/).closest("button") ?? screen.getByText(/Listo para surtir/));
+    fireEvent.click(screen.getByRole("checkbox", { name: /quedaron en este punto para venderse después/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Surtir 5 piezas/ }));
+    await screen.findByText(/Surtido inicial listo/i);
+    expect(mocks.convertOrderToFirstSurtido).toHaveBeenCalledTimes(1);
+    expect(mocks.convertOrderToFirstSurtido.mock.calls[0][0]).toMatchObject({
+      orderId: "order-flujo",
+      piecesStayedAtPoint: true,
+    });
+  });
+
+  it("#568 UX: el resumen conserva completo el nombre de una pieza larga", () => {
+    const longName = "Collar de plata 925 con dije trabajado y cierre ajustable";
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, createdAt: NOW, updatedAt: NOW },
+    ];
+    state.orders = [orderDoc("order-long-name", {
+      orderStatus: "delivered",
+      items: [{ lineId: "long-line", productId: "p1", productName: longName, quantity: 2, unitPrice: 950, subtotal: 1900, cost: 400 }],
+    })];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Usar como surtido inicial" }));
+    fireEvent.click(screen.getByText(/Listo para surtir/).closest("button") ?? screen.getByText(/Listo para surtir/));
+    const preview = screen.getByRole("dialog", { name: "Vista previa del surtido inicial" });
+    expect(preview.className.split(/\s+/)).toContain(["max", "w", "3xl"].join("-"));
+    const name = screen.getByText(longName, { exact: true });
+    expect(name).toHaveClass("basis-full");
+    expect(name).not.toHaveClass("truncate");
+  });
+
+  it("#568 r2: un pedido «Entregado» sin historial también exige confirmación de destino", async () => {
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, createdAt: NOW, updatedAt: NOW },
+    ];
+    state.orders = [orderDoc("order-delivered-no-ledger", { orderStatus: "delivered" }) as Order];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Usar como surtido inicial" }));
+    fireEvent.click(screen.getByText(/Listo para surtir/).closest("button") ?? screen.getByText(/Listo para surtir/));
+    expect(screen.getByText(/Entregado» sin registro de entregas/)).toBeTruthy();
+    const surtir = screen.getByRole("button", { name: /Surtir 5 piezas/ });
+    expect(surtir).toBeDisabled();
+    fireEvent.click(screen.getByRole("checkbox", { name: /quedaron en este punto para venderse después/ }));
+    expect(screen.getByRole("button", { name: /Surtir 5 piezas/ })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: /Surtir 5 piezas/ }));
+    await screen.findByText(/Surtido inicial listo/i);
+    expect(mocks.convertOrderToFirstSurtido.mock.calls[0][0]).toMatchObject({
+      orderId: "order-delivered-no-ledger",
+      piecesStayedAtPoint: true,
+    });
+  });
+
+  it("#568 (contrato 28-nov): cancelar la confirmación devuelve el guardado a deshabilitado (regresión #524 intacta)", () => {
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, createdAt: NOW, updatedAt: NOW },
+    ];
+    state.orders = [
+      {
+        ...orderDoc("order-ok"),
+        deliveries: [
+          {
+            id: "dev1", orderId: "order-ok", storeId: "store_olivia", deliveredAt: "2026-11-20",
+            recordedAt: NOW, by: "fer",
+            lines: [
+              { productId: "p1", quantity: 2 },
+              { productId: "p2", variantId: "v-cafe", quantity: 3 },
+            ],
+          },
+        ],
+      } as Order,
+    ];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Usar como surtido inicial" }));
+    fireEvent.click(screen.getByText(/Listo para surtir/).closest("button") ?? screen.getByText(/Listo para surtir/));
+    const confirmacion = screen.getByRole("checkbox", { name: /quedaron en este punto para venderse después/ });
+    fireEvent.click(confirmacion);
+    fireEvent.click(confirmacion); // Fer lo repiensa: desmarca.
+    expect(screen.getByRole("button", { name: /Surtir 5 piezas/ })).toBeDisabled();
+    expect(mocks.convertOrderToFirstSurtido).not.toHaveBeenCalled();
+  });
+
+  it("#568: pedido con entrega PARCIAL explica el bloqueo y la salida", () => {
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, createdAt: NOW, updatedAt: NOW },
+    ];
+    state.orders = [
+      {
+        ...orderDoc("order-ok"),
+        deliveries: [
+          {
+            id: "dev1", orderId: "order-ok", storeId: "store_olivia", deliveredAt: "2026-11-20",
+            recordedAt: NOW, by: "fer",
+            lines: [{ productId: "p1", quantity: 1 }],
+          },
+        ],
+      } as Order,
+    ];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Usar como surtido inicial" }));
+    expect(screen.getByText(/4 piezas por registrar su entrega/)).toBeTruthy();
+    expect(screen.getByText(/pendiente de Producto/)).toBeTruthy();
+    expect(mocks.convertOrderToFirstSurtido).not.toHaveBeenCalled();
+  });
+
   it("crear con el nombre anterior de un punto usa una identidad distinta", async () => {
     const existingId = "store_olivia__mostrador-centro";
     state.points = [{ id: existingId, storeId: "store_olivia", name: "Mostrador principal",
@@ -273,6 +475,86 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
       mocks.withdrawPointExhibitors, mocks.convertOrderToFirstSurtido]) {
       expect(movement).not.toHaveBeenCalled();
     }
+  });
+
+  it("#611: al cambiar de punto se reinician la fecha de exhibidores, la marca de apertura y el medio de cobro", async () => {
+    state.points = [
+      { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW },
+      { id: "store_olivia__vitrina", storeId: "store_olivia", name: "Vitrina", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW },
+    ];
+    state.pointOperations = [
+      {
+        id: "corte_previo", storeId: "store_olivia", pointId: "store_olivia__mostrador", kind: "corte" as const,
+        status: "pendiente_de_cobro" as const, effectiveDate: "2026-11-21", confirmedBy: "u1", confirmedAt: NOW,
+        totals: { grossSaleCents: 50000, commissionCents: 10000, netCents: 40000, soldCostCents: 25000, pendingCostUnits: 0, writeOffCostCents: 0, writeOffPendingUnits: 0, resultCents: 15000, remainingUnits: 4 },
+      },
+    ];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    // Captura de exhibidores con fecha y marca propias.
+    fireEvent.click(screen.getByRole("tab", { name: "Exhibidores" }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar entrega" }));
+    fireEvent.change(screen.getByLabelText("Fecha de entrega"), { target: { value: "2026-11-15" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: /Entrega de apertura/ }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: /entrega/i })).getByRole("button", { name: "Cancelar" }));
+    // Medio de cobro distinto del habitual.
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
+    fireEvent.change(within(screen.getByRole("dialog", { name: "Registrar cobro del corte" })).getByLabelText("Medio"), { target: { value: "transfer" } });
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Registrar cobro del corte" })).getByRole("button", { name: "Cancelar" }));
+
+    // Otro punto y de regreso: las tres capturas vuelven a sus valores por defecto.
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    await screen.findByLabelText("Buscar puntos");
+    fireEvent.click(screen.getByText("Vitrina"));
+    fireEvent.click(screen.getByRole("button", { name: "Volver a puntos" }));
+    await screen.findByLabelText("Buscar puntos");
+    fireEvent.click(screen.getByText("Mostrador centro"));
+
+    fireEvent.click(screen.getByRole("tab", { name: "Exhibidores" }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar entrega" }));
+    expect(screen.getByLabelText("Fecha de entrega")).toHaveValue(todayIso());
+    expect(screen.getByRole("checkbox", { name: /Entrega de apertura/ })).not.toBeChecked();
+    fireEvent.click(within(screen.getByRole("dialog", { name: /entrega/i })).getByRole("button", { name: "Cancelar" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
+    expect(within(screen.getByRole("dialog", { name: "Registrar cobro del corte" })).getByLabelText("Medio")).toHaveValue("cash");
+  });
+
+  it("#611: un segundo rechazo con el mismo motivo devuelve el foco al nombre", async () => {
+    state.points = [{ id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro",
+      active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW }];
+    mocks.renamePoint.mockRejectedValue(new PointNameTakenError());
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Editar punto" }));
+    const campo = screen.getByLabelText(/Nombre del punto/);
+    fireEvent.change(campo, { target: { value: "Mostrador principal" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+    expect(await screen.findByText(/Ya existe un punto activo con ese nombre/i)).toBeInTheDocument();
+    expect(campo).toHaveFocus();
+    // El guardado deshabilita el campo; al volver, el mismo motivo no deja el foco en el documento.
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+    await waitFor(() => expect(mocks.renamePoint).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(/Ya existe un punto activo con ese nombre/i)).toBeInTheDocument();
+    expect(campo).toHaveFocus();
+  });
+
+  it("#611: al reabrir «Nuevo punto» no queda un motivo viejo tras crear con éxito", async () => {
+    mount();
+    mocks.savePoint.mockRejectedValueOnce(new Error("network down"));
+    fireEvent.click(screen.getByRole("button", { name: "+ Nuevo punto" }));
+    fireEvent.change(screen.getByLabelText("Nombre del punto"), { target: { value: "Mostrador centro" } });
+    fireEvent.click(screen.getByRole("button", { name: "Crear punto" }));
+    expect(await screen.findByText(/No se pudo crear el punto de venta/i)).toBeInTheDocument();
+    mocks.savePoint.mockResolvedValueOnce(undefined);
+    fireEvent.click(screen.getByRole("button", { name: "Crear punto" }));
+    await screen.findByText(/creado/i);
+    fireEvent.click(screen.getByRole("button", { name: "+ Nuevo punto" }));
+    const campo = screen.getByLabelText("Nombre del punto");
+    expect(campo).toHaveValue("");
+    expect(screen.queryByText(/No se pudo crear el punto de venta/i)).toBeNull();
+    expect(campo.getAttribute("aria-invalid")).toBeNull();
   });
 
   it("#612: Enter dentro del nombre guarda en «Nuevo punto» con las mismas guardas", async () => {
@@ -518,7 +800,7 @@ describe("#524 review: candidatos con escala, búsqueda y fecha real", () => {
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
     fireEvent.click(screen.getByRole("button", { name: "Usar como surtido inicial" }));
-    expect(screen.getByText("1 pedido(s) confirmado(s) abierto(s)")).toBeTruthy();
+    expect(screen.getByText("1 pedido(s) disponible(s)")).toBeTruthy();
     expect(screen.queryByText("Ya convertido")).toBeNull();
   });
 
@@ -531,9 +813,9 @@ describe("#524 review: candidatos con escala, búsqueda y fecha real", () => {
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
     fireEvent.click(screen.getByRole("button", { name: "Usar como surtido inicial" }));
-    expect(screen.getByText("2 pedido(s) confirmado(s) abierto(s)")).toBeTruthy();
+    expect(screen.getByText("2 pedido(s) disponible(s)")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Buscar"), { target: { value: "maría" } });
-    expect(screen.getByText("1 pedido(s) confirmado(s) abierto(s)")).toBeTruthy();
+    expect(screen.getByText("1 pedido(s) disponible(s)")).toBeTruthy();
     expect(screen.getByText(/María/)).toBeTruthy();
     expect(screen.queryByText(/Lucía/)).toBeNull();
   });
@@ -2767,5 +3049,70 @@ describe("#620 r2 — cortes navegables: orden por fecha efectiva, búsqueda y c
     expect(within(dialog).getByRole("textbox", { name: /Vendidas · Cartera de piel/ })).toBeInTheDocument();
     expect(within(dialog).getByLabelText("Motivo de la corrección")).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Corregir corte" })).toBeInTheDocument();
+  });
+});
+
+describe("#611 r2 (dictamen UX): un nombre de sólo caracteres invisibles explica cómo continuar", () => {
+  it("crear: pega caracteres invisibles → el botón sigue deshabilitado CON orientación visible; texto visible lo habilita", async () => {
+    state.points = [{ id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro",
+      active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW }];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "+ Nuevo punto" }));
+    const campo = screen.getByLabelText("Nombre del punto");
+    // Pegar un nombre compuesto sólo de caracteres invisibles (ZWSP, ZWNJ, NBSP).
+    fireEvent.change(campo, { target: { value: "\u200b\u200d\u00a0\u200c" } });
+    expect(screen.getByRole("button", { name: "Crear punto" })).toBeDisabled();
+    expect(screen.getByText(/caracteres que no se ven/i)).toBeInTheDocument();
+    // Un caracter invisible ENTRE letras visibles es un nombre válido.
+    fireEvent.change(campo, { target: { value: "Vitrina\u200bnorte" } });
+    expect(screen.queryByText(/caracteres que no se ven/i)).toBeNull();
+    expect(screen.getByRole("button", { name: "Crear punto" })).toBeEnabled();
+  });
+
+  it("renombrar: mismo contrato de orientación en «Editar punto»", async () => {
+    state.points = [{ id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro",
+      active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW }];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Editar punto" }));
+    // El hint estático del editor vive dentro del <label>: consulta por regex.
+    const campo = screen.getByLabelText(/Nombre del punto/);
+    fireEvent.change(campo, { target: { value: "\u2060\u200b\u00a0" } });
+    expect(screen.getByRole("button", { name: "Guardar" })).toBeDisabled();
+    expect(screen.getByText(/caracteres que no se ven/i)).toBeInTheDocument();
+    fireEvent.change(campo, { target: { value: "Mostrador principal" } });
+    expect(screen.queryByText(/caracteres que no se ven/i)).toBeNull();
+    expect(screen.getByRole("button", { name: "Guardar" })).toBeEnabled();
+  });
+});
+
+describe("#611 r2 endurecimiento (adversarial): puntos ciegos Unicode y convivencia de mensajes", () => {
+  it("braille/vs-supplement/mongolés/khmer invisibles también cuentan como nombre vacío", async () => {
+    state.points = [{ id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro",
+      active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW }];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "+ Nuevo punto" }));
+    const campo = screen.getByLabelText("Nombre del punto");
+    for (const invisible of ["\u2800", "\u034F", "\u180B", "\u17B4", "\u{E0100}"]) {
+      fireEvent.change(campo, { target: { value: invisible } });
+      expect(screen.getByRole("button", { name: "Crear punto" })).toBeDisabled();
+      expect(screen.getByText(/caracteres que no se ven/i)).toBeInTheDocument();
+    }
+    // Volver a vacío retira la orientación.
+    fireEvent.change(campo, { target: { value: "" } });
+    expect(screen.queryByText(/caracteres que no se ven/i)).toBeNull();
+  });
+
+  it("sólo espacios ordinarios también orienta (mismo contrato que los invisibles exóticos)", async () => {
+    state.points = [{ id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro",
+      active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW }];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "+ Nuevo punto" }));
+    fireEvent.change(screen.getByLabelText("Nombre del punto"), { target: { value: "   " } });
+    expect(screen.getByRole("button", { name: "Crear punto" })).toBeDisabled();
+    expect(screen.getByText(/caracteres que no se ven/i)).toBeInTheDocument();
   });
 });
