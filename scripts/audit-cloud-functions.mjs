@@ -47,10 +47,10 @@ function readGcloud(args) {
 
 function classifyFunctionStatus(effective, invoker) {
   const statuses = [effective.status, invoker.status];
-  if (statuses.includes(AUDIT_STATUSES.DIVERGENT)) return AUDIT_STATUSES.DIVERGENT;
   for (const status of [AUDIT_STATUSES.INACCESSIBLE, AUDIT_STATUSES.ABSENT, AUDIT_STATUSES.UNAVAILABLE, AUDIT_STATUSES.UNKNOWN]) {
     if (statuses.includes(status)) return status;
   }
+  if (statuses.includes(AUDIT_STATUSES.DIVERGENT)) return AUDIT_STATUSES.DIVERGENT;
   return AUDIT_STATUSES.VERIFIED;
 }
 
@@ -129,9 +129,9 @@ export function auditProject(project, read = readGcloud) {
     })))
     .sort((a, b) => `${a.name}|${a.region}`.localeCompare(`${b.name}|${b.region}`));
   const statuses = Object.values(functions).map((entry) => entry.status);
-  const status = statuses.includes(AUDIT_STATUSES.DIVERGENT) ? AUDIT_STATUSES.DIVERGENT
-    : [AUDIT_STATUSES.INACCESSIBLE, AUDIT_STATUSES.ABSENT, AUDIT_STATUSES.UNAVAILABLE, AUDIT_STATUSES.UNKNOWN]
-      .find((candidate) => statuses.includes(candidate)) || (inventoryIncomplete ? AUDIT_STATUSES.UNKNOWN : AUDIT_STATUSES.VERIFIED);
+  const status = [AUDIT_STATUSES.INACCESSIBLE, AUDIT_STATUSES.ABSENT, AUDIT_STATUSES.UNAVAILABLE, AUDIT_STATUSES.UNKNOWN]
+    .find((candidate) => statuses.includes(candidate))
+    || (inventoryIncomplete ? AUDIT_STATUSES.UNKNOWN : statuses.includes(AUDIT_STATUSES.DIVERGENT) ? AUDIT_STATUSES.DIVERGENT : AUDIT_STATUSES.VERIFIED);
   return { project, observedAt: new Date().toISOString(), status, ...(inventoryIncomplete ? { inventoryStatus: AUDIT_STATUSES.UNKNOWN } : {}), functions, outsideContract };
 }
 

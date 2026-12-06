@@ -46,7 +46,9 @@ export function sanitizeIamPolicy(policy) {
     members: binding.members.map((member) => {
       if (member === "allUsers" || member === "allAuthenticatedUsers") return member;
       const separator = member.indexOf(":");
-      return separator < 0 ? "principal:<redacted>" : `${member.slice(0, separator)}:<redacted>`;
+      const type = separator < 0 ? "principal" : member.slice(0, separator);
+      const fingerprint = createHash("sha256").update(member).digest("hex").slice(0, 16);
+      return `${type}:sha256:${fingerprint}`;
     }).sort(),
     condition: binding.condition ? {
       title: redactIdentity(binding.condition.title || ""),
