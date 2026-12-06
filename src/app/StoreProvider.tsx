@@ -76,7 +76,7 @@ import {
   saveCardPayment,
   convertOrderToFirstSurtidoTx,
 } from "./firebase/firestoreData";
-import { effectiveOrderStatus, migrateOrder, paymentStatusForOrder } from "../lib/orders";
+import { effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, paymentStatusForOrder } from "../lib/orders";
 import { deliveryWithBalanceBlocked, sameInstallmentPlan, uncoveredBalanceCents } from "../features/orders/installments";
 import {
   buildAdjustmentRecord,
@@ -440,7 +440,7 @@ type StoreContextValue = {
   classifyPurchasePayment: (purchase: Purchase, classification: { paymentMethod?: PurchasePaymentMethod; ticketPaymentMethods: Record<string, PurchasePaymentMethod> }) => Promise<Purchase>;
   /**
    * Bulk-create private draft products and save the purchase that links them
-   * in one atomic commit (cloud-only: the PDF import flow requires cloud).
+   * in one atomic cloud commit.
    * One reducer action reflects the whole batch locally.
    */
   createDraftProductsForPurchase: (products: Product[], purchase: Purchase) => Promise<void>;
@@ -1427,6 +1427,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
     upsertOrder: async (order, options) => {
       const currentUser = requireAuthenticatedUser();
+      if (invalidOrderQuantityIndexes(order).length > 0) {
+        throw new Error("Cada línea necesita una cantidad entera positiva.");
+      }
       // Canonical v2 snapshot before it touches either store: migration +
       // paymentStatus derivation in one place for every caller.
       const nextOrder = {

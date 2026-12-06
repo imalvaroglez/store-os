@@ -21,6 +21,7 @@ import {
   useToast,
 } from "../../design-system";
 import { ProductForm } from "./ProductForm";
+import { ProductHistorySheet } from "./ProductHistorySheet";
 import { productCreationDefaults } from "./productDefaults";
 import { CATEGORY_LABELS } from "../../lib/labels";
 import { productsForStore, activeCategoriesForStore } from "../../lib/selectors";
@@ -156,6 +157,7 @@ function ProductCard({
   onEdit,
   onDelete,
   onAdjust,
+  onHistory,
 }: {
   product: Product;
   isTiered: boolean;
@@ -166,6 +168,7 @@ function ProductCard({
   onEdit: () => void;
   onDelete: () => void;
   onAdjust: (delta: number) => void;
+  onHistory: () => void;
 }) {
   const [menu, setMenu] = useState(false);
   // Stable callback so the Dropdown effect (which depends on `onClose`) does not
@@ -229,6 +232,14 @@ function ProductCard({
               }).join(", ")}
             </p>
           )}
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <p className="text-xs text-ink-soft">{CATEGORY_LABELS[product.category]}</p>
+            <div onClick={(event) => event.stopPropagation()}>
+              <Button variant="ghost" size="sm" className="px-1.5! py-0! text-on-surface-soft underline decoration-dotted underline-offset-2" onClick={onHistory}>
+                Historial
+              </Button>
+            </div>
+          </div>
 
           {isTiered ? (
             <>
@@ -376,6 +387,7 @@ export function CatalogScreen() {
   const [deleting, setDeleting] = useState<Product | null>(null);
   // #463: the product whose committed pieces are being reconciled.
   const [committedFor, setCommittedFor] = useState<Product | null>(null);
+  const [historyFor, setHistoryFor] = useState<Product | null>(null);
   // #233: keep sort/filter/scroll when returning from a product's editor.
   const { filters, setFilters, restoreScroll } = useListRestore<CatalogFilters>(`products:${activeStore?.id ?? ""}:${activeStore?.type ?? ""}`, {
     sortKey: "createdAt", sortDesc: true, categoryFilter: "", restockOnly: false,
@@ -639,6 +651,7 @@ export function CatalogScreen() {
                   toast.error("No se pudo actualizar la existencia. Revisa tu conexión e intenta de nuevo.");
                 });
               }}
+              onHistory={() => setHistoryFor(p)}
             />
           ))}
         </div>
@@ -669,6 +682,17 @@ export function CatalogScreen() {
           customers={state.customers}
           storeId={activeStore.id}
           onClose={() => setCommittedFor(null)}
+        />
+      )}
+      {historyFor && activeStore && (
+        <ProductHistorySheet
+          product={historyFor}
+          purchases={state.purchases}
+          orders={state.orders}
+          pointEntries={state.pointEntries}
+          pointOperations={state.pointOperations}
+          points={state.points}
+          onClose={() => setHistoryFor(null)}
         />
       )}
       <Sheet

@@ -5,7 +5,7 @@
 // prices (from the order, exact cents), and the TRUSTED callable does the
 // whole movement in one transaction. Cortes/cobros/anulación and manual
 // Surtir/Retirar arrive in later cuts.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { pointIdentityRefusal } from "../../app/firebase/pointFunctions";
 import { useStore } from "../../app/StoreProvider";
 import { StockPointDialog } from "./StockPointDialog";
@@ -30,7 +30,7 @@ import { hasVisibleText, looseText } from "../../lib/text";
 import { landScrollTop, useListRestore } from "../../lib/listRestore";
 import { loadClosesForStore } from "../../app/firebase/firestoreData";
 import { formatDate, todayIso } from "../../lib/dates";
-import { orderTotals } from "../../lib/orders";
+import { orderItems, orderTotals } from "../../lib/orders";
 import { formatMoneyExact, parseAmount } from "../../lib/money";
 import { orderAmountCents } from "../../lib/orderMoney";
 import { REGULAR_TIER_ID, tiersForStore } from "../../lib/pricing";
@@ -245,6 +245,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [surtidoOrder, setSurtidoOrder] = useState<Order | null>(null);
   const [pickingOrder, setPickingOrder] = useState(false);
   const [physicalDate, setPhysicalDate] = useState(todayIso());
+  const [conversionError, setConversionError] = useState<string | null>(null);
+  // #568 (contrato 28-nov): Fer's explicit confirmation that every piece of
+  // the picked order stayed at the point to sell later. Only asked (and only
+  // sent) when the order carries a delivery ledger; reset on every pick so a
+  // previous confirmation never leaks into a new preview.
+  const [piecesStayed, setPiecesStayed] = useState(false);
   // #524 corte capture: per-row sold quantities, write-off rows, live plan.
   const [cutOpen, setCutOpen] = useState(false);
   const [soldByRow, setSoldByRow] = useState<Record<string, string>>({});
@@ -263,14 +269,16 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [editError, setEditError] = useState<string | null>(null);
   const createNameRef = useRef<HTMLInputElement>(null);
   const editNameRef = useRef<HTMLInputElement>(null);
-  // A refusal drops the focus when the saving button disables: send it back to
-  // the name, where the operator corrects it.
+  // A refusal drops the focus when the saving field disables: send it back to
+  // the name, where the operator corrects it. #611: per ATTEMPT — a second
+  // refusal with the same text must refocus too, so the deps include the end
+  // of the save, not only the message.
   useEffect(() => {
-    if (createError) createNameRef.current?.focus();
-  }, [createError]);
+    if (!busy && createError) createNameRef.current?.focus();
+  }, [busy, createError]);
   useEffect(() => {
-    if (editError) editNameRef.current?.focus();
-  }, [editError]);
+    if (!busy && editError) editNameRef.current?.focus();
+  }, [busy, editError]);
   const [cutQuery, setCutQuery] = useState("");
   const [onlyChanged, setOnlyChanged] = useState(false);
   const [cutDate, setCutDate] = useState(todayIso());
@@ -511,7 +519,36 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // first, each identified by date, status and net. Undo actions (corregir /
   // anular) live ON the registro, offered only when the shared eligibility
   // (mirror of the server guard) says the transaction will accept it.
-  const pointCortes = useMemo(() => pointOperations.filter((op) => op.kind === "corte"), [pointOperations]);
+  // #620 r2 (revisión P1): the order follows the EFFECTIVE date the operator
+  // READS (newest first — the frequent task is charging/correcting recent
+  // cuts), never the confirmation instant: registering a cut effective 20-sep
+  // after one effective 26-sep must not invert what she reads.
+  const pointCortes = useMemo(() => {
+    return pointOperations
+      .filter((op) => op.kind === "corte")
+      .slice()
+      .sort(
+        (a, b) =>
+          (b.effectiveDate ?? b.confirmedAt ?? "").localeCompare(a.effectiveDate ?? a.confirmedAt ?? "")
+          || (b.confirmedAt ?? "").localeCompare(a.confirmedAt ?? "")
+          || b.id.localeCompare(a.id)
+      );
+  }, [pointOperations]);
+  const corteReferenceById = useMemo(() => {
+    const counts = new Map<string, number>();
+    const labels = new Map<string, string>();
+    for (const corte of pointCortes) {
+      const timestamp = Date.parse(corte.confirmedAt);
+      const time = Number.isFinite(timestamp)
+        ? new Intl.DateTimeFormat("es-MX", { timeZone: "America/Mexico_City", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(timestamp)
+        : "hora no disponible";
+      const base = `Corte · ${time}`;
+      const index = (counts.get(base) ?? 0) + 1;
+      counts.set(base, index);
+      labels.set(corte.id, index === 1 ? base : `${base} · ${index}`);
+    }
+    return labels;
+  }, [pointCortes]);
   // #583: the undo motive (anulación o corrección) rides on the evidence op —
   // the registro keeps it consultable next to the corte it rewrote.
   const undoMotiveByCorte = useMemo(() => {
@@ -523,6 +560,38 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     }
     return map;
   }, [pointOperations]);
+  // #620 M3: cut rows read their pieces — product and variant resolve from the
+  // store's catalog; the point entries carry the fallback label.
+  const catalogById = useMemo(() => new Map(state.products.filter((p) => p.storeId === storeId).map((p) => [p.id, p])), [state.products, storeId]);
+  const productNameOf = useCallback((productId: string) => catalogById.get(productId)?.name
+    ?? pointEntries.find((entry) => entry.productId === productId)?.productName
+    ?? "Pieza", [catalogById, pointEntries]);
+  const variantLabelOf = useCallback((productId: string, variantId: string) => {
+    const product = catalogById.get(productId);
+    const color = product?.variants?.find((v) => v.id === variantId)?.color;
+    if (color) return color;
+    return pointEntries.find((entry) => entry.productId === productId && entry.variantId === variantId)?.variantColor ?? "";
+  }, [catalogById, pointEntries]);
+  // #620 r2 (UX): a representative collection needs search, a state filter and
+  // progressive load — finding a recent cut must not scroll 60 rows.
+  const [corteQuery, setCorteQuery] = useState("");
+  const [corteStatus, setCorteStatus] = useState<"todos" | "pendiente_de_cobro" | "cobrado" | "anulado">("todos");
+  const [corteVisible, setCorteVisible] = useState(20);
+  const cortesNavegables = useMemo(() => {
+    const needle = corteQuery.trim().toLowerCase();
+    return pointCortes.filter((corte) => {
+      if (corteStatus !== "todos" && (corte.status ?? "") !== corteStatus) return false;
+      if (!needle) return true;
+      const piezas = [...(corte.lines ?? [])]
+        .filter((line) => line.soldQty > 0)
+        .map((line) => {
+          const variant = line.variantId ? variantLabelOf(line.productId, line.variantId) : "";
+          return `${variant} ${productNameOf(line.productId)}`;
+        })
+        .join(" ");
+      return `${corteReferenceById.get(corte.id) ?? ""} ${formatDate(corte.effectiveDate ?? "")} ${piezas} ${corteStatusLabel(corte)}`.toLowerCase().includes(needle);
+    });
+  }, [pointCortes, corteQuery, corteStatus, productNameOf, variantLabelOf, corteReferenceById]);
   const correctTarget = pointOperations.find((op) => op.id === correcting) ?? null;
   const correctEligibility = correctTarget && corteUndoImpediments(correctTarget, pointOperations, sealedPeriods);
   const reductionOnly = correctEligibility?.reductionOnly ?? false;
@@ -689,6 +758,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   useEffect(() => { setCorrectError(null); }, [correctQtyByRow, correctBajas, correctMotive]);
 
   const annulTarget = pointOperations.find((op) => op.id === annulling) ?? null;
+  const annulEligibility = annulTarget ? corteUndoImpediments(annulTarget, pointOperations, sealedPeriods) : null;
   const annulMonthSealed = annulTarget?.effectiveDate ? sealedPeriods.has(annulTarget.effectiveDate.slice(0, 7)) : false;
   const annulPieces = annulTarget ? annulSummary(annulTarget) : null;
   const payingCorteOp = pointOperations.find((op) => op.id === payingCorte) ?? null;
@@ -794,6 +864,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       toast.success(`Punto «${clean}» creado.`);
       setCreating(false);
       setName("");
+      // #611: the success path retires the reason — reopening «Nuevo punto»
+      // starts clean, never marked by an old refusal.
+      setCreateError(null);
       openPointById(point.id, "points-create");
     } catch (error) {
       setCreateError(pointIdentityRefusal(error, "No se pudo crear el punto de venta. Intenta de nuevo."));
@@ -824,6 +897,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         }
         toast.success("Punto renombrado.");
         setEditingPoint(null);
+        // #611: same retirement of the reason on the success path.
+        setEditError(null);
       } catch (error) {
         setEditError(pointIdentityRefusal(error, "No se pudo renombrar el punto. Intenta de nuevo."));
       } finally {
@@ -837,12 +912,20 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   }, [openPointId]);
   // #524 review (Mayor 1): candidates are the OPEN confirmed orders, newest
   // first, with a search — never an arbitrary cap over a set that grows with
-  // every conversion (the 1.11.0 class of defect).
+  // every conversion (the 1.11.0 class of defect). #568 (contrato 28-nov):
+  // «Entregado» orders join the list — the Pedidos flow flips the status when
+  // the last piece is registered, and such an order can still be the first
+  // surtido when Fer confirms the pieces stayed at the point.
   const candidateOrders = useMemo(() => {
     if (surtidoOrder !== null || !openPoint) return [];
     const needle = orderQuery.trim().toLowerCase();
     return state.orders
-      .filter((o) => o.storeId === storeId && o.orderStatus === "confirmed" && !o.convertedToPointId)
+      .filter(
+        (o) =>
+          o.storeId === storeId &&
+          (o.orderStatus === "confirmed" || o.orderStatus === "delivered") &&
+          !o.convertedToPointId
+      )
       .filter(
         (o) =>
           needle === "" ||
@@ -874,6 +957,18 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         : [],
     [surtidoOrder, openPoint, state.products, storeId, physicalDate]
   );
+  // #568 (contrato 28-nov): the preview asks for the destination confirmation
+  // exactly when the order carries delivery evidence.
+  // #568 r2: delivered WITHOUT a ledger needs the confirmation too.
+  const needsPiecesStayed = (surtidoOrder?.deliveries ?? []).length > 0 || surtidoOrder?.orderStatus === "delivered";
+  const conversionCheck = surtidoOrder
+    ? orderConversionImpediments(surtidoOrder, state.products.filter((product) => product.storeId === storeId), {
+        physicalDate,
+        sealedPeriods,
+        piecesStayedAtPoint: needsPiecesStayed ? piecesStayed : true,
+      })
+    : null;
+  const conversionReason = conversionCheck?.reasons[0] ?? conversionCheck?.lineIssues[0]?.reason ?? null;
 
   async function confirmConversion() {
     if (!surtidoOrder || !openPoint) return;
@@ -886,9 +981,30 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       return;
     }
     if (!isRealDate(physicalDate)) {
-      toast.error("La fecha física de entrega no es una fecha real.");
+      setConversionError("La fecha física de entrega no es una fecha real.");
       return;
     }
+    // #568 (contrato 28-nov): a ledger on the order means the delivered
+    // quantities alone prove nothing — the save carries Fer's explicit
+    // confirmation or it does not happen at all.
+    const hasDeliveryLedger = (surtidoOrder.deliveries ?? []).length > 0;
+    // #568 r2: «Entregado» sin registro de entregas tampoco prueba destino —
+    // la confirmación explícita se exige igual (hallazgo Testing 2-dic).
+    const needsStayConfirmation = hasDeliveryLedger || surtidoOrder.orderStatus === "delivered";
+    if (needsStayConfirmation && !piecesStayed) {
+      setConversionError("Confirma que todas las piezas quedaron en este punto para venderse después.");
+      return;
+    }
+    const currentCheck = orderConversionImpediments(surtidoOrder, state.products.filter((product) => product.storeId === storeId), {
+      physicalDate,
+      sealedPeriods,
+      piecesStayedAtPoint: needsStayConfirmation ? piecesStayed : true,
+    });
+    if (!currentCheck.canConvert) {
+      setConversionError(currentCheck.reasons[0] ?? currentCheck.lineIssues[0]?.reason ?? "El pedido requiere revisión antes de convertirlo.");
+      return;
+    }
+    setConversionError(null);
     setBusy(true);
     try {
       const result = await convertOrderToFirstSurtido({
@@ -897,6 +1013,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         orderId: surtidoOrder.id,
         physicalDate,
         intentId,
+        ...(needsStayConfirmation ? { piecesStayedAtPoint: true } : {}),
       });
       toast.success(
         result.converted
@@ -907,8 +1024,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       setPickingOrder(false);
     } catch (error) {
       // The callable re-validates authoritatively; its Spanish message names
-      // the real impediment — surface it, never fake a success.
-      toast.error(error instanceof Error ? error.message : "No se pudo convertir el pedido.");
+      // the real impediment — surface it inside the open dialog, never behind its veil.
+      setConversionError(error instanceof Error ? error.message : "No se pudo convertir el pedido.");
     } finally {
       setBusy(false);
     }
@@ -1031,7 +1148,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   }
 
   async function confirmAnnul() {
-    if (!openPoint || !annulTarget || !annulMotive.trim() || !corteUndoImpediments(annulTarget, pointOperations, sealedPeriods).canUndo) return;
+    if (!openPoint || !annulTarget || !annulMotive.trim()) return;
+    const eligibility = corteUndoImpediments(annulTarget, pointOperations, sealedPeriods);
+    if (!eligibility.canUndo) {
+      setAnnulError(`${eligibility.reasons.join(" ")} Cierra este diálogo y revisa el corte en Cortes.`);
+      return;
+    }
     setBusy(true);
     try {
       const result = await annulPointCut({
@@ -1614,21 +1736,64 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             ) : pointTab === "cortes" ? (
               pointCortes.length > 0 ? (
               <div className="space-y-2 rounded-xl bg-surface p-3 ring-1 ring-edge">
-                <p className="text-sm font-semibold text-on-surface">Cortes del punto</p>
-                {pointCortes.map((corte) => {
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <p className="text-sm font-semibold text-on-surface">Cortes del punto</p>
+                  <p className="text-xs text-on-surface-soft">
+                    {cortesNavegables.length === pointCortes.length
+                      ? `${pointCortes.length} ${pointCortes.length === 1 ? "corte" : "cortes"}`
+                      : `${cortesNavegables.length} de ${pointCortes.length} cortes`}
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2">
+                  <TextField
+                    label="Buscar por fecha, pieza o estado"
+                    value={corteQuery}
+                    onChange={(event) => { setCorteQuery(event.target.value); setCorteVisible(20); }}
+                  />
+                  <div className="sm:w-56">
+                    <SelectField
+                      label="Estado del corte"
+                      value={corteStatus}
+                      onChange={(value) => { setCorteStatus(value === "cobrado" || value === "anulado" || value === "pendiente_de_cobro" ? value : "todos"); setCorteVisible(20); }}
+                      options={[
+                        { value: "todos", label: "Todos los estados" },
+                        { value: "pendiente_de_cobro", label: "Pendientes de cobro" },
+                        { value: "cobrado", label: "Cobrados" },
+                        { value: "anulado", label: "Anulados o corregidos" },
+                      ]}
+                    />
+                  </div>
+                </div>
+                {cortesNavegables.slice(0, corteVisible).map((corte) => {
                   // Cobro is SEPARATE (#583 code review): every pendiente_de_cobro
                   // corte keeps its payment path (the server only needs the payment's
                   // own month open — later movements never block charging).
                   const undo = corteUndoImpediments(corte, pointOperations, sealedPeriods);
+                  // #620 M3: the cut's pieces read in the row — product, variant
+                  // and count, the same evidence the correction dialog shows.
+                  const piezas = [...(corte.lines ?? [])]
+                    .filter((line) => line.soldQty > 0)
+                    .map((line) => {
+                      const variant = (corte.lines ?? []).length > 0 && line.variantId
+                        ? variantLabelOf(line.productId, line.variantId)
+                        : "";
+                      return `${line.soldQty} ${variant ? `${variant} · ` : ""}${productNameOf(line.productId)}`;
+                    })
+                    .join(", ");
                   return (
-                    <div key={corte.id} className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
-                      <span className="text-on-surface-soft">
-                        {formatDate(corte.effectiveDate ?? "")} · {corteStatusLabel(corte)} · neto{" "}
-                        <span className="font-semibold text-on-surface"><Money exact amount={pesos(corte.totals?.netCents ?? 0)} /></span>
-                      </span>
+                    <div key={corte.id} className="grid grid-cols-1 gap-2 border-b border-rule/60 pb-2 text-sm sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start">
+                      <div className="min-w-0 text-on-surface-soft">
+                        <p>
+                          <span className="font-medium text-on-surface">{corteReferenceById.get(corte.id)}</span> · {formatDate(corte.effectiveDate ?? "")} · {corteStatusLabel(corte)} · neto{" "}
+                          <span className="font-semibold text-on-surface"><Money exact amount={pesos(corte.totals?.netCents ?? 0)} /></span>
+                        </p>
+                        {piezas ? <p className="text-xs">{piezas}</p> : null}
+                      </div>
+                      <div className="grid grid-cols-2 items-center gap-2 sm:w-64">
                       {corte.status === "pendiente_de_cobro" ? (
                         <Button
                           size="sm"
+                          className="col-span-2 w-full"
                           onClick={() => {
                             setPayingCorte(corte.id);
                             setPayIntentId(uid());
@@ -1639,25 +1804,37 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         </Button>
                       ) : null}
                       {undo.canUndo ? (
-                        <span className="flex flex-wrap gap-2">
-                          <Button variant="ghost" size="sm" onClick={() => openCorrection(corte)}>
-                            Corregir corte
+                        <span className="col-span-2 grid grid-cols-2 gap-2">
+                          <Button className="w-full" variant="ghost" size="sm" onClick={() => openCorrection(corte)}>
+                            {undo.reductionOnly ? "Corregir corte (sólo reducir)" : "Corregir corte"}
                           </Button>
-                          <Button variant="ghost" size="sm" onClick={() => { setAnnulling(corte.id); setAnnulMotive(""); setAnnulError(null); setAnnulIntentId(uid()); }}>
+                          <Button className="w-full" variant="ghost" size="sm" onClick={() => { setAnnulling(corte.id); setAnnulMotive(""); setAnnulError(null); setAnnulIntentId(uid()); }}>
                             Anular corte
                           </Button>
                         </span>
                       ) : (
-                        <span className="text-xs text-on-surface-soft">
+                        <span className="col-span-2 text-xs text-on-surface-soft sm:text-right">
                           {undo.reasons[0]}
+                          {corte.status === "cobrado"
+                            ? " Para corregirlo, pide el ajuste desde el cierre de su mes."
+                            : ""}
                           {corte.status === "anulado" && undoMotiveByCorte.get(corte.id)
                             ? ` Motivo: ${undoMotiveByCorte.get(corte.id)}`
                             : ""}
                         </span>
                       )}
+                      </div>
                     </div>
                   );
                 })}
+                {cortesNavegables.length > corteVisible && (
+                  <Button size="sm" variant="ghost" className="w-full" onClick={() => setCorteVisible((v) => v + 40)}>
+                    Cargar más ({cortesNavegables.length - corteVisible} restantes)
+                  </Button>
+                )}
+                {cortesNavegables.length === 0 && (
+                  <p className="text-sm text-on-surface-soft">Sin cortes con esos criterios.</p>
+                )}
               </div>
             ) : <EmptyState title="Todavía no hay cortes" subtitle="Los cortes registrados aparecerán aquí." />
             ) : (
@@ -1797,14 +1974,25 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         <TextField
           label="Nombre del punto"
           inputRef={createNameRef}
+          disabled={busy}
           placeholder="Mostrador centro, vitrina plaza…"
           error={createError ?? undefined}
+          aria-describedby={name.length > 0 && !hasVisibleText(name) ? "points-name-invisible-help" : undefined}
           value={name}
           onChange={(e) => { setName(e.target.value); setCreateError(null); }}
           // #612: Enter equivale a la acción principal, con sus mismas guardas
           // (createPoint no envía un nombre vacío o en curso de guardado).
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void createPoint(); } }}
         />
+        {/* #611 r2 (dictamen UX): pegar un nombre de sólo caracteres invisibles
+            dejaba el botón deshabilitado sin explicación. Fuera del <label>
+            para no mutar el nombre accesible del campo. */}
+        {name.length > 0 && !hasVisibleText(name) && (
+          <p id="points-name-invisible-help" role="status" className="text-xs text-on-surface-soft mt-1">
+            El nombre quedó sólo con caracteres que no se ven (espacios o signos invisibles).
+            Escríbelo de nuevo dejando letras o números visibles para poder crear el punto.
+          </p>
+        )}
         <p className="text-xs text-on-surface-soft">
           Para el piloto, el punto vende al nivel Regular y sugiere una comisión del 20%; se confirman en cada corte.
         </p>
@@ -1816,7 +2004,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         title="Usar como surtido inicial"
       >
         <p className="text-sm text-on-surface-soft">
-          Elige un pedido confirmado sin cobros: sus piezas reservadas pasan a este punto con el precio y el costo que ya trae.
+          Elige un pedido confirmado sin cobros — o entregado completo, si sus piezas quedaron en el punto —: sus piezas
+          reservadas pasan a este punto con el precio y el costo que ya trae.
         </p>
         <TextField
           label="Buscar"
@@ -1824,13 +2013,20 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           value={orderQuery}
           onChange={(e) => setOrderQuery(e.target.value)}
         />
-        <p className="text-xs text-on-surface-soft">{candidateOrders.length} pedido(s) confirmado(s) abierto(s)</p>
+        <p className="text-xs text-on-surface-soft">{candidateOrders.length} pedido(s) disponible(s)</p>
         <div className="space-y-1">
           {candidateOrders.length === 0 ? (
-            <p className="text-sm text-on-surface-soft">No hay pedidos confirmados disponibles.</p>
+            <p className="text-sm text-on-surface-soft">No hay pedidos disponibles para surtir.</p>
           ) : (
             candidateOrders.map((order) => {
-              const check = orderConversionImpediments(order, state.products.filter((p) => p.storeId === storeId));
+              // Optimistic verdict: the explicit destination confirmation is
+              // asked later, in the preview — here it only hides real
+              // impediments (money, pending pieces, incidents…).
+              const check = orderConversionImpediments(order, state.products.filter((p) => p.storeId === storeId), {
+                physicalDate,
+                sealedPeriods,
+                piecesStayedAtPoint: true,
+              });
               return (
                 <Button
                   key={order.id}
@@ -1839,6 +2035,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   className="flex w-full flex-wrap items-baseline justify-between gap-2 text-left text-sm"
                   onClick={() => {
                     setIntentId(uid());
+                    setPiecesStayed(false);
+                    setConversionError(null);
                     setSurtidoOrder(order);
                   }}
                 >
@@ -1861,10 +2059,14 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         open={!!surtidoOrder}
         onClose={() => setSurtidoOrder(null)}
         title="Vista previa del surtido inicial"
+        wide
         footer={
           <>
             <Button variant="ghost" onClick={() => setSurtidoOrder(null)}>Cancelar</Button>
-            <Button disabled={busy || previewEntries.length === 0 || !isRealDate(physicalDate)} onClick={() => void confirmConversion()}>
+            <Button
+              disabled={busy || previewEntries.length === 0 || !isRealDate(physicalDate) || (needsPiecesStayed && !piecesStayed) || (conversionCheck !== null && !conversionCheck.canConvert)}
+              onClick={() => void confirmConversion()}
+            >
               Surtir {previewEntries.reduce((sum, e) => sum + e.quantity, 0)} piezas
             </Button>
           </>
@@ -1873,14 +2075,41 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         {surtidoOrder && openPoint ? (
           <div className="space-y-3">
             <TextField label="Fecha física de entrega" inputMode="numeric" placeholder="AAAA-MM-DD" value={physicalDate} onChange={(e) => setPhysicalDate(e.target.value)} />
+            {conversionError || conversionReason ? (
+              <p role="alert" className="rounded-lg bg-danger/10 p-3 text-sm text-danger">
+                {conversionError ?? conversionReason}
+              </p>
+            ) : null}
             <p className="text-sm text-on-surface-soft">
               Destino: <span className="font-semibold text-on-surface">{openPoint.name}</span> · pedido {orderReference(surtidoOrder.id)}.
-              El pedido deja de contar como comprometido y por cobrar; el almacén no vuelve a descontar.
+              La reserva deja de contar como comprometida; el saldo del pedido y sus cobros se conservan. El almacén no vuelve a descontar.
             </p>
+            {/* #568 (PO 28-nov): the delivered-pieces scenario — reconcile the
+                delivery ledger IN the preview: every piece is counted once
+                (reservation → point merchandise) and the history survives.
+                The destination of the pieces is NOT implied by the ledger:
+                Fer confirms it explicitly before the save. */}
+            {needsPiecesStayed ? (
+              <div className="space-y-2 rounded-xl bg-surface p-3 text-xs text-on-surface ring-1 ring-edge">
+                <p>
+                  {(surtidoOrder.deliveries ?? []).length > 0
+                    ? `Este pedido registra entregas (${orderItems(surtidoOrder).filter((item) => item.productId).reduce((sum, item) => sum + item.quantity, 0)} piezas).`
+                    : "Este pedido está marcado «Entregado» sin registro de entregas."}{" "}
+                  Con el surtido, la reserva completa se vuelve mercancía del punto — cada pieza se cuenta una sola
+                  vez — y el historial de entregas queda consultable en el pedido. El destino de las piezas no se deduce del
+                  estado: confírmalo explícitamente.
+                </p>
+                <CheckboxField
+                  label="Confirmo que todas las piezas quedaron en este punto para venderse después"
+                  checked={piecesStayed}
+                  onChange={setPiecesStayed}
+                />
+              </div>
+            ) : null}
             <div className="space-y-1">
               {previewEntries.map((entry, index) => (
                 <div key={index} className="flex flex-wrap items-baseline justify-between gap-2 border-b border-rule pb-1 text-sm last:border-0">
-                  <span className="min-w-0 flex-1 truncate">
+                  <span className="min-w-0 basis-full grow break-words sm:basis-auto">
                     {entry.productName}
                     {entry.variantColor ? ` · ${entry.variantColor}` : ""}
                   </span>
@@ -1918,11 +2147,19 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           inputRef={editNameRef}
           disabled={busy}
           error={editError ?? undefined}
+          aria-describedby={editName.length > 0 && !hasVisibleText(editName) ? "points-editname-invisible-help" : undefined}
           value={editName}
           onChange={(e) => { setEditName(e.target.value); setEditError(null); }}
           onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); renameFromDialog(); } }}
           hint="El punto conserva sus existencias, exhibidores, movimientos y cortes; el cambio de nombre no genera movimientos ni importes."
         />
+        {/* #611 r2 (dictamen UX): misma orientación al renombrar. */}
+        {editName.length > 0 && !hasVisibleText(editName) && (
+          <p id="points-editname-invisible-help" role="status" className="text-xs text-on-surface-soft mt-1">
+            El nombre quedó sólo con caracteres que no se ven (espacios o signos invisibles).
+            Escríbelo de nuevo dejando letras o números visibles para poder guardar.
+          </p>
+        )}
       </Dialog>
       <Dialog
         open={!!annulTarget}
@@ -1935,7 +2172,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           ) : (
             <>
               <Button variant="ghost" onClick={() => setAnnulling(null)}>Cancelar</Button>
-              <Button variant="secondary" disabled={busy || !annulMotive.trim()} onClick={() => void confirmAnnul()}>
+              <Button variant="secondary" disabled={busy || !annulEligibility?.canUndo || !annulMotive.trim()} onClick={() => void confirmAnnul()}>
                 Anular corte
               </Button>
             </>
@@ -1952,6 +2189,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             </div>
           ) : (
             <div className="space-y-2">
+              {!annulEligibility?.canUndo && (
+                <p role="status" className="text-sm text-danger">
+                  {(annulEligibility?.reasons ?? ["Este corte ya no se puede anular."]).join(" ")} Cierra este diálogo y revisa el corte en Cortes.
+                </p>
+              )}
               {annulError && <p role="alert" className="text-sm text-danger">{annulError}</p>}
               {/* #594: pieces and amounts of what goes back, before asking why. */}
               <p className="text-sm text-on-surface-soft">
@@ -1962,6 +2204,23 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   ? annulPieces.returns
                   : "Las piezas vendidas y dadas de baja vuelven exactamente como estaban y podrás capturar el corte de nuevo."}
               </p>
+              {annulTarget.lines?.some((line) => line.soldQty > 0) || annulTarget.writeOffs?.some((line) => line.qty > 0) ? (
+                <div>
+                  <p className="text-xs font-semibold text-on-surface">Piezas que regresan al punto</p>
+                  <ul className="mt-1 space-y-1 text-sm text-on-surface-soft">
+                    {(annulTarget.lines ?? []).filter((line) => line.soldQty > 0).map((line, index) => (
+                      <li key={`sold-${index}`}>
+                        {line.soldQty} {line.soldQty === 1 ? "vendida" : "vendidas"} · {line.variantId ? `${variantLabelOf(line.productId, line.variantId)} · ` : ""}{productNameOf(line.productId)}
+                      </li>
+                    ))}
+                    {(annulTarget.writeOffs ?? []).filter((line) => line.qty > 0).map((line, index) => (
+                      <li key={`writeoff-${index}`}>
+                        {line.qty} de baja · {line.variantId ? `${variantLabelOf(line.productId, line.variantId)} · ` : ""}{productNameOf(line.productId)}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
               <TextField
                 label="Motivo"
                 placeholder="p. ej. se capturó dos veces"
@@ -1975,6 +2234,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
 
       <Dialog
         open={!!correctTarget}
+        wide
         onClose={() => setCorrecting(null)}
         title="Corregir corte"
         tone="danger"
@@ -2001,6 +2261,15 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               en un solo paso: la fecha efectiva y la comisión se conservan, el original queda anulado y vinculado.
             </p>
             {reductionOnly && <p className="text-sm">Puedes reducir las piezas de este corte. Los movimientos posteriores conservan sus piezas.</p>}
+            {/* #620 M1: the corte changed while the operator reviews this
+                capture (a parallel cobro, an anulación) — the reason reads
+                HERE, not only in the row she can no longer see. */}
+            {!correctEligibility?.canUndo && (
+              <p role="status" className="text-sm text-danger">
+                {(correctEligibility?.reasons ?? ["Este corte ya no se puede corregir."]).join(" ")}{" "}
+                Cierra este diálogo y revisa el corte en Cortes.
+              </p>
+            )}
             {correctError && <p role="alert" className="text-sm text-danger">{correctError}</p>}
             {invalidCorrection && <p role="alert" className="text-sm text-danger">Revisa las cantidades. Usa piezas enteras y respeta las cantidades del corte original cuando haya movimientos posteriores.</p>}
             <TextField
@@ -2009,7 +2278,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               value={correctQuery}
               onChange={(e) => setCorrectQuery(e.target.value)}
             />
-            <div className="max-h-80 space-y-1 overflow-y-auto">
+            <div className="max-h-60 space-y-1 overflow-y-auto sm:max-h-80">
               {correctRows
                 .filter((row) => {
                   if (reductionOnly && !originalSaleQty.has(row.key)) return false;
@@ -2018,7 +2287,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   return row.label.toLowerCase().includes(needle) || row.entry.productName.toLowerCase().includes(needle);
                 })
                 .map((row) => (
-                  <div key={row.key} className="flex flex-wrap items-end justify-between gap-2 border-b border-rule pb-1 last:border-0">
+                  <div key={row.key} className="grid grid-cols-[minmax(0,1fr)_6rem] items-center gap-2 border-b border-rule pb-1 last:border-0 sm:grid-cols-[minmax(0,1fr)_7rem]">
                     <PointRowIdentity
                       name={row.entry.productName}
                       variant={row.entry.variantColor ?? undefined}
@@ -2027,6 +2296,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                     <div className="w-28">
                       <TextField
                         label="Vendidas"
+                        labelClassName="sr-only"
+                        aria-label={`Vendidas · ${row.entry.productName}${row.entry.variantColor ? ` ${row.entry.variantColor}` : ""}`}
                         inputMode="numeric"
                         placeholder="0"
                         value={correctQtyByRow[row.key] ?? ""}
@@ -2072,7 +2343,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 </Button>}
               </div>
             </div>
-            {correctPlan ? (
+            {/* #620 M2: an INVALID capture paints no summary — "Corregido: 0
+                piezas · neto $0.00" over a refused plan is a lie. */}
+            {correctPlan && !invalidCorrection && correctPlan.errors.length === 0 ? (
               <div className="space-y-1 rounded-xl bg-paper p-3 ring-1 ring-edge text-sm">
                 <p className="text-on-surface-soft">
                   Original: {originalPieces} {originalPieces === 1 ? "pieza" : "piezas"}
@@ -2085,11 +2358,18 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 <p className="text-xs text-on-surface-soft">
                   Quedan {correctPlan.totals.remainingUnits} {correctPlan.totals.remainingUnits === 1 ? "pieza" : "piezas"} en el punto.
                 </p>
-                {correctPlan.errors.length > 0 ? (
-                  <p className="text-xs text-danger">{correctPlan.errors.join(" ")}</p>
-                ) : null}
               </div>
             ) : null}
+            {/* The plan's own refusal always reads — the summary above only
+                paints over a plan that can be confirmed (#620 M2). */}
+            {correctPlan && correctPlan.errors.length > 0 ? (
+              <p className="text-xs text-danger">{correctPlan.errors.join(" ")}</p>
+            ) : null}
+            {/* #620 M2: zero pieces is the annulment's job — say so instead of
+                leaving a disabled button with no way forward. */}
+            {!invalidCorrection && correctPlan?.errors.length === 0 && correctedPieces === 0 && correctedBajas === 0 && (
+              <p className="text-xs text-on-surface-soft">Para quitar todas las piezas de este corte usa «Anular corte».</p>
+            )}
             <TextField
               label="Motivo de la corrección"
               placeholder="p. ej. eran 2 piezas, no 3"
