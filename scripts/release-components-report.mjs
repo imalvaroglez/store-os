@@ -38,6 +38,7 @@ function summarizeFrontend(observed, candidateSha, previousSha, project, candida
     deployment: clean(observed?.deployment, 120),
     url: clean(observed?.url, 180),
     observedAt: clean(observed?.observedAt, 48),
+    deployedAt: clean(observed?.deployedAt, 48),
     reason: !ready ? "No verificado como READY en el entorno esperado; revisa el deployment y el runbook #684." : !versionsMatch ? "No verificado: la versión pública no coincide con el deployment; revisa el runbook #684." : state === COMPONENT_STATES.unknown && sha === candidateSha && observed.publicVersion !== candidateVersion ? "El SHA coincide pero la versión pública no coincide con la versión del candidato." : state === COMPONENT_STATES.unknown ? "La revisión efectiva no se pudo asociar al candidato ni al tag previo; revisa el runbook #684." : null,
   };
 }
@@ -60,28 +61,28 @@ function summarizeFunctions(observed, previousObserved, candidateSha, previousSh
     const revision = clean(item?.revision, 180);
     const traffic = Array.isArray(item?.traffic) ? item.traffic : Number.isFinite(item?.trafficPercent) ? [{ revision, percent: item.trafficPercent }] : [];
     const validTraffic = traffic.filter((entry) => clean(entry?.revision, 180) && Number.isFinite(entry?.percent) && entry.percent >= 0 && entry.percent <= 100);
-    const trafficComplete = validTraffic.length > 0 && validTraffic.reduce((sum, entry) => sum + entry.percent, 0) === 100;
+    const trafficComplete = traffic.length > 0 && validTraffic.length === traffic.length
+      && Math.abs(validTraffic.reduce((sum, entry) => sum + entry.percent, 0) - 100) < 0.001;
     const before = beforeByKey.get(`${name}|${region || ""}`);
     const previousSourceVersion = typeof before?.sourceVersion === "string" && /^[a-f0-9]{12,128}$/i.test(before.sourceVersion) ? before.sourceVersion.toLowerCase() : null;
     let state = COMPONENT_STATES.unknown;
-    if (revision && trafficComplete && sourceVersion && previousSourceVersion && previousSourceVersion !== sourceVersion) state = COMPONENT_STATES.changed;
-    else if (revision && trafficComplete && sourceVersion && previousSourceVersion === sourceVersion) state = COMPONENT_STATES.preserved;
-    else if (revision && trafficComplete && sha && sha === candidateSha) state = COMPONENT_STATES.changed;
+    if (revision && trafficComplete && sha && sha === candidateSha) state = COMPONENT_STATES.changed;
     else if (revision && trafficComplete && sha && previousSha && sha === previousSha) state = COMPONENT_STATES.preserved;
-    else if (revision && trafficComplete && Array.isArray(previousObserved) && !before && item) state = COMPONENT_STATES.changed;
     return {
       name,
       ...(typeof region === "string" ? { region } : {}),
       kind: item.kind,
+      source: clean(item?.source, 120) || "Firebase CLI + Cloud Run API",
       state,
       revision,
       traffic,
-      trafficSummary: validTraffic.length ? validTraffic.map((entry) => `${clean(entry.revision, 180)}: ${entry.percent}%`).join(", ") : null,
+      trafficSummary: traffic.length ? traffic.map((entry) => `${clean(entry?.revision, 180) || "revisión desconocida"}: ${Number.isFinite(entry?.percent) ? `${entry.percent}%` : "porcentaje desconocido"}`).join(", ") : null,
       sourceVersion,
       previousSourceVersion,
       sourceSha: sha,
+      observedAt: clean(item?.observedAt, 48),
       updatedAt: clean(item?.updatedAt, 48),
-      reason: item.expectedMissing ? "La función esperada no apareció en la consulta efectiva; revisa acceso y vuelve a consultar." : !revision || !validTraffic.length ? "La revisión o el tráfico efectivo no están disponibles (API o permiso inaccesible)." : !trafficComplete ? "Los porcentajes observados no suman 100; la asignación es ambigua." : state === COMPONENT_STATES.unknown && !Array.isArray(previousObserved) ? "No se obtuvo snapshot anterior para comparar el hash efectivo." : state === COMPONENT_STATES.unknown ? "No se acreditó la fuente SHA ni cambió el hash del bundle." : null,
+      reason: item.expectedMissing ? "La función esperada no apareció en la consulta efectiva; detén la confirmación y vuelve a consultar acceso e inventario." : !revision || !validTraffic.length ? "La revisión o el tráfico efectivo no están disponibles (API o permiso inaccesible); detén la confirmación y vuelve a consultar." : !trafficComplete ? "La asignación de tráfico está incompleta o no suma 100%; detén la confirmación y vuelve a consultar." : state === COMPONENT_STATES.unknown ? "No se obtuvo un SHA fuente que asocie esta revisión al candidato o al release anterior; detén la confirmación y reconcilia la fuente con el runbook #684." : null,
     };
   });
 }
@@ -93,12 +94,11 @@ function summarizeRules(observed, previousObserved, candidateSha, previousSha) {
     const sha = validSha(item?.sourceSha);
     let state = COMPONENT_STATES.unknown;
     const hasRelease = Boolean(item?.releaseId && item?.rulesetId);
-    if (hasRelease && before?.releaseId && before?.rulesetId && (before.releaseId !== item.releaseId || before.rulesetId !== item.rulesetId)) state = COMPONENT_STATES.changed;
-    else if (hasRelease && before?.releaseId === item.releaseId && before?.rulesetId === item.rulesetId) state = COMPONENT_STATES.preserved;
-    else if (hasRelease && sha && sha === candidateSha) state = COMPONENT_STATES.changed;
+    if (hasRelease && sha && sha === candidateSha) state = COMPONENT_STATES.changed;
     else if (hasRelease && sha && previousSha && sha === previousSha) state = COMPONENT_STATES.preserved;
     return {
       kind,
+      source: clean(item?.source, 120) || "Firebase Rules API",
       state,
       releaseId: clean(item?.releaseId, 180),
       rulesetId: clean(item?.rulesetId, 180),
@@ -106,7 +106,8 @@ function summarizeRules(observed, previousObserved, candidateSha, previousSha) {
       previousRulesetId: clean(before?.rulesetId, 180),
       sourceSha: sha,
       observedAt: clean(item?.observedAt, 48),
-      reason: item?.ambiguous ? "La API devolvió varias releases posibles; la evidencia es ambigua." : !hasRelease ? "No se obtuvo release efectiva y ruleset (API o permiso inaccesible)." : state === COMPONENT_STATES.unknown && !(before?.releaseId && before?.rulesetId) ? "No se obtuvo snapshot previo de la API para comparar este componente." : state === COMPONENT_STATES.unknown ? "Los IDs no cambiaron o no se pudo asociar metadata al SHA fuente." : null,
+      updatedAt: clean(item?.updatedAt, 48),
+      reason: item?.ambiguous ? "La API devolvió varias releases posibles; detén la confirmación y vuelve a consultar." : !hasRelease ? "No se obtuvo release efectiva y ruleset (API o permiso inaccesible); detén la confirmación y vuelve a consultar." : state === COMPONENT_STATES.unknown ? "Los IDs de release no acreditan el SHA fuente; detén la confirmación y reconcilia la fuente con el runbook #684." : null,
     };
   });
 }
@@ -151,25 +152,25 @@ export function renderReleaseComponentReport(report) {
     "",
     "El estado se asocia al candidato o al SHA anterior solo cuando la fuente lo acredita; la ejecución verde no prueba por sí sola qué revisión recibe tráfico.",
     "",
-    "Si un componente aparece como «No verificado», revisa la evidencia faltante y el runbook #684 antes de tomar una decisión de release.",
+    "Si un componente aparece como «No verificado» o falta el SHA fuente, detén la confirmación del release; vuelve a consultar la fuente y reconcilia la publicación parcial con el runbook #684.",
     "",
     "### Frontend público",
     "",
-    "| Estado | Versión pública / deployment | SHA fuente | Deployment | URL | Fuente | Evidencia pendiente |",
-    "|---|---|---|---|---|---|---|",
-    `| ${statusCell(report.frontend.state)} | ${report.frontend.version || "desconocida"} / ${report.frontend.deploymentVersion || "desconocida"} | ${report.frontend.sourceSha || "desconocido"} | ${report.frontend.deployment || "desconocido"} | ${report.frontend.url || "desconocida"} | ${report.frontend.source || "desconocida"} | ${report.frontend.reason || "—"} |`,
+    "| Estado | Versión pública / deployment | SHA fuente | Deployment | URL | Fuente | Observado | Deployment listo | Evidencia pendiente |",
+    "|---|---|---|---|---|---|---|---|---|",
+    `| ${statusCell(report.frontend.state)} | ${report.frontend.version || "desconocida"} / ${report.frontend.deploymentVersion || "desconocida"} | ${report.frontend.sourceSha || "desconocido"} | ${report.frontend.deployment || "desconocido"} | ${report.frontend.url || "desconocida"} | ${report.frontend.source || "desconocida"} | ${report.frontend.observedAt || "desconocida"} | ${report.frontend.deployedAt || "desconocida"} | ${report.frontend.reason || "—"} |`,
     "",
     "### Funciones y recursos retenidos",
     "",
-    "| Recurso | Tipo | Región | Estado | Revisión lista | Tráfico por revisión | Hash anterior | Hash actual | SHA fuente | Hora | Evidencia pendiente |",
-    "|---|---|---|---|---|---|---|---|---|---|---|",
-    ...report.functions.map((fn) => `| ${fn.name} | ${fn.kind} | ${fn.region || "desconocida"} | ${statusCell(fn.state)} | ${fn.revision || "desconocida"} | ${fn.trafficSummary || "desconocido"} | ${fn.previousSourceVersion || "desconocido"} | ${fn.sourceVersion || "desconocido"} | ${fn.sourceSha || "desconocido"} | ${fn.updatedAt || "desconocida"} | ${fn.reason || "—"} |`),
+    "| Recurso | Tipo | Región | Estado | Revisión lista | Tráfico por revisión | Hash anterior | Hash actual | SHA fuente | Fuente | Observado | Recurso actualizado | Evidencia pendiente |",
+    "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ...report.functions.map((fn) => `| ${fn.name} | ${fn.kind} | ${fn.region || "desconocida"} | ${statusCell(fn.state)} | ${fn.revision || "desconocida"} | ${fn.trafficSummary || "desconocido"} | ${fn.previousSourceVersion || "desconocido"} | ${fn.sourceVersion || "desconocido"} | ${fn.sourceSha || "desconocido"} | ${fn.source} | ${fn.observedAt || "desconocida"} | ${fn.updatedAt || "desconocida"} | ${fn.reason || "—"} |`),
     "",
     "### Reglas Firebase",
     "",
-    "| Componente | Estado | Release anterior → actual | Ruleset anterior → actual | SHA fuente | Hora | Evidencia pendiente |",
-    "|---|---|---|---|---|---|---|",
-    ...report.rules.map((rule) => `| ${rule.kind === "firestore" ? "Firestore Rules" : "Storage Rules"} | ${statusCell(rule.state)} | ${rule.previousReleaseId || "desconocida"} → ${rule.releaseId || "desconocida"} | ${rule.previousRulesetId || "desconocido"} → ${rule.rulesetId || "desconocido"} | ${rule.sourceSha || "desconocido"} | ${rule.observedAt || "desconocida"} | ${rule.reason || "—"} |`),
+    "| Componente | Estado | Release anterior → actual | Ruleset anterior → actual | SHA fuente | Fuente | Observado | Release actualizado | Evidencia pendiente |",
+    "|---|---|---|---|---|---|---|---|---|",
+    ...report.rules.map((rule) => `| ${rule.kind === "firestore" ? "Firestore Rules" : "Storage Rules"} | ${statusCell(rule.state)} | ${rule.previousReleaseId || "desconocida"} → ${rule.releaseId || "desconocida"} | ${rule.previousRulesetId || "desconocido"} → ${rule.rulesetId || "desconocido"} | ${rule.sourceSha || "desconocido"} | ${rule.source} | ${rule.observedAt || "desconocida"} | ${rule.updatedAt || "desconocida"} | ${rule.reason || "—"} |`),
     "",
     "### Resultado de los pasos de publicación",
     "",
@@ -246,13 +247,16 @@ async function collectFunctionMetadata(project, token) {
     const traffic = Array.isArray(rawTraffic) ? rawTraffic.map((entry) => ({
       revision: clean(entry.revisionName || entry.revision, 180),
       percent: Number.isFinite(entry.percent) && entry.percent >= 0 && entry.percent <= 100 ? entry.percent : null,
-    })).filter((entry) => entry.revision) : [];
+    })) : [];
+    const observedAt = new Date().toISOString();
     output.push({
       name: clean(record.id, 80),
       region: clean(record.region, 80),
+      source: "Firebase CLI + Cloud Run API",
       sourceVersion: record.hash,
       revision: run && !run.reconciling ? clean(run.latestReadyRevision, 180) : null,
       traffic,
+      observedAt,
       updatedAt: clean(record.updateTime, 48),
     });
   }
@@ -287,12 +291,13 @@ async function collectRules(project, token) {
     candidates[kind].push({
       releaseId: clean(name, 180),
       rulesetId: clean(release.rulesetName, 180),
-      observedAt: clean(release.updateTime || release.createTime, 48),
+      updatedAt: clean(release.updateTime || release.createTime, 48),
     });
   }
+  const observedAt = new Date().toISOString();
   const selected = {};
   for (const kind of ["firestore", "storage"]) {
-    if (candidates[kind].length === 1) selected[kind] = candidates[kind][0];
+    if (candidates[kind].length === 1) selected[kind] = { ...candidates[kind][0], source: "Firebase Rules API", observedAt };
     else if (candidates[kind].length > 1) selected[kind] = { ambiguous: true };
   }
   return selected;
@@ -337,7 +342,8 @@ async function collect() {
       deploymentVersion,
       deployment: inspected.id || inspected.uid || inspected.url || frontendUrl,
       url: frontendUrl,
-      observedAt: inspected.createdAt || inspected.readyAt || new Date().toISOString(),
+      observedAt: new Date().toISOString(),
+      deployedAt: inspected.createdAt || inspected.readyAt || null,
     } : null;
   }
   let googleToken = null;

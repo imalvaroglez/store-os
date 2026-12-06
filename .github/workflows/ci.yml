@@ -425,7 +425,7 @@ jobs:
             process.stdin.on("end", () => {
               const data = JSON.parse(raw);
               const functions = Array.isArray(data.result) ? data.result : [];
-              process.stdout.write(JSON.stringify(functions.filter((fn) => /^[A-Za-z0-9_-]{1,63}$/.test(fn.id || "") && /^[a-f0-9]{12,128}$/i.test(fn.hash || "")).map((fn) => ({ name: fn.id, region: /^[a-z0-9-]{1,80}$/.test(fn.region || "") ? fn.region : null, sourceVersion: fn.hash.toLowerCase(), updatedAt: /^\d{4}-\d{2}-\d{2}T/.test(fn.updateTime || "") ? fn.updateTime : null }))));
+              process.stdout.write(JSON.stringify(functions.filter((fn) => /^[A-Za-z0-9_-]{1,63}$/.test(fn.id || "")).map((fn) => ({ name: fn.id, region: /^[a-z0-9-]{1,80}$/.test(fn.region || "") ? fn.region : null, sourceVersion: /^[a-f0-9]{12,128}$/i.test(fn.hash || "") ? fn.hash.toLowerCase() : null, updatedAt: /^\d{4}-\d{2}-\d{2}T/.test(fn.updateTime || "") ? fn.updateTime : null }))));
             });
           ')"
           echo "snapshot=$SNAPSHOT" >> "$GITHUB_OUTPUT"
@@ -592,6 +592,32 @@ jobs:
       - name: Install read-only report clients
         continue-on-error: true
         run: npm install --global firebase-tools@15.37.0
+      - name: Check Google metadata credential availability
+        id: google-credential
+        env:
+          GOOGLE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_PROD_SERVICE_ACCOUNT_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICE_ACCOUNT" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Authenticate Google metadata reads
+        id: gcp-auth
+        if: steps.google-credential.outputs.available == 'true'
+        continue-on-error: true
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_PROD_SERVICE_ACCOUNT_JSON }}
+          project_id: ${{ github.event_name == 'workflow_dispatch' && inputs.release_production == true && 'store-os-f7cf8' || 'store-os-dev' }}
+          create_credentials_file: true
+          export_environment_variables: true
+      - name: Install gcloud for metadata reads
+        if: steps.gcp-auth.outcome == 'success'
+        continue-on-error: true
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: ${{ github.event_name == 'workflow_dispatch' && inputs.release_production == true && 'store-os-f7cf8' || 'store-os-dev' }}
       - name: Record candidate and collect effective metadata
         env:
           FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
