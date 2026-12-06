@@ -5,7 +5,7 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 import "../../design-system/olivia.css";
 import "../../design-system/olivia-editorial.css";
 import { Button, Badge, EmptyState, SkeletonCard, ProductImage, ProductGallery, TextField, SelectField, OLIVIA_BRAND } from "../../design-system";
-import { loadPublicStore, loadPublicCatalogSummary, loadPublicProduct, PublicCatalogNotFoundError, PublicCatalogUnpublishedError, type PublicStore, type PublicCatalog, type PublicProductSummary, type PublicProductDetail } from "../../app/firebase/publicCatalog";
+import { loadPublicStore, loadPublicCatalogSummary, loadPublicProduct, PublicCatalogNotFoundError, PublicCatalogUnpublishedError, type PublicStore, type PublicCatalog, type PublicCategory, type PublicProductSummary, type PublicProductDetail } from "../../app/firebase/publicCatalog";
 import { navigate, type RouteMatch } from "../../lib/router";
 import { publicPrice } from "../../lib/money";
 import { createStorefrontBuyUrl, createStorefrontContactUrl, createStorefrontResaleUrl } from "../../lib/whatsapp";
@@ -117,7 +117,7 @@ export function OliviaStorefront({ route, editor }: { route: RouteMatch; editor?
         action={error === "failed" ? <Button onClick={() => window.location.reload()}>Reintentar</Button> : undefined}
       /></div>
       : !current ? <div className="olv-container olv-grid olv-loading">{Array.from({ length: 8 }, (_, i) => <SkeletonCard key={i} />)}</div>
-      : route.name === "public_product" ? <ProductView key={`${slug}/${route.params.productSlug}`} initialStore={current} productSlug={route.params.productSlug} />
+      : route.name === "public_product" ? <ProductView key={`${slug}/${route.params.productSlug}`} initialStore={current} productSlug={route.params.productSlug} currentCategories={catalog?.categories ?? null} />
       : <StoreView key={slug} store={viewStore!} catalog={catalog} focusCategory={route.name === "public_category" ? route.params.categorySlug : undefined} editing={editorActive} patchStorefront={patchStorefront} patchSection={patchSection} />}
     </StoreChrome>
     {canEdit && !editing && <Button className="fixed bottom-5 left-1/2 z-50 -translate-x-1/2 shadow-lg" onClick={() => { setDraft(editor?.storefront ?? {}); setEditing(true); }}>Editar sitio</Button>}
@@ -259,7 +259,7 @@ function ProductCard({ p, slug }: { p: PublicProductSummary; slug: string }) {
   </article>;
 }
 
-function ProductView({ initialStore, productSlug }: { initialStore: PublicStore; productSlug: string }) {
+function ProductView({ initialStore, productSlug, currentCategories }: { initialStore: PublicStore; productSlug: string; currentCategories: PublicCategory[] | null }) {
   const [product, setProduct] = useState<PublicProductDetail | null>(null);
   const [store, setStore] = useState(initialStore);
   const [failed, setFailed] = useState(false);
@@ -279,10 +279,10 @@ function ProductView({ initialStore, productSlug }: { initialStore: PublicStore;
   });
   if (failed) return <div className="olv-container olv-empty"><EmptyState title="No se pudo abrir la pieza" subtitle="Puede que ya no esté disponible. Revisa tu conexión o vuelve al catálogo." /><StorefrontLink to={`/catalogo/${store.slug}`} className="olv-link-button">Volver al catálogo</StorefrontLink></div>;
   if (!product) return <div className="olv-container olv-loading"><SkeletonCard /></div>;
-  return <ProductDetail key={product.productSlug} product={product} store={store} />;
+  return <ProductDetail key={product.productSlug} product={product} store={store} currentCategories={currentCategories} />;
 }
 
-function ProductDetail({ product, store }: { product: PublicProductDetail; store: PublicStore }) {
+function ProductDetail({ product, store, currentCategories }: { product: PublicProductDetail; store: PublicStore; currentCategories: PublicCategory[] | null }) {
   const { add, lines, setQty, notifyAdded } = useCartContext();
   const [chosenColor, setChosenColor] = useState(product.variants?.[0]?.id ?? "");
   const variant = product.variants?.find((v) => v.id === chosenColor) ?? product.variants?.[0];
@@ -296,6 +296,12 @@ function ProductDetail({ product, store }: { product: PublicProductDetail; store
   const images = variant?.imageUrl
     ? [{ url: variant.imageUrl, isPrimary: true }, ...baseImages.filter((image) => image.url !== variant.imageUrl)]
     : baseImages;
+  const categories = currentCategories === null
+    ? product.categories
+    : product.categories.flatMap((category) => {
+        const current = currentCategories.find((item) => item.id === category.id);
+        return current ? [current] : [];
+      });
   return <main className="olv-container olv-detail">
     <StorefrontLink className="olv-back" to={`/catalogo/${store.slug}`}>← Volver al catálogo</StorefrontLink>
     <div className="olv-detail-grid">
@@ -311,7 +317,7 @@ function ProductDetail({ product, store }: { product: PublicProductDetail; store
           <p className="olv-muted text-sm">Enviar tu selección no confirma ni reserva el pedido.</p>
         </div>
         <details className="olv-delivery" open><summary>Entregas y envíos</summary><p>{store.storefront?.shipping || OLIVIA_CONTENT.shipping}</p></details>
-        {!!product.categories.length && <nav className="olv-categories" aria-label="Categorías de la pieza">{product.categories.map((c) => <StorefrontLink key={c.id} to={`/catalogo/${store.slug}/categoria/${c.slug}`}>{c.name}</StorefrontLink>)}</nav>}
+        {!!categories.length && <nav className="olv-categories" aria-label="Categorías de la pieza">{categories.map((c) => <StorefrontLink key={c.id} to={`/catalogo/${store.slug}/categoria/${c.slug}`}>{c.name}</StorefrontLink>)}</nav>}
       </div>
     </div>
   </main>;

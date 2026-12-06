@@ -113,6 +113,7 @@ import {
   applyProductPrices as applyProductPricesBatch,
   recordRuleChangeEvent,
   projectPublicForStore,
+  updatePublicCatalogCategories,
   PublicCatalogPieceTooLargeError,
   PublicCatalogConflictError,
   PublicCatalogVerifyError,
@@ -1272,14 +1273,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         : [...state.categories, category];
       dispatch({ type: state.categories.some((c) => c.id === category.id) ? "UPDATE_CATEGORY" : "ADD_CATEGORY", category });
       await persistEntity("categories", category);
-      // Category edits reshape the storefront's category list — rebuild the
-      // public catalog projection so /catalogo/:slug reflects it.
+      // Category names and slugs live in the manifest. Product details keep
+      // category IDs, so this refresh does not rewrite every active segment.
       {
         const store = state.stores.find((s) => s.id === category.storeId);
         if (store) {
-          persistInBackground("publicar el catálogo", () => projectPublicForStore(
+          persistInBackground("publicar el catálogo", () => updatePublicCatalogCategories(
             store,
             state.products.filter((p) => p.storeId === category.storeId),
+            category.id,
+            category,
             next.filter((c) => c.storeId === category.storeId)
           ));
         }
@@ -1295,9 +1298,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const store = state.stores.find((s) => s.id === cat.storeId);
           if (store) {
             const remainingCats = state.categories.filter((c) => c.id !== categoryId);
-            persistInBackground("publicar el catálogo", () => projectPublicForStore(
+            persistInBackground("publicar el catálogo", () => updatePublicCatalogCategories(
               store,
               state.products.filter((p) => p.storeId === cat.storeId),
+              cat.id,
+              null,
               remainingCats
             ));
           }

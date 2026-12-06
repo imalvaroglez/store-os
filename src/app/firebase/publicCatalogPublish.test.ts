@@ -38,9 +38,17 @@ vi.mock("firebase/firestore", () => ({
   setDoc: async (r: { path: string }, data: Doc) => { docs.set(r.path, structuredClone(data)); writes.push({ path: r.path, data }); },
   deleteDoc: async (r: { path: string }) => { docs.delete(r.path); writes.push({ path: r.path, deleted: true }); },
   writeBatch: () => ({
-    ops: [] as Array<{ path: string; data: Doc }>,
+    ops: [] as Array<{ path: string; data?: Doc; deleted?: boolean }>,
     set(r: { path: string }, data: Doc) { this.ops.push({ path: r.path, data }); },
-    async commit() { for (const op of this.ops) { docs.set(op.path, structuredclone(op.data)); writes.push({ path: op.path, data: op.data }); } this.ops = []; },
+    delete(r: { path: string }) { this.ops.push({ path: r.path, deleted: true }); },
+    async commit() {
+      for (const op of this.ops) {
+        if (op.deleted) docs.delete(op.path);
+        else docs.set(op.path, structuredclone(op.data!));
+        writes.push({ path: op.path, ...(op.deleted ? { deleted: true } : { data: op.data }) });
+      }
+      this.ops = [];
+    },
   }),
   runTransaction: async (_db: unknown, fn: (tx: unknown) => Promise<void>) =>
     fn({
@@ -153,6 +161,8 @@ describe("projectPublicForStore — publicación segmentada (#547)", () => {
     expect(docs.get("publicStores/olivia")?.catalogVersion).toBe("v1");
     expect(docs.get("publicProducts/s1__pieza-0__v1")).toEqual(priorDetail);
     for (const id of beforeSegments) expect(docs.get(`publicCatalogSegments/${id}`)).toBeDefined();
+    expect([...docs.keys()].filter((path) => path.startsWith("publicProducts/") && path.endsWith("__v2"))).toHaveLength(0);
+    expect([...docs.keys()].filter((path) => path.startsWith("publicCatalogSegments/olivia__v2__"))).toHaveLength(0);
 
     // Reintento de la MISMA ejecución (v2) converge y activa.
     await projectPublicForStore(STORE, second, [] as never, { limits: TIGHT, versionId: "v2" });

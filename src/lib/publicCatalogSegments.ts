@@ -107,6 +107,8 @@ export type CatalogVersionSnapshot = {
   storeSlug: string;
   storeId: string;
   version: string;
+  /** Monotonic revision for in-place edits within one activated version. */
+  revision?: number;
   categories: Array<Record<string, unknown>>;
   segments: Array<{ id: string; index: number; count: number; bytes: number }>;
   segmentOf: Record<string, number>;
@@ -123,6 +125,7 @@ export function buildCatalogManifest(input: {
   storeSlug: string;
   storeId: string;
   version: string;
+  revision?: number;
   categories: Array<Record<string, unknown>>;
   segments: PackedSegment[];
   fingerprint: string;
@@ -139,6 +142,7 @@ export function buildCatalogManifest(input: {
     storeSlug: input.storeSlug,
     storeId: input.storeId,
     version: input.version,
+    revision: input.revision ?? 0,
     categories: input.categories,
     segments: input.segments.map((segment) => ({
       id: segmentDocId(input.storeSlug, input.version, segment.index),

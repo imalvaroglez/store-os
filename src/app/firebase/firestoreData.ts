@@ -2228,8 +2228,18 @@ export function buildPublicCatalogDoc(
   const published = products
     .filter((p) => p.storeId === store.id && isPublished(p))
     .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
-  const activeCats = categories
-    .filter((c) => c.storeId === store.id && c.active)
+  const activeCats = projectPublicCategories(store.id, categories);
+  return {
+    storeSlug: store.slug,
+    storeId: store.id, // anonymous product route resolves the detail doc id from here
+    categories: activeCats,
+    products: published.map((p) => projectPublicProductSummary(p, store.slug, store)),
+  };
+}
+
+function projectPublicCategories(storeId: string, categories: Category[]): Array<Record<string, unknown>> {
+  return categories
+    .filter((c) => c.storeId === storeId && c.active)
     .sort((a, b) => a.sortOrder - b.sortOrder)
     .map((c) => ({
       id: c.id,
@@ -2239,12 +2249,44 @@ export function buildPublicCatalogDoc(
       imageUrl: c.imageUrl ?? null,
       sortOrder: c.sortOrder,
     }));
-  return {
-    storeSlug: store.slug,
-    storeId: store.id, // anonymous product route resolves the detail doc id from here
-    categories: activeCats,
-    products: published.map((p) => projectPublicProductSummary(p, store.slug, store)),
-  };
+}
+
+/** Update category metadata without rewriting the active product segments.
+ * Product details retain category IDs; the public reader resolves their
+ * current names and slugs from this manifest. */
+export async function updatePublicCatalogCategories(
+  store: Store,
+  products: Product[],
+  categoryId: string,
+  updatedCategory: Category | null,
+  categories: Category[]
+): Promise<void> {
+  const { db } = getFirebase();
+  const catalogRef = doc(db, "publicCatalogs", store.slug);
+  const updated = await runTransaction(db, async (tx) => {
+    const catalog = await tx.get(catalogRef);
+    if (!catalog.exists()) return false;
+    const current = catalog.data();
+    if (current.storeId !== store.id) throw new PublicCatalogConflictError([]);
+    const nextCategories = (Array.isArray(current.categories) ? current.categories : [])
+      .filter((item: Record<string, unknown>) => item.id !== categoryId);
+    if (updatedCategory) {
+      const category = await tx.get(doc(db, "categories", categoryId));
+      if (category.exists()) {
+        const canonical = { ...category.data(), id: category.id } as Category;
+        if (canonical.storeId !== store.id) throw new PublicCatalogConflictError([]);
+        if (canonical.active) nextCategories.push(...projectPublicCategories(store.id, [canonical]));
+      }
+    }
+    tx.set(catalogRef, {
+      ...current,
+      categories: nextCategories.sort((a: Record<string, unknown>, b: Record<string, unknown>) => Number(a.sortOrder ?? 0) - Number(b.sortOrder ?? 0)),
+      revision: (typeof current.revision === "number" ? current.revision : 0) + 1,
+      publishedAt: new Date().toISOString(),
+    });
+    return true;
+  });
+  if (!updated) await projectPublicForStore(store, products, categories);
 }
 
 /** Refresh a published document's availability without replacing its other fields. */
@@ -2579,90 +2621,124 @@ export async function projectPublicForStore(
   // 4. DETAILS in bounded batches (idempotent sets: retrying the same version
   // rewrites the same docs).
   const keepIds = new Set<string>();
-  for (let start = 0; start < current.length; start += limits.maxBatchWrites) {
-    const batch = writeBatch(db);
-    for (const p of current.slice(start, start + limits.maxBatchWrites)) {
-      const id = publicProductVersionId(store.id, p.slug!, version); // staged detail stays invisible until activation
-      keepIds.add(id);
-      batch.set(doc(db, "publicProducts", id), {
-        ...projectPublicProductDetail(p, store.slug, categories, store),
+  const writtenDetailIds: string[] = [];
+  const writtenSegmentIds: string[] = [];
+  const cleanUnactivatedCandidate = async () => {
+    try {
+      const live = await getDoc(doc(db, "publicCatalogs", store.slug));
+      if (live.exists() && live.get("version") === version) return;
+      const removeInBatches = async (collectionName: string, ids: string[]) => {
+        for (let start = 0; start < ids.length; start += limits.maxBatchWrites) {
+          const batch = writeBatch(db);
+          for (const id of ids.slice(start, start + limits.maxBatchWrites)) {
+            batch.delete(doc(db, collectionName, id));
+          }
+          await batch.commit();
+        }
+      };
+      await removeInBatches("publicProducts", writtenDetailIds);
+      await removeInBatches("publicCatalogSegments", writtenSegmentIds);
+    } catch {
+      // Keep the publication error visible. Failed cleanup is safe: candidate
+      // ids are versioned and cannot become public without activation.
+    }
+  };
+  try {
+    for (let start = 0; start < current.length; start += limits.maxBatchWrites) {
+      const batch = writeBatch(db);
+      const batchIds: string[] = [];
+      for (const p of current.slice(start, start + limits.maxBatchWrites)) {
+        const id = publicProductVersionId(store.id, p.slug!, version); // staged detail stays invisible until activation
+        keepIds.add(id);
+        batchIds.push(id);
+        batch.set(doc(db, "publicProducts", id), {
+          ...projectPublicProductDetail(p, store.slug, categories, store),
+          catalogVersion: version,
+        });
+      }
+      await batch.commit();
+      writtenDetailIds.push(...batchIds);
+      onProgress("detalles", Math.min(start + limits.maxBatchWrites, current.length), current.length);
+      if (options.injectFaults?.failAt === "details" && start === 0 && current.length > limits.maxBatchWrites) {
+        throw new Error("FALLO INYECTADO (#547): detalles a mitad de publicación.");
+      }
+    }
+
+    // 5. CANDIDATE SEGMENTS (versioned ids, inert until activation).
+    for (let start = 0; start < segments.length; start += limits.maxBatchWrites) {
+      const batch = writeBatch(db);
+      const batchIds: string[] = [];
+      for (const segment of segments.slice(start, start + limits.maxBatchWrites)) {
+        const id = segmentDocId(store.slug, version, segment.index);
+        batchIds.push(id);
+        batch.set(doc(db, "publicCatalogSegments", id), {
+          index: segment.index,
+          storeId: store.id,
+          storeSlug: store.slug,
+          version,
+          products: segment.products,
+        });
+      }
+      await batch.commit();
+      writtenSegmentIds.push(...batchIds);
+      onProgress("segmentos", Math.min(start + limits.maxBatchWrites, segments.length), segments.length);
+      if (options.injectFaults?.failAt === "segments" && start === 0 && segments.length > 1) {
+        throw new Error("FALLO INYECTADO (#547): segmentos a mitad de publicación.");
+      }
+    }
+
+    // 6. VERIFY the readback before touching the pointer.
+    onProgress("verificación", 0, segments.length);
+    const readSegments = await Promise.all(
+      manifest.segments.map(async (meta) => {
+        const snap = await getDoc(doc(db, "publicCatalogSegments", meta.id));
+        return { id: meta.id, data: (snap.data() ?? {}) as Record<string, unknown> };
+      })
+    );
+    verifySegmentReadback(manifest, readSegments, limits);
+    await options.injectFaults?.afterVerify?.();
+
+    // 7. ACTIVATE in ONE transaction: the pointer flips only if the prior
+    // version is still the one this publication started from.
+    if (options.injectFaults?.failAt === "activation") {
+      throw new Error("FALLO INYECTADO (#547): justo antes de activar.");
+    }
+    onProgress("activación", 0, 1);
+    await runTransaction(db, async (tx) => {
+      const [live, productSnaps, categorySnaps] = await Promise.all([
+        tx.get(doc(db, "publicCatalogs", store.slug)),
+        Promise.all(current.map((product) => tx.get(doc(db, "products", product.id)))),
+        Promise.all(categories.filter((category) => category.storeId === store.id).map((category) => tx.get(doc(db, "categories", category.id)))),
+      ]);
+      const liveVersion = typeof live.get("version") === "string" ? (live.get("version") as string) : null;
+      if (liveVersion !== priorVersion) {
+        throw new PublicCatalogConflictError([]);
+      }
+      const latestProducts = productSnaps
+        .filter((snapshot) => snapshot.exists())
+        .map((snapshot) => ({ ...snapshot.data(), id: snapshot.id } as Product))
+        .filter((product) => product.storeId === store.id && isPublished(product));
+      const latestCategories = categorySnaps
+        .filter((snapshot) => snapshot.exists())
+        .map((snapshot) => ({ ...snapshot.data(), id: snapshot.id } as Category))
+        .filter((category) => category.storeId === store.id);
+      if (originFingerprint(latestProducts, latestCategories) !== fingerprint) {
+        const initialIds = new Set(current.map((product) => product.id));
+        const changedSlugs = latestProducts
+          .filter((product) => !initialIds.has(product.id) || current.find((initial) => initial.id === product.id)?.updatedAt !== product.updatedAt)
+          .map((product) => product.slug ?? product.id);
+        throw new PublicCatalogConflictError(changedSlugs);
+      }
+      tx.set(doc(db, "publicStores", store.slug), {
+        ...projectPublicStore(store),
         catalogVersion: version,
       });
-    }
-    await batch.commit();
-    onProgress("detalles", Math.min(start + limits.maxBatchWrites, current.length), current.length);
-    if (options.injectFaults?.failAt === "details" && start === 0 && current.length > limits.maxBatchWrites) {
-      throw new Error("FALLO INYECTADO (#547): detalles a mitad de publicación.");
-    }
-  }
-
-  // 5. CANDIDATE SEGMENTS (versioned ids, inert until activation).
-  for (let start = 0; start < segments.length; start += limits.maxBatchWrites) {
-    const batch = writeBatch(db);
-    for (const segment of segments.slice(start, start + limits.maxBatchWrites)) {
-      batch.set(doc(db, "publicCatalogSegments", segmentDocId(store.slug, version, segment.index)), {
-        index: segment.index,
-        storeId: store.id,
-        storeSlug: store.slug,
-        version,
-        products: segment.products,
-      });
-    }
-    await batch.commit();
-    onProgress("segmentos", Math.min(start + limits.maxBatchWrites, segments.length), segments.length);
-    if (options.injectFaults?.failAt === "segments" && start === 0 && segments.length > 1) {
-      throw new Error("FALLO INYECTADO (#547): segmentos a mitad de publicación.");
-    }
-  }
-
-  // 6. VERIFY the readback before touching the pointer.
-  onProgress("verificación", 0, segments.length);
-  const readSegments = await Promise.all(
-    manifest.segments.map(async (meta) => {
-      const snap = await getDoc(doc(db, "publicCatalogSegments", meta.id));
-      return { id: meta.id, data: (snap.data() ?? {}) as Record<string, unknown> };
-    })
-  );
-  verifySegmentReadback(manifest, readSegments, limits);
-  await options.injectFaults?.afterVerify?.();
-
-  // 7. ACTIVATE in ONE transaction: the pointer flips only if the prior
-  // version is still the one this publication started from.
-  if (options.injectFaults?.failAt === "activation") {
-    throw new Error("FALLO INYECTADO (#547): justo antes de activar.");
-  }
-  onProgress("activación", 0, 1);
-  await runTransaction(db, async (tx) => {
-    const [live, productSnaps, categorySnaps] = await Promise.all([
-      tx.get(doc(db, "publicCatalogs", store.slug)),
-      Promise.all(current.map((product) => tx.get(doc(db, "products", product.id)))),
-      Promise.all(categories.filter((category) => category.storeId === store.id).map((category) => tx.get(doc(db, "categories", category.id)))),
-    ]);
-    const liveVersion = typeof live.get("version") === "string" ? (live.get("version") as string) : null;
-    if (liveVersion !== priorVersion) {
-      throw new PublicCatalogConflictError([]);
-    }
-    const latestProducts = productSnaps
-      .filter((snapshot) => snapshot.exists())
-      .map((snapshot) => ({ ...snapshot.data(), id: snapshot.id } as Product))
-      .filter((product) => product.storeId === store.id && isPublished(product));
-    const latestCategories = categorySnaps
-      .filter((snapshot) => snapshot.exists())
-      .map((snapshot) => ({ ...snapshot.data(), id: snapshot.id } as Category))
-      .filter((category) => category.storeId === store.id);
-    if (originFingerprint(latestProducts, latestCategories) !== fingerprint) {
-      const initialIds = new Set(current.map((product) => product.id));
-      const changedSlugs = latestProducts
-        .filter((product) => !initialIds.has(product.id) || current.find((initial) => initial.id === product.id)?.updatedAt !== product.updatedAt)
-        .map((product) => product.slug ?? product.id);
-      throw new PublicCatalogConflictError(changedSlugs);
-    }
-    tx.set(doc(db, "publicStores", store.slug), {
-      ...projectPublicStore(store),
-      catalogVersion: version,
+      tx.set(doc(db, "publicCatalogs", store.slug), manifest as unknown as Record<string, unknown>);
     });
-    tx.set(doc(db, "publicCatalogs", store.slug), manifest as unknown as Record<string, unknown>);
-  });
+  } catch (error) {
+    await cleanUnactivatedCandidate();
+    throw error;
+  }
 
   // 8. Keep only the active and immediately previous versions. This is the
   // rollback window; the next successful publication retires the older one.
@@ -2766,8 +2842,7 @@ export async function upsertPublicProduct(
       ]);
       const version = publicStore.get("catalogVersion");
       if (typeof version === "string" && manifest.get("version") === version
-        && Array.isArray(manifest.get("segments"))
-        && typeof (manifest.get("segmentOf") as Record<string, unknown> | undefined)?.[current.slug!] === "number") {
+        && Array.isArray(manifest.get("segments"))) {
         versionedDetailDeferred = true;
         return;
       }
@@ -2826,31 +2901,60 @@ export async function rebuildPublicCatalog(
     const publishedSlugs = new Set(published.map((product) => product.slug).filter((slug): slug is string => !!slug));
     const removedSlugs = Object.keys(initial.segmentOf ?? {}).filter((slug) => !publishedSlugs.has(slug));
     const incrementalProducts = published.filter((product) => touched.has(product.id));
-    const canUpdateInPlace = incrementalProducts.every((product) =>
-      !!product.slug && typeof initial.segmentOf?.[product.slug] === "number"
+    // A new product or a renamed slug has no current segment. Append it to the
+    // tail (or a new segment) instead of reading and rewriting every segment.
+    const addedProducts = published.filter((product) =>
+      !!product.slug && typeof initial.segmentOf?.[product.slug] !== "number"
     );
-    const affectedIndexes = new Set<number>([
-      ...incrementalProducts.map((product) => initial.segmentOf[product.slug!]),
-      ...removedSlugs.map((slug) => initial.segmentOf[slug]),
-    ]);
-    if (canUpdateInPlace && affectedIndexes.size > 0) {
+    const candidatesById = new Map([...incrementalProducts, ...addedProducts].map((product) => [product.id, product]));
+    const updateProducts = [...candidatesById.values()];
+    const initialTailIndex = initial.segments.reduce((max, segment) => Math.max(max, segment.index), -1);
+    const affectedIndexes = new Set<number>();
+    for (const product of incrementalProducts) {
+      const index = product.slug ? initial.segmentOf?.[product.slug] : undefined;
+      if (typeof index === "number") affectedIndexes.add(index);
+    }
+    for (const slug of removedSlugs) {
+      const index = initial.segmentOf?.[slug];
+      if (typeof index === "number") affectedIndexes.add(index);
+    }
+    if (addedProducts.length > 0 && initialTailIndex >= 0) affectedIndexes.add(initialTailIndex);
+
+    if (affectedIndexes.size > 0 || addedProducts.length > 0) {
       await runTransaction(db, async (tx) => {
         const manifestSnap = await tx.get(catalogRef);
         if (!manifestSnap.exists() || manifestSnap.data().version !== initial.version) {
           throw new PublicCatalogConflictError([]);
         }
         const currentManifest = manifestSnap.data() as CatalogManifest;
+        const expectedRevision = initial.revision ?? 0;
+        if ((currentManifest.revision ?? 0) !== expectedRevision) {
+          throw new PublicCatalogConflictError([]);
+        }
+        const currentTailIndex = currentManifest.segments.reduce((max, segment) => Math.max(max, segment.index), -1);
+        if (currentTailIndex !== initialTailIndex) throw new PublicCatalogConflictError([]);
         const affectedMeta = currentManifest.segments.filter((segment) => affectedIndexes.has(segment.index));
-        const segmentSnaps = await Promise.all(affectedMeta.map((segment) => tx.get(doc(db, "publicCatalogSegments", segment.id))));
-        const productSnaps = await Promise.all(incrementalProducts.map((product) => tx.get(doc(db, "products", product.id))));
+        const [segmentSnaps, productSnaps, removedDetailSnaps] = await Promise.all([
+          Promise.all(affectedMeta.map((segment) => tx.get(doc(db, "publicCatalogSegments", segment.id)))),
+          Promise.all(updateProducts.map((product) => tx.get(doc(db, "products", product.id)))),
+          Promise.all(removedSlugs.map((slug) => tx.get(doc(db, "publicProducts", publicProductVersionId(storeId, slug, currentManifest.version))))),
+        ]);
+        const canonicalById = new Map<string, Product>();
         const canonicalBySlug = new Map<string, Product>();
-        incrementalProducts.forEach((candidate, index) => {
+        updateProducts.forEach((candidate, index) => {
           const snapshot = productSnaps[index];
-          if (!snapshot.exists()) return;
-          const canonical = { ...snapshot.data(), id: snapshot.id } as Product;
-          if (canonical.storeId === storeId && canonical.slug === candidate.slug && isPublished(canonical)) {
-            canonicalBySlug.set(candidate.slug!, canonical);
+          if (!snapshot.exists()) {
+            if (touched.has(candidate.id)) throw new PublicCatalogConflictError([candidate.slug ?? candidate.id]);
+            return;
           }
+          const canonical = { ...snapshot.data(), id: snapshot.id } as Product;
+          if (canonical.storeId !== storeId) throw new PublicCatalogConflictError([candidate.slug ?? candidate.id]);
+          if (canonical.slug !== candidate.slug || !isPublished(canonical)) {
+            if (touched.has(candidate.id)) throw new PublicCatalogConflictError([canonical.slug ?? candidate.slug ?? candidate.id]);
+            return;
+          }
+          canonicalById.set(candidate.id, canonical);
+          canonicalBySlug.set(canonical.slug!, canonical);
         });
         if (detailCategories) {
           for (const [slug, canonical] of canonicalBySlug) {
@@ -2862,6 +2966,36 @@ export async function rebuildPublicCatalog(
         }
         const nextSegmentOf = { ...(currentManifest.segmentOf ?? {}) };
         const nextMetas = [...currentManifest.segments];
+        const segmentProductsByIndex = new Map<number, Array<Record<string, unknown>>>();
+        const segmentDataByIndex = new Map<number, Record<string, unknown>>();
+        const upsertMeta = (meta: CatalogManifest["segments"][number]) => {
+          const existingIndex = nextMetas.findIndex((candidate) => candidate.index === meta.index);
+          if (existingIndex === -1) nextMetas.push(meta);
+          else nextMetas[existingIndex] = meta;
+        };
+        const removeMeta = (index: number) => {
+          const position = nextMetas.findIndex((candidate) => candidate.index === index);
+          if (position !== -1) nextMetas.splice(position, 1);
+        };
+        const writeExistingSegment = (meta: CatalogManifest["segments"][number], data: Record<string, unknown>, nextProducts: Array<Record<string, unknown>>) => {
+          if (nextProducts.length === 0) {
+            tx.delete(doc(db, "publicCatalogSegments", meta.id));
+            removeMeta(meta.index);
+            return;
+          }
+          const packed = packCatalogSegments(nextProducts, {
+            ...DEFAULT_SEGMENT_LIMITS,
+            targetBytes: DEFAULT_SEGMENT_LIMITS.maxBytes,
+          });
+          if (packed.length !== 1 || packed[0].products.length !== nextProducts.length) {
+            throw new PublicCatalogVerifyError(`no se pudo actualizar el segmento ${meta.id} sin mover otras fichas`);
+          }
+          tx.set(doc(db, "publicCatalogSegments", meta.id), { ...data, products: nextProducts });
+          upsertMeta({ ...meta, count: nextProducts.length, bytes: packed[0].bytes });
+          for (const item of nextProducts) {
+            if (typeof item.productSlug === "string") nextSegmentOf[item.productSlug] = meta.index;
+          }
+        };
         for (const slug of removedSlugs) delete nextSegmentOf[slug];
         for (const [index, segmentSnap] of segmentSnaps.entries()) {
           const meta = affectedMeta[index];
@@ -2875,93 +3009,60 @@ export async function rebuildPublicCatalog(
               const canonical = canonicalBySlug.get(slug);
               return canonical ? projectPublicProductSummary(canonical, storeSlug, pricing) as Record<string, unknown> : item;
             });
-          if (nextProducts.length === 0) {
-            tx.delete(segmentSnap.ref);
-            nextMetas.splice(nextMetas.findIndex((candidate) => candidate.id === meta.id), 1);
-            continue;
-          }
-          const [packed] = packCatalogSegments(nextProducts, {
+          segmentProductsByIndex.set(meta.index, nextProducts);
+          segmentDataByIndex.set(meta.index, currentSegment);
+          if (addedProducts.length > 0 && meta.index === currentTailIndex) continue;
+          writeExistingSegment(meta, currentSegment, nextProducts);
+        }
+        for (const detail of removedDetailSnaps) if (detail.exists()) tx.delete(detail.ref);
+
+        const additionSummaries = addedProducts
+          .map((candidate) => canonicalById.get(candidate.id))
+          .filter((canonical): canonical is Product => !!canonical)
+          .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0))
+          .map((canonical) => projectPublicProductSummary(canonical, storeSlug, pricing) as Record<string, unknown>);
+        const tailMeta = currentManifest.segments.find((segment) => segment.index === currentTailIndex);
+        const tailProducts = currentTailIndex >= 0 ? segmentProductsByIndex.get(currentTailIndex) ?? [] : [];
+        if (additionSummaries.length > 0) {
+          const packedTail = packCatalogSegments([...tailProducts, ...additionSummaries], {
             ...DEFAULT_SEGMENT_LIMITS,
             targetBytes: DEFAULT_SEGMENT_LIMITS.maxBytes,
           });
-          if (!packed || packed.products.length !== nextProducts.length) {
-            throw new PublicCatalogVerifyError(`no se pudo actualizar el segmento ${meta.id} sin mover otras fichas`);
+          const firstNewIndex = currentTailIndex + 1;
+          for (const packed of packedTail) {
+            const index = currentTailIndex >= 0 ? currentTailIndex + packed.index : firstNewIndex + packed.index;
+            const id = tailMeta && packed.index === 0
+              ? tailMeta.id
+              : segmentDocId(storeSlug, currentManifest.version, index);
+            const ref = doc(db, "publicCatalogSegments", id);
+            const priorData = tailMeta && packed.index === 0 ? segmentDataByIndex.get(currentTailIndex) : undefined;
+            tx.set(ref, {
+              ...(priorData ?? {}),
+              index,
+              storeId,
+              storeSlug,
+              version: currentManifest.version,
+              products: packed.products,
+            });
+            upsertMeta({ id, index, count: packed.products.length, bytes: packed.bytes });
+            for (const item of packed.products) {
+              if (typeof item.productSlug === "string") nextSegmentOf[item.productSlug] = index;
+            }
           }
-          tx.set(segmentSnap.ref, { ...currentSegment, products: nextProducts });
-          nextMetas[nextMetas.findIndex((candidate) => candidate.id === meta.id)] = {
-            ...meta, count: nextProducts.length, bytes: packed.bytes,
-          };
+        } else if (addedProducts.length > 0 && tailMeta) {
+          writeExistingSegment(tailMeta, segmentDataByIndex.get(currentTailIndex) ?? {}, tailProducts);
         }
+
         tx.set(catalogRef, {
           ...currentManifest,
           publishedAt: new Date().toISOString(),
+          revision: expectedRevision + 1,
           segmentOf: nextSegmentOf,
-          segments: nextMetas,
+          segments: nextMetas.sort((a, b) => a.index - b.index),
         });
       });
       return;
     }
-    await runTransaction(db, async (tx) => {
-      const manifestSnap = await tx.get(catalogRef);
-      if (!manifestSnap.exists() || manifestSnap.data().version !== initial.version) {
-        throw new PublicCatalogConflictError([]);
-      }
-      const currentManifest = manifestSnap.data() as CatalogManifest;
-      const [segmentSnaps, productSnaps] = await Promise.all([
-        Promise.all(currentManifest.segments.map((meta) => tx.get(doc(db, "publicCatalogSegments", meta.id)))),
-        Promise.all(published.filter((p) => touched.has(p.id)).map((p) => tx.get(doc(db, "products", p.id)))),
-      ]);
-      const prior = new Map<string, Record<string, unknown>>();
-      for (const snap of segmentSnaps) {
-        if (!snap.exists()) throw new PublicCatalogVerifyError(`falta el segmento activo ${snap.id}`);
-        const summaries = snap.data().products;
-        if (!Array.isArray(summaries)) throw new PublicCatalogVerifyError(`el segmento activo ${snap.id} no contiene fichas`);
-        for (const summary of summaries) {
-          if (summary && typeof summary.productSlug === "string") prior.set(summary.productSlug, summary);
-        }
-      }
-      const canonical = new Map<string, Product>();
-      published.filter((p) => touched.has(p.id)).forEach((candidate, index) => {
-        const snapshot = productSnaps[index];
-        if (!snapshot.exists()) return;
-        const current = { ...snapshot.data(), id: snapshot.id } as Product;
-        if (current.storeId === storeId && current.slug === candidate.slug && isPublished(current)) canonical.set(candidate.id, current);
-      });
-      const next = published
-        .filter((p) => !touched.has(p.id) || canonical.has(p.id))
-        .map((p) => {
-          const source = touched.has(p.id) ? canonical.get(p.id)! : p;
-          const summary = projectPublicProductSummary(source, storeSlug, pricing) as Record<string, unknown>;
-          const existing = prior.get(source.slug!);
-          return !touched.has(p.id) && existing ? preservePublicAvailability(summary, existing, pricing?.type) : summary;
-        })
-        .sort((a, b) => Number(a.sortOrder ?? 0) - Number(b.sortOrder ?? 0));
-      const packed = packCatalogSegments(next);
-      const updatedManifest = buildCatalogManifest({
-        storeSlug,
-        storeId,
-        version: currentManifest.version,
-        categories: currentManifest.categories,
-        segments: packed,
-        fingerprint: currentManifest.fingerprint,
-        publishedAt: new Date().toISOString(),
-      });
-      const nextIds = new Set(updatedManifest.segments.map((meta) => meta.id));
-      for (const segment of packed) {
-        const id = segmentDocId(storeSlug, currentManifest.version, segment.index);
-        tx.set(doc(db, "publicCatalogSegments", id), {
-          index: segment.index,
-          storeId,
-          storeSlug,
-          version: currentManifest.version,
-          products: segment.products,
-        });
-      }
-      for (const meta of currentManifest.segments) {
-        if (!nextIds.has(meta.id)) tx.delete(doc(db, "publicCatalogSegments", meta.id));
-      }
-      tx.set(catalogRef, updatedManifest);
-    });
     return;
   }
   // #353: availability (stockSignal, per-variant signals) must never regress to

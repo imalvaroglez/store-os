@@ -17,6 +17,7 @@ import {
   rebuildPublicCatalog,
   republishStockSignals,
   rollbackPublicCatalog,
+  updatePublicCatalogCategories,
   upsertPublicProduct,
 } from "./firestoreData";
 
@@ -512,6 +513,153 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("stock projection with Fir
     expect(untouched?.products[0]).toMatchObject({ productSlug: second.slug, name: second.name });
     const manifest = (await getDoc(doc(db, "publicCatalogs", store.slug))).data();
     expect(manifest?.segmentOf).toEqual({ [product.slug!]: 0, [second.slug!]: 1 });
+  });
+
+  it("updates active category metadata without rewriting product segments or details", async () => {
+    const version = "category-refresh-v1";
+    const firstSegmentId = segmentDocId(store.slug, version, 0);
+    const secondSegmentId = segmentDocId(store.slug, version, 1);
+    const detailId = `${store.id}__${product.slug}__${version}`;
+    const originalCategories = [
+      { id: "category-rings", storeId: store.id, name: "Anillos", slug: "anillos", active: true, sortOrder: 0 },
+      { id: "category-old", storeId: store.id, name: "Antigua", slug: "antigua", active: true, sortOrder: 1 },
+    ];
+    const nextCategories = [
+      { ...originalCategories[0], name: "Sortijas", slug: "sortijas" },
+      { ...originalCategories[1], active: false },
+    ];
+    const firstSegment = {
+      index: 0, storeId: store.id, storeSlug: store.slug, version,
+      products: [{ productSlug: product.slug, name: product.name, categoryIds: ["category-rings"] }],
+    };
+    const secondSegment = {
+      index: 1, storeId: store.id, storeSlug: store.slug, version,
+      products: [{ productSlug: "otro-producto", name: "Collar", categoryIds: ["category-old"] }], untouched: "preserve",
+    };
+    const originalDetail = {
+      storeId: store.id, storeSlug: store.slug, productSlug: product.slug,
+      categories: [{ id: "category-rings", name: "Anillos", slug: "anillos" }], catalogVersion: version,
+    };
+    await env.withSecurityRulesDisabled(async (context) => {
+      const admin = context.firestore();
+      await setDoc(doc(admin, "categories", originalCategories[0].id), originalCategories[0]);
+      await setDoc(doc(admin, "categories", originalCategories[1].id), originalCategories[1]);
+      await setDoc(doc(admin, "publicCatalogs", store.slug), {
+        storeId: store.id, storeSlug: store.slug, version, revision: 3,
+        categories: originalCategories.map(({ id, name, slug, sortOrder }) => ({ id, name, slug, sortOrder })),
+        segments: [
+          { id: firstSegmentId, index: 0, count: 1, bytes: 120 },
+          { id: secondSegmentId, index: 1, count: 1, bytes: 120 },
+        ],
+      });
+      await setDoc(doc(admin, "publicStores", store.slug), { storeId: store.id, storeSlug: store.slug, catalogVersion: version });
+      await setDoc(doc(admin, "publicCatalogSegments", firstSegmentId), firstSegment);
+      await setDoc(doc(admin, "publicCatalogSegments", secondSegmentId), secondSegment);
+      await setDoc(doc(admin, "publicProducts", detailId), originalDetail);
+    });
+    await updateDoc(doc(db, "categories", originalCategories[0].id), { name: nextCategories[0].name, slug: nextCategories[0].slug });
+    await deleteDoc(doc(db, "categories", originalCategories[1].id));
+
+    await updatePublicCatalogCategories(store, [product], "category-rings", nextCategories[0] as Category, nextCategories as Category[]);
+    await updatePublicCatalogCategories(store, [product], "category-old", null, nextCategories as Category[]);
+
+    const manifest = (await getDoc(doc(db, "publicCatalogs", store.slug))).data();
+    expect(manifest?.categories).toEqual([{ id: "category-rings", name: "Sortijas", slug: "sortijas", description: null, imageUrl: null, sortOrder: 0 }]);
+    expect(manifest?.revision).toBe(5);
+    expect((await getDoc(doc(db, "publicCatalogSegments", firstSegmentId))).data()).toEqual(firstSegment);
+    expect((await getDoc(doc(db, "publicCatalogSegments", secondSegmentId))).data()).toEqual(secondSegment);
+    expect((await getDoc(doc(db, "publicProducts", detailId))).data()).toEqual(originalDetail);
+  });
+
+  it("adds a new public product without rewriting unrelated active segments", async () => {
+    const version = "new-product-v1";
+    const second = { ...product, id: "new-product-tail", name: "Pieza del segmento final", slug: "pieza-final", sortOrder: 2 };
+    const created = { ...product, id: "new-product-created", name: "Pieza nueva", slug: "pieza-nueva", sortOrder: 3 };
+    const firstSegmentId = segmentDocId(store.slug, version, 0);
+    const tailSegmentId = segmentDocId(store.slug, version, 1);
+    await env.withSecurityRulesDisabled(async (context) => {
+      const admin = context.firestore();
+      await setDoc(doc(admin, "products", second.id), second);
+      await setDoc(doc(admin, "products", created.id), created);
+      await setDoc(doc(admin, "publicStores", store.slug), {
+        storeId: store.id, storeSlug: store.slug, catalogVersion: version,
+      });
+      await setDoc(doc(admin, "publicCatalogs", store.slug), {
+        storeId: store.id, storeSlug: store.slug, version, categories: [],
+        segments: [
+          { id: firstSegmentId, index: 0, count: 1, bytes: 120 },
+          { id: tailSegmentId, index: 1, count: 1, bytes: 120 },
+        ],
+        segmentOf: { [product.slug!]: 0, [second.slug!]: 1 }, fingerprint: "before",
+      });
+      await setDoc(doc(admin, "publicCatalogSegments", firstSegmentId), {
+        index: 0, storeId: store.id, storeSlug: store.slug, version,
+        products: [{ productSlug: product.slug, name: product.name, price: 80, sortOrder: 1 }], untouched: "preserve",
+      });
+      await setDoc(doc(admin, "publicCatalogSegments", tailSegmentId), {
+        index: 1, storeId: store.id, storeSlug: store.slug, version,
+        products: [{ productSlug: second.slug, name: second.name, price: 80, sortOrder: 2 }],
+      });
+    });
+    expect((await getDoc(doc(db, "publicCatalogSegments", firstSegmentId))).exists()).toBe(true);
+    expect((await getDoc(doc(db, "publicCatalogSegments", tailSegmentId))).exists()).toBe(true);
+
+    await upsertPublicProduct(created, store.slug, [product, second, created], [], store);
+
+    const manifest = (await getDoc(doc(db, "publicCatalogs", store.slug))).data();
+    const untouched = (await getDoc(doc(db, "publicCatalogSegments", firstSegmentId))).data();
+    let tail: Record<string, unknown> = {};
+    await env.withSecurityRulesDisabled(async (context) => {
+      tail = (await getDoc(doc(context.firestore(), "publicCatalogSegments", tailSegmentId))).data() ?? {};
+    });
+    const detail = (await getDoc(doc(db, "publicProducts", `${store.id}__${created.slug}__${version}`))).data();
+    expect(manifest?.segmentOf).toEqual({ [product.slug!]: 0, [second.slug!]: 1, [created.slug!]: 1 });
+    expect(manifest?.segments).toHaveLength(2);
+    expect(untouched?.untouched).toBe("preserve");
+    expect(untouched?.products).toHaveLength(1);
+    expect(tail?.products).toEqual(expect.arrayContaining([
+      expect.objectContaining({ productSlug: second.slug }),
+      expect.objectContaining({ productSlug: created.slug, name: created.name }),
+    ]));
+    expect(detail).toMatchObject({ storeId: store.id, productSlug: created.slug, name: created.name });
+    expect(detail).not.toHaveProperty("cost");
+    expect(detail).not.toHaveProperty("quantityOnHand");
+  });
+
+  it("moves a renamed product between segments and removes its former public route", async () => {
+    const version = "rename-product-v1";
+    const updated = { ...product, slug: "reloj-renombrado", name: "Reloj con nuevo nombre" };
+    const segmentId = segmentDocId(store.slug, version, 0);
+    await env.withSecurityRulesDisabled(async (context) => {
+      const admin = context.firestore();
+      await setDoc(doc(admin, productPath), updated);
+      await setDoc(doc(admin, "publicStores", store.slug), {
+        storeId: store.id, storeSlug: store.slug, catalogVersion: version,
+      });
+      await setDoc(doc(admin, "publicCatalogs", store.slug), {
+        storeId: store.id, storeSlug: store.slug, version, categories: [],
+        segments: [{ id: segmentId, index: 0, count: 1, bytes: 120 }],
+        segmentOf: { [product.slug!]: 0 }, fingerprint: "before",
+      });
+      await setDoc(doc(admin, "publicCatalogSegments", segmentId), {
+        index: 0, storeId: store.id, storeSlug: store.slug, version,
+        products: [{ productSlug: product.slug, name: product.name, price: 80, sortOrder: 1 }],
+      });
+      await setDoc(doc(admin, "publicProducts", `${store.id}__${product.slug}__${version}`), {
+        storeId: store.id, storeSlug: store.slug, productSlug: product.slug, name: product.name, catalogVersion: version,
+      });
+    });
+
+    await upsertPublicProduct(updated, store.slug, [updated], [], store);
+
+    const manifest = (await getDoc(doc(db, "publicCatalogs", store.slug))).data();
+    const segment = (await getDoc(doc(db, "publicCatalogSegments", segmentId))).data();
+    const detail = (await getDoc(doc(db, "publicProducts", `${store.id}__${updated.slug}__${version}`))).data();
+    const oldDetail = await getDoc(doc(db, "publicProducts", `${store.id}__${product.slug}__${version}`));
+    expect(manifest?.segmentOf).toEqual({ [updated.slug!]: 0 });
+    expect(segment?.products).toEqual([expect.objectContaining({ productSlug: updated.slug, name: updated.name })]);
+    expect(detail).toMatchObject({ productSlug: updated.slug, name: updated.name });
+    expect(oldDetail.exists()).toBe(false);
   });
 
   it("preserves per-color signals of untouched products when rebuilding after a delete", async () => {

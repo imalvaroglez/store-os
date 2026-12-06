@@ -722,6 +722,21 @@ describe("carrito — progreso hacia Iconic", () => {
 });
 
 describe("detalle de producto — precios por tier", () => {
+  it("resuelve los nombres y rutas de categoría desde el manifiesto actual", async () => {
+    const currentCategories = [{ id: "c1", name: "Sortijas", slug: "sortijas", sortOrder: 0 }];
+    mocks.loadPublicCatalog.mockResolvedValue({ store, catalog: { ...catalog, categories: currentCategories } });
+    mocks.loadPublicProduct.mockResolvedValue({
+      product: { ...detail, categories: [{ id: "c1", name: "Anillos", slug: "anillos" }] },
+      store,
+    });
+
+    render(<OliviaStorefront route={productRoute} />);
+
+    const categoryNav = await screen.findByRole("navigation", { name: "Categorías de la pieza" });
+    expect(within(categoryNav).getByRole("link", { name: "Sortijas" })).toHaveAttribute("href", "/catalogo/olivia/categoria/sortijas");
+    expect(within(categoryNav).queryByRole("link", { name: "Anillos" })).toBeNull();
+  });
+
   it("destaca Iconic y explica los tres niveles", async () => {
     render(<OliviaStorefront route={productRoute} />);
     expect(await screen.findByText("Anillo Blossom")).toBeTruthy();
