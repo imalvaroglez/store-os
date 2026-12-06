@@ -246,7 +246,7 @@ test("#714 invalid order quantities stay out of summaries and block saving", asy
   await expect(recoveredDraft).toHaveCount(0);
 });
 
-test("@functions #568 entrega la última pieza desde Pedidos y la incorpora al primer surtido", async ({ sharedPage: page }) => {
+test("@functions #568 entrega la última pieza desde Pedidos y la incorpora al primer surtido", async ({ sharedPage: page }, testInfo) => {
   await gotoSantiHome(page);
   await switchToStore(page, "Olivia");
   const suffix = Date.now();
@@ -282,6 +282,24 @@ test("@functions #568 entrega la última pieza desde Pedidos y la incorpora al p
   await expect(card.getByRole("button", { name: "Entregar", exact: true })).toBeVisible();
   await card.getByRole("button", { name: "Entregar", exact: true }).click();
   const delivery = page.getByRole("dialog", { name: /entrega/i });
+  const deliveryGeometry = await delivery.evaluate((dialog) => {
+    const date = dialog.querySelector<HTMLInputElement>('input[type="date"]');
+    const action = [...dialog.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Registrar entrega");
+    const rect = dialog.getBoundingClientRect();
+    return {
+      dialogWidth: rect.width,
+      dateWidth: date?.getBoundingClientRect().width ?? 0,
+      actionWidth: action?.getBoundingClientRect().width ?? 0,
+      clientWidth: dialog.clientWidth,
+      scrollWidth: dialog.scrollWidth,
+    };
+  });
+  expect(deliveryGeometry.dialogWidth).toBeLessThanOrEqual(page.viewportSize()?.width ?? 1280);
+  expect(deliveryGeometry.dateWidth).toBeGreaterThan(0);
+  expect(deliveryGeometry.dateWidth).toBeLessThanOrEqual(360);
+  expect(deliveryGeometry.scrollWidth).toBeLessThanOrEqual(deliveryGeometry.clientWidth);
+  if (testInfo.project.name === "mobile") expect(deliveryGeometry.actionWidth).toBeGreaterThanOrEqual(200);
+  else expect(deliveryGeometry.actionWidth).toBeLessThan(deliveryGeometry.dialogWidth / 2);
   await delivery.getByLabel("Entregar").fill("1");
   await delivery.getByRole("button", { name: "Registrar entrega" }).click();
   await expect(card.getByText("Entregado", { exact: true })).toBeVisible();
@@ -407,12 +425,12 @@ test("create a multi-line order with live totals", async ({ sharedPage: page }, 
     const productFields = page.getByLabel("Producto");
     await productFields.first().fill(`Producto especial ${index}`);
     await page.getByLabel("Cantidad").first().fill(String(index + 1));
-    await page.getByLabel("Precio unitario").first().fill("100");
+    await page.getByLabel("Precio unitario").first().fill("2000");
   }
 
   // .first(): the fixed action bar (#234) renders a second Total/Saldo on
   // mobile (hidden on desktop) — the summary's value is the first match.
-  await expect(page.getByText("$8,700").first()).toBeVisible();
+  await expect(page.getByText("$132,200").first()).toBeVisible();
   if (testInfo.project.name === "mobile") {
     const actionBar = page.locator('[aria-label="Acciones del pedido"]');
     const summaryRows = actionBar.locator('[role="group"][aria-label="Resumen del pedido"] p');
@@ -421,7 +439,7 @@ test("create a multi-line order with live totals", async ({ sharedPage: page }, 
       await expect(actionBar).toBeVisible();
       await expect(page.getByRole("group", { name: "Resumen detallado del pedido" })).toBeVisible();
       expect(await page.getByRole("group", { name: "Resumen detallado del pedido" }).evaluate((element) => getComputedStyle(element).position)).toBe("static");
-      await expect(summaryRows).toHaveText(["Piezas 66 Total $8,700.00", "Saldo $8,700.00"]);
+      await expect(summaryRows).toHaveText(["Piezas 66 Total $132,200.00", "Saldo $132,200.00"]);
       for (const row of await summaryRows.all()) {
         await expect(row).toBeVisible();
         expect(await row.evaluate((element) => element.getBoundingClientRect().width)).toBeGreaterThan(0);
@@ -454,9 +472,9 @@ test("create a multi-line order with live totals", async ({ sharedPage: page }, 
     }
   } else {
     await expect(page.locator('[aria-label="Acciones del pedido"] [aria-label="Resumen del pedido"]')).toBeHidden();
-    expect(await page.getByRole("group", { name: "Resumen detallado del pedido" }).evaluate((element) => getComputedStyle(element).position)).toBe("sticky");
+    expect(await page.getByRole("group", { name: "Resumen detallado del pedido" }).evaluate((element) => getComputedStyle(element).position)).toBe("static");
   }
-  await page.getByLabel("Anticipo").fill("8700");
+  await page.getByLabel("Anticipo").fill("132200");
   await expect(page.getByText("$0").first()).toBeVisible();
   if (testInfo.project.name === "mobile") {
     await expect(page.locator('[aria-label="Acciones del pedido"] [aria-label="Resumen del pedido"] p').nth(1)).toHaveText("Saldo $0.00");
