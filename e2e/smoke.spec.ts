@@ -1,5 +1,18 @@
-import { test as base, expect, type Page } from "@playwright/test";
-import { adminToken, FIRESTORE_REST, PROJECT, toFields, loginAsFirstAdmin, gotoSantiHome, switchToStore, openCatalog, gotoClean, writeEmulatorDoc, writeEmulatorDocAsOwner } from "./helpers";
+import {
+  adminToken,
+  FIRESTORE_REST,
+  PROJECT,
+  toFields,
+  ensureStoreActive,
+  gotoClean,
+  gotoSantiHome,
+  loginAsFirstAdmin,
+  openCatalog,
+  seedOliviaPublicProjection,
+  switchToStore,
+  writeEmulatorDoc,
+  writeEmulatorDocAsOwner,
+} from "./helpers";
 
 // Real end-to-end smoke against the Firebase Emulator. Firebase Auth persists to
 // indexedDB, which Playwright's storageState does NOT capture — so the session
@@ -30,6 +43,11 @@ test.afterAll(async () => {
 
 test("store owner edits Olivia's storefront in place and the public projection survives reload", async ({ sharedPage: page }) => {
   const body = `Mensaje WYSIWYG ${Date.now()}`;
+  await gotoClean(page);
+  await ensureStoreActive(page, "Olivia");
+  // Admin fixtures contain private records only; seed the two public docs this
+  // route reads so it does not depend on unrelated migration side effects.
+  await seedOliviaPublicProjection();
   await gotoClean(page, "/catalogo/olivia/editar");
   await page.getByRole("button", { name: "Editar sitio" }).click();
   // #386 family: the editor renders asynchronously after "Editar sitio"; under

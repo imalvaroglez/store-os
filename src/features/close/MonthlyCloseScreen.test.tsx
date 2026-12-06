@@ -21,7 +21,7 @@ const mocks = vi.hoisted(() => ({
   activeStore: { id: "s1", name: "Tienda", type: "inventory_tiered" },
   loadOrderPaymentsDocs: vi.fn(),
   draftOwnerId: undefined as string | undefined,
-  loadLatestClose: vi.fn(async () => null as unknown),
+  loadLatestClose: vi.fn(async (_storeId: string, _periodKey: string) => null as unknown),
   loadAdoptedCostBases: vi.fn(async () => [] as unknown),
   adoptCostBase: vi.fn(async (base: unknown) => base),
   loadCloseReconciliation: vi.fn(async () => null as unknown),
@@ -74,6 +74,8 @@ const payments: Record<string, OrderPayment[]> = {
 };
 
 beforeEach(() => {
+  mocks.activeStore.id = "s1";
+  delete (mocks.activeStore as { ownerUid?: string }).ownerUid;
   mocks.state.orders = [contractOrder];
   mocks.state.expenses = [];
   mocks.state.pointOperations = [];
@@ -399,6 +401,124 @@ describe("#458 — cierre oficial", () => {
     await waitFor(() => expect(screen.getByText(/Faltan fechas de entrega verificables/)).toBeTruthy());
     expect(screen.getByRole("button", { name: /Revisar pedidos/ })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Cerrar /i })).toBeNull();
+  });
+
+  it("no permite cerrar el periodo si falla la carga de cobros", async () => {
+    mocks.draftOwnerId = "u_owner";
+    (mocks.activeStore as { ownerUid?: string }).ownerUid = "u_owner";
+    let attempts = 0;
+    mocks.loadOrderPaymentsDocs.mockReset().mockImplementation(async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("offline");
+      return payments;
+    });
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
+    await screen.findByText(/No se pudieron cargar los cobros/i);
+    expect(screen.queryByText(/Periodo íntegro y verificado/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Cerrar /i })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Reintentar" }));
+    await waitFor(() => expect(mocks.loadOrderPaymentsDocs).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mocks.loadLatestClose).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(screen.getByRole("button", { name: /Cerrar /i })).toBeTruthy());
+  });
+
+  it("no permite cerrar mientras los cobros siguen cargando", async () => {
+    mocks.draftOwnerId = "u_owner";
+    (mocks.activeStore as { ownerUid?: string }).ownerUid = "u_owner";
+    let resolvePayments!: (value: Record<string, OrderPayment[]>) => void;
+    mocks.loadOrderPaymentsDocs.mockReset().mockImplementation(() => new Promise((resolve) => { resolvePayments = resolve; }));
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
+    expect(screen.queryByRole("button", { name: /Cerrar /i })).toBeNull();
+    await waitFor(() => expect(mocks.loadOrderPaymentsDocs).toHaveBeenCalled());
+    resolvePayments(payments);
+  });
+
+  it("no permite cerrar si no se pudo comprobar si el periodo ya tiene un cierre", async () => {
+    mocks.draftOwnerId = "u_owner";
+    (mocks.activeStore as { ownerUid?: string }).ownerUid = "u_owner";
+    mocks.loadLatestClose.mockReset().mockRejectedValue(new Error("offline"));
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
+    expect(await screen.findByText(/No se puede verificar el periodo completo/i)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Cerrar /i })).toBeNull();
+  });
+
+  it("oculta el cierre anterior mientras carga otra tienda y cuando falla su lectura", async () => {
+    mocks.draftOwnerId = "u_owner";
+    (mocks.activeStore as { ownerUid?: string }).ownerUid = "u_owner";
+    const currentPeriod = currentMonthIso(1).slice(0, 7);
+    let rejectStoreB!: (error: Error) => void;
+    mocks.loadLatestClose.mockReset().mockImplementation((storeId, period) => {
+      if (storeId === "s2") {
+        return new Promise((_resolve, reject) => { rejectStoreB = reject; });
+      }
+      if (period === currentPeriod) return Promise.resolve(null);
+      return Promise.resolve({
+        id: "s1__previous__v7", storeId: "s1", period, version: 7,
+        authorizedByUid: "u_owner", authorizedAt: "2026-12-01T10:00:00.000Z",
+        totals: { salesCents: 123456, costCents: 10000, expensesCents: 0, operatingResultCents: 113456 },
+      });
+    });
+
+    const { rerender } = render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
+    expect(await screen.findByText("Ventas selladas")).toBeTruthy();
+    expect(screen.getByText("$1,234.56")).toBeTruthy();
+
+    mocks.activeStore = { ...mocks.activeStore, id: "s2" };
+    rerender(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await waitFor(() => expect(rejectStoreB).toBeTypeOf("function"));
+    expect(screen.queryByText("Ventas selladas")).toBeNull();
+    expect(screen.queryByText("$1,234.56")).toBeNull();
+
+    rejectStoreB(new Error("offline"));
+    expect(await screen.findByText(/No se puede verificar el periodo completo/i)).toBeTruthy();
+    expect(screen.queryByText("Ventas selladas")).toBeNull();
+    expect(screen.queryByText("$1,234.56")).toBeNull();
+  });
+
+  it("no muestra en otra tienda el cierre que termina de autorizarse en la tienda anterior", async () => {
+    mocks.draftOwnerId = "u_owner";
+    (mocks.activeStore as { ownerUid?: string }).ownerUid = "u_owner";
+
+    let resolveAuthorization!: (value: unknown) => void;
+    mocks.authorizeMonthlyClose.mockReset().mockImplementation(() => new Promise((resolve) => {
+      resolveAuthorization = resolve;
+    }));
+
+    let deferStoreAClose = false;
+    let resolveStoreAClose!: (value: unknown) => void;
+    mocks.loadLatestClose.mockReset().mockImplementation((storeId, _periodKey) => {
+      if (storeId === "s1" && deferStoreAClose) {
+        return new Promise((resolve) => { resolveStoreAClose = resolve; });
+      }
+      return Promise.resolve(null);
+    });
+
+    const { rerender } = render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Cerrar / }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar cierre" }));
+    await waitFor(() => expect(mocks.authorizeMonthlyClose).toHaveBeenCalledTimes(1));
+
+    mocks.activeStore = { ...mocks.activeStore, id: "s2" };
+    rerender(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await waitFor(() => expect(mocks.loadLatestClose).toHaveBeenCalledWith("s2", expect.any(String)));
+
+    deferStoreAClose = true;
+    resolveAuthorization({});
+    await waitFor(() => expect(resolveStoreAClose).toBeTypeOf("function"));
+    resolveStoreAClose({
+      id: "s1__previous__v7", storeId: "s1", period: "previous", version: 7,
+      authorizedByUid: "u_owner", authorizedAt: "2026-12-01T10:00:00.000Z",
+      totals: { salesCents: 123456, costCents: 10000, expensesCents: 0, operatingResultCents: 113456 },
+    });
+
+    await waitFor(() => expect(screen.queryByText("Ventas selladas")).toBeNull());
+    expect(screen.queryByText("$1,234.56")).toBeNull();
+    expect(screen.queryByText(/versión 7/)).toBeNull();
   });
 
   it("mes pasado íntegro y dueña: CTA → diálogo con resumen en centavos → confirmación idempotente y sello", async () => {
