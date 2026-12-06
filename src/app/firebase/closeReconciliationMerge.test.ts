@@ -80,6 +80,23 @@ describe("#632 saveCloseReconciliation preserva campos de builds coexistentes", 
     );
   });
 
+  it("una limpieza explícita quita campos observados sin borrar campos desconocidos de otro build", async () => {
+    const stored = { ...oldBuildDoc, observed: { cashCents: 120000 }, cardStatement: { businessCents: 95000 } };
+    const writes = fakeTransaction(stored);
+    await saveCloseReconciliation({
+      ...oldBuildDoc,
+      deleteFields: ["observed"],
+      revision: 4,
+      updatedBy: "u_owner",
+    });
+
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).not.toHaveProperty("observed");
+    expect(writes[0].cardStatement).toEqual({ businessCents: 95000 });
+    expect(writes[0]).not.toHaveProperty("deleteFields");
+    expect(writes[0].revision).toBe(5);
+  });
+
   it("la revisión optimista sigue protegiendo la carrera entre sesiones", async () => {
     // Another session already bumped the revision the editor reviewed.
     fakeTransaction({ ...oldBuildDoc, revision: 5 });

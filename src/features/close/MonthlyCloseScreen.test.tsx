@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../design-system";
 import { MonthlyCloseScreen } from "./MonthlyCloseScreen";
-import type { LooseExpense, Order, OrderPayment, PointOperation, PointOfSale } from "../../types";
+import type { LooseExpense, Order, OrderPayment, PointOperation, PointOfSale, Product } from "../../types";
 import { monthlyClose } from "../../lib/monthlyClose";
 import { collectionsSourcesFingerprint } from "../../lib/closeAuthorization";
 
@@ -16,11 +16,14 @@ const mocks = vi.hoisted(() => ({
     expenses: [] as LooseExpense[],
     pointOperations: [] as PointOperation[],
     points: [] as PointOfSale[],
+    products: [] as Product[],
   },
   activeStore: { id: "s1", name: "Tienda", type: "inventory_tiered" },
   loadOrderPaymentsDocs: vi.fn(),
   draftOwnerId: undefined as string | undefined,
   loadLatestClose: vi.fn(async () => null as unknown),
+  loadAdoptedCostBases: vi.fn(async () => [] as unknown),
+  adoptCostBase: vi.fn(async (base: unknown) => base),
   loadCloseReconciliation: vi.fn(async () => null as unknown),
   loadStoreProfitDistributions: vi.fn(async () => [] as unknown),
   saveCloseReconciliation: vi.fn(async (doc_: unknown) => doc_),
@@ -31,6 +34,8 @@ vi.mock("../../app/firebase/firestoreData", () => ({
   loadOrderPaymentsDocs: mocks.loadOrderPaymentsDocs,
   loadLatestClose: mocks.loadLatestClose,
   authorizeMonthlyClose: mocks.authorizeMonthlyClose,
+  loadAdoptedCostBases: mocks.loadAdoptedCostBases,
+  adoptCostBase: mocks.adoptCostBase,
   loadCloseReconciliation: mocks.loadCloseReconciliation,
   saveCloseReconciliation: mocks.saveCloseReconciliation,
   loadStoreProfitDistributions: mocks.loadStoreProfitDistributions,
@@ -73,11 +78,14 @@ beforeEach(() => {
   mocks.state.expenses = [];
   mocks.state.pointOperations = [];
   mocks.state.points = [];
+  mocks.state.products = [];
   mocks.loadOrderPaymentsDocs.mockReset().mockResolvedValue(payments);
   mocks.loadLatestClose.mockReset().mockResolvedValue(null);
+  mocks.loadAdoptedCostBases.mockReset().mockResolvedValue([]);
+  mocks.adoptCostBase.mockReset().mockImplementation(async (base: unknown) => base);
   mocks.loadCloseReconciliation.mockReset().mockResolvedValue(null);
   mocks.loadStoreProfitDistributions.mockReset().mockResolvedValue([]);
-  mocks.saveCloseReconciliation.mockReset().mockImplementation(async (doc_: unknown) => doc_);
+  mocks.saveCloseReconciliation.mockReset().mockImplementation(async (doc_: unknown) => doc_),
   mocks.authorizeMonthlyClose.mockReset().mockResolvedValue({ id: "x", version: 1 });
 });
 
@@ -189,6 +197,28 @@ describe("#129 r2 — devoluciones de revisión", () => {
     // La vista sigue viva; la causa dañada queda agrupada y contada.
     expect(screen.getByText(/1 pedido con datos no interpretables/)).toBeTruthy();
     expect(screen.getByText(/impide leer este pedido/)).toBeTruthy();
+  });
+
+  it("suministro consumido con fecha no interpretable deja el cierre vivo y visible", async () => {
+    mocks.state.expenses = [{
+      id: "sup_consumido", storeId: "s1", amount: 341,
+      date: new Date("2026-12-01T12:00:00.000Z"), category: "supplies",
+      supply: { quantityInitial: 600, consumptions: [{ id: "c1", at: NOW, by: "u1", quantity: 1, orderId: "o1" }] },
+      createdAt: NOW, updatedAt: NOW,
+    } as unknown as LooseExpense];
+    mocks.state.orders = [{
+      ...contractOrder,
+      saleExpenses: [{ id: "sup_c1", at: NOW, by: "u1", amountCents: 57, description: "Bolsa", expenseId: "sup_consumido", supplyConsumptionId: "c1" }],
+    }];
+    mocks.loadOrderPaymentsDocs.mockClear().mockResolvedValue({});
+
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+
+    await waitFor(() => expect(screen.getByText("Ventas de productos entregados")).toBeTruthy());
+    expect(screen.getByText(/1 gasto con fecha no interpretable/)).toBeTruthy();
+    expect(screen.getByText(/Quedaron fuera del cálculo; revisa Gastos antes de cerrar/)).toBeTruthy();
+    expect(screen.getByText("Abrir Gastos")).toBeTruthy();
+    expect(screen.getByText("En revisión")).toBeTruthy();
   });
 
   it("pieza entregada cuya línea ya no existe queda VISIBLE en cobertura", async () => {
@@ -510,6 +540,32 @@ describe("#594 — el cierre sella la revisión que se vio en la vista previa", 
   });
 });
 
+
+describe("#630 — base heredada de transición en pantalla", () => {
+  it("la línea sin captura de un producto previo al hito adopta el costo de catálogo y NO enciende «En revisión»", async () => {
+    mocks.state.orders = [{
+      ...contractOrder,
+      items: [{ lineId: "l1", productId: "p_legado", productName: "Aro plata", quantity: 1, unitPrice: 150, subtotal: 150 }],
+      deliveries: [{
+        id: "d1", orderId: "o1", storeId: "s1",
+        deliveredAt: currentMonthIso(10), recordedAt: currentMonthIso(10), by: "u1",
+        lines: [{ productId: "p_legado", quantity: 1 }],
+      }],
+    }];
+    mocks.state.products = [{
+      id: "p_legado", storeId: "s1", name: "Aro plata", category: "jewelry", isPublic: true,
+      createdAt: "2026-10-05T10:00:00.000Z", updatedAt: "2026-10-05T10:00:00.000Z", cost: 80,
+    } as Product];
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    // El costo adoptado se lee en el hero del resultado ($150 − $80 = $70).
+    await waitFor(() => expect(screen.getAllByText("$70.00").length).toBeGreaterThanOrEqual(1));
+    // La nota informativa explica la base heredada.
+    expect(screen.getByText(/base heredada de transición/i)).toBeTruthy();
+    // No es un pendiente: la cobertura queda sin «En revisión».
+    expect(screen.queryByText("En revisión")).toBeNull();
+  });
+});
+
 describe("#631 — conciliación de cobros por medio", () => {
   beforeEach(() => {
     (mocks.activeStore as { ownerUid?: string }).ownerUid = "u_owner";
@@ -554,6 +610,7 @@ describe("#631 — conciliación de cobros por medio", () => {
     };
     expect(saved.personalCardCharges).toEqual([expect.objectContaining({ amountCents: 45000, motive: "Compra personal" })]);
     expect(saved.priorDistributionTransfers).toEqual([expect.objectContaining({ amountCents: 150000 })]);
+
   });
 
   it("guarda por separado el total del estado compartido y la parte identificada como negocio", async () => {
@@ -814,5 +871,62 @@ describe("#631 r2 — invalidación al cambiar orígenes y cruce de identidad", 
     expect(save).toHaveAttribute("disabled");
     resolvePrevious?.(null);
     await waitFor(() => expect(screen.getByRole("button", { name: "Guardar conciliación" })).not.toHaveAttribute("disabled"));
+  });
+});
+
+describe("#630 r2 — la base adoptada se sella y congela", () => {
+  const legacyOrder: Order = {
+    id: "o_legacy",
+    storeId: "s1",
+    customerId: "c1",
+    items: [{ lineId: "l1", productId: "p_legado", productName: "Aro plata", quantity: 1, unitPrice: 150, subtotal: 150 }],
+    deposit: 0,
+    orderStatus: "delivered",
+    paymentStatus: "paid",
+    createdAt: "2026-10-01T00:00:00.000Z",
+    updatedAt: "2026-10-01T00:00:00.000Z",
+    deliveries: [{
+      id: "dl1", orderId: "o_legacy", storeId: "s1",
+      deliveredAt: currentMonthIso(10), recordedAt: currentMonthIso(10), by: "u1",
+      lines: [{ productId: "p_legado", quantity: 1 }],
+    }],
+  };
+  const legacyProduct = {
+    id: "p_legado", storeId: "s1", createdAt: "2026-10-05T10:00:00.000Z", cost: 80,
+    name: "Aro plata", category: "jewelry", slug: "aro-plata", status: "published", isPublic: true,
+  };
+
+  beforeEach(() => {
+    (mocks.state as { products?: unknown }).products = [legacyProduct];
+    mocks.state.orders = [legacyOrder];
+    mocks.loadOrderPaymentsDocs.mockReset().mockResolvedValue({});
+  });
+  afterEach(() => {
+    delete (mocks.state as { products?: unknown }).products;
+  });
+
+  it("al reconocer la línea heredada sella la base adoptada UNA vez con su procedencia", async () => {
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await waitFor(() => expect(screen.getByText(/base heredada de transición/)).toBeTruthy());
+    await waitFor(() => expect(mocks.adoptCostBase).toHaveBeenCalled());
+    const sealed = mocks.adoptCostBase.mock.calls[0][0] as { id: string; unitCost: number; provenance: string; storeId: string };
+    expect(sealed).toMatchObject({ id: "s1__p_legado__-", unitCost: 80, provenance: "catalog_at_adoption", storeId: "s1" });
+    // Idempotente: el mismo cómputo no sella dos veces la misma dimensión.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(mocks.adoptCostBase.mock.calls.filter((call) => (call[0] as { id: string }).id === "s1__p_legado__-")).toHaveLength(1);
+  });
+
+  it("con la base ya sellada, editar el catálogo NO cambia el costo del cierre", async () => {
+    // Catálogo editado a $100 DESPUÉS de que la venta adoptó $80.
+    (mocks.state as { products?: unknown }).products = [{ ...legacyProduct, cost: 100 }];
+    mocks.loadAdoptedCostBases.mockResolvedValue([
+      { id: "s1__p_legado__-", storeId: "s1", productId: "p_legado", variantId: null, unitCost: 80, provenance: "catalog_at_adoption", adoptedAt: "2026-12-01T10:00:00.000Z", adoptedBy: "u_owner" },
+    ] as never);
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    // El costo heredado sigue en $80: la utilidad histórica no se reescribe.
+    await waitFor(() => expect(screen.getByText(/−\$80\.00/)).toBeTruthy());
+    expect(screen.queryByText(/−\$100\.00/)).toBeNull();
+    // Nada nuevo que sellar.
+    expect(mocks.adoptCostBase).not.toHaveBeenCalled();
   });
 });
