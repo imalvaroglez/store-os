@@ -1,7 +1,40 @@
 [
   {
+    "version": "1.29.0",
+    "date": "2026.12.05",
+    "title": "Historial verificable de existencias, empaques con suministros y dinero mejor protegido",
+    "notes": [
+      "Productos. Cada producto con existencias muestra su historial verificable: entradas, salidas y movimientos con su origen legible (pedido, compra o punto de venta), para conciliar sin adivinar.",
+      "Empaques. Configuras los empaques desde los suministros ya registrados: varios niveles en una sola selección, costo promedio como estimación y regreso directo a tu categoría en Estrategia de precios. La captura sobrevive salir y volver.",
+      "Cierre mensual. Un gasto con fecha que no se puede interpretar ya no bloquea el cierre completo: queda señalado y fuera de las cifras hasta que lo revises, y la autorización espera a eso.",
+      "Pedidos. Un pedido ya convertido a punto de venta queda protegido: ninguna vía puede registrarle cobros nuevos y su saldo se conserva como historial. Los cobros ya hechos no cambian.",
+      "Pedidos. El total estimado ya no suma líneas con cantidad 0 o vacía: cuentan sólo las piezas que realmente se pidieron.",
+      "Posventa. Cerrar una incidencia sin cambio y corregir el saldo quedaron claros: cada paso explica qué pasa con el dinero antes de confirmar.",
+      "Tiendas. Al renombrar tu tienda, la app te avisa antes de cambiar el enlace público del catálogo y te muestra el enlace nuevo y el anterior.",
+      "Puntos de venta. «Usar como surtido inicial» ya no se rechaza cuando hay pedidos confirmados que aún no registran su entrega.",
+      "Puntos de venta. El motivo de un rechazo se guarda limpio, sin sufijos repetidos, y los nombres con caracteres invisibles dejan de confundir.",
+      "Avisos. Ningún aviso tapa tus botones ni la navegación, ni siquiera al final del scroll.",
+      "Escritorio. El foco del teclado es visible en toda la navegación."
+    ]
+  },
+  {
+    "version": "1.28.0",
+    "date": "2026.12.04",
+    "title": "Costos heredados sin tickets antiguos y precios mejor asegurados",
+    "notes": [
+      "Puntos de venta. Puedes usar como surtido inicial un pedido que ya registra su entrega completa: la app te pide confirmar que todas las piezas quedaron en ese punto para venderse después y así lo incorpora a tu primer corte. Las piezas ya vendidas, los cobros y los cierres autorizados conservan sus protecciones.",
+      "Puntos de venta. Si el contador de piezas consumidas no cuadra con lo que hay en el punto, no se mueve nada: la app te explica que hace falta una revisión antes de continuar y cómo se revisa sin arriesgar tu información.",
+      "Cierre. Las piezas que entraron antes de los costos históricos aceptan su costo existente como base heredada, sin pedir tickets antiguos: el margen del mes se calcula con ese costo y el detalle lo aclara. Las ventas ya reconocidas y los cierres sellados no cambian.",
+      "Pedidos. En el celular, la franja de abajo muestra siempre Piezas, Total y Saldo mientras capturas o revisas, sin tapar el botón de guardar ni los campos del formulario.",
+      "Móvil. La barra inferior gana contraste legible en tema claro y oscuro, y tocar de nuevo la pestaña activa te regresa al inicio de esa sección sin cambiar de pantalla.",
+      "Productos. Los costos por color y talla conservan los centavos al capturar y al reabrir; los costos negativos se rechazan y un decimal mal escrito se avisa sin borrar lo que ya tenías.",
+      "Estrategia de precios. Tu propuesta se guarda intacta tal como la capturaste, las contribuciones se recalculan en vivo al mover niveles o precios y los rangos quedan asegurados; confirmar o cancelar una inversión conserva tu borrador.",
+      "Mantenimiento interno: la prueba automatizada de compra por ticket espera correctamente su proyección pública, con menos falsos avisos de fallo."
+    ]
+  },
+  {
     "version": "1.27.0",
-    "date": "2026.12.02",
+    "date": "2026.12.03",
     "title": "Inicio más enfocado, barra móvil renovada y punto de venta más fino",
     "notes": [
       "Inicio. Prioriza lo que requiere atención hoy (por entregar, cobrar o surtir) sin perder de vista el resumen financiero del mes.",
@@ -9,10 +42,13 @@
       "Móvil. La barra inferior tiene cinco destinos de una línea —Inicio, Ventas, Inventario, Compras y Más— sin letras cortadas y sin tapar el último renglón de las listas.",
       "Puntos de venta. Si sales de la ficha con un corte a medio capturar, la app pregunta antes de descartarlo; «Surtir piezas» avisa mientras guarda sin abandonar la captura y reintentar un envío que falló no cobra ni retira dos veces.",
       "Puntos de venta. «Retirar» muestra el nombre completo del producto y su variante en cada fila, para no confundir piezas del mismo modelo.",
-      "Puntos de venta. En «Nuevo punto» y «Editar punto», Enter guarda igual que el botón; los nombres con caracteres invisibles se rechazan y el motivo de un rechazo se lee limpio.",
+      "Puntos de venta. En «Nuevo punto» y «Editar punto», Enter guarda igual que el botón.",
+      "Puntos de venta. Al corregir, la app explica qué bloquea la corrección y deja de mostrar resúmenes vacíos.",
       "Compras. Cada ticket de una compra puede declarar su forma de pago (efectivo, tarjeta…); el resumen del mes clasifica por ticket y no mezcla lo pagado distinto.",
+      "Compras. Los tickets se capturan a mano. Los comprobantes de compras anteriores siguen disponibles en «Ver documento original».",
       "Pedidos. Una línea con entrega registrada ya no se puede quitar ni reducir por debajo de lo entregado.",
-      "Mantenimiento interno: la ventana diaria de liberación vigila su propia corrida, los accesos de plataforma exigen correo verificado, el despliegue valida que todos los servicios estén publicados y las pruebas críticas de compras y puntos ya no fallan solas."
+      "Mantenimiento interno: la ventana diaria de liberación vigila su propia corrida, los accesos de plataforma exigen correo verificado, el despliegue verifica que respondan los servicios que utiliza la app y se reforzaron las pruebas de compras y puntos de venta.",
+      "Cierre. La conciliación de cobros del mes es guiada y por medio de pago: coteja lo cobrado contra lo registrado, se invalida si los cobros cambian y puede rehacerse antes de sellar el cierre."
     ]
   },
   {

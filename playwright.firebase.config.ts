@@ -1,4 +1,7 @@
 import { defineConfig } from "@playwright/test";
+import { getFirebaseTestMatch, getFoundationTestMatch } from "./scripts/e2e-functions-routing.mjs";
+
+const functionsOnly = process.env.STORE_OS_FUNCTIONS_E2E_ALL_SPECS === "true";
 
 // E2E against the Firebase Emulator — the FULL suite: smoke + responsive +
 // theme + firebase + public-catalog. The app is served by `vite dev` with
@@ -17,7 +20,7 @@ export default defineConfig({
   testDir: "./e2e",
   // Anchored names so build-smoke.spec.ts (default-config-only) is NOT matched
   // by the "smoke" alternative — it must not run under the emulator config.
-  testMatch: /(^|\/)(firebase|public-catalog|member-invite|purchase-ux2|purchase-ticket-flow|functions|smoke|responsive|theme|pricing-strategy|admin-areas|stock-point-dialog|mobile-nav)\.spec\.ts$/,
+  testMatch: getFirebaseTestMatch({ includeAllSpecs: functionsOnly }),
   globalSetup: "./e2e/firebase-global-setup.ts",
   timeout: 40_000,
   // Emulator failures must surface; deterministic fixture setup avoids retries.
@@ -43,13 +46,13 @@ export default defineConfig({
     // Mobile viewport-sensitive specs run first.
     {
       name: "mobile",
-      testMatch: /(^|\/)(smoke|responsive|theme|purchase-ticket-flow|pricing-strategy|admin-areas|mobile-nav)\.spec\.ts$/,
+      testMatch: /(^|\/)(smoke|responsive|theme|purchase-ticket-flow|pricing-strategy|admin-areas|mobile-nav|point-cuts-ux|packaging)\.spec\.ts$/,
       use: { viewport: { width: 390, height: 844 } },
     },
     // Desktop: the same viewport-sensitive specs at desktop size.
     {
       name: "desktop",
-      testMatch: /(^|\/)(smoke|responsive|theme|purchase-ticket-flow|pricing-strategy|admin-areas|mobile-nav)\.spec\.ts$/,
+      testMatch: /(^|\/)(smoke|responsive|theme|purchase-ticket-flow|pricing-strategy|admin-areas|mobile-nav|point-cuts-ux|packaging)\.spec\.ts$/,
       use: { viewport: { width: 1280, height: 800 } },
     },
     // firebase.spec + public-catalog.spec: auth/bootstrap + anonymous catalog.
@@ -59,7 +62,7 @@ export default defineConfig({
     // (alphabetical order within this project guarantees it).
     {
       name: "foundation",
-      testMatch: /(^|\/)(firebase|public-catalog|member-invite|purchase-ux2|functions|stock-point-dialog)\.spec\.ts$/,
+      testMatch: getFoundationTestMatch({ includeAllSpecs: functionsOnly }),
     },
   ],
 });

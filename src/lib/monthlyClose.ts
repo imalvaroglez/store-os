@@ -24,14 +24,22 @@ export type MonthlyCloseCoverage = {
   /** Líneas vendidas sin costo conocido: la venta cuenta, el costo no se inventa. */
   linesWithoutCost: Array<{ orderId: string; reference: string; productName: string; quantity: number }>;
   /** Cobros sin fecha verificable («Fecha por confirmar»), fuera del total. */
-  unconfirmedCollections: Array<{ orderId: string; reference: string; paymentId: string; amountCents: number }>;
+  unconfirmedCollections: Array<{ orderId: string; reference: string; paymentId: string; amountCents: number; convertedOrder?: boolean }>;
   /** #129 r2: delivered pieces whose line left the order (evidence kept) and
    *  data too corrupt to interpret — BOTH visible, never silent. */
   deliveredWithoutLine: Array<{ orderId: string; reference: string; quantity: number }>;
   unreadableData: Array<{ orderId: string; reference: string; reason: string }>;
+  /** Expenses with an invalid stored date stay outside the period and block
+   *  authorization until their source record can be reviewed. */
+  unreadableExpenses: Array<{ expenseId: string; reason: string }>;
   /** #524: cortes whose sold (or written-off) pieces carry no known cost —
    * the sale counts, the cost/loss stays pending, never invented. */
   pointCortesWithoutCost: Array<{ corteId: string; pointName?: string; pendingUnits: number }>;
+  /** #630: lines that adopted the catalog cost as a TRANSITION base — the
+   * merchandise was registered before the historical-cost policy existed and
+   * no capture is ever coming. Informational (visible procedence), never a
+   * pending: the PO-approved exception to #457 rule 4. */
+  linesWithInheritedCost: Array<{ orderId: string; reference: string; productName: string; quantity: number; unitCost: number; productId?: string; variantId?: string }>;
   /** false = hay vacíos a la vista; NO habilita un cierre oficial. */
   complete: boolean;
 };
@@ -46,13 +54,17 @@ export type CloseContribution = {
   kind: "sale" | "cost" | "expense" | "collection";
   reference: string;
   orderId?: string;
+  /** Exact source identity for a collection; not displayed in the close UI. */
+  sourceId?: string;
+  /** Per-source medium so compensating changes still invalidate a cotejo. */
+  collectionMethod?: "cash" | "transfer" | "unknown";
   /** #456 r2: the human behind the row (orders carry a clienta; gastos no). */
   customerName?: string;
   /** Product/concept legible (venta/costo/gasto) o método del cobro. */
   concept: string;
   productName?: string;
   amountCents: number;
-  evidence: "verified" | "pending";
+  evidence: "verified" | "pending" | "inherited";
 };
 
 export type CollectionGroupKey = "anticipos_del_mes" | "liquidaciones_del_mes" | "pagos_de_ventas_previas" | "sin_clasificar" | "reembolsos_posventa" | "cobros_de_puntos";
@@ -74,7 +86,7 @@ export type CloseDetails = {
   expenses: CloseContribution[];
   collections: CloseContribution[];
   /** Money that STAYS OUT of every monthly total, with its explicit cause. */
-  excludedCollections: Array<{ reference: string; orderId: string; amountCents: number; cause: string }>;
+  excludedCollections: Array<{ reference: string; orderId: string; sourceId?: string; amountCents: number; cause: string }>;
 };
 
 export type MonthlyClose = {
@@ -99,6 +111,10 @@ export type MonthlyClose = {
   /** True when pieces were sold with UNKNOWN cost: the operating result is a
    * partial estimate, never presented as final. */
   costCoverage: { partialByMissingCost: boolean };
+  /** #631: the period's dated collections split by MEDIUM — what Fer
+   * reconciles against her observed statement totals. Undated ones stay out
+   * (visible in coverage), never guessed into a medium. */
+  collectionsByMedium: { cashCents: number; transferCents: number; undatedCents: number; adjustmentsCents: number };
   /** #524: sales split by channel — delivered orders vs physical points —
    * reconciling to salesCents exactly. */
   salesByChannel: Array<{ channel: "pedidos" | "puntos_fisicos"; label: string; totalCents: number }>;
@@ -116,7 +132,36 @@ export type CloseInputs = {
   /** #524: point-of-sale evidence (cortes/cobros) and point names. */
   pointOperations?: PointOperation[];
   points?: Array<{ id: string; name: string }>;
+  /** #630: the store's catalog — ONLY to resolve the transition cost base of
+   * merchandise registered before the historical-cost policy (createdAt +
+   * current cost). Never a price source, never a substitution for a captured
+   * historical cost. */
+  products?: Array<TransitionCostProduct>;
+  /** #630 r2 (hallazgo Testing): bases ALREADY ADOPTED for this store — a
+   * frozen (product, variant) → cost map. When present for a line's
+   * dimension it GOVERNS: editing the catalog afterwards never rewrites the
+   * utility of an already-recognized sale. */
+  adoptedCostBases?: Array<{ productId: string; variantId?: string; unitCost: number }>;
 };
+
+/** What #630 needs from a product to adopt a transition cost base. */
+export type TransitionCostProduct = {
+  id: string;
+  storeId: string;
+  createdAt?: string;
+  cost?: number;
+  variants?: Array<{ id: string; cost?: number }>;
+};
+
+/** #630 — the strict historical-cost policy (#457 rule 4) shipped with
+ * 1.21.0 on 2026-11-18 (tag ec6e9e6e): from then on, a sold piece without
+ * captured cost stays a pending incidence — never an automatic catalog
+ * substitution. Merchandise REGISTERED before that date predates per-capture
+ * cost evidence entirely: its existing catalog cost is accepted as the
+ * transition base (PO decision, 30-nov-2026). The product's own createdAt is
+ * the registration signal — the sale/delivery date says nothing about when
+ * the stock entered the system. */
+const HISTORICAL_COST_POLICY_SINCE = "2026-11-18";
 
 const MONTH_NAMES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 
@@ -156,6 +201,38 @@ function orderReference(order: Order): string {
   return `#${order.id.replace(/^order_?/, "").slice(0, 6).toUpperCase() || order.id.slice(0, 6)}`;
 }
 
+/** #630: the transition base of a delivered line with no captured cost — the
+ * catalog cost of the EXACT product/variant, only when the merchandise was
+ * registered before the historical-cost policy. Undefined = nothing to adopt
+ * (the pending stands, per #457 rule 4). */
+function transitionCostBaseOf(
+  products: TransitionCostProduct[] | undefined,
+  adopted: Array<{ productId: string; variantId?: string; unitCost: number }> | undefined,
+  storeId: string,
+  productId: string | undefined,
+  variantId: string | undefined
+): number | undefined {
+  if (!products || !productId) return undefined;
+  const product = products.find((candidate) => candidate.id === productId && candidate.storeId === storeId);
+  if (!product?.createdAt || product.createdAt.slice(0, 10) >= HISTORICAL_COST_POLICY_SINCE) return undefined;
+  // #630 r2: the ADOPTED base is frozen evidence — it governs over the live
+  // catalog so a later catalog edit never rewrites a recognized sale's cost.
+  const frozen = (adopted ?? []).find((base) =>
+    base.productId === productId && (base.variantId ?? undefined) === (variantId ?? undefined)
+  );
+  if (frozen && typeof frozen.unitCost === "number" && Number.isFinite(frozen.unitCost) && frozen.unitCost >= 0) {
+    return frozen.unitCost;
+  }
+  const variants = product.variants ?? [];
+  if (variants.length > 0) {
+    const variant = variantId ? variants.find((candidate) => candidate.id === variantId) : undefined;
+    const cost = variant?.cost;
+    return typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? cost : undefined;
+  }
+  const cost = product.cost;
+  return typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? cost : undefined;
+}
+
 /** Read-only monthly close preview. Pure — never writes, never closes. */
 export function monthlyClose(inputs: CloseInputs): MonthlyClose {
   const { storeId, month, orders, paymentsByOrder, expenses } = inputs;
@@ -168,7 +245,9 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     unconfirmedCollections: [],
     deliveredWithoutLine: [],
     unreadableData: [],
+    unreadableExpenses: [],
     pointCortesWithoutCost: [],
+    linesWithInheritedCost: [],
     complete: true,
   };
 
@@ -176,8 +255,40 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
   let costCents = 0;
   let collectionsCents = 0;
   let posventaAdjustmentCents = 0;
+  // #631: dated collections per medium, for the guided reconciliation.
+  let cashCollectionsCents = 0;
+  let transferCollectionsCents = 0;
+  let undatedCollectionsCents = 0;
+  let adjustmentsWithoutMediumCents = 0;
   const details: CloseDetails = { sales: [], costs: [], expenses: [], collections: [], excludedCollections: [] };
   const groupTotals = new Map<CollectionGroupKey, { totalCents: number; count: number }>();
+
+  const recordUnconfirmedDeposit = (order: Order) => {
+    const materializedDeposit =
+      (paymentsByOrder[order.id] ?? []).some((payment) => payment.id === "inherited_deposit") ||
+      order.inheritedDepositMaterialized === true;
+    if (order.deposit > 0 && !materializedDeposit) {
+      const convertedOrder = Boolean(order.convertedToPointId);
+      const cause = convertedOrder
+        ? "anticipo heredado pendiente de conciliación en pedido convertido"
+        : "anticipo sin recibo (sin fecha verificable)";
+      undatedCollectionsCents += orderAmountCents(order.deposit);
+      coverage.unconfirmedCollections.push({
+        orderId: order.id,
+        reference: orderReference(order),
+        paymentId: "anticipo_sin_recibo",
+        amountCents: orderAmountCents(order.deposit),
+        ...(convertedOrder ? { convertedOrder: true } : {}),
+      });
+      details.excludedCollections.push({
+        reference: orderReference(order),
+        orderId: order.id,
+        sourceId: "anticipo_sin_recibo",
+        amountCents: orderAmountCents(order.deposit),
+        cause,
+      });
+    }
+  };
 
   for (const order of orders) {
     if (order.storeId !== storeId) continue;
@@ -186,68 +297,112 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     // ── Ventas: entregas verificables, cada evento UNA vez (id idempotente).
     // #129 r2: corrupt amounts/dates degrade THIS order into coverage instead
     // of throwing RangeError and killing the whole preview.
-    let unreadable = false;
-    const seenDeliveryIds = new Set<string>();
-    for (const delivery of order.deliveries ?? []) {
-      if (seenDeliveryIds.has(delivery.id)) continue; // retry of the same intent
-      seenDeliveryIds.add(delivery.id);
-      if (typeof delivery.deliveredAt !== "string" || !/^\d{4}-\d{2}-\d{2}/.test(delivery.deliveredAt)) {
-        unreadable = true;
-        continue;
-      }
-      if (cdmxMonthKey(delivery.deliveredAt) !== monthKey) continue;
-      for (const line of delivery.lines) {
-        if (!Number.isInteger(line.quantity) || line.quantity <= 0) continue;
-        const item = items.find((candidate) => stockDimensionKey(candidate.productId ?? "", candidate.variantId) === stockDimensionKey(line.productId, line.variantId));
-        if (!item) {
-          // The delivery declares pieces whose line left the order: the
-          // evidence stays VISIBLE (review r2: never silently dropped).
-          coverage.deliveredWithoutLine.push({ orderId: order.id, reference: orderReference(order), quantity: line.quantity });
-          continue;
-        }
-        if (typeof item.unitPrice !== "number" || !Number.isFinite(item.unitPrice)) {
+    const convertedToPoint = Boolean(order.convertedToPointId);
+    // #568: once the reservation moved to a physical point, its point cuts
+    // are the sales source. Old order payment/incident ledgers must not be
+    // recognized a second time from the converted order.
+    if (convertedToPoint) {
+      // Preserve an undated legacy deposit as a review exception; the point
+      // cut remains the only sales/collection source for the converted order.
+      recordUnconfirmedDeposit(order);
+      continue;
+    }
+    if (!convertedToPoint) {
+      let unreadable = false;
+      const seenDeliveryIds = new Set<string>();
+      for (const delivery of order.deliveries ?? []) {
+        if (seenDeliveryIds.has(delivery.id)) continue; // retry of the same intent
+        seenDeliveryIds.add(delivery.id);
+        if (typeof delivery.deliveredAt !== "string" || !/^\d{4}-\d{2}-\d{2}/.test(delivery.deliveredAt)) {
           unreadable = true;
           continue;
         }
-        salesCents += orderAmountCents(item.unitPrice, line.quantity);
-        details.sales.push({
-          date: delivery.deliveredAt.slice(0, 10),
-          kind: "sale",
-          reference: orderReference(order),
-          orderId: order.id,
-          customerName: customerNameOf(order.customerId),
-          concept: `Venta entregada · ${item.productName}`,
-          productName: item.productName,
-          amountCents: orderAmountCents(item.unitPrice, line.quantity),
-          evidence: "verified",
-        });
-        if (typeof item.cost === "number" && Number.isFinite(item.cost)) {
-          const costAmount = orderAmountCents(item.cost, line.quantity);
-          costCents += costAmount;
-          details.costs.push({
+        if (cdmxMonthKey(delivery.deliveredAt) !== monthKey) continue;
+        for (const line of delivery.lines) {
+          if (!Number.isInteger(line.quantity) || line.quantity <= 0) continue;
+          const item = items.find((candidate) => stockDimensionKey(candidate.productId ?? "", candidate.variantId) === stockDimensionKey(line.productId, line.variantId));
+          if (!item) {
+            // The delivery declares pieces whose line left the order: the
+            // evidence stays VISIBLE (review r2: never silently dropped).
+            coverage.deliveredWithoutLine.push({ orderId: order.id, reference: orderReference(order), quantity: line.quantity });
+            continue;
+          }
+          if (typeof item.unitPrice !== "number" || !Number.isFinite(item.unitPrice)) {
+            unreadable = true;
+            continue;
+          }
+          salesCents += orderAmountCents(item.unitPrice, line.quantity);
+          details.sales.push({
             date: delivery.deliveredAt.slice(0, 10),
-            kind: "cost",
+            kind: "sale",
             reference: orderReference(order),
             orderId: order.id,
             customerName: customerNameOf(order.customerId),
-            concept: `Costo de ${item.productName}`,
+            concept: `Venta entregada · ${item.productName}`,
             productName: item.productName,
-            amountCents: -costAmount,
+            amountCents: orderAmountCents(item.unitPrice, line.quantity),
             evidence: "verified",
           });
-        } else {
-          coverage.linesWithoutCost.push({ orderId: order.id, reference: orderReference(order), productName: item.productName, quantity: line.quantity });
+          if (typeof item.cost === "number" && Number.isFinite(item.cost)) {
+            const costAmount = orderAmountCents(item.cost, line.quantity);
+            costCents += costAmount;
+            details.costs.push({
+              date: delivery.deliveredAt.slice(0, 10),
+              kind: "cost",
+              reference: orderReference(order),
+              orderId: order.id,
+              customerName: customerNameOf(order.customerId),
+              concept: `Costo de ${item.productName}`,
+              productName: item.productName,
+              amountCents: -costAmount,
+              evidence: "verified",
+            });
+          } else {
+            // #630: merchandise registered before the historical-cost policy may
+            // never have had a capturable cost — its EXISTING catalog cost is
+            // the transition base (PO, 30-nov). Post-policy pieces keep rule 4:
+            // a missing cost stays a pending incidence, never catalog-substituted.
+            const transitionCost = transitionCostBaseOf(inputs.products, inputs.adoptedCostBases, storeId, line.productId, line.variantId);
+            if (transitionCost !== undefined) {
+              const costAmount = orderAmountCents(transitionCost, line.quantity);
+              costCents += costAmount;
+              coverage.linesWithInheritedCost.push({
+                orderId: order.id,
+                reference: orderReference(order),
+                productName: item.productName,
+                quantity: line.quantity,
+                unitCost: transitionCost,
+                // #630 r2: the dimension the adopted base freezes (screen seals
+                // it the first time the recognized line adopts).
+                productId: line.productId,
+                variantId: line.variantId,
+              });
+              details.costs.push({
+                date: delivery.deliveredAt.slice(0, 10),
+                kind: "cost",
+                reference: orderReference(order),
+                orderId: order.id,
+                customerName: customerNameOf(order.customerId),
+                concept: `Costo de ${item.productName} · base heredada de transición`,
+                productName: item.productName,
+                amountCents: -costAmount,
+                evidence: "inherited",
+              });
+            } else {
+              coverage.linesWithoutCost.push({ orderId: order.id, reference: orderReference(order), productName: item.productName, quantity: line.quantity });
+            }
+          }
         }
       }
-    }
-    if (unreadable) {
-      coverage.unreadableData.push({ orderId: order.id, reference: orderReference(order), reason: "monto o fecha no interpretable" });
-    }
+      if (unreadable) {
+        coverage.unreadableData.push({ orderId: order.id, reference: orderReference(order), reason: "monto o fecha no interpretable" });
+      }
 
-    // Legacy «Entregado» without delivery evidence: no verifiable date —
-    // stays OUT of the sales and VISIBLE (never silently recognized).
-    if ((order.deliveries ?? []).length === 0 && effectiveOrderStatus(order) === "delivered") {
-      coverage.deliveredWithoutDate.push({ orderId: order.id, reference: orderReference(order) });
+      // Legacy «Entregado» without delivery evidence: no verifiable date —
+      // stays OUT of the sales and VISIBLE (never silently recognized).
+      if ((order.deliveries ?? []).length === 0 && effectiveOrderStatus(order) === "delivered") {
+        coverage.deliveredWithoutDate.push({ orderId: order.id, reference: orderReference(order) });
+      }
     }
 
     // ── Cobros: su fecha real. Sin fecha = «Fecha por confirmar» (fuera del total).
@@ -268,11 +423,19 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
         if (monthKeyOf({ year: Number(payment.date.slice(0, 4)), month: Number(payment.date.slice(5, 7)) }) === monthKey) {
           const amount = signedCents(payment.amount);
           collectionsCents += amount;
+          // #631 r2: a dated adjustment belongs to the by-medium cotejo too —
+          // otherwise the per-medium rows cannot explain the period's total.
+          // An unknowable medium is reported apart, never guessed.
+          if (payment.method === "transfer") transferCollectionsCents += amount;
+          else if (payment.method === "cash") cashCollectionsCents += amount;
+          else adjustmentsWithoutMediumCents += amount;
           details.collections.push({
             date: payment.date,
             kind: "collection",
             reference: orderReference(order),
             orderId: order.id,
+            sourceId: payment.id,
+            collectionMethod: payment.method,
             customerName: customerNameOf(order.customerId),
             concept: "Ajuste correctivo de cobros",
             amountCents: amount,
@@ -286,13 +449,16 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
         continue;
       }
       if (!payment.date) {
+        undatedCollectionsCents += signedCents(payment.amount);
         coverage.unconfirmedCollections.push({ orderId: order.id, reference: orderReference(order), paymentId: payment.id, amountCents: signedCents(payment.amount) });
-        details.excludedCollections.push({ reference: orderReference(order), orderId: order.id, amountCents: signedCents(payment.amount), cause: "sin fecha verificable" });
+        details.excludedCollections.push({ reference: orderReference(order), orderId: order.id, sourceId: payment.id, amountCents: signedCents(payment.amount), cause: "sin fecha verificable" });
         continue;
       }
       if (monthKeyOf({ year: Number(payment.date.slice(0, 4)), month: Number(payment.date.slice(5, 7)) }) === monthKey) {
         const amount = signedCents(payment.amount);
         collectionsCents += amount;
+        if (payment.method === "transfer") transferCollectionsCents += amount;
+        else if (payment.method === "cash") cashCollectionsCents += amount;
         let group: CollectionGroupKey;
         if (deliveryDates.length === 0) {
           group = "sin_clasificar";
@@ -312,6 +478,8 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
           kind: "collection",
           reference: orderReference(order),
           orderId: order.id,
+          sourceId: payment.id,
+          collectionMethod: payment.method,
           customerName: customerNameOf(order.customerId),
           concept: COLLECTION_GROUP_LABELS[group],
           amountCents: amount,
@@ -389,6 +557,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
           kind: "collection",
           reference: orderReference(order),
           orderId: order.id,
+          sourceId: execEvent.id,
           customerName: customerNameOf(order.customerId),
           concept: "Reembolso de posventa entregado",
           amountCents: -cents,
@@ -397,28 +566,20 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       }
     }
 
-    // An ANTICIPO captured on the order with NO receipt record (never
-    // materialized — the operator did not register its date/method) has no
-    // verifiable date either: it stays «Fecha por confirmar», out of every
-    // monthly total, instead of being invented into some month.
-    const materializedDeposit =
-      (paymentsByOrder[order.id] ?? []).some((payment) => payment.id === "inherited_deposit") ||
-      order.inheritedDepositMaterialized === true;
-    if (order.deposit > 0 && !materializedDeposit) {
-      coverage.unconfirmedCollections.push({
-        orderId: order.id,
-        reference: orderReference(order),
-        paymentId: "anticipo_sin_recibo",
-        amountCents: orderAmountCents(order.deposit),
-      });
-      details.excludedCollections.push({ reference: orderReference(order), orderId: order.id, amountCents: orderAmountCents(order.deposit), cause: "anticipo sin recibo (sin fecha verificable)" });
-    }
+    recordUnconfirmedDeposit(order);
   }
 
   // ── Gastos: UNA sola vez por su fecha (las asignaciones reparten, no suman).
   let expensesCents = 0;
   for (const expense of expenses) {
     if (expense.storeId !== storeId) continue;
+    if (!isDateOnlyString(expense.date)) {
+      coverage.unreadableExpenses.push({
+        expenseId: typeof expense.id === "string" ? expense.id : "",
+        reason: "fecha no interpretable",
+      });
+      continue;
+    }
     if (monthKeyOf({ year: Number(expense.date.slice(0, 4)), month: Number(expense.date.slice(5, 7)) }) === monthKey) {
       const amount = orderAmountCents(expense.amount);
       expensesCents += amount;
@@ -494,6 +655,8 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     }
     if (op.kind === "cobro" && op.date && cdmxMonthKey(op.date) === monthKey && typeof op.amountCents === "number") {
       collectionsCents += op.amountCents;
+      if (op.method === "transfer") transferCollectionsCents += op.amountCents;
+      else if (op.method === "cash") cashCollectionsCents += op.amountCents;
       const bucket = groupTotals.get("cobros_de_puntos") ?? { totalCents: 0, count: 0 };
       bucket.totalCents += op.amountCents;
       bucket.count += 1;
@@ -501,7 +664,9 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       details.collections.push({
         date: op.date,
         kind: "collection",
-        reference: op.id,
+        reference: `Cobro en ${pointNameOf(op.pointId) ?? "punto"} · ${op.date}`,
+        sourceId: op.id,
+        collectionMethod: op.method,
         concept: `${COLLECTION_GROUP_LABELS.cobros_de_puntos} · ${METHOD_LABEL[op.method ?? ""] ?? ""}`.trim(),
         amountCents: op.amountCents,
         evidence: "verified",
@@ -515,6 +680,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     coverage.unconfirmedCollections.length === 0 &&
     coverage.deliveredWithoutLine.length === 0 &&
     coverage.unreadableData.length === 0 &&
+    coverage.unreadableExpenses.length === 0 &&
     coverage.pointCortesWithoutCost.length === 0;
 
   return {
@@ -536,11 +702,19 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       count: bucket.count,
     })),
     costCoverage: { partialByMissingCost: coverage.linesWithoutCost.length > 0 || coverage.pointCortesWithoutCost.length > 0 },
+    collectionsByMedium: { cashCents: cashCollectionsCents, transferCents: transferCollectionsCents, undatedCents: undatedCollectionsCents, adjustmentsCents: adjustmentsWithoutMediumCents },
     salesByChannel: [
       { channel: "pedidos", label: "Pedidos entregados", totalCents: salesCents - pointSalesCents },
       { channel: "puntos_fisicos", label: "Puntos de venta", totalCents: pointSalesCents },
     ],
   };
+}
+
+function isDateOnlyString(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
 function signedCents(pesos: number): number {
