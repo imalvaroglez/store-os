@@ -1,5 +1,20 @@
 [
   {
+    "version": "1.30.0",
+    "date": "2026.12.06",
+    "title": "Colores y tallas por diseño, pedidos que exigen la talla y hojas de incidencia sin confusiones",
+    "notes": [
+      "Productos. Un diseño con variantes se administra en una sola ficha: cada color agrupa sus tallas y cada combinación tiene su propia existencia (disponible, comprometida y física).",
+      "Productos. Al activar tallas repartes exactamente lo contado; las piezas vendidas sin talla quedan a la vista y la ficha te pide repartirlas. Las fotos y los precios por nivel se capturan una vez por color.",
+      "Productos. Las fichas repetidas por color se pueden unir en un solo diseño con la conversión asistida: si los precios no coinciden, se detiene y te muestra ambas cifras antes de continuar.",
+      "Productos. Buscas fichas por nombre o clave y el buscador se recuerda al volver; el catálogo público también tiene buscador con conteo de resultados.",
+      "Pedidos. Al agregar un producto con variantes se exige elegir color y talla disponibles; dos tallas del mismo color van como renglones separados.",
+      "Pedidos. Compras, entregas, cancelaciones y posventa identifican la combinación exacta de cada pieza; cancelar devuelve sólo lo pendiente de cada talla.",
+      "Catálogo. La clienta ve una ficha por diseño: al elegir color cambian la foto y las tallas, y el mensaje de WhatsApp lleva producto, color, talla y cantidad. Una talla agotada se puede dejar como encargo.",
+      "Pedidos. La hoja de incidencia de una tarjeta cancelada corresponde a su propio pedido; antes podía abrir la de otro."
+    ]
+  },
+  {
     "version": "1.29.0",
     "date": "2026.12.05",
     "title": "Historial verificable de existencias, empaques con suministros y dinero mejor protegido",
