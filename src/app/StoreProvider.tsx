@@ -113,6 +113,8 @@ import {
   saveStorePackaging,
   savePricingRules,
   saveCategoryPricingRules,
+  type ProductPriceApplyResult,
+  type ProductPriceApplyUpdate,
   applyProductPrices as applyProductPricesBatch,
   recordRuleChangeEvent,
   projectPublicForStore,
@@ -401,9 +403,8 @@ type StoreContextValue = {
     pricingRules: PricingRulesConfig,
     ruleEvent?: { categoryId: string | null; summary: string }
   ) => Promise<void>;
-  /** #289: apply ONLY prices — scoped batch write (never a full product
-   * upsert), public catalog republished once from the merged local state. */
-  applyProductPrices: (updates: Array<{ id: string; prices: Record<string, number> }>) => Promise<void>;
+  /** Apply only reviewed prices and report per-product outcomes. */
+  applyProductPrices: (updates: ProductPriceApplyUpdate[]) => Promise<ProductPriceApplyResult & { projectionFailed?: boolean }>;
   /** #280: save ONE category's rules atomically — other categories, byTier and
    * byProduct are overlaid on the fresh Firestore doc, never replaced from a
    * stale client clone. `null` deletes the category's table. P0-2:
@@ -1033,28 +1034,45 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const existing = state.stores.find((store) => store.id === state.activeStoreId);
       if (!existing) throw new Error("No se encontró la tienda.");
       const updatedAt = nowIso();
-      if (cloud) {
-        // #335 r2: uid enables the per-tier events for EFFECTIVE changes.
-        await applyProductPricesBatch(existing, updates, updatedAt, user?.uid, user?.email);
-        // Republish the PUBLIC catalog once from the freshest local products
-        // merged with the new prices — projection prices mirror the private
-        // doc; other public fields come from the live subscription state.
-        const byId = new Map(updates.map((update) => [update.id, update.prices]));
-        const nextProducts = state.products.map((p) =>
-          p.storeId === existing.id && byId.has(p.id) ? { ...p, prices: { ...(p.prices ?? {}), ...byId.get(p.id) } } : p
-        );
-        try {
-          await projectPublicForStore(existing, nextProducts, state.categories);
-        } catch (error) {
-          throw new PublicCatalogProjectionError(error);
+      const outcome: ProductPriceApplyResult = cloud
+        ? await applyProductPricesBatch(existing, updates, updatedAt, user?.uid, user?.email)
+        : {
+            updatedIds: updates.map((update) => update.id),
+            failedIds: [],
+            unknownIds: [],
+            pricesById: Object.fromEntries(updates.map((update) => {
+              const product = state.products.find((candidate) => candidate.id === update.id);
+              return [update.id, { ...(product?.prices ?? {}), ...update.prices }];
+            })),
+          };
+
+      const updatedIds = new Set(outcome.updatedIds);
+      const requestedById = new Map(updates.map((update) => [update.id, update.prices]));
+      const nextProducts = state.products.map((product) => {
+        if (product.storeId !== existing.id || !updatedIds.has(product.id)) return product;
+        const prices = outcome.pricesById[product.id] ?? { ...(product.prices ?? {}), ...requestedById.get(product.id) };
+        const next = { ...product, prices, updatedAt };
+        dispatch({ type: "UPDATE_PRODUCT", product: next });
+        return next;
+      });
+
+      let projectionFailed = false;
+      if (cloud && outcome.updatedIds.length > 0) {
+        const missingFromState = outcome.updatedIds.some((id) => !state.products.some((product) => product.id === id && product.storeId === existing.id));
+        if (missingFromState) {
+          projectionFailed = true;
+        } else {
+          try {
+            // Publish only after Firestore confirms commits, using the fresh
+            // complete tier maps returned by each product transaction.
+            await projectPublicForStore(existing, nextProducts, state.categories);
+          } catch {
+            projectionFailed = true;
+          }
         }
       }
-      for (const update of updates) {
-        const product = state.products.find((p) => p.id === update.id);
-        if (product) {
-          dispatch({ type: "UPDATE_PRODUCT", product: { ...product, prices: { ...(product.prices ?? {}), ...update.prices } } });
-        }
-      }
+
+      return { ...outcome, projectionFailed };
     },
     saveCategoryPricingRules: async (categoryId, rules, expectedSignature, ruleEvent) => {
       const existing = state.stores.find((store) => store.id === state.activeStoreId);
