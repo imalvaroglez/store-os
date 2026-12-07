@@ -88,12 +88,47 @@ function validateEvent(event) {
  * writes can still append ordinary history, but cannot create or release the
  * reserve used by refundCancelledOrder.
  */
+/**
+ * #715/#461 reagree, mirrored from src/features/orders/incidents.ts
+ * (agreedSolutionStuckReason): may an already-agreed (unconfirmed) solution
+ * be agreed AGAIN? Only when it can no longer be handed over as agreed.
+ * Kept in sync by incidents.emulator.test.ts (revisión 23-nov suite).
+ */
+function agreedSolutionStuckReason(incident, products) {
+  const agreed = incident.resolution;
+  if (!agreed || agreed.kind === "refund") return true; // nothing to hand over → reagree allowed is moot; treat non-stuck below
+  const target = agreed.kind === "wait_restock"
+    ? { productId: incident.productId, variantId: incident.variantId, variantColor: incident.variantColor, variantSizeId: incident.variantSizeId }
+    : incident.replacement;
+  if (!target?.productId) return true;
+  const color = target.variantColor ?? "elegido";
+  const product = products.find((candidate) => candidate.id === target.productId);
+  if (!product) return true;
+  const variants = Array.isArray(product.variants) ? product.variants : undefined;
+  if (target.variantId && !variants?.length) return true;
+  const variant = target.variantId ? variants?.find((candidate) => candidate.id === target.variantId) : undefined;
+  if (target.variantId && !variant) return true;
+  const sizes = variant && Array.isArray(variant.sizes) ? variant.sizes : [];
+  if (variant && sizes.length > 0 && !target.variantSizeId) return true;
+  if (variant && target.variantSizeId && !sizes.some((size) => size.id === target.variantSizeId)) return true;
+  if (agreed.kind === "wait_restock") return false;
+  const outOfStock = (onHand) => typeof onHand === "number" && onHand < 1;
+  if (variant && target.variantSizeId) {
+    const size = sizes.find((candidate) => candidate.id === target.variantSizeId);
+    return Boolean(size && outOfStock(size.quantityOnHand));
+  }
+  if (variant) return sizes.length === 0 && outOfStock(variant.quantityOnHand);
+  return outOfStock(product.quantityOnHand);
+}
+
 export const applyOrderIncidentFinancialEvent = onCall(
   CALLABLE_OPTIONS,
   async (req) => {
     if (!req.auth?.uid) throw new HttpsError("unauthenticated", "Inicia sesión.");
     const { storeId, orderId, incidentId } = req.data ?? {};
-    const event = req.data?.event;
+    const requestEvent = req.data?.event;
+    let event = requestEvent;
+    let superseding = false;
     if (typeof storeId !== "string" || !storeId || typeof orderId !== "string" || !orderId
       || typeof incidentId !== "string" || !incidentId || incidentId.includes("/")) {
       throw new HttpsError("invalid-argument", "Faltan los datos del pedido o de la incidencia.");
@@ -131,8 +166,52 @@ export const applyOrderIncidentFinancialEvent = onCall(
       const commitments = commitmentsFor(order, incidents);
       let totalCommitted = scalarCommitment(order, commitments);
       if (event.kind === "resolution_agreed") {
-        if ((incident.resolution) || !(incident.events ?? []).some((saved) => saved.kind === "opened")) {
+        const opened = (incident.events ?? []).some((saved) => saved.kind === "opened");
+        const confirmed = (incident.events ?? []).some((saved) => saved.kind === "confirmed");
+        if (incident.resolution && confirmed) {
           throw new HttpsError("failed-precondition", "Esta incidencia ya tiene una resolución acordada o no se ha abierto.");
+        }
+        let supersedeEvent = event;
+        if (incident.resolution && opened && !confirmed) {
+          // Review 23-nov (#461) + #715: a solution that can no longer be
+          // handed over may be agreed again; the superseded terms ride the
+          // new event (the history keeps what was agreed before). The stuck
+          // check reads the FRESH product docs inside this same transaction.
+          const agreedKind = incident.resolution.kind;
+          const targetIds = [...new Set([
+            agreedKind === "wait_restock" ? incident.productId : incident.replacement?.productId,
+            incident.replacement?.productId,
+          ].filter(Boolean))];
+          const products = [];
+          for (const id of targetIds) {
+            const snap = await tx.get(db.collection("products").doc(id));
+            if (snap.exists) products.push({ ...snap.data(), id: snap.id });
+          }
+          if (!agreedSolutionStuckReason(incident, products)) {
+            throw new HttpsError("failed-precondition", "Esta incidencia ya tiene una resolución acordada.");
+          }
+          const superseded = incident.replacement;
+          supersedeEvent = {
+            ...event,
+            detail: {
+              ...(event.detail ?? {}),
+              supersededResolution: agreedKind,
+              ...(superseded
+                ? {
+                    supersededReplacementPriceCents: superseded.unitPriceCents,
+                    supersededReplacementChargeDifference: superseded.chargeDifference ? 1 : 0,
+                    ...(superseded.productId ? { supersededReplacementProductId: superseded.productId } : {}),
+                    ...(superseded.variantId ? { supersededReplacementColorId: superseded.variantId } : {}),
+                    ...(superseded.variantSizeId ? { supersededReplacementSizeId: superseded.variantSizeId } : {}),
+                  }
+                : {}),
+            },
+          };
+        }
+        event = supersedeEvent;
+        superseding = true;
+        if (!opened) {
+          throw new HttpsError("failed-precondition", "Esta incidencia no se ha abierto.");
         }
         const resolution = req.data?.resolution;
         const replacement = req.data?.replacement;
@@ -160,8 +239,9 @@ export const applyOrderIncidentFinancialEvent = onCall(
           throw new HttpsError("failed-precondition", "El compromiso de devolución excede la precisión admitida.");
         }
         commitments[incidentId] = newCommitted;
+        const { replacement: staleReplacement, ...incidentWithoutReplacement } = incident;
         nextIncidents[index] = {
-          ...incident,
+          ...(superseding ? incidentWithoutReplacement : incident),
           resolution: savedResolution,
           ...(replacement ? { replacement } : {}),
           events: [...(incident.events ?? []), { ...event, by: req.auth.uid }],

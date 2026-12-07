@@ -6,7 +6,7 @@ import { connectFirestoreEmulator, doc, getDoc, initializeFirestore, setDoc } fr
 import { readFileSync } from "node:fs";
 import type { Order, OrderIncident, OrderIncidentEvent } from "../../types";
 
-const holder = vi.hoisted(() => ({ app: null as any, db: null as any }));
+const holder = vi.hoisted(() => ({ app: null as any, db: null as any, operatorUid: "" as string }));
 vi.mock("./config", () => ({ getFirebase: () => ({ app: holder.app, db: holder.db }), FIREBASE_EMULATOR_ENABLED: true }));
 import { openIncidentTx, applyIncidentEventTx } from "./firestoreData";
 
@@ -78,6 +78,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("after-sales incident tran
     });
     holder.app = app;
     holder.db = db;
+    holder.operatorUid = operator.user.uid;
   });
   afterAll(async () => {
     await env?.cleanup();
@@ -431,6 +432,9 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("posventa por combinación
     storeId: STORE, customerId: "clienta",
     items: [sizeLine(1, withSize)],
     deposit: 0, orderStatus: "confirmed", paymentsReceivedCents: 40000, inheritedDepositMaterialized: true,
+    // #689: the incident commitment snapshot invariant — present means the
+    // client path never needs the Admin callable for these fixtures.
+    incidentRefundCommittedCents: 0,
     createdAt: "2026-11-23T10:00:00Z", updatedAt: "2026-11-23T10:00:00Z",
   });
   const sizedIncident = (id: string, extra: Partial<OrderIncident> = {}): OrderIncident => ({
@@ -443,7 +447,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("posventa por combinación
     await envSizes.withSecurityRulesDisabled(async (ctx) => {
       const db = ctx.firestore();
       await setDoc(doc(db, "users/inc461-user"), { role: "member" });
-      await setDoc(doc(db, "adminStores/" + STORE), { ownerUid: "inc461-user", memberUids: ["inc461-user"] });
+      // #689: the app SDK stays signed in as the shared operator — the
+      // financial callable checks adminStores membership, so the fixture
+      // grants it instead of leaving the rules-context user as the only member.
+      await setDoc(doc(db, "adminStores/" + STORE), { ownerUid: "inc461-user", memberUids: ["inc461-user", holder.operatorUid].filter(Boolean) });
       await setDoc(doc(db, "products/" + PRODUCT), {
         storeId: STORE, name: "Anillo Sol", sku: "SOL", category: "jewelry", price: 400, cost: 100, status: "draft", createdAt: "", updatedAt: "",
         variants: [
