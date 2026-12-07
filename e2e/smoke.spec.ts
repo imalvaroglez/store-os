@@ -891,8 +891,9 @@ test("catalog filters search 300 synthetic products by key without horizontal ov
   const searchBox = page.getByRole("searchbox", { name: "Buscar productos" });
   await searchBox.click();
   await searchBox.fill("");
-  await searchBox.pressSequentially("Muestra de 042");
-  await expect(searchBox).toHaveValue("Muestra de 042");
+  // Subcadena real del nombre (con espacio): «de filtro 042» ⊂ «Muestra de filtro 042».
+  await searchBox.pressSequentially("de filtro 042");
+  await expect(searchBox).toHaveValue("de filtro 042");
   await expect(page.getByRole("heading", { name: "Muestra de filtro 042", exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: /^Muestra de filtro/ })).toHaveCount(1);
   await page.getByRole("button", { name: "Limpiar filtros" }).click();
