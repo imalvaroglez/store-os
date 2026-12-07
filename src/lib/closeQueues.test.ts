@@ -117,7 +117,8 @@ describe("#457 r2 — deep links y conteo por piezas", () => {
       orderId: source.id,
       amountCents: 15000,
       concept: expect.stringContaining("conciliación"),
-      linkPath: `/pedidos/${source.id}`,
+      // #457 r2 deep link: consult the read-only view (#668), like every queue row.
+      linkPath: `/pedidos/${source.id}/ver`,
     }));
   });
 
