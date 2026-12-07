@@ -6,6 +6,7 @@ import {
   authorizeMonthlyClose,
   loadAdoptedCostBases,
   loadCloseCore,
+  loadHistoricalFinancialAdjustments,
   loadCloseReconciliation,
   loadStoreProfitDistributions,
   loadLatestClose,
@@ -349,11 +350,11 @@ async function loadCloseSources(storeId: string, period: string) {
     }
     return payments;
   });
-  const [financial, payments, bases, existing, reconciliation] = await Promise.allSettled([
+  const [financial, payments, bases, existing, reconciliation, adjustments] = await Promise.allSettled([
     core, receipts, loadAdoptedCostBases(storeId, true), loadLatestClose(storeId, period, true),
-    loadCloseReconciliation(storeId, period, true),
+    loadCloseReconciliation(storeId, period, true), loadHistoricalFinancialAdjustments(storeId, period),
   ]);
-  return { financial, payments, bases, existing, reconciliation };
+  return { financial, payments, bases, existing, reconciliation, adjustments };
 }
 
 type CloseSourceReads = Awaited<ReturnType<typeof loadCloseSources>>;
@@ -446,6 +447,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     return monthlyClose({
       storeId: activeStoreId, month,
       orders: core?.orders ?? [],
+      historicalAdjustments: resultOf(reads?.adjustments),
       paymentsByOrder: resultOf(reads?.payments) ?? {},
       expenses: core?.expenses ?? [],
       customers: state.customers ?? [],

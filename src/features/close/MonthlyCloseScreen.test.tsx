@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => ({
   activeStore: { id: "s1", name: "Tienda", type: "inventory_tiered" },
   loadOrderPaymentsDocs: vi.fn(),
   loadCloseCore: vi.fn(),
+  loadHistoricalFinancialAdjustments: vi.fn(),
   draftOwnerId: undefined as string | undefined,
   loadLatestClose: vi.fn(async () => null as unknown),
   loadAdoptedCostBases: vi.fn(async () => [] as unknown),
@@ -34,6 +35,7 @@ vi.mock("../../app/StoreProvider", () => ({ useStore: () => ({ state: mocks.stat
 vi.mock("../../app/firebase/firestoreData", () => ({
   loadOrderPaymentsDocs: mocks.loadOrderPaymentsDocs,
   loadCloseCore: mocks.loadCloseCore,
+  loadHistoricalFinancialAdjustments: mocks.loadHistoricalFinancialAdjustments,
   loadLatestClose: mocks.loadLatestClose,
   authorizeMonthlyClose: mocks.authorizeMonthlyClose,
   loadAdoptedCostBases: mocks.loadAdoptedCostBases,
@@ -82,6 +84,7 @@ beforeEach(() => {
   mocks.state.points = [];
   mocks.state.products = [];
   mocks.loadOrderPaymentsDocs.mockReset().mockImplementation(async (ids: string[]) => Object.fromEntries(ids.map((id) => [id, payments[id] ?? []])));
+  mocks.loadHistoricalFinancialAdjustments.mockReset().mockResolvedValue([]);
   mocks.loadCloseCore.mockReset().mockImplementation(async () => ({ ...mocks.state }));
   mocks.loadLatestClose.mockReset().mockResolvedValue(null);
   mocks.loadAdoptedCostBases.mockReset().mockResolvedValue([]);
@@ -527,7 +530,7 @@ describe("#594 — el cierre sella la revisión que se vio en la vista previa", 
     });
   });
 
-  it.each(["receipts", "expenses", "changed receipts"] as const)(
+  it.each(["receipts", "expenses", "historical adjustments", "changed receipts"] as const)(
     "rechecks %s at confirmation and never sends an invalid snapshot",
     async (failure) => {
       asOwnerOfLastMonth();
@@ -535,6 +538,7 @@ describe("#594 — el cierre sella la revisión que se vio en la vista previa", 
       fireEvent.click(await screen.findByRole("button", { name: /Cerrar / }));
       if (failure === "receipts") mocks.loadOrderPaymentsDocs.mockRejectedValueOnce(new Error("offline"));
       if (failure === "expenses") mocks.loadCloseCore.mockRejectedValueOnce(new Error("offline"));
+      if (failure === "historical adjustments") mocks.loadHistoricalFinancialAdjustments.mockRejectedValueOnce(new Error("offline"));
       if (failure === "changed receipts") mocks.loadOrderPaymentsDocs.mockResolvedValueOnce({
         o1: [{ ...payments.o1[0], date: `${PREV_MONTH}-10`, amount: 210 }],
       });
