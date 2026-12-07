@@ -1,5 +1,19 @@
 [
   {
+    "version": "1.31.0",
+    "date": "2026.12.07",
+    "title": "Puntos de venta al centavo y precios por categoría sin salir de Estrategia",
+    "notes": [
+      "Puntos de venta. El inventario del punto se ve consolidado por producto, color y talla: puedes buscar y ver sólo las filas con cambios sin perder lo que ya elegiste.",
+      "Puntos de venta. El corte y el retiro se registran desde ese mismo inventario; el retiro toma primero las piezas más antiguas y nunca mezcla colores ni tallas distintas.",
+      "Puntos de venta. La comisión de un corte se calcula al centavo; al corregir un corte se conserva la comisión guardada, el original queda como historial consultable y su reemplazo queda vinculado.",
+      "Puntos de venta. Las observaciones del corte se consultan en el detalle y siguen ahí tras recargar; el detalle muestra cifras por pieza y por lote.",
+      "Puntos de venta. Ampliar un corte pasado usa sólo las piezas realmente disponibles a esa fecha; si el inventario o los precios cambiaron te avisa antes de reasignar, y una fila sin precio ya no se queda fuera del corte: se avisa al guardar.",
+      "Estrategia de precios. Editas y aplicas los precios de una categoría sin salir de la pantalla: eliges los productos, simulas el efecto y aplicas con revisión; puedes guardar el borrador y retomarlo.",
+      "Mantenimiento interno: auditoría de permisos y reporte de versiones del sistema; sin botones nuevos por ese lado."
+    ]
+  },
+  {
     "version": "1.30.0",
     "date": "2026.12.06",
     "title": "Colores y tallas por diseño, pedidos que exigen la talla y hojas de incidencia sin confusiones",
