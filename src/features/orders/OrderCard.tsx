@@ -54,7 +54,7 @@ function appliedCreditOrigins(order: Order): string[] {
     .map(([originId]) => `#${orderReference(originId)}`);
 }
 
-export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void }) {
+export function OrderCard({ order, onEdit, showEditAction = true }: { order: Order; onEdit: () => void; showEditAction?: boolean }) {
   const { upsertOrder, registerOrderPayment, state, activeStore } = useStore();
   // #524: resolved point name for the converted-order badge.
   const pointName = (pointId: string) => state.points?.find((p) => p.id === pointId)?.name;
@@ -215,18 +215,7 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
 
   return (
     <>
-    <Card
-      onClick={isConverted
-        ? () => {
-            // #524 (QA 25-nov, contrato): a converted order's merchandise is
-            // administered in Puntos de venta — the card must not open the
-            // commercial editor (an "Entregado" there would count the sale
-            // twice). Evidence stays readable through the sheets below.
-            toast.info("Este pedido se convirtió en surtido de un punto de venta; su mercancía se administra en Puntos de venta.");
-          }
-        : onEdit}
-      className="p-4 sm:p-5"
-    >
+    <Card className="p-4 sm:p-5">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <h3 className="font-semibold text-ink truncate">#{orderReference(order.id)} · {order.customerName || customer?.name || "Sin cliente"}</h3>
@@ -334,7 +323,10 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
         <Badge tone="info">Mercancía en {pointName(displayOrder.convertedToPointId ?? "") ?? "punto de venta"}</Badge>
       )}
 
-      <div className="mt-3 flex flex-wrap gap-2" onClick={(event) => event.stopPropagation()}>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {showEditAction && !order.convertedToPointId && (
+          <Button variant="ghost" onClick={onEdit}>Editar pedido</Button>
+        )}
         <Button variant="ghost" onClick={() => { setCopyFailed(false); setTicketOpen(true); }}>Ver detalle para compartir</Button>
         <Button variant="ghost" onClick={() => setPaymentsOpen(true)}>Cobros</Button>
         {/* #563: on a converted order «Empaques» and «Incidencia» exist only
@@ -358,7 +350,7 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
       {/* #369: a cancelled order admits no new cobros — hide the charge row;
           the Cobros sheet stays reachable as read-only evidence. */}
       {status !== "cancelled" && !isConverted && (verb || owed) && (
-        <div className="mt-3 flex flex-col gap-2" onClick={(event) => event.stopPropagation()}>
+        <div className="mt-3 flex flex-col gap-2">
           <div className="flex gap-2">
             {verb && (
               <Button
