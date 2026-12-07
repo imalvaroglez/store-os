@@ -35,6 +35,14 @@ Estas asignaciones indican roles, no modelos ni versiones fijos, y están sujeta
 
 La asignación o activación de cada revisor corresponde al PO. Si no hay revisores independientes disponibles o no puede preservarse el contexto separado, deja Code/UX pendiente y bloquea aprobación; no presentes dos perspectivas de la misma persona/agente como revisiones independientes.
 
+## Dictamen de Integridad Financiera
+
+Decisión del PO, 7 de diciembre de 2026. En un cambio financieramente sensible, la integridad del dinero se evalúa y se registra como un dictamen propio, separado de los dictámenes de Código y de UX. Un Código o UX aprobado no compensa un defecto financiero y un CI verde no lo certifica. Las reglas, la clasificación F0–F3 y la evidencia exigida están en [docs/FINANCIAL-INTEGRITY.md](FINANCIAL-INTEGRITY.md).
+
+- **Quién lo emite:** valor recomendado, pendiente de confirmación del PO. Para F2 y F3 lo emite el revisor independiente de Código, con la lista de verificación del documento y un apartado propio en su informe; Testing lo confirma con su reconciliación funcional. No requiere sesiones adicionales. Para un F3 que modifique cierre, reparto o conversiones, el PO puede asignar un revisor dedicado.
+- **Independencia:** se emite sobre el SHA exacto y sin conclusiones del autor. El revisor recibe la issue, el diff, las reglas de negocio de origen y las tablas de control del autor, y recalcula lo que le corresponda.
+- **Bloqueo:** un defecto de integridad financiero confirmado bloquea el candidato sea cual sea su severidad visual o funcional, se registra como incidente financiero y regresa a Development con su reproducción.
+
 ## Entornos de Testing
 
 Para misiones de operadora, pruebas integrales y regresiones entre módulos, Testing prefiere Firebase conectado en `store-os-dev` y la tienda permanente Olivia QA, preparada con datos sintéticos representativos, historial comercial y escenarios complejos reutilizables. Los emuladores se reservan principalmente para TDD, CI, pruebas deterministas, concurrencia controlada y pruebas de volumen. La validación recorre ciclos comerciales completos y verifica efectos en dinero, inventario, obligaciones e historial. Conserva privacidad, aislamiento de producción, compatibilidad de versiones y estructura entre ambientes y cero costos; ningún dato sintético se copia a producción.
@@ -49,9 +57,9 @@ La profundidad es **proporcional al riesgo y tamaño**: no convertir un ajuste t
 
 1. **Intención de negocio:** quién opera, qué intenta lograr, por qué importa y cuál es el resultado observable.
 2. **Estado actual y recorrido objetivo:** pasos antes/después, acción principal, información requerida, excepciones y continuidad del contexto. Considerar operación habitual y volumen realista.
-3. **Reglas del dominio y datos:** definiciones, fórmulas, estados, permisos, origen de verdad, validaciones, efectos secundarios y casos límite. Señalar explícitamente lo que falta decidir; no inventar valores.
+3. **Reglas del dominio y datos:** definiciones, fórmulas, estados, permisos, origen de verdad, validaciones, efectos secundarios y casos límite. Señalar explícitamente lo que falta decidir; no inventar valores. En historias con impacto financiero, directo o indirecto, fijar la clase de riesgo (F0–F3) y los invariantes afectados conforme a [docs/FINANCIAL-INTEGRITY.md](FINANCIAL-INTEGRITY.md).
 4. **Contrato de interfaz si aplica:** distribución y jerarquía concretas (filas/columnas, etiquetas, importes, acciones), estados vacío/carga/error, móvil/escritorio, accesibilidad y ejemplos suficientes para reproducir la intención visual. No dejar la experiencia a interpretaciones genéricas de "hacerlo intuitivo" o "más compacto".
-5. **Criterios de aceptación verificables:** escenarios normales, negativos, regresiones y datos representativos. Separar resultado esperado de sugerencias de implementación; precisar evidencia esperada en QA.
+5. **Criterios de aceptación verificables:** escenarios normales, negativos, regresiones y datos representativos. Separar resultado esperado de sugerencias de implementación; precisar evidencia esperada en QA. En historias financieramente sensibles, los resultados esperados se calculan de forma independiente del código y fijan conciliación exacta, casos negativos y datos históricos.
 6. **Restricciones y alcance:** dependencias, no objetivos, seguridad, aislamiento multitienda, dinero/inventario, Firestore, costos, migración y consecuencias sobre datos existentes cuando corresponda.
 7. **Puertas de decisión:** qué ya resolvió el PO, qué sigue pendiente, si Fer debe validar algo, y qué condición bloquea desarrollo, merge o publicación.
 
