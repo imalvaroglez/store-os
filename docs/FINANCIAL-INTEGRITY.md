@@ -190,11 +190,23 @@ Aprobado y vigente:
 
 Decisión sobre historias concretas, registrada en cada issue: #759 (P0, implementación a cargo de la sesión de auditoría financiera), #629 (camino ordinario y mecanismo excepcional para cobros heredados sin fecha), #651 (primer alcance independiente) y #723 (prioridad P1).
 
-**No aprobado todavía:** umbrales comerciales de anomalía en costos y bloqueos basados sólo en márgenes negativos o desviaciones del historial (#651). Mientras no haya decisión, no se aplican.
+**No aprobado todavía:** umbrales comerciales de anomalía en costos y bloqueos basados sólo en márgenes negativos o desviaciones del historial (#651). Mientras no haya decisión, no se aplican. La decisión sigue pendiente y no bloquea el alcance aritmético separado (#764).
+
+### Cierre del PO (7-dic-2026)
+
+El PO aceptó la integración de esta gobernanza en `main` y cerró la misión de retrospectiva con estas resoluciones:
+
+1. **Regla de arranque.** Toda sesión nueva consulta el estado vigente de `origin/main`, lee `AGENTS.md` y la documentación normativa que corresponda a su misión, consulta `store-os-memory` y no comienza trabajo desde una base desactualizada sin identificar expresamente su impacto. Para las sesiones ya activas, la actualización de las instrucciones normativas no implica modificar sus ramas ni worktrees. Está en [AGENTS.md](../AGENTS.md).
+2. **No retroactividad.** Las reglas de este documento no se usan para declarar que una revisión ocurrió cuando no ocurrió.
+3. **Hotfix PR #765 (1.31.4).** Modifica criterios de reconocimiento financiero, por lo que requiere verificación independiente de integridad financiera sobre su SHA exacto, con una sesión distinta de Development. La necesidad queda registrada en esa PR y en #758, para el frente de auditoría financiera.
+4. **#629.** Hito aceptado: versión 1.13.1 (commit `ef594cac`, #123), sujeto a comprobar su entrada efectiva en operación. La elegibilidad de una excepción histórica se sustenta en la procedencia del registro, no sólo en una fecha. La restricción alcanza también al reparto cuando la incertidumbre sobre un cobro pueda afectar la utilidad distribuible o la liquidez disponible. Se conserva el contrato aprobado: evidencia primero, excepción explícita y auditable cuando corresponda, sin inventar fechas ni ocultar importes.
+5. **#764.** Se mantiene en P0: la sonda demuestra un defecto activo de precisión monetaria, aunque su magnitud individual sea pequeña. No se presume impacto en resultados históricos hasta que lo determine la auditoría. Permanece en Por iniciar.
+6. **#759.** Conserva la trazabilidad con la PR #763 hasta confirmar su liberación efectiva y su validación.
+7. **PRs concurrentes.** Cada responsable resuelve los conflictos de su rama.
 
 ## 7. Acciones registradas
 
-Ninguna está implementada por este documento. Estado del tablero leído el 7-dic-2026, después de las decisiones del PO.
+Ninguna está implementada por este documento. Estado del tablero leído el 7-dic-2026, después del cierre decidido por el PO.
 
 | Acción | Issue | Tipo | Prioridad | Tablero |
 | --- | --- | --- | --- | --- |
@@ -203,6 +215,7 @@ Ninguna está implementada por este documento. Estado del tablero leído el 7-di
 | La completitud de las fuentes viaja con toda cifra financiera; lo desconocido nunca se ve como $0 | #760 | Control preventivo | P1 | Por iniciar |
 | Suite de ciclos de vida financieros con oráculo independiente | #761 | Mejora de cobertura | P1 | Por iniciar |
 | Complementar la retrospectiva con la auditoría definitiva (hipótesis H1–H11) | #758 | Gobierno | P1 | Bloqueado: auditoría en curso |
+| Verificación independiente de integridad financiera del hotfix PR #765 (1.31.4) | PR #765; seguimiento en #758 | Verificación requerida: cambia criterios de reconocimiento financiero | — | Sin tarjeta propia: trasladada al frente de auditoría |
 | Preparar el mes durante la operación y resolver excepciones desde el cierre | #629 | Funcionalidad | P1 | En progreso |
 | Identificar el pedido en las hojas de cobros, entregas y empaques | #723 | Corrección | P1 | Testing |
 | Umbrales de anomalía en costos y trazabilidad de líneas del cierre | #651 | Funcionalidad | P0 | Bloqueado: umbrales no aprobados |

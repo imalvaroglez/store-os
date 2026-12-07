@@ -1,6 +1,6 @@
 # Retrospectiva — integridad financiera del cierre de noviembre de 2026
 
-**Estado: ABIERTA.** La auditoría financiera del incidente sigue en curso y su causa raíz no se conoce. Este documento se complementa con esa auditoría; el seguimiento está en la issue #758 y las acciones resultantes en la sección 9. Las reglas que origina están en [AGENTS.md](../../AGENTS.md) y [docs/FINANCIAL-INTEGRITY.md](../FINANCIAL-INTEGRITY.md).
+**Estado: misión cerrada por el PO el 7-dic-2026; pendiente el complemento con la auditoría definitiva.** La auditoría financiera del incidente sigue en curso y su causa raíz no se conoce. Este documento se complementa con esa auditoría; el seguimiento está en la issue #758 y las acciones resultantes en la sección 9. Las reglas que origina están en [AGENTS.md](../../AGENTS.md) y [docs/FINANCIAL-INTEGRITY.md](../FINANCIAL-INTEGRITY.md).
 
 ## 1. Alcance y método
 
@@ -121,17 +121,30 @@ El texto normativo está en [AGENTS.md](../../AGENTS.md); su desarrollo, en [doc
 
 El PO aprobó el mismo día: la clasificación F0–F3 con sus etiquetas; el dictamen de Integridad Financiera para F2 y F3, con Code Review, Testing y Release en los roles del documento normativo y sin sesiones adicionales permanentes; los valores de prioridad por defecto; el protocolo de siete pasos ante un defecto financiero crítico, en sustitución de informar el bloqueo en cada sesión; y la política de acceso a producción. Sobre las historias: #759 en P0 y a cargo de la sesión de auditoría; #629 con el camino A como ordinario y el B como excepcional; #651 con un primer alcance independiente (#764) y sin umbrales todavía; y #723 en P1.
 
+### Cierre del PO (7-dic-2026)
+
+El PO aceptó la integración documental en `main` y cerró la misión de retrospectiva. Sus resoluciones:
+
+1. **Regla de arranque** para toda sesión nueva: consultar el estado vigente de `origin/main`, leer `AGENTS.md` y la documentación normativa de su misión, consultar `store-os-memory` y no comenzar trabajo desde una base desactualizada sin identificar expresamente su impacto. Para las sesiones ya activas, una actualización de las instrucciones normativas no implica modificar sus ramas ni worktrees. Está en [AGENTS.md](../../AGENTS.md).
+2. **No retroactividad.** Las reglas nuevas no sirven para declarar que una revisión ocurrió cuando no ocurrió.
+3. **Hotfix PR #765 (1.31.4).** Cambia criterios de reconocimiento financiero y requiere verificación independiente de integridad financiera sobre su SHA exacto, con una sesión distinta de Development. Queda registrado en esa PR y en #758, para el frente de auditoría financiera.
+4. **#629.** Hito aceptado (versión 1.13.1, commit `ef594cac`, #123), sujeto a comprobar su entrada efectiva en operación. La elegibilidad de una excepción histórica se sustenta en la procedencia del registro, no sólo en una fecha. La restricción alcanza también al reparto cuando la incertidumbre sobre un cobro pueda afectar la utilidad distribuible o la liquidez disponible. El contrato aprobado se conserva.
+5. **#764.** P0 confirmado: la sonda demuestra un defecto activo de precisión monetaria, de magnitud individual pequeña. No se presume impacto en resultados históricos hasta que lo determine la auditoría. Permanece en Por iniciar.
+6. **#759** conserva la trazabilidad con la PR #763 hasta confirmar su liberación efectiva y su validación. **#651** conserva pendiente la decisión de umbrales sin bloquear el alcance aritmético separado. **#758** permanece bloqueada hasta la auditoría definitiva. Los conflictos de los PRs concurrentes los resuelve cada responsable.
+
+La gobernanza quedó integrada en `main` por la PR #762 (`0fcd95fb`) y por la corrección de referencia de la PR #766 (`79ea4e1a`), con autorización expresa del PO y sin release de aplicación.
+
 ## 9. Matriz de acciones
 
-Estado del tablero leído el 7-dic-2026, tras crear y complementar las issues.
+Estado del tablero leído el 7-dic-2026, tras crear y complementar las issues y después del cierre decidido por el PO.
 
 | Hallazgo | Evidencia | Lección aprendida | Acción concreta | Issue | Prioridad | Estado en el tablero |
 | --- | --- | --- | --- | --- | --- | --- |
 | Un periodo se cierra con los cobros en cero si falla su carga | Sonda de componente sobre `f6d61fba`: control sella 35000, carga fallida sella 0 | Una etiqueta de aviso no es una guarda; la completitud viaja con la cifra | Guarda en la autorización del cierre, ya en `main` por la PR #763 | #759 | P0 | Por liberar |
-| El costo repartido a una variante no conserva el total de origen | Sonda: origen 74400 centavos, reconocido 74410 | Redondear el unitario antes de distribuir rompe la conservación | Validaciones, precisión y conservación exacta de costos | #764 | P0 | Por iniciar |
+| El costo repartido a una variante no conserva el total de origen | Sonda: origen 74400 centavos, reconocido 74410 | Redondear el unitario antes de distribuir rompe la conservación | Validaciones, precisión y conservación exacta de costos | #764 | P0 | Por iniciar: P0 confirmado |
 | El mismo patrón puede repetirse en reparto, conciliación y puntos; `formatMoney` muestra «$0» para un desconocido | Lectura de código; sin ejecutar. El filtro de carga de cobros quedó resuelto por la PR #763 | Un defecto recurrente (#406) necesita invariante, no parche local | Verificar agregado por agregado con fuentes fallidas; retirar «$0» como desconocido | #760 | P1 | Por iniciar |
 | Ninguna prueba recorre hasta el cierre; 0 de 23 specs de E2E | Conteo sobre `f6d61fba`; #633 bloqueada | Sin oráculo de composición, los defectos entre módulos los halla la operadora | Suite de cuatro ciclos de vida con tabla de control independiente | #761 | P1 | Por iniciar |
-| Excepciones del mes en curso invisibles; #629 sin liberar | `closeStatus()` cortocircuitea el mes en curso | La detección temprana debe vivir en el producto | Completar #629; contrato y criterios del PO en la issue | #629 | P1 | En progreso: decisión del PO registrada |
+| Excepciones del mes en curso invisibles; #629 sin liberar | `closeStatus()` cortocircuitea el mes en curso | La detección temprana debe vivir en el producto | Completar #629; contrato y criterios del PO en la issue | #629 | P1 | En progreso: decisiones del PO registradas (hito, procedencia y reparto) |
 | Recorrido integral de cierre bloqueado por dependencias | #633 depende de #629, #632 y #601 | Un activo de prueba no debe esperar a las funcionalidades | #761 extrae la suite; #633 la reutiliza al desbloquearse | #633 | P1 | Bloqueado: dependencias |
 | Costos unitarios en flotante con tolerancia; sin prueba general de conservación; #696 | 14 aserciones `toBeCloseTo` en 7 archivos | Lo distribuido debe sumar el total de origen | Primer alcance independiente: validaciones, precisión y conservación exacta | #764 · #651 | P0 | #764 Por iniciar · #651 Bloqueado: umbrales no aprobados |
 | Cobro registrado en el pedido equivocado, invisible | #723 clasificada P2 por «no cambiar reglas de dinero» | El riesgo financiero se mide por consecuencia, no por diff | Prioridad P1 aprobada; confirmar función canónica en las tres hojas | #723 | P1 | Testing |
@@ -139,8 +152,10 @@ Estado del tablero leído el 7-dic-2026, tras crear y complementar las issues.
 | Causas del incidente sin resolver | Auditoría en curso | No presentar una causa raíz como conocida | Resolver H1–H11 al publicarse la auditoría | #758 | P1 | Bloqueado: auditoría en curso |
 | La primera retrospectiva sólo produjo funcionalidades | Épica #628; 61 cierres y 5 versiones frente a 2 hijas en Done | Todo incidente financiero deja regla, control o historia | Reglas en `AGENTS.md` y `docs/FINANCIAL-INTEGRITY.md`; comentario en la épica | #628 | — | Por iniciar (épica) |
 | Decisiones del PO que bloquean correcciones financieras | #629 y #651 llevaron días bloqueadas | Un bloqueo sin escalación no se ve | Protocolo aprobado de siete pasos ante un defecto crítico | — | — | Regla en `AGENTS.md` |
+| Hotfix integrado antes de que rigieran las reglas | PR #765 (1.31.4) cambió el reconocimiento en el cierre, sin dictamen de Integridad Financiera | Una regla nueva no se declara cumplida retroactivamente; el cambio financiero sí se verifica | Verificación independiente de integridad financiera sobre su SHA exacto | PR #765 · #758 | — | Trasladada al frente de auditoría |
+| Una sesión nueva podía arrancar de una base desactualizada | Al cerrar la misión, el checkout principal seguía en 1.30.0, con `main` ya en 1.31.4, y sin la sección de `AGENTS.md` | Una regla que nadie carga no rige | Regla de arranque en `AGENTS.md` | — | — | Regla en `AGENTS.md` |
 
-Las mejoras de proceso quedan como regla y no generan historia: clasificación por consecuencia, dictamen de Integridad Financiera separado, precedencia del incidente financiero, correcciones de integridad antes que funcionalidades y análisis de compatibilidad histórica.
+Las mejoras de proceso quedan como regla y no generan historia: clasificación por consecuencia, dictamen de Integridad Financiera separado, precedencia del incidente financiero, correcciones de integridad antes que funcionalidades, análisis de compatibilidad histórica y regla de arranque de sesión.
 
 ## 10. Pendientes de complementar con la auditoría definitiva
 
@@ -170,3 +185,5 @@ El mecanismo de seguimiento es la issue #758; la memoria del proyecto conserva l
 - Épica y historias: #628, #629, #630, #631, #632, #633, #651.
 - Integradas en `main`: PR #756 (1.31.1), #757 (1.31.2) y #763 (1.31.3, corrección de #759). En curso, pendiente de Testing independiente: PR #657 (#629), PR #741 (#723).
 - Seguimiento del complemento con la auditoría definitiva: #758.
+- Integración de la gobernanza en `main`: PR #762 (`0fcd95fb`) y PR #766 (`79ea4e1a`, enlace de la plantilla de PR).
+- Hotfix PR #765 (1.31.4): requiere verificación independiente de integridad financiera sobre su SHA exacto; trasladada al frente de auditoría financiera.
