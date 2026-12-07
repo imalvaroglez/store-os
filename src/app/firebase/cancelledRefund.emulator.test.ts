@@ -533,4 +533,140 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("devoluciones de pedidos c
     });
     expect((await getDoc(receiptRef)).exists()).toBe(false);
   });
+
+  // #742: a refund agreed AS CREDIT (destination credit_accepted) is not
+  // refundOwedCents (#189) — but during the agree→confirm window the store
+  // still owes her that money as future credit. Cancelling the order in the
+  // window must respect the reservation: cash out AND credit would double-pay.
+  it("#742: cancelar en la ventana acuerdo→confirmación de crédito aceptado respeta la reserva", async () => {
+    const orderId = `credit-window-${Date.now()}`;
+    const incidentId = `credit-window-incident-${Date.now()}`;
+    const orderRef = doc(owner.db, `orders/${orderId}`);
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), `orders/${orderId}`), {
+        storeId: "refund-store",
+        orderStatus: "confirmed",
+        items: [{ lineId: "credit-window-line", productName: "Aro QA", quantity: 1, unitPrice: 100, subtotal: 100 }],
+        deposit: 0,
+        inheritedDepositMaterialized: true,
+        paymentsReceivedCents: 10000,
+        creditConsumedCents: 0,
+        paymentsRevision: 0,
+        createdAt: "2026-11-01T10:00:00.000Z",
+        updatedAt: "2026-11-01T10:00:00.000Z",
+      });
+    });
+
+    await openIncidentTx({
+      orderId,
+      storeId: "refund-store",
+      incident: {
+        id: incidentId,
+        productName: "Aro QA",
+        quantity: 1,
+        reason: "Pieza dañada",
+        originalUnitPriceCents: 5000,
+        events: [{ id: `${incidentId}-open`, at: new Date().toISOString(), by: owner.uid, kind: "opened" }],
+      },
+    });
+    await applyIncidentEventTx({
+      orderId,
+      storeId: "refund-store",
+      incidentId,
+      event: { id: `${incidentId}-agreed`, at: new Date().toISOString(), by: owner.uid, kind: "resolution_agreed" },
+      resolution: { kind: "refund", destination: "credit_accepted" },
+    });
+    const agreed = (await getDoc(orderRef)).data()!;
+    expect(agreed.incidentRefundCommittedCents).toBe(5000);
+    expect(agreed.incidents[0].resolution).toMatchObject({ refundOwedCents: 0, creditPendingCents: 5000 });
+
+    await updateDoc(orderRef, { orderStatus: "cancelled" });
+
+    // Above the reduced ceiling (10000 received − 5000 reserved): rejected.
+    await expect(callRefund({
+      storeId: "refund-store", orderId, paymentId: "credit-window-over", amountCents: 6000,
+      method: "cash", date: todayInMexico(), note: "Excede la reserva de crédito acordado",
+    })).rejects.toMatchObject({ code: "functions/failed-precondition" });
+    expect((await getDoc(orderRef)).data()).toMatchObject({ paymentsReceivedCents: 10000, incidentRefundCommittedCents: 5000 });
+
+    // Within the ceiling: the free half goes out, the reservation stays put.
+    await callRefund({
+      storeId: "refund-store", orderId, paymentId: "credit-window-half", amountCents: 5000,
+      method: "cash", date: todayInMexico(), note: "Devolución del saldo libre",
+    });
+    expect((await getDoc(orderRef)).data()).toMatchObject({
+      paymentsReceivedCents: 5000,
+      incidentRefundCommittedCents: 5000,
+      incidentRefundCommitments: { [incidentId]: 5000 },
+    });
+
+    // Confirmation ends the window: the trusted release empties the
+    // reservation (the saldo a favor is now real) and the remaining cash
+    // becomes refundable again — no double hold.
+    const confirmed = (await getDoc(orderRef)).data()!;
+    confirmed.incidents[0].events.push({ id: `${incidentId}-confirmed`, at: new Date().toISOString(), by: owner.uid, kind: "confirmed" });
+    await updateDoc(orderRef, { incidents: confirmed.incidents });
+    const released = await httpsCallable(functionsInstance(), "releaseIncidentCreditReservation")({
+      storeId: "refund-store", orderId, incidentId,
+    });
+    expect(released.data).toMatchObject({ releasedCents: 5000, alreadyReleased: false });
+    expect((await getDoc(orderRef)).data()).toMatchObject({ incidentRefundCommittedCents: 0 });
+
+    // Idempotent: re-releasing the same confirmation frees nothing more.
+    const again = await httpsCallable(functionsInstance(), "releaseIncidentCreditReservation")({
+      storeId: "refund-store", orderId, incidentId,
+    });
+    expect(again.data).toMatchObject({ releasedCents: 0, alreadyReleased: true });
+
+    await callRefund({
+      storeId: "refund-store", orderId, paymentId: "credit-window-rest", amountCents: 5000,
+      method: "cash", date: todayInMexico(), note: "Resto ya sin reserva",
+    });
+    expect((await getDoc(orderRef)).data()).toMatchObject({
+      paymentsReceivedCents: 0,
+      incidentRefundCommittedCents: 0,
+    });
+
+    // Legacy shape — a hand-migrated order WITHOUT the stored commitment
+    // scalar: the ceiling must DERIVE the reservation from the resolution
+    // (same discipline as the legacy refundOwedCents reserve above).
+    const legacyId = `credit-window-legacy-${Date.now()}`;
+    const legacyRef = doc(owner.db, `orders/${legacyId}`);
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), `orders/${legacyId}`), {
+        storeId: "refund-store",
+        orderStatus: "cancelled",
+        items: [],
+        deposit: 0,
+        inheritedDepositMaterialized: true,
+        paymentsReceivedCents: 10000,
+        creditConsumedCents: 0,
+        paymentsRevision: 0,
+        incidents: [{
+          id: "credit-window-legacy-incident",
+          quantity: 1,
+          resolution: { kind: "refund", destination: "credit_accepted", refundOwedCents: 0, creditPendingCents: 7000 },
+          events: [{ id: "legacy-agreed", kind: "resolution_agreed" }],
+        }],
+        createdAt: "2026-11-01T10:00:00.000Z",
+        updatedAt: "2026-11-01T10:00:00.000Z",
+      });
+    });
+    await expect(callRefund({
+      storeId: "refund-store", orderId: legacyId, paymentId: "credit-window-legacy-over", amountCents: 4000,
+      method: "cash", date: todayInMexico(), note: "Excede la reserva derivada",
+    })).rejects.toMatchObject({ code: "functions/failed-precondition" });
+    expect((await getDoc(legacyRef)).data()).toMatchObject({ paymentsReceivedCents: 10000 });
+    // A refund within the DERIVED ceiling lands, and the callable back-fills
+    // the stored commitment from that same figure for the next check.
+    await callRefund({
+      storeId: "refund-store", orderId: legacyId, paymentId: "credit-window-legacy-ok", amountCents: 3000,
+      method: "cash", date: todayInMexico(), note: "Saldo libre derivado",
+    });
+    expect((await getDoc(legacyRef)).data()).toMatchObject({
+      paymentsReceivedCents: 7000,
+      incidentRefundCommittedCents: 7000,
+      incidentRefundCommitments: { "credit-window-legacy-incident": 7000 },
+    });
+  });
 });

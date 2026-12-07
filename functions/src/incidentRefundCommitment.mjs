@@ -68,7 +68,10 @@ function reconciledRefundCents(order, incidents, incident, resolution, replaceme
     : resolution.kind === "replacement_with_difference" ? Math.max(0, -saleAdjustment) : 0;
   const reconciled = Math.max(0, Math.min(cap, available));
   const cash = reconciled - Math.min(creditApplied, reconciled);
-  return resolution.destination === "refund_pending" ? cash : 0;
+  // #742: the residual is the SAME figure for both destinations — refund_pending
+  // books it as cash-to-hand, credit_accepted as her saldo a favor. The caller
+  // decides which; the reservation during agree→confirm must cover either.
+  return cash;
 }
 
 function validateEvent(event) {
@@ -230,10 +233,21 @@ export const applyOrderIncidentFinancialEvent = onCall(
         }
         const savedResolution = { ...resolution, saleAdjustmentUnitCents: incident.originalUnitPriceCents };
         if (needsDestination) {
-          savedResolution.refundOwedCents = reconciledRefundCents(order, incidents, incident, savedResolution, replacement);
+          const residual = reconciledRefundCents(order, incidents, incident, savedResolution, replacement);
+          if (savedResolution.destination === "credit_accepted") {
+            // #742: agreed-as-credit — refundOwedCents stays 0 (#189: not
+            // cash-to-hand) and the residual reserves as pending credit until
+            // the confirmation releases it.
+            savedResolution.refundOwedCents = 0;
+            savedResolution.creditPendingCents = residual;
+          } else {
+            savedResolution.refundOwedCents = residual;
+            // Omit (never assign undefined — the Admin SDK rejects it).
+            delete savedResolution.creditPendingCents;
+          }
         }
         const oldCommitted = cents(commitments[incidentId]);
-        const newCommitted = cents(savedResolution.refundOwedCents);
+        const newCommitted = cents(savedResolution.refundOwedCents) + cents(savedResolution.creditPendingCents);
         totalCommitted = totalCommitted - oldCommitted + newCommitted;
         if (!Number.isSafeInteger(totalCommitted) || totalCommitted < 0) {
           throw new HttpsError("failed-precondition", "El compromiso de devolución excede la precisión admitida.");
@@ -311,6 +325,64 @@ export const ensureOrderIncidentCommitmentSnapshot = onCall(
         updatedAt: new Date().toISOString(),
       });
       return { incidentRefundCommittedCents: totalCommitted };
+    });
+  },
+);
+
+/**
+ * #742: release an accepted-credit incident's reservation once it is
+ * CONFIRMED. The confirmation itself is a client transaction (rules deny
+ * client writes to the commitment fields — they are money), so the release
+ * moves through this trusted, idempotent path exactly like #380's credit
+ * restitution: the confirm commits first, this runs right after, and a retry
+ * after a partial failure only releases the missing remainder.
+ */
+export const releaseIncidentCreditReservation = onCall(
+  CALLABLE_OPTIONS,
+  async (req) => {
+    if (!req.auth?.uid) throw new HttpsError("unauthenticated", "Inicia sesión.");
+    const platformAdmin = isPlatformAdmin(req.auth);
+    const { storeId, orderId, incidentId } = req.data ?? {};
+    if (typeof storeId !== "string" || !storeId || typeof orderId !== "string" || !orderId
+      || typeof incidentId !== "string" || !incidentId) {
+      throw new HttpsError("invalid-argument", "Faltan los datos de la incidencia.");
+    }
+    const db = getFirestore();
+    const orderRef = db.collection("orders").doc(orderId);
+    const storeRef = db.collection("adminStores").doc(storeId);
+    return db.runTransaction(async (tx) => {
+      const [orderSnap, storeSnap] = await Promise.all([
+        tx.get(orderRef),
+        platformAdmin ? Promise.resolve(null) : tx.get(storeRef),
+      ]);
+      if (!orderSnap.exists) throw new HttpsError("not-found", "No se encontró el pedido.");
+      const order = orderSnap.data();
+      if ((order.storeId ?? "") !== storeId) {
+        throw new HttpsError("permission-denied", "El pedido pertenece a otra tienda.");
+      }
+      if (!platformAdmin && storeSnap.get("ownerUid") !== req.auth.uid
+        && !(storeSnap.get("memberUids") ?? []).includes(req.auth.uid)) {
+        throw new HttpsError("permission-denied", "No tienes acceso a esta tienda.");
+      }
+      const incidents = Array.isArray(order.incidents) ? order.incidents : [];
+      const incident = incidents.find((saved) => saved.id === incidentId);
+      if (!incident) throw new HttpsError("not-found", "No se encontró la incidencia.");
+      if (!(incident.events ?? []).some((saved) => saved.kind === "confirmed")) {
+        throw new HttpsError("failed-precondition", "Confirma la resolución antes de liberar la reserva de crédito.");
+      }
+      const pending = cents(incident.resolution?.creditPendingCents);
+      const commitments = { ...(order.incidentRefundCommitments ?? {}) };
+      const reserved = cents(commitments[incidentId]);
+      const release = Math.min(pending, reserved);
+      if (release <= 0) return { releasedCents: 0, alreadyReleased: true };
+      commitments[incidentId] = reserved - release;
+      const total = cents(order.incidentRefundCommittedCents);
+      tx.update(orderRef, {
+        incidentRefundCommitments: commitments,
+        incidentRefundCommittedCents: Math.max(0, total - release),
+        updatedAt: new Date().toISOString(),
+      });
+      return { releasedCents: release, alreadyReleased: false };
     });
   },
 );

@@ -3307,7 +3307,18 @@ export async function applyIncidentEventTx(params: {
       // Both operations carry the HISTORICAL unit price; how it enters the
       // sale adjustment depends on the kind (orderMoney decides).
       resolution.saleAdjustmentUnitCents = incident.originalUnitPriceCents;
-      resolution.refundOwedCents = money.refundOwedCents(destination);
+      // #742: the residual is destination-independent — refund_pending books
+      // it as cash-to-hand, credit_accepted reserves it as pending credit
+      // (refundOwedCents stays 0, #189 intact) until the confirmation
+      // releases it.
+      const residual = money.refundOwedCents("refund_pending");
+      if (destination === "credit_accepted") {
+        resolution.refundOwedCents = 0;
+        resolution.creditPendingCents = residual;
+      } else {
+        resolution.refundOwedCents = residual;
+        resolution.creditPendingCents = undefined;
+      }
       resolution.destination = destination;
     }
     // #212 F2 defense in depth: a replacement resolution MUST name the real
@@ -3539,6 +3550,15 @@ export async function applyIncidentEventTx(params: {
   // clienta's saldo a favor is whole again.
   if (event.kind === "confirmed") {
     await restituteIncidentCredit({ orderId, storeId, incidentId, event });
+    // #742: an accepted-credit incident's reservation releases with the
+    // confirmation — the saldo a favor is now real. The commitment fields are
+    // money (rules deny client writes), so the release rides the trusted,
+    // idempotent callable; a failure here is loud and the retry only frees
+    // the missing remainder (same discipline as the restitution above).
+    const confirmedIncident = (result.order.incidents ?? []).find((saved) => saved.id === incidentId);
+    if (typeof confirmedIncident?.resolution?.creditPendingCents === "number" && confirmedIncident.resolution.creditPendingCents > 0) {
+      await httpsCallable(functionsInstance(), "releaseIncidentCreditReservation")({ storeId, orderId, incidentId });
+    }
   }
   return result;
 }

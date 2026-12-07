@@ -37,6 +37,15 @@ function committedIncidentRefundCents(incidents) {
         throw new HttpsError("failed-precondition", "Los importes de incidencias no permiten validar esta devolución.");
       }
       amount = Math.max(0, resolution.refundOwedCents);
+    }
+    // #742: an agreed-but-unconfirmed accepted credit reserves the window —
+    // cancelling must respect it or she would hold cash AND credit.
+    if (typeof resolution.creditPendingCents === "number"
+      && !(incident?.events ?? []).some((event) => event?.kind === "confirmed")) {
+      if (!Number.isSafeInteger(resolution.creditPendingCents)) {
+        throw new HttpsError("failed-precondition", "Los importes de incidencias no permiten validar esta devolución.");
+      }
+      amount += Math.max(0, resolution.creditPendingCents);
     } else if (resolution.kind === "refund") {
       const unit = typeof resolution.refundUnitPriceCents === "number"
         && Number.isSafeInteger(resolution.refundUnitPriceCents)

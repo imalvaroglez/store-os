@@ -77,6 +77,9 @@ describe("#380 prototype — el puerto de matemáticas de crédito coincide con 
       // #560: a closed-without-change incident annuls its agreed resolution.
       [incident({ kind: "replacement_with_difference", saleAdjustmentUnitCents: 12000 }, { productId: "p2", productName: "B", unitPriceCents: 18000, unitCostCents: 0, chargeDifference: true }, [{ id: "e1", kind: "closed_no_change", at: "2026-11-21T10:00:00Z", by: "u" }])],
       [incident({ kind: "refund", refundOwedCents: 5000 }, undefined, [{ id: "e1", kind: "closed_no_change", at: "2026-11-21T10:00:00Z", by: "u" }])],
+      // #742: agreed-as-credit reserves agree→confirm; the confirm releases.
+      [incident({ kind: "refund", destination: "credit_accepted", refundOwedCents: 0, creditPendingCents: 8000 }, undefined, [{ id: "e1", kind: "resolution_agreed", at: "2026-12-07T10:00:00Z", by: "u" }])],
+      [incident({ kind: "refund", destination: "credit_accepted", refundOwedCents: 0, creditPendingCents: 8000 }, undefined, [{ id: "e1", kind: "resolution_agreed", at: "2026-12-07T10:00:00Z", by: "u" }, { id: "e2", kind: "confirmed", at: "2026-12-07T11:00:00Z", by: "u" }])],
     ] as OrderIncident[][];
     for (const set of incidentSets) {
       expect(portSaleAdjust(set)).toBe(incidentsSaleAdjustmentCents(set));

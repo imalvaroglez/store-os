@@ -793,6 +793,13 @@ export type OrderIncident = {
      * authoritative). Zero when nothing is refundable or the clienta chose
      * credit. Kept distinct from the sale adjustment by design. */
     refundOwedCents?: number;
+    /** #742: the amount agreed as CREDIT for her orders (destination
+     * credit_accepted) while the incident is NOT yet confirmed. During that
+     * window it is a live reservation — a cancellation must respect it just
+     * like a pending cash refund, or she would hold cash AND credit. The
+     * confirmation releases it (the saldo a favor becomes real); it is never
+     * cash-to-hand, so refundOwedCents stays 0 (#189 intact). */
+    creditPendingCents?: number;
     /** Clienta's explicit choice for the reconciled difference: pending refund
      * or accepted credit (only accepted credit may auto-compensate, #189). */
     destination?: "refund_pending" | "credit_accepted";

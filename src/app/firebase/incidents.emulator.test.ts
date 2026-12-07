@@ -684,3 +684,73 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("posventa por combinación
     expect(agreed.events[agreed.events.length - 1]!.detail).toMatchObject({ supersededResolution: "replacement_with_difference", supersededReplacementPriceCents: 45000, supersededReplacementChargeDifference: 1 });
   });
 });
+
+describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#742: la reserva cubre la ventana acuerdo→confirmación de credit_accepted", () => {
+  const STORE = "inc742-store";
+  const ORDER = "ord-742";
+  let env742: RulesTestEnvironment;
+
+  beforeAll(async () => {
+    env742 = await initializeTestEnvironment({
+      projectId: "store-os-dev",
+      firestore: { rules: readFileSync("firestore.rules", "utf8") },
+    });
+    // The callable's Functions instance is cached module-wide on the FIRST
+    // app that asks for it — whoever that operator is, grant them membership
+    // here (#461's suites do the same for their store). When run alone (no
+    // earlier suite populated the holder), provision a fresh operator.
+    if (!holder.app || !holder.operatorUid) {
+      const app742 = initializeApp({ projectId: "store-os-dev", apiKey: "demo-api-key", authDomain: "store-os-dev.firebaseapp.com" }, `inc742-${Date.now()}`);
+      const auth742 = getAuth(app742);
+      connectAuthEmulator(auth742, `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST ?? "127.0.0.1:9099"}`, { disableWarnings: true });
+      const operator742 = await createUserWithEmailAndPassword(auth742, `inc742-${Date.now()}@example.test`, "password123");
+      holder.operatorUid = operator742.user.uid;
+      holder.app = app742;
+      const db742 = initializeFirestore(app742, { experimentalAutoDetectLongPolling: true });
+      const [fs742Host, fs742Port] = (process.env.FIRESTORE_EMULATOR_HOST ?? "127.0.0.1:8080").split(":");
+      connectFirestoreEmulator(db742, fs742Host, Number(fs742Port));
+      holder.db = db742;
+    }
+    await env742.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, "users/" + holder.operatorUid), { role: "member" });
+      await setDoc(doc(db, "adminStores/" + STORE), { ownerUid: holder.operatorUid, memberUids: [holder.operatorUid] });
+      // The confirm quarantines the returned piece — the product card must
+      // exist (a blind tx.update on a missing doc throws).
+      await setDoc(doc(db, "products/p742"), {
+        storeId: STORE, name: "Anillo Sol", sku: "QA-742", category: "jewelry",
+        quantityOnHand: 1, price: 100, cost: 50, status: "draft", createdAt: "", updatedAt: "",
+      });
+      await setDoc(doc(db, "orders/" + ORDER), {
+        storeId: STORE, customerId: "clienta",
+        items: [{ lineId: "l1", productId: "p742", productName: "Anillo Sol", quantity: 1, unitPrice: 100, subtotal: 100 }],
+        deposit: 0, orderStatus: "confirmed", paymentsReceivedCents: 10000, inheritedDepositMaterialized: true,
+        incidents: [{ id: "inc-742", lineId: "l1", productId: "p742", productName: "Anillo Sol", quantity: 1, reason: "Piedra fallada", originalUnitPriceCents: 10000, events: [event("open-742", "opened")] }],
+        createdAt: "2026-12-06T10:00:00Z", updatedAt: "2026-12-06T10:00:00Z",
+      });
+    });
+    holder.db = env742.authenticatedContext(holder.operatorUid).firestore();
+  });
+  afterAll(async () => { await env742?.cleanup(); });
+
+  it("acordar reembolso con destino credit_accepted aparta el importe desde el acuerdo", async () => {
+    await applyIncidentEventTx({
+      orderId: ORDER, storeId: STORE, incidentId: "inc-742", event: event("agree-742", "resolution_agreed"),
+      resolution: { kind: "refund", destination: "credit_accepted" },
+    });
+    const saved = (await getDoc(doc(holder.db, "orders", ORDER))).data() as Record<string, unknown>;
+    // La reserva existe desde el acuerdo: la cancelación en la ventana la ve.
+    expect(saved.incidentRefundCommittedCents).toBe(10000);
+    const incident = (saved.incidents as OrderIncident[]).find((i: OrderIncident) => i.id === "inc-742")!;
+    expect(incident.resolution?.refundOwedCents).toBe(0); // #189 intacto: no es efectivo por devolver
+    expect(incident.resolution?.creditPendingCents).toBe(10000); // es crédito acordado pendiente
+
+    // La confirmación libera la reserva (el saldo a favor ya es real) — sin
+    // escrituras dobles: el tope de cancelación vuelve a su cifra plena.
+    await applyIncidentEventTx({
+      orderId: ORDER, storeId: STORE, incidentId: "inc-742", event: event("confirm-742", "confirmed"),
+    });
+    const confirmed = (await getDoc(doc(holder.db, "orders", ORDER))).data() as Record<string, unknown>;
+    expect(confirmed.incidentRefundCommittedCents).toBe(0);
+  });
+});
