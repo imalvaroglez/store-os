@@ -898,7 +898,6 @@ test("catalog filters search 300 synthetic products by key without horizontal ov
   await expect(page.getByRole("heading", { name: /^Muestra de filtro/ })).toHaveCount(1);
   await page.getByRole("button", { name: "Limpiar filtros" }).click();
   await expect(page.getByRole("heading", { name: /^Muestra de filtro/ })).toHaveCount(300, { timeout: 20000 });
-  await expect(page.getByRole("heading", { name: /^Muestra de filtro/ })).toHaveCount(1);
   await page.getByRole("combobox", { name: "Disponible" }).selectOption("positive");
   await expect(page.getByRole("heading", { name: "Muestra de filtro 299", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Limpiar filtros" }).click();
