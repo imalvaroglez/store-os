@@ -1,13 +1,11 @@
 # Integridad financiera — reglas permanentes
 
-Decisión del PO, 7-dic-2026. Este documento desarrolla la sección «Financial integrity» de [AGENTS.md](../AGENTS.md). Rige en las tres categorías de trabajo de [LOOPS.md](../LOOPS.md) para cualquier cambio con impacto financiero, directo o indirecto. El origen de estas reglas es la [retrospectiva del cierre de noviembre de 2026](retrospectives/2026-12-07-close-financial-integrity.md); la auditoría financiera de ese incidente sigue abierta.
+Decisión del PO del 7-dic-2026, resuelta ese mismo día. Este documento desarrolla la sección «Financial integrity» de [AGENTS.md](../AGENTS.md) y rige en las tres categorías de trabajo de [LOOPS.md](../LOOPS.md) para cualquier cambio con impacto financiero, directo o indirecto. Su origen es la [retrospectiva del cierre de noviembre de 2026](retrospectives/2026-12-07-close-financial-integrity.md).
 
-Qué es cada parte de este documento:
-
-- **Mandato del PO:** apartados 1, 2 y 5. Principios e invariantes establecidos expresamente; ningún agente los suspende ni los reinterpreta.
-- **Control normativo que materializa el mandato:** apartado 4. La evidencia exigida reproduce la lista del PO; cómo se registra es la forma propuesta de aplicarla.
-- **Propuesta pendiente de aprobación:** la escala F0–F3, quién emite el dictamen y la escalación de decisiones bloqueantes (apartados 3 y 6). Rigen con el valor recomendado desde su integración, hasta que el PO confirme o cambie.
-- **Acciones técnicas futuras:** apartado 7. Registradas como issues; este documento no las implementa.
+- **Mandato del PO:** apartados 1 y 2. Principios e invariantes; ningún agente los suspende ni los reinterpreta.
+- **Controles aprobados por el PO:** apartados 3, 4 y 5.
+- **Decisiones registradas:** apartado 6. Lo que el PO resolvió y lo que todavía no aprobó.
+- **Acciones técnicas:** apartado 7. Registradas como issues; este documento no las implementa.
 
 ## 1. Principio rector
 
@@ -17,11 +15,11 @@ Store OS administra dinero, mercancía, obligaciones y decisiones económicas re
 
 ## 2. Invariantes financieros
 
-No negociables. Ningún criterio de aceptación, fecha, volumen de trabajo o instrucción de sesión los suspende.
+No negociables. Ningún criterio de aceptación, fecha, volumen de trabajo ni instrucción de sesión los suspende.
 
 ### Exactitud monetaria
 
-- **Representación exacta.** Los importes finales se calculan en centavos enteros mediante conversión decimal exacta. El costo unitario puede conservar su precisión de origen, pero se redondea al distribuirse y la suma de lo distribuido iguala el total de origen.
+- **Representación exacta.** Los importes finales se calculan en centavos enteros mediante conversión decimal exacta. El costo unitario puede conservar su precisión de origen, también con más de dos decimales, pero se redondea al distribuirse y la suma de lo distribuido iguala el total de origen.
 - **Redondeo explícito y único.** Cada operación tiene una regla de redondeo definida y una sola función que la aplica. No hay aritmética de punto flotante para importes finales.
 - **Los desgloses suman exactamente los totales.** Toda cifra nueva nace con su prueba de reconciliación: la suma de sus filas, en centavos, iguala el agregado que se muestra.
 - **Sin tolerancias.** Una comparación de importes finales no admite margen. La tolerancia en un costo unitario derivado de una división no exime de probar que la distribución conserva el total exacto.
@@ -53,12 +51,12 @@ No negociables. Ningún criterio de aceptación, fecha, volumen de trabajo o ins
 
 - **Conceptos que no se confunden.** Un pedido no es una venta entregada; una venta no es un cobro; un anticipo no es utilidad disponible; una cuenta por cobrar no es liquidez; una compra de inventario no es costo de mercancía vendida; un traslado interno no es ingreso; el pago de una tarjeta no es un gasto nuevo; el costo presupuestado para fijar precios no es el costo real.
 - **Una sola vez.** La adquisición y el consumo de un suministro se reconocen una sola vez; cada venta, costo y cobro se reconoce una sola vez por su canal, incluso después de una conversión.
-- **Estados separados.** Resultado operativo, caja, obligaciones y monto autorizado para reparto son conceptos distintos, con estados y autorizaciones distintos.
+- **Estados separados.** Resultado operativo, caja, obligaciones y monto autorizado para reparto son conceptos distintos, con estados y autorizaciones distintas.
 
 ### Conservación histórica
 
 - **Precios y costos históricos se preservan** en el registro de la operación. No se recalculan operaciones anteriores con valores actuales del catálogo.
-- **Los cambios de criterio aplican hacia adelante**, salvo decisión explícita del PO, y dejan procedencia de los datos derivados y de las correcciones.
+- **Los cambios de criterio aplican hacia adelante,** salvo decisión explícita del PO, y dejan procedencia de los datos derivados y de las correcciones.
 - **Un cierre autorizado es inmutable.** Las correcciones generan una versión nueva trazable; nunca editan el periodo sellado.
 - **Conversiones, migraciones y ajustes no pierden información financiera relevante** ni la relación entre el original y su derivado.
 - **Las excepciones de transición para datos heredados** requieren decisión explícita del PO, se muestran con su procedencia y no se extienden a datos nuevos.
@@ -68,33 +66,47 @@ No negociables. Ningún criterio de aceptación, fecha, volumen de trabajo o ins
 - **Toda cifra lleva estado:** resultado preliminar, resultado conciliado o cierre autorizado. Una cifra incompleta nunca se presenta como definitiva.
 - **Ningún reparto se apoya en información sin evidencia suficiente.** Se respetan las políticas de negocio vigentes y las autorizaciones del PO.
 - **Ningún cambio implícito de criterio.** Toda variación de fórmula, criterio financiero o política de reparto exige una decisión explícita del PO registrada en la issue y una prueba que fije el criterio nuevo.
-- **Las autorizaciones de dinero se validan en servidor o reglas**, no sólo en la interfaz.
+- **Las autorizaciones de dinero se validan en servidor o reglas,** no sólo en la interfaz.
 
 ## 3. Clasificación de riesgo financiero
 
 Una historia o PR es **financieramente sensible** si puede afectar, directamente o por debajo, precios, cantidades, descuentos, costos, inventario valorizado, cobros, devoluciones, saldos, comisiones, gastos, obligaciones, utilidades, cierres o repartos. También lo es si puede alterar la persistencia, las fechas, las consultas, las migraciones, las transiciones de estado, los identificadores o la navegación que sostienen esas cifras.
 
-La clase se fija **al definir la historia** y se revalida contra el diff del PR. Si el diff alcanza una superficie financiera, la clase sube.
+La clase se fija **al definir la historia**, se revalida en Development y Code Review contra el diff, y se comprueba en Testing y Release. Si el diff alcanza una superficie financiera, la clase sube. Se registra con las etiquetas `fin:F0`, `fin:F1`, `fin:F2` y `fin:F3`. **La clase expone riesgo financiero; no es prioridad automática del backlog.**
 
 | Clase | Qué puede hacer el cambio | Mínimo exigido |
 | --- | --- | --- |
-| **F3 Crítico** | Cambiar cuánto dinero reconoce el sistema o qué puede autorizarse: motor de cierre, reparto, conciliación, cobros y devoluciones, conversión entre módulos, reglas de costo, redondeo, fechas efectivas, migraciones financieras, reglas y Functions sobre dinero. | Evidencia completa (E1–E9), dictamen de Integridad Financiera separado, ciclos de vida con oráculo independiente, casos negativos, datos históricos. Liberación prioritaria. |
+| **F3 Crítico** | Cambiar cuánto dinero reconoce el sistema o qué puede autorizarse: motor de cierre, reparto, conciliación, cobros y devoluciones, conversión entre módulos, reglas de costo, redondeo, fechas efectivas, migraciones financieras, reglas y Functions sobre dinero. | Evidencia completa (E1–E9), dictamen de Integridad Financiera, ciclos de vida con oráculo independiente, casos negativos, datos históricos. Liberación prioritaria. |
 | **F2 Sensible** | Alterar la entrada, lectura, identidad o navegación de datos financieros sin cambiar la fórmula: captura de dinero, reportes que muestran cifras, folios y referencias, enlaces al origen, filtros por fecha, carga de cobros. | Invariantes afectados, conciliación de lo mostrado contra su fuente, negativos de carga y omisión, dictamen de Integridad Financiera. |
 | **F1 Exposición indirecta** | Código compartido que consumen módulos financieros: selectores, utilidades de dinero o fechas, adaptadores. | Identificar los consumidores financieros y ejecutar sus regresiones; reconciliar si toca un contrato consumido. |
 | **F0 Sin impacto** | Ninguno de los anteriores. | Una frase que explique por qué no puede afectar dinero ni su trazabilidad. |
 
 «No cambia reglas de dinero» no excluye la sensibilidad: la identidad de un registro, un enlace roto o una fecha de carga también protegen dinero. La profundidad de pruebas sigue siendo proporcional al riesgo; la clase baja nunca reduce el mínimo de evidencia de la clase alta.
 
-**Un defecto confirmado de integridad financiera es un incidente financiero.** Tiene precedencia sobre el trabajo ordinario con independencia del campo de prioridad, se trata como P0 y su corrección viaja en la siguiente liberación por delante de las funcionalidades. Si afecta un cierre autorizado, un reparto o dinero ya cobrado, el PO evalúa la vía de [Sev-1](runbook-sev1-hotfix.md).
+### Prioridad e incidentes financieros
 
-**La prioridad refleja el riesgo real.** Un defecto que permita autorizar un cierre con información incompleta o importes incorrectos no compite en igualdad con una mejora ordinaria. P0 se reserva para defectos activos; no se asigna a todo aprendizaje. La distinción entre tipos de acción la fija el PO y los valores por defecto son una recomendación:
+**Un defecto confirmado de integridad financiera es un incidente financiero.** Tiene precedencia sobre el trabajo ordinario y su corrección viaja en la siguiente liberación por delante de las funcionalidades. Si afecta un cierre autorizado, un reparto o dinero ya cobrado, el PO evalúa la vía de [Sev-1](runbook-sev1-hotfix.md).
+
+**La prioridad refleja el riesgo real.** Un defecto que permita autorizar un cierre con información incompleta o importes incorrectos no compite en igualdad con una mejora ordinaria. Valores por defecto aprobados por el PO:
 
 | Tipo de acción | Prioridad por defecto |
 | --- | --- |
 | Defecto activo de integridad financiera | P0 |
-| Control preventivo de un patrón que ya causó un defecto | P1 |
-| Mejora de cobertura de la composición entre módulos | P1 |
-| Mejora de proceso | Se resuelve por gobierno, sin historia de producto; P2 si requiere trabajo |
+| Control preventivo de una clase de defecto ya demostrada | P1 |
+| Mejora de cobertura financiera transversal | P1 |
+| Mejora ordinaria de proceso | Gobierno, o la prioridad de su impacto |
+
+**Ante un defecto financiero crítico,** informar un bloqueo en cada sesión no basta mientras se liberan historias ordinarias:
+
+1. Notificar de inmediato al PO.
+2. Establecer una medida de contención.
+3. Identificar el impedimento exacto.
+4. Presentar una recomendación concreta y sus consecuencias.
+5. Separar las correcciones independientes que no requieran la decisión pendiente.
+6. Dar prioridad efectiva a esas correcciones.
+7. Mantener evidencia de seguimiento hasta su resolución y su verificación en producción.
+
+Una decisión pendiente no bloquea artificialmente todo el alcance de una historia si existen entregas independientes y seguras. Tampoco un incidente crítico desaparece de la atención del equipo por estar en Bloqueado.
 
 ## 4. Compuertas por etapa
 
@@ -112,6 +124,16 @@ La evidencia mínima que exige una historia F3 (F2 y F1 aplican la que toque a s
 | E8 | Compatibilidad con datos históricos: qué registros existentes incumplen la regla nueva, cómo se muestran y qué política de transición aplica. |
 | E9 | Excepciones y riesgos residuales declarados para Testing. |
 
+### Dictamen de Integridad Financiera
+
+Todo cambio de clase F2 o F3 lleva un **dictamen de Integridad Financiera**, además de los dictámenes de Código y de UX. Se registra de forma explícita y verificable dentro de los mecanismos de revisión existentes y no crea sesiones adicionales permanentes.
+
+- **Code Review** verifica los invariantes, los contratos, la autorización y los riesgos técnicos.
+- **Testing** confirma de forma independiente los resultados financieros y los recorridos operativos.
+- **Release** verifica los dictámenes aplicables sobre el SHA exacto que libera.
+
+Un Código aprobado, una UX aprobada y un CI verde no compensan una falla de integridad financiera.
+
 ### Definición de la historia
 
 - La clase de riesgo financiero y su justificación forman parte del contrato de la issue.
@@ -123,31 +145,21 @@ La evidencia mínima que exige una historia F3 (F2 y F1 aplican la que toque a s
 
 - TDD con oráculo independiente. Lo esperado se calcula de las reglas de negocio y de los datos de prueba originales, nunca de la salida del algoritmo que se valida. No valen como oráculo: esperar que una función iguale su propia salida, derivar lo esperado con los mismos helpers del módulo, ni una captura de estado como única comprobación.
 - Cobertura mínima de negativos según la superficie: datos incompletos, fechas faltantes, pagos parciales, entregas parciales, anticipos, operaciones entre meses, cancelaciones, devoluciones, créditos a favor, reintentos, duplicaciones, omisiones, conversiones entre módulos, cambios de costo, registros históricos, datos migrados, desconexiones y errores parciales.
-- **Una prueba negativa aprueba cuando el resultado prohibido es inalcanzable**, no cuando se muestra un aviso. Toda cifra que alimenta una autorización se prueba también con su fuente fallida o vacía.
+- **Una prueba negativa aprueba cuando el resultado prohibido es inalcanzable,** no cuando se muestra un aviso. Toda cifra que alimenta una autorización se prueba también con su fuente fallida o vacía.
 - Se ejecutan los ciclos de vida completos que atraviesen el cambio: pedido → anticipo → entrega → liquidación → cierre; compra → recepción → inventario → venta → costo; suministro → consumo → costo del pedido → cierre; surtido a punto → venta → comisión → corte → cobro.
 - El PR lleva la sección «Integridad financiera»: clase, invariantes, evidencia por SHA y riesgos residuales. Si no aplica, una frase justifica por qué.
 
-### Code Review
+### Code Review, Testing y Release
 
-- Lista de verificación: oráculos independientes, invariantes, completitud de las entradas (si una fuente falla, ¿la cifra lo sabe?), fechas efectivas, conservación histórica, identificadores canónicos, autorización fuera de la interfaz y consumidores del contrato.
-- Para F2 y F3 el revisor registra un **dictamen de Integridad Financiera** propio, distinto de su dictamen de Código: Aprobado, Bloqueado o No aplica.
+Además de sus obligaciones en el dictamen:
 
-### Testing
+- **Testing** simula fuentes caídas, vacías o parciales, datos heredados e incompletos, y las transiciones entre módulos. Un defecto de integridad confirmado se registra como incidente financiero y regresa a Development con su reproducción.
+- **Release** comprueba que las correcciones de integridad aprobadas se liberen antes que las funcionalidades, y que un lote que al integrarse invalide una de ellas la incluya o le ceda el lugar.
+- **Release** comprueba el candidato compuesto, no sólo las ramas individuales: la composición no debe alterar un contrato financiero.
+- **Release** nunca libera un cambio F3 con evidencia incompleta. Omitir CI remoto es una excepción extraordinaria de incidente, autorizada cada vez por el PO; nunca se vuelve práctica ordinaria ni omite pruebas ni revisión independiente.
+- Para F3, Development deja definida de antemano la comprobación posterior a la publicación, sin leer datos de producción: qué verá la dueña y qué verificará la operadora.
 
-- Para F3 ejecuta ciclos de vida completos y reconcilia contra un oráculo propio: recalcula las cifras, no reutiliza las tablas del autor sin verificarlas.
-- Simula fuentes caídas, vacías o parciales, datos heredados e incompletos, y las transiciones entre módulos.
-- Emite el **dictamen de Integridad Financiera** por separado de los dictámenes de Código y UX. Un dictamen de UX o de Código aprobado no compensa un defecto financiero; un CI verde no certifica integridad financiera.
-- Un defecto de integridad confirmado se registra como incidente financiero y regresa a Development con su reproducción.
-
-### Release
-
-- Verifica que el dictamen de Integridad Financiera corresponda al SHA exacto, junto con los de Código y UX.
-- Las correcciones de integridad aprobadas se liberan antes que las funcionalidades. Un lote que al integrarse invalide una de ellas —por rebase o conflicto— la incluye o le cede el lugar.
-- Comprueba el candidato compuesto, no sólo las ramas individuales: la composición no debe alterar un contrato financiero.
-- Nunca libera un cambio F3 con evidencia incompleta. Omitir CI remoto es una excepción extraordinaria de incidente, autorizada cada vez por el PO; nunca se vuelve práctica ordinaria ni omite pruebas ni revisión independiente.
-- Para F3 deja definida de antemano la comprobación posterior a la publicación, sin leer datos de producción: qué verá la dueña y qué verificará la operadora.
-
-## 5. Discrepancias, excepciones y hechos
+## 5. Discrepancias, excepciones, hechos y acceso a producción
 
 **Hechos frente a inferencias.** En issues, PRs, dictámenes y memoria se separa lo observado de lo supuesto: `Observado (evidencia): …` y `Hipótesis (a confirmar): …`. Mientras una investigación está abierta, no se presenta su causa raíz como conocida.
 
@@ -157,34 +169,46 @@ La evidencia mínima que exige una historia F3 (F2 y F1 aplican la que toque a s
 
 **Incidente financiero.** Se separan contención, diagnóstico, corrección permanente y prevención. La prevención deja una prueba de regresión derivada del incidente y, si revela una regla faltante, la regla se agrega a este documento.
 
-## 6. Decisiones que requieren confirmación del PO
+**Acceso a producción.**
 
-Cuatro puntos de la mecánica propuesta rigen con el valor recomendado desde la integración de este documento, hasta que el PO los confirme o cambie:
+- Ningún agente tiene autorización ordinaria para consultar datos productivos.
+- Para una auditoría o un incidente, el PO puede conceder una autorización extraordinaria, explícita, delimitada y exclusivamente de lectura.
+- Una autorización excepcional concedida a una sesión no constituye precedente de acceso general ni se extiende a otras sesiones.
+- Las escrituras y regularizaciones sobre datos productivos requieren su propia autorización.
 
-- **La escala F0–F3 y dónde se registra.** Recomendado: la clase en el cuerpo de la historia y del PR, y una etiqueta `fin:F3`, `fin:F2`, `fin:F1` o `fin:F0` cuando el PO la apruebe. Las etiquetas no existen todavía.
-- **Quién emite el dictamen de Integridad Financiera.** Recomendado: el revisor independiente de Código lo emite para F2 y F3 con la lista de verificación del apartado 4, y Testing lo confirma con su reconciliación funcional. No requiere sesiones adicionales. Para un F3 que modifique cierre, reparto o conversiones, el PO puede asignar un revisor dedicado.
-- **Prioridad por defecto según el tipo de acción** (apartado 3).
-- **Escalación de una decisión del PO que bloquea un incidente financiero.** Recomendado: se resuelve dentro del ciclo de liberación en curso; si no, la corrección espera y el bloqueo se informa en cada sesión.
+Por eso la detección temprana tiene que vivir dentro del producto y ser visible para quien opera (#629, #633); no puede depender de que un agente revise la base de datos.
+
+## 6. Decisiones del PO registradas (7-dic-2026)
+
+Aprobado y vigente:
+
+1. La integridad del dinero es la prioridad absoluta; un peso incorrecto es una discrepancia que se investiga.
+2. La clasificación F0–F3 y sus etiquetas.
+3. El dictamen de Integridad Financiera para F2 y F3, con la distribución de roles del apartado 4.
+4. Los valores de prioridad por defecto y el protocolo ante un defecto financiero crítico.
+5. La política de acceso a producción del apartado 5.
+
+Decisión sobre historias concretas, registrada en cada issue: #759 (P0, implementación a cargo de la sesión de auditoría financiera), #629 (camino ordinario y mecanismo excepcional para cobros heredados sin fecha), #651 (primer alcance independiente) y #723 (prioridad P1).
+
+**No aprobado todavía:** umbrales comerciales de anomalía en costos y bloqueos basados sólo en márgenes negativos o desviaciones del historial (#651). Mientras no haya decisión, no se aplican.
 
 ## 7. Acciones registradas
 
-Ninguna está implementada por este documento. Cada hallazgo accionable de la retrospectiva tiene issue; las que nacieron de ella cumplen la Definition of Ready y están en Por iniciar. Estado del tablero leído el 7-dic-2026.
+Ninguna está implementada por este documento. Estado del tablero leído el 7-dic-2026, después de las decisiones del PO.
 
 | Acción | Issue | Tipo | Prioridad | Tablero |
 | --- | --- | --- | --- | --- |
-| Un periodo puede autorizarse y cerrarse con los cobros en cero si falla la carga de cobros | #759 | Defecto activo | P0 | Por iniciar |
+| Un periodo puede autorizarse y cerrarse con los cobros en cero si falla la carga de cobros | #759 | Defecto activo; corregido en `main` por la PR #763 (hotfix 1.31.3) | P0 | Por liberar |
+| Integridad aritmética de costos: validación, precisión y conservación exacta | #764 | Defecto activo y control preventivo (primer alcance de #651) | P0 | Por iniciar |
 | La completitud de las fuentes viaja con toda cifra financiera; lo desconocido nunca se ve como $0 | #760 | Control preventivo | P1 | Por iniciar |
-| Suite de ciclos de vida financieros con oráculo independiente, fuente caída y folio canónico entre pantallas | #761 | Mejora de cobertura | P1 | Por iniciar |
+| Suite de ciclos de vida financieros con oráculo independiente | #761 | Mejora de cobertura | P1 | Por iniciar |
 | Complementar la retrospectiva con la auditoría definitiva (hipótesis H1–H11) | #758 | Gobierno | P1 | Bloqueado: auditoría en curso |
-| Preparar el mes durante la operación y resolver excepciones desde el cierre | #629 | Funcionalidad | P1 | Bloqueado: decisión del PO y dictámenes pendientes |
+| Preparar el mes durante la operación y resolver excepciones desde el cierre | #629 | Funcionalidad | P1 | En progreso |
+| Identificar el pedido en las hojas de cobros, entregas y empaques | #723 | Corrección | P1 | Testing |
+| Umbrales de anomalía en costos y trazabilidad de líneas del cierre | #651 | Funcionalidad | P0 | Bloqueado: umbrales no aprobados |
 | Recorrido integral de cierre guiado y prevalidación | #633 | Funcionalidad | P1 | Bloqueado: #629, #632, #601 |
-| Validaciones de costo y conciliación desde líneas de origen | #651 | Funcionalidad | P0 | Bloqueado: decisión del PO sobre umbrales |
-| Identificar el pedido en las hojas de cobros, entregas y empaques | #723 | Corrección | P2 | Testing |
-| Unificar el folio del pedido y abrir el pedido desde el detalle del cierre | PR #756 | Corrección | — | Integrada en `main` (1.31.1) |
 
-Cada issue vinculada documenta su evidencia, el impedimento real si está bloqueada y cómo resolverlo. Las mejoras de proceso no generan historia: rigen al integrarse este documento (clasificación por consecuencia, dictamen separado, precedencia del incidente financiero, correcciones de integridad antes que funcionalidades y análisis de compatibilidad histórica).
-
-Ningún rol ni sesión lee datos de producción. Por eso la detección temprana tiene que vivir dentro del producto y ser visible para quien opera (#629, #633); no puede depender de que un agente revise la base de datos.
+Cada issue documenta su evidencia y, si está bloqueada, el impedimento real y cómo resolverlo. Las mejoras de proceso no generan historia: rigen desde este documento.
 
 ## 8. Relación con los documentos vigentes
 

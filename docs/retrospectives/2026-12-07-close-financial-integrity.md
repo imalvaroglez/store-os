@@ -44,7 +44,8 @@ Cada afirmación lleva una de estas etiquetas:
 
 Hallazgo adicional de esta revisión:
 
-> **Un periodo puede cerrarse con los cobros en cero si la carga de cobros falla.** En `main` `f6d61fba`, si la lectura de cobros se rechaza, la pantalla muestra «No se pudieron cargar los cobros» y, a la vez, «Periodo íntegro y verificado», habilita «Cerrar» y llama a la autorización con un periodo sellado cuyo `collectionsCents` es 0. **Demostrado** con una sonda de componente sobre el código de `main` y persistencia simulada. La vía sigue abierta en 1.31.1: el hotfix #756 sólo cambió la navegación de una fila. Coincide con el mayor que Testing reprodujo el 3-dic en el candidato de #629: la corrección ya existe en esa rama (`3aa177a6`) y no está liberada. Tiene issue propia, #759. No es una observación de producción (H9).
+> **Un periodo podía cerrarse con los cobros en cero si la carga de cobros falla.** En `main` `f6d61fba` (1.31.0; la vía seguía intacta en 1.31.1), si la lectura de cobros se rechazaba, la pantalla mostraba a la vez «No se pudieron cargar los cobros» y «Periodo íntegro y verificado», habilitaba «Cerrar» y llamaba a la autorización con un periodo sellado cuyo `collectionsCents` era 0. **Demostrado** con una sonda de componente sobre el código de `main` y persistencia simulada. Coincidía con el mayor que Testing reprodujo el 3-dic en el candidato de #629, cuya corrección vivía en la PR #657. **Corregido en `main` por la PR #763** (hotfix 1.31.3, sesión de auditoría financiera), que además lee los recibos de todos los pedidos. Issue #759. Falta la verificación de publicación (H9).
+> **El costo repartido a una línea con variante no conserva el total de origen.** `src/lib/purchases.ts` redondea el costo unitario a centavos antes de multiplicarlo. Con un fixture sintético de 70 piezas y $744.00 de origen, a nivel producto se reconocen 74400 centavos y a nivel variante 74410. **Demostrado** con sonda sobre un árbol con el archivo idéntico a `main`. Magnitud acotada: hasta medio centavo por pieza y línea. Issue #764.
 
 ## 4. Evaluación de los controles
 
@@ -116,23 +117,28 @@ Los controles financieros no estaban ausentes. El motor de cierre (`src/lib/mont
 
 El texto normativo está en [AGENTS.md](../../AGENTS.md); su desarrollo, en [docs/FINANCIAL-INTEGRITY.md](../FINANCIAL-INTEGRITY.md).
 
+### Resolución del PO (7-dic-2026)
+
+El PO aprobó el mismo día: la clasificación F0–F3 con sus etiquetas; el dictamen de Integridad Financiera para F2 y F3, con Code Review, Testing y Release en los roles del documento normativo y sin sesiones adicionales permanentes; los valores de prioridad por defecto; el protocolo de siete pasos ante un defecto financiero crítico, en sustitución de informar el bloqueo en cada sesión; y la política de acceso a producción. Sobre las historias: #759 en P0 y a cargo de la sesión de auditoría; #629 con el camino A como ordinario y el B como excepcional; #651 con un primer alcance independiente (#764) y sin umbrales todavía; y #723 en P1.
+
 ## 9. Matriz de acciones
 
 Estado del tablero leído el 7-dic-2026, tras crear y complementar las issues.
 
 | Hallazgo | Evidencia | Lección aprendida | Acción concreta | Issue | Prioridad | Estado en el tablero |
 | --- | --- | --- | --- | --- | --- | --- |
-| Un periodo se cierra con los cobros en cero si falla su carga | Sonda de componente sobre `f6d61fba`: control sella 35000, carga fallida sella 0 | Una etiqueta de aviso no es una guarda; la completitud viaja con la cifra | Guarda en la autorización del cierre; la corrección existe en la rama de #629 y se extrae o se libera | #759 | P0 | Por iniciar |
-| El mismo patrón puede repetirse en reparto, conciliación y puntos; `formatMoney` muestra «$0» para un desconocido; filtro de carga de cobros | Lectura de código; sin ejecutar | Un defecto recurrente (#406) necesita invariante, no parche local | Verificar agregado por agregado con fuentes fallidas; retirar «$0» como desconocido | #760 | P1 | Por iniciar |
+| Un periodo se cierra con los cobros en cero si falla su carga | Sonda de componente sobre `f6d61fba`: control sella 35000, carga fallida sella 0 | Una etiqueta de aviso no es una guarda; la completitud viaja con la cifra | Guarda en la autorización del cierre, ya en `main` por la PR #763 | #759 | P0 | Por liberar |
+| El costo repartido a una variante no conserva el total de origen | Sonda: origen 74400 centavos, reconocido 74410 | Redondear el unitario antes de distribuir rompe la conservación | Validaciones, precisión y conservación exacta de costos | #764 | P0 | Por iniciar |
+| El mismo patrón puede repetirse en reparto, conciliación y puntos; `formatMoney` muestra «$0» para un desconocido | Lectura de código; sin ejecutar. El filtro de carga de cobros quedó resuelto por la PR #763 | Un defecto recurrente (#406) necesita invariante, no parche local | Verificar agregado por agregado con fuentes fallidas; retirar «$0» como desconocido | #760 | P1 | Por iniciar |
 | Ninguna prueba recorre hasta el cierre; 0 de 23 specs de E2E | Conteo sobre `f6d61fba`; #633 bloqueada | Sin oráculo de composición, los defectos entre módulos los halla la operadora | Suite de cuatro ciclos de vida con tabla de control independiente | #761 | P1 | Por iniciar |
-| Excepciones del mes en curso invisibles; #629 sin liberar | `closeStatus()` cortocircuitea el mes en curso | La detección temprana debe vivir en el producto | Completar #629; decisión del PO preparada con opciones A/B/C | #629 | P1 | Bloqueado: decisión del PO y dictámenes |
+| Excepciones del mes en curso invisibles; #629 sin liberar | `closeStatus()` cortocircuitea el mes en curso | La detección temprana debe vivir en el producto | Completar #629; contrato y criterios del PO en la issue | #629 | P1 | En progreso: decisión del PO registrada |
 | Recorrido integral de cierre bloqueado por dependencias | #633 depende de #629, #632 y #601 | Un activo de prueba no debe esperar a las funcionalidades | #761 extrae la suite; #633 la reutiliza al desbloquearse | #633 | P1 | Bloqueado: dependencias |
-| Costos unitarios en flotante con tolerancia; sin prueba de conservación; #696 | 14 aserciones `toBeCloseTo` en 7 archivos | Lo distribuido debe sumar el total de origen | Primer corte de validaciones aritméticas sin esperar los umbrales (decisión del PO o Tech Lead) | #651 | P0 | Bloqueado: decisión de umbrales |
-| Cobro registrado en el pedido equivocado, invisible | #723 clasificada P2 por «no cambiar reglas de dinero» | El riesgo financiero se mide por consecuencia, no por diff | Recomendar P1; confirmar función canónica en las tres hojas | #723 | P2 | Testing |
+| Costos unitarios en flotante con tolerancia; sin prueba general de conservación; #696 | 14 aserciones `toBeCloseTo` en 7 archivos | Lo distribuido debe sumar el total de origen | Primer alcance independiente: validaciones, precisión y conservación exacta | #764 · #651 | P0 | #764 Por iniciar · #651 Bloqueado: umbrales no aprobados |
+| Cobro registrado en el pedido equivocado, invisible | #723 clasificada P2 por «no cambiar reglas de dinero» | El riesgo financiero se mide por consecuencia, no por diff | Prioridad P1 aprobada; confirmar función canónica en las tres hojas | #723 | P1 | Testing |
 | Folio distinto por pantalla; «Ver» no abre el pedido | Dos derivaciones en 1.31.0 | Un derivado con dos implementaciones diverge | Ya corregido; #761 fija la igualdad entre pantallas | PR #756 | — | Integrada en `main` (1.31.1) |
 | Causas del incidente sin resolver | Auditoría en curso | No presentar una causa raíz como conocida | Resolver H1–H11 al publicarse la auditoría | #758 | P1 | Bloqueado: auditoría en curso |
 | La primera retrospectiva sólo produjo funcionalidades | Épica #628; 61 cierres y 5 versiones frente a 2 hijas en Done | Todo incidente financiero deja regla, control o historia | Reglas en `AGENTS.md` y `docs/FINANCIAL-INTEGRITY.md`; comentario en la épica | #628 | — | Por iniciar (épica) |
-| Decisiones del PO que bloquean correcciones financieras | #629 y #651 llevan días bloqueadas | Un bloqueo sin escalación no se ve | Escalación propuesta: informar en cada sesión | — | — | Propuesta pendiente de aprobación |
+| Decisiones del PO que bloquean correcciones financieras | #629 y #651 llevaron días bloqueadas | Un bloqueo sin escalación no se ve | Protocolo aprobado de siete pasos ante un defecto crítico | — | — | Regla en `AGENTS.md` |
 
 Las mejoras de proceso quedan como regla y no generan historia: clasificación por consecuencia, dictamen de Integridad Financiera separado, precedencia del incidente financiero, correcciones de integridad antes que funcionalidades y análisis de compatibilidad histórica.
 
@@ -143,14 +149,14 @@ Cada hipótesis se resuelve como confirmada, descartada o parcial, citando su fu
 | # | Hipótesis | Qué la resolvería |
 | --- | --- | --- |
 | H1 | Los pedidos entregados sin fecha son sólo dato heredado, o existe hoy una vía que los produce. | Buscar registros creados después de la evidencia de entregas (#333) en ese estado. |
-| H2 | Hay cobros que el cierre no carga porque su pedido no cumple el filtro de señales de la pantalla. | Contar pedidos con pagos y sin entregas, sin anticipo y sin contador de cobros. |
+| H2 | Hubo cobros que el cierre no cargaba en datos reales por el filtro de señales de la pantalla. El mecanismo quedó corregido en código por la PR #763. | Contar pedidos con pagos y sin entregas, sin anticipo y sin contador de cobros. |
 | H3 | Qué combinaciones de estado, entrega y cobro existen en los datos reales y cómo las clasifica el cierre. | Matriz de combinaciones contra la cobertura del motor. |
 | H4 | Qué parte de la diferencia con la revisión manual y el banco explica cada causa: fechas ausentes, medio o fecha de cobro, transferencias, tarjeta mixta, repartos previos. | Conciliación por origen, sin ajustes de compensación. |
-| H5 | Si hay doble reconocimiento u omisión de costos, y si la distribución de costo unitario conserva los totales de compra. | Conciliar compras contra costo reconocido. |
-| H6 | Si se perdió información de líneas al editar pedidos, convertir variantes o migrar. La issue #757 reporta una regresión que reproduce la pérdida de precio y costo de una entrega al editar el pedido; está pendiente de Testing independiente. | Comparar entregas contra líneas vigentes. |
+| H5 | Si hay doble reconocimiento u omisión de costos, y si la distribución de costo unitario conservó los totales de compra. Existe un mecanismo sintético que no los conserva en variantes (#764). | Conciliar compras contra costo reconocido. |
+| H6 | Si se perdió información de líneas al editar pedidos, convertir variantes o migrar. La corrección de #757 está integrada en `main` (1.31.2). | Comparar entregas contra líneas vigentes. |
 | H7 | Si las conversiones de noviembre conservaron venta, costo, cobro e inventario una sola vez. | Revisar cada conversión con las reglas vigentes en su fecha. |
 | H8 | Qué cifras se mostraron sin estado y qué decisiones dependieron de ellas. | Recorrido de las decisiones de reparto y pago del periodo. |
-| H9 | Si ocurrió en producción un cierre sellado con una fuente incompleta. | Revisar los sellos del periodo contra los cobros existentes. |
+| H9 | Si ocurrió en producción un cierre sellado con una fuente incompleta. La guarda está en `main` desde la PR #763. | Revisar los sellos del periodo contra los cobros existentes. |
 | H10 | La causa raíz del incidente. | Auditoría definitiva. |
 | H11 | Un cliente desactualizado (PWA en caché) o una escritura directa por SDK puede sellar un periodo con totales que el servidor no recalcula. | Revisar la regla `closes` y el control de versión del cliente. Permite decidir si la autorización de cierre debe validarse en servidor. |
 
@@ -162,5 +168,5 @@ El mecanismo de seguimiento es la issue #758; la memoria del proyecto conserva l
 - [docs/FINANCIAL-INTEGRITY.md](../FINANCIAL-INTEGRITY.md).
 - [LOOPS.md](../../LOOPS.md) y [modelo operativo](../agent-operating-model.md).
 - Épica y historias: #628, #629, #630, #631, #632, #633, #651.
-- Integrada en `main` como 1.31.1: PR #756. Correcciones en curso al escribir esto, pendientes de Testing independiente: PR #657 (#629), PR #741 (#723), #757.
+- Integradas en `main`: PR #756 (1.31.1), #757 (1.31.2) y #763 (1.31.3, corrección de #759). En curso, pendiente de Testing independiente: PR #657 (#629), PR #741 (#723).
 - Seguimiento del complemento con la auditoría definitiva: #758.
