@@ -105,6 +105,7 @@ describe("IncidentSheet cierre sin cambio (#560)", () => {
     fireEvent.change(within(dialog).getByLabelText(/Motivo/i), { target: { value: "No se hizo el cambio" } });
     fireEvent.click(within(dialog).getByRole("button", { name: /^Cerrar sin cambio$/ }));
 
+    expect(screen.queryByText(/No se puede confirmar esta solución tal como quedó acordada/)).toBeNull();
     expect(await screen.findByRole("alert")).toHaveTextContent("Sin conexión");
     expect(screen.getByRole("dialog", { name: "Cerrar sin cambio" })).toBeTruthy();
     const retry = within(screen.getByRole("dialog", { name: "Cerrar sin cambio" })).getByRole("button", { name: /^Cerrar sin cambio$/ });
