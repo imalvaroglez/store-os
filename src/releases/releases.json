@@ -1,5 +1,13 @@
 [
   {
+    "version": "1.31.2",
+    "date": "2026.12.07",
+    "title": "Protección de importes de pedidos entregados",
+    "notes": [
+      "Al editar un pedido se conserva el precio y el costo que respaldan sus entregas registradas. Las líneas pendientes se pueden editar."
+    ]
+  },
+  {
     "version": "1.31.1",
     "date": "2026.12.07",
     "title": "Consulta de pedidos desde el cierre mensual",
