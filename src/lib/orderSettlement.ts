@@ -186,5 +186,5 @@ export type SettlementCloseEvidence = {
   orders: Record<string, SettlementProof>;
   retainedCosts: Record<string, { productName: string; costCents: number; orderCents: number }>;
   expenses: Record<string, CloseExpenseProof>;
-  pending?: Array<{ period: string; reference: string; reason: string }>;
+  pending?: Array<{ period: string; reference: string; reason: string; scope?: "collections" | "result" }>;
 };

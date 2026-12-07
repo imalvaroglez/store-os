@@ -96,6 +96,7 @@ export type MonthlyClose = {
   settlement?: {
     advanceCents: number; receivablesCents: number; refundExposureCents: number;
     equipmentCents: number; packagingPurchasesCents: number; pendingExpensesCents: number;
+    reconciliationNotes?: Array<{ reference: string; reason: string }>;
   };
   salesCents: number;
   /** #455 r3 (UX): the NET effect of confirmed posventa adjustments this
@@ -834,8 +835,13 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     if (recognized) coverage.deliveredWithoutDate = coverage.deliveredWithoutDate.filter((row) => row.orderId !== orderId);
   }
 
+  const reconciliationNotes: Array<{ reference: string; reason: string }> = [];
   for (const exception of settlementEvidence?.pending ?? []) {
     if (exception.period !== monthKey) continue;
+    if (exception.scope === "collections") {
+      reconciliationNotes.push({ reference: exception.reference, reason: exception.reason });
+      continue;
+    }
     const existing = coverage.unreadableData.find((row) => row.reference === exception.reference);
     if (existing) existing.reason = exception.reason;
     else coverage.unreadableData.push({ orderId: "", reference: exception.reference, reason: exception.reason });
@@ -844,7 +850,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
   coverage.complete =
     coverage.deliveredWithoutDate.length === 0 &&
     coverage.linesWithoutCost.length === 0 &&
-    coverage.unconfirmedCollections.length === 0 &&
+    (settlement !== undefined || coverage.unconfirmedCollections.length === 0) &&
     coverage.deliveredWithoutLine.length === 0 &&
     coverage.unreadableData.length === 0 &&
     coverage.unreadableExpenses.length === 0 &&
@@ -853,7 +859,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
   return {
     month,
     monthLabel: `${MONTH_NAMES[month.month - 1]} ${month.year}`,
-    ...(settlement ? { settlement } : {}),
+    ...(settlement ? { settlement: { ...settlement, ...(reconciliationNotes.length > 0 ? { reconciliationNotes } : {}) } } : {}),
     salesCents,
     posventaAdjustmentCents,
     costCents,

@@ -1131,3 +1131,27 @@ describe("monthly close by full settlement", () => {
     expect(duplicate.coverage.complete).toBe(false);
   });
 });
+
+it("keeps cash-only reconciliation outstanding without blocking a proven operating close", () => {
+  const month = { year: 2026, month: 11 };
+  const legacy = order({ id: "order-paid5", orderStatus: "delivered", paymentStatus: "paid", deposit: 100,
+    items: [{ productName: "Pieza", quantity: 1, subtotal: 100, unitPrice: 100, cost: 30 }],
+  });
+  const evidence = {
+    startsIn: "2026-11",
+    orders: { [legacy.id]: { kind: "settled" as const, date: "2026-11", orderCents: 10000, legacyCents: 10000 } },
+    retainedCosts: {}, expenses: {},
+    pending: [{ period: "2026-11", reference: "corte-1", reason: "Falta el cobro fechado", scope: "collections" as const }],
+  };
+  const close = monthlyClose(inputs({ month, orders: [legacy], settlementEvidence: evidence }));
+  expect(close).toMatchObject({
+    salesCents: 10000, collectionsCents: 0, coverage: { complete: true },
+    settlement: { reconciliationNotes: [{ reference: "corte-1", reason: "Falta el cobro fechado" }] },
+  });
+  expect(close.coverage.unconfirmedCollections).toHaveLength(1);
+
+  const withoutSettlement = monthlyClose(inputs({
+    month, orders: [legacy], settlementEvidence: { ...evidence, orders: {} },
+  }));
+  expect(withoutSettlement).toMatchObject({ salesCents: 0, coverage: { complete: false } });
+});

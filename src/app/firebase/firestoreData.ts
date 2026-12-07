@@ -847,7 +847,8 @@ export async function loadSettlementCloseEvidence(storeId: string): Promise<Sett
       || (evidence.pending !== undefined && (!Array.isArray(evidence.pending)
         || evidence.pending.some((exception: Record<string, unknown>) =>
           !record(exception) || !validPeriod(exception.period) || typeof exception.reference !== "string"
-          || typeof exception.reason !== "string")))) {
+          || typeof exception.reason !== "string" || (exception.scope !== undefined
+            && exception.scope !== "result" && exception.scope !== "collections"))))) {
       throw new CloseSourcesConflict();
     }
   }

@@ -636,6 +636,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       const snapshot = buildCloseSnapshot({
         storeId: activeStoreId, close: recalculated, uid: draftOwnerId,
         now: new Date().toISOString(), version: nextCloseVersion(resultOf(fresh.existing)?.version),
+        reconciliationVerified: !!verification && verification.sourceFingerprint === collectionsSourcesFingerprint(recalculated),
       });
       await authorizeMonthlyClose(snapshot, core.pointOperations, isCurrent);
       setReviewed(null);
@@ -793,6 +794,10 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             )}
           </Card>
         )}
+
+        {close.settlement?.reconciliationNotes?.map((item) => (
+          <p key={item.reference} className="text-sm text-on-surface-soft">{item.reason}</p>
+        ))}
 
         {/* Collections: a DIFFERENT flow — money received in the period, never
             an extra profit line inside the formula. */}
