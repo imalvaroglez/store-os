@@ -1,5 +1,13 @@
 [
   {
+    "version": "1.31.4",
+    "date": "2026.12.07",
+    "title": "Regularizaciones históricas en el cierre mensual",
+    "notes": [
+      "El cierre mensual muestra las entregas históricas por mes cuando ese periodo está acreditado y refleja los ajustes contables por surtidos internos."
+    ]
+  },
+  {
     "version": "1.31.3",
     "date": "2026.12.07",
     "title": "Verificación de fuentes antes del cierre",
