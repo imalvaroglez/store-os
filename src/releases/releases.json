@@ -1,5 +1,29 @@
 [
   {
+    "version": "1.31.3",
+    "date": "2026.12.07",
+    "title": "Verificación de fuentes antes del cierre",
+    "notes": [
+      "El cierre espera lecturas completas de sus fuentes financieras. Si no se pueden verificar los datos o cambian después de la revisión, el periodo queda en revisión."
+    ]
+  },
+  {
+    "version": "1.31.2",
+    "date": "2026.12.07",
+    "title": "Protección de importes de pedidos entregados",
+    "notes": [
+      "Al editar un pedido se conserva el precio y el costo que respaldan sus entregas registradas. Las líneas pendientes se pueden editar."
+    ]
+  },
+  {
+    "version": "1.31.1",
+    "date": "2026.12.07",
+    "title": "Consulta de pedidos desde el cierre mensual",
+    "notes": [
+      "El detalle del cierre muestra el mismo folio que Pedidos. La acción Ver abre la consulta del pedido correspondiente."
+    ]
+  },
+  {
     "version": "1.31.0",
     "date": "2026.12.07",
     "title": "Puntos de venta al centavo y precios por categoría sin salir de Estrategia",

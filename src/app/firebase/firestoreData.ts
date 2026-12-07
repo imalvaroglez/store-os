@@ -53,7 +53,7 @@ import { rulesSignature } from "../../lib/pricingRules";
 import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../features/orders/installments";
 import { DeliveryEvidenceError, deliveryEvidenceError, deliveryValidationError, orderFullyDelivered } from "../../lib/deliveries";
 import { buildManualPriceEvents, priceChangeEvent, type PriceChangeEvent, type RuleChangeEvent } from "../../lib/priceDiagnostics";
-import { buildCloseSnapshot, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
+import { buildCloseSnapshot, CloseSourcesConflict, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
 import { buildProfitDistributionDoc, type ProfitDistributionDoc } from "../../lib/profitDistribution";
 import {
   INHERITED_DEPOSIT_PAYMENT_ID,
@@ -688,12 +688,14 @@ export async function authorizeProfitDistribution(
 /** #458: read the latest AUTHORIZED close snapshot for a period (if any). */
 export async function loadLatestClose(
   storeId: string,
-  period: string
+  period: string,
+  fromServer = false,
 ): Promise<(CloseSnapshotDoc & { id: string }) | null> {
   const { db } = getFirebase();
-  const snap = await getDocs(
+  const snap = await (fromServer ? getDocsFromServer : getDocs)(
     query(collection(db, "closes"), where("storeId", "==", storeId), where("period", "==", period))
   );
+  if (fromServer && snap.metadata.hasPendingWrites) throw new CloseSourcesConflict();
   const docs = snap.docs.map((d) => ({ ...(d.data() as CloseSnapshotDoc), id: d.id }));
   if (docs.length === 0) return null;
   return docs.sort((a, b) => (b.version ?? 0) - (a.version ?? 0))[0];
@@ -763,14 +765,53 @@ export async function updatePointCommission(
   });
 }
 
+/** The close needs complete server reads scoped to its own store. */
+export async function loadCloseCore(storeId: string) {
+  const { db } = getFirebase();
+  async function read<T>(name: string): Promise<Array<T & { id: string }>> {
+    const snapshot = await getDocsFromServer(query(collection(db, name), where("storeId", "==", storeId)));
+    if (snapshot.metadata.hasPendingWrites) throw new CloseSourcesConflict();
+    return snapshot.docs.map((entry) => ({ ...(entry.data() as T), id: entry.id }));
+  }
+  const [rawOrders, expenses, pointOperations, points] = await Promise.all([
+    read<Order>("orders"), read<LooseExpense>("expenses"),
+    read<PointOperation>("pointOperations"), read<PointOfSale>("points"),
+  ]);
+  // Incomplete point evidence must not be silently omitted by the close.
+  const dated = (value: string | undefined) => !!value && /^\d{4}-\d{2}-\d{2}/.test(value)
+    && Number.isFinite(Date.parse(value));
+  for (const op of pointOperations) {
+    if (op.kind === "corte" && op.status !== "anulado"
+      && (!dated(op.effectiveDate) || !op.totals || !Number.isSafeInteger(op.totals.grossSaleCents)
+      || !Number.isSafeInteger(op.totals.commissionCents))) throw new CloseSourcesConflict();
+    if (op.kind === "cobro" && (!dated(op.date) || !Number.isSafeInteger(op.amountCents))) {
+      throw new CloseSourcesConflict();
+    }
+  }
+  const orders = rawOrders.map((order) => migrateOrder(order));
+  // Catalog prices are irrelevant here. Only a missing historical cost can
+  // need a server read of that particular product's transition base.
+  const productIds = new Set(orders.flatMap((order) => orderItems(order)
+    .flatMap((item) => item.cost === undefined && item.productId ? [item.productId] : [])));
+  const products = (await Promise.all([...productIds].map(async (id) => {
+    const snapshot = await getDocFromServer(doc(db, "products", id));
+    if (snapshot.metadata.hasPendingWrites) throw new CloseSourcesConflict();
+    if (snapshot.exists() && snapshot.get("storeId") === storeId) return { ...snapshot.data(), id } as Product;
+    return undefined;
+  }))).filter((product) => product !== undefined);
+  return { orders, expenses, products, pointOperations, points };
+}
+
 /** #458: authorize the official close — IDEMPOTENT by deterministic doc id:
  * a retry (double click, reconnect) lands on the same doc and returns the
  * authorized snapshot without a second write. Firestore rules enforce
  * OWNER-ONLY creation (#202 closes contract); a rejected write propagates. */
 export async function authorizeMonthlyClose(
   snapshot: ReturnType<typeof buildCloseSnapshot>,
-  reviewedPointOperations?: PointOperation[]
+  reviewedPointOperations: PointOperation[],
+  isReviewCurrent: () => boolean,
 ): Promise<{ id: string; version: number }> {
+  if (snapshot.coverageComplete !== true || !isReviewCurrent?.()) throw new CloseSourcesConflict();
   const { db } = getFirebase();
   // #458 r3 (UX review): a DIRECT get of a doc that may not exist makes the
   // rules dereference resource.data on null → permission-denied (the FIRST
@@ -784,24 +825,22 @@ export async function authorizeMonthlyClose(
     return { id: sameIntent.docs[0].id, version: data.version ?? snapshot.version };
   }
   const revisionRef = doc(db, "adminStores", snapshot.storeId, "pointCloseRevisions", snapshot.period);
-  const pointRevision = reviewedPointOperations === undefined
-    ? undefined
-    : (await getDocFromServer(revisionRef)).data()?.revision ?? 0;
-  if (reviewedPointOperations !== undefined) {
-    const ops = await getDocsFromServer(query(collection(db, "pointOperations"), where("storeId", "==", snapshot.storeId)));
-    const currentOps = ops.docs.map((record) => ({ ...record.data(), id: record.id }) as PointOperation);
-    const reviewed = reviewedPointOperations.filter((op) => op.storeId === snapshot.storeId);
-    if (pointCloseSignature(currentOps, snapshot.period) !== pointCloseSignature(reviewed, snapshot.period)) {
-      throw pointCloseConflict();
-    }
+  const pointRevision = (await getDocFromServer(revisionRef)).data()?.revision ?? 0;
+  const ops = await getDocsFromServer(query(collection(db, "pointOperations"), where("storeId", "==", snapshot.storeId)));
+  const currentOps = ops.docs.map((record) => ({ ...record.data(), id: record.id }) as PointOperation);
+  const reviewed = reviewedPointOperations.filter((op) => op.storeId === snapshot.storeId);
+  if (pointCloseSignature(currentOps, snapshot.period) !== pointCloseSignature(reviewed, snapshot.period)) {
+    throw pointCloseConflict();
   }
   try {
-    await setDoc(doc(db, "closes", snapshot.id), {
-      ...snapshot,
-      ...(pointRevision === undefined ? {} : { pointRevision }),
+    // A transaction fails offline. A queued write could otherwise be sent
+    // after the operator's review has already become invalid.
+    await runTransaction(db, async (tx) => {
+      if (!isReviewCurrent()) throw new CloseSourcesConflict();
+      tx.set(doc(db, "closes", snapshot.id), { ...snapshot, pointRevision });
     });
   } catch (error) {
-    if (pointRevision !== undefined && (error as { code?: string })?.code === "permission-denied") {
+    if ((error as { code?: string })?.code === "permission-denied") {
       const latestRevision = (await getDocFromServer(revisionRef)).data()?.revision ?? 0;
       if (latestRevision !== pointRevision) throw pointCloseConflict();
     }
@@ -4087,9 +4126,10 @@ export function adoptedCostBaseDocId(storeId: string, productId: string, variant
   return `${storeId}__${productId}__${variantId ?? "-"}`;
 }
 
-export async function loadAdoptedCostBases(storeId: string): Promise<Array<AdoptedCostBaseDoc & { id: string }>> {
+export async function loadAdoptedCostBases(storeId: string, fromServer = false): Promise<Array<AdoptedCostBaseDoc & { id: string }>> {
   const { db } = getFirebase();
-  const snap = await getDocs(query(collection(db, "costBases"), where("storeId", "==", storeId)));
+  const snap = await (fromServer ? getDocsFromServer : getDocs)(query(collection(db, "costBases"), where("storeId", "==", storeId)));
+  if (fromServer && snap.metadata.hasPendingWrites) throw new CloseSourcesConflict();
   return snap.docs.map((entry) => ({ ...(entry.data() as AdoptedCostBaseDoc), id: entry.id }));
 }
 
@@ -4106,12 +4146,16 @@ export async function adoptCostBase(base: AdoptedCostBaseDoc): Promise<AdoptedCo
   });
 }
 
-export async function loadOrderPaymentsDocs(orderIds: string[]): Promise<Record<string, OrderPayment[]>> {
+export async function loadOrderPaymentsDocs(orderIds: string[], fromServer = false): Promise<Record<string, OrderPayment[]>> {
   const { db } = getFirebase();
   const result: Record<string, OrderPayment[]> = {};
-  for (const orderId of orderIds) {
-    const snap = await getDocs(query(collection(db, "orders", orderId, "payments")));
-    result[orderId] = snap.docs.map((doc) => ({ ...(doc.data() as OrderPayment), id: doc.id }));
+  const batchSize = fromServer ? 8 : 1;
+  for (let start = 0; start < orderIds.length; start += batchSize) {
+    await Promise.all(orderIds.slice(start, start + batchSize).map(async (orderId) => {
+      const snap = await (fromServer ? getDocsFromServer : getDocs)(collection(db, "orders", orderId, "payments"));
+      if (fromServer && snap.metadata.hasPendingWrites) throw new CloseSourcesConflict();
+      result[orderId] = snap.docs.map((doc) => ({ ...(doc.data() as OrderPayment), id: doc.id }));
+    }));
   }
   return result;
 }
@@ -4190,10 +4234,12 @@ export async function convertOrderToFirstSurtidoTx(params: {
 /** #631: load the period's reconciliation (null = sin cotejar todavía). */
 export async function loadCloseReconciliation(
   storeId: string,
-  period: string
+  period: string,
+  fromServer = false,
 ): Promise<CloseReconciliationDoc | null> {
   const { db } = getFirebase();
-  const snap = await getDoc(doc(db, "closeReconciliations", closeReconciliationDocId(storeId, period)));
+  const snap = await (fromServer ? getDocFromServer : getDoc)(doc(db, "closeReconciliations", closeReconciliationDocId(storeId, period)));
+  if (fromServer && snap.metadata.hasPendingWrites) throw new CloseSourcesConflict();
   if (!snap.exists()) return null;
   return { ...(snap.data() as CloseReconciliationDoc), id: snap.id };
 }

@@ -1,9 +1,10 @@
 import type { LooseExpense, Order, OrderPayment, PointOperation } from "../types";
 import { orderAmountCents } from "./orderMoney";
-import { effectiveOrderStatus, orderItems } from "./orders";
+import { effectiveOrderStatus, orderItems, orderReference as canonicalOrderReference } from "./orders";
 import { LOOSE_EXPENSE_CATEGORY_LABEL } from "../types";
 import { incidentSaleAdjustmentCents } from "./orderMoney";
 import { stockDimensionKey } from "./inventory";
+import { deliveryValuationItem } from "./deliveries";
 
 // #129 — etapa lista: vista previa de cierre mensual (SOLO LECTURA).
 // Una sola fuente de cálculo, por mes calendario de CDMX, en centavos:
@@ -198,7 +199,7 @@ export function monthKeyOf(month: CloseMonth): string {
 }
 
 function orderReference(order: Order): string {
-  return `#${order.id.replace(/^order_?/, "").slice(0, 6).toUpperCase() || order.id.slice(0, 6)}`;
+  return `#${canonicalOrderReference(order.id)}`;
 }
 
 /** #630: the transition base of a delivered line with no captured cost — the
@@ -320,7 +321,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
         if (cdmxMonthKey(delivery.deliveredAt) !== monthKey) continue;
         for (const line of delivery.lines) {
           if (!Number.isInteger(line.quantity) || line.quantity <= 0) continue;
-          const item = items.find((candidate) => stockDimensionKey(candidate.productId ?? "", candidate.variantId) === stockDimensionKey(line.productId, line.variantId));
+          const item = deliveryValuationItem(items, line);
           if (!item) {
             // The delivery declares pieces whose line left the order: the
             // evidence stays VISIBLE (review r2: never silently dropped).

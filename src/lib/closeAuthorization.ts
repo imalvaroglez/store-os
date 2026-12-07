@@ -54,6 +54,7 @@ export function closeStatus(input: {
    * longer matches the live origins — the verification is stale and must be
    * redone before the period can be declared íntegro. */
   reconciliationStale?: boolean;
+  sourcesIssue?: string;
 }): CloseStatus {
   const { month, today, close, existing } = input;
   const monthName = `${MONTH_NAMES[month.month - 1]}`;
@@ -92,6 +93,7 @@ export function closeStatus(input: {
   }
 
   const impediments: CloseImpediment[] = [];
+  if (input.sourcesIssue) impediments.push({ reason: input.sourcesIssue });
   const c = close.coverage;
   if (c.deliveredWithoutDate.length > 0) {
     impediments.push({ reason: `Faltan fechas de entrega verificables que podrían afectar ${monthName}`, queue: "pedidos" });
@@ -119,6 +121,9 @@ export function closeStatus(input: {
     impediments.push({ reason: "La conciliación de cobros quedó desactualizada: los cobros cambiaron después de cotejarse. Vuelve a cotejar y guardar." });
   }
 
+  if (!c.complete && impediments.length === 0) {
+    impediments.push({ reason: "La cobertura financiera del periodo está incompleta." });
+  }
   if (impediments.length > 0) {
     return { state: "en_revision", canClose: false, impediments };
   }
@@ -167,6 +172,13 @@ export function snapshotFingerprint(close: MonthlyClose): string {
     hash = (hash * 31 + source.charCodeAt(i)) | 0;
   }
   return `fp_${(hash >>> 0).toString(36)}`;
+}
+
+export class CloseSourcesConflict extends Error {
+  constructor() {
+    super("Las fuentes del cierre cambiaron o no se pudieron verificar. Vuelve a revisar las cifras antes de cerrar.");
+    this.name = "CloseSourcesConflict";
+  }
 }
 
 /** The immutable versioned snapshot (Firestore rules demand id==body.id and
