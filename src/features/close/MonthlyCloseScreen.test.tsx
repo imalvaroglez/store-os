@@ -502,6 +502,17 @@ describe("#594 — el cierre sella la revisión que se vio en la vista previa", 
     expect(mocks.authorizeMonthlyClose.mock.calls[0][1]).toBe(reviewed);
   });
 
+  it("opens the exact order shown with its canonical folio", async () => {
+    const id = "order_abcdef-123456";
+    mocks.state.orders = [{ ...contractOrder, id }];
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click((await screen.findByText("Ventas de productos entregados")).closest("button")!);
+    const detail = within(await screen.findByRole("dialog"));
+    expect(detail.getByText("#123456")).toBeInTheDocument();
+    fireEvent.click(detail.getByRole("button", { name: "Ver" }));
+    expect(window.location.pathname).toBe("/pedidos/order_abcdef-123456/ver");
+  });
+
   it("el detalle de ventas usa una referencia legible y oculta IDs internos de cortes", async () => {
     asOwnerOfLastMonth([lastMonthCut("corte_id_interno_123")]);
     fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
