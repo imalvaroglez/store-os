@@ -904,6 +904,7 @@ test("catalog filters search 300 synthetic products by key without horizontal ov
 
   const widths = await page.evaluate(() => ({ viewport: window.innerWidth, document: document.documentElement.scrollWidth }));
   expect(widths.document).toBeLessThanOrEqual(widths.viewport);
+});
 
 test("an order line requires a configured size from its selected color (#695)", async ({ sharedPage: page }, testInfo) => {
   await page.setViewportSize(testInfo.project.use.viewport ?? { width: 1280, height: 800 });
