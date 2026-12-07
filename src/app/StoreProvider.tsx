@@ -52,6 +52,7 @@ import {
   savePointIdentityTrusted,
   type PointRename,
   registerPointCutTrusted,
+  managePointOperationIntentTrusted,
   registerPointCutPaymentTrusted,
   annulPointCutTrusted,
   correctPointCutTrusted,
@@ -62,7 +63,6 @@ import {
   withdrawExhibitorsTrusted,
   type StockPointLine,
   type StockPointResult,
-  type WithdrawLine,
   type WithdrawResult,
   type DeliverExhibitorLine,
   type DeliverExhibitorsResult,
@@ -75,7 +75,9 @@ import {
   loadCardPayments,
   saveCardPayment,
   convertOrderToFirstSurtidoTx,
+  updatePointCommission as updatePointCommissionTx,
 } from "./firebase/firestoreData";
+import type { CommissionFraction } from "../lib/pointCutCommission";
 import { effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, paymentStatusForOrder } from "../lib/orders";
 import { deliveryWithBalanceBlocked, sameInstallmentPlan, uncoveredBalanceCents } from "../features/orders/installments";
 import {
@@ -487,12 +489,16 @@ type StoreContextValue = {
   /** #524: create/update a point of sale (config doc, client-writable). */
   savePoint: (point: PointOfSale) => Promise<void>;
   renamePoint: (input: PointRename) => Promise<boolean>;
+  /** #599: edit the point's SUGGESTED commission — prospective only; the
+   * saved point is applied at once. */
+  updatePointCommission: (point: PointOfSale, commission: CommissionFraction) => Promise<void>;
   /** #524: convert a confirmed order into a point's first surtido (trusted
    * callable; idempotent per intentId). */
   convertOrderToFirstSurtido: (params: { storeId: string; pointId: string; orderId: string; physicalDate: string; intentId: string }) => Promise<ConvertOrderResult>;
   /** #524: register a point's corte (sales + write-offs + confirmed
    * commission, effective date) through the trusted callable. */
   registerPointCut: (params: RegisterPointCutParams) => Promise<RegisterPointCutResult>;
+  managePointOperationIntent: (input: Parameters<typeof managePointOperationIntentTrusted>[0]) => ReturnType<typeof managePointOperationIntentTrusted>;
   /** #524: register a corte's full payment on its real date + method. */
   registerPointCutPayment: (params: RegisterPointCutPaymentParams) => Promise<RegisterPointCutPaymentResult>;
   /** #524: annul the latest unpaid corte (motive required). */
@@ -504,7 +510,7 @@ type StoreContextValue = {
    * confirmed by the operator); republishes public availability after. */
   stockPoint: (params: { storeId: string; pointId: string; physicalDate: string; intentId: string; lines: StockPointLine[] }) => Promise<StockPointResult>;
   /** #524: return sellable pieces from the point to their exact variant. */
-  withdrawFromPoint: (params: { storeId: string; pointId: string; intentId: string; lines: WithdrawLine[] }) => Promise<WithdrawResult>;
+  withdrawFromPoint: (params: Parameters<typeof withdrawFromPointTrusted>[0]) => Promise<WithdrawResult>;
   /** #524 Exhibidores: register one fixture delivery (rows of name + pieces
    * + optional unit cost; apertura flag) through the trusted callable. */
   deliverPointExhibitors: (params: {
@@ -1816,6 +1822,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       dispatch({ type: "UPSERT_POINT", point });
       return true;
     },
+    updatePointCommission: async (point, commission) => {
+      requireAuthenticatedUser();
+      const saved = await updatePointCommissionTx(point, commission);
+      dispatch({ type: "UPSERT_POINT", point: saved });
+    },
     convertOrderToFirstSurtido: async (params) => {
       requireAuthenticatedUser();
       return convertOrderToFirstSurtidoTx(params);
@@ -1823,6 +1834,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     registerPointCut: async (params) => {
       requireAuthenticatedUser();
       return registerPointCutTrusted(params);
+    },
+    managePointOperationIntent: async (input) => {
+      requireAuthenticatedUser();
+      return managePointOperationIntentTrusted(input);
     },
     registerPointCutPayment: async (params) => {
       requireAuthenticatedUser();
