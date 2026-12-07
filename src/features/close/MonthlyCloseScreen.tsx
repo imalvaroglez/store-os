@@ -149,7 +149,7 @@ function FigureDetailSheet({
             <div className="flex items-baseline gap-2 shrink-0">
               <span className="tnum">{signedMoney(row.amountCents)}</span>
               {row.orderId && (
-                <Button size="sm" variant="ghost" className="px-2! py-0! min-h-0! text-xs!" onClick={() => navigate("/pedidos")}>
+                <Button size="sm" variant="ghost" className="px-2! py-0! min-h-0! text-xs!" onClick={() => navigate(`/pedidos/${encodeURIComponent(row.orderId!)}/ver`)}>
                   Ver
                 </Button>
               )}

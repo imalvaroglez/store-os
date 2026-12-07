@@ -387,7 +387,7 @@ describe("#456 — detalles trazables y conciliación", () => {
     expect(dec.costCents).toBe(20000);
     // Detalle de ventas: UNA fila con fecha efectiva, folio y producto.
     expect(dec.details.sales).toHaveLength(1);
-    expect(dec.details.sales[0]).toMatchObject({ amountCents: 50000, date: "2026-12-15", productName: "Collar", reference: "#NOV" });
+    expect(dec.details.sales[0]).toMatchObject({ amountCents: 50000, date: "2026-12-15", productName: "Collar", reference: "#DERNOV" });
     expect(dec.details.costs[0]).toMatchObject({ amountCents: -20000, date: "2026-12-15" });
     // Noviembre: sin ventas NI costos; el anticipo SÍ es cobro del mes.
     const nov = monthlyClose({ ...inputs, month: M(2026, 11) });
