@@ -230,3 +230,16 @@ Cada issue documenta su evidencia y, si está bloqueada, el impedimento real y c
 - [Modelo operativo](agent-operating-model.md): el contrato de la issue incorpora la clase de riesgo y el dictamen separado.
 - La PR #674 (borrador) propone la sección «Registros confirmados y correcciones auditables»; desarrolla los invariantes de trazabilidad y conservación histórica de este documento. Su contrato técnico pertenece a `docs/ARCHITECTURE.md` y no se duplica aquí.
 - `README.md` presenta a Store OS como un cuaderno que no es sistema de contabilidad, mientras el cierre mensual y el reparto se operan en el producto. La definición de producto corresponde al PO; este documento no la cambia.
+
+
+## Reconocimiento operativo por liquidación
+
+La configuración contable de una tienda puede activar el reconocimiento de pedidos por liquidación total desde un mes expresamente autorizado. El cambio no reabre periodos sellados ni cambia la política fiscal o el reconocimiento de otras tiendas.
+
+- El importe íntegro del pedido y su costo histórico se reconocen en el mes en que la suma acreditada de cobros y créditos aplicados cubre el total efectivo. La fecha comercial, la creación del registro, la fecha prometida y la entrega conservan significado propio.
+- Los anticipos y abonos siguen contando como cobros en su fecha real. La venta espera la liquidación. Los créditos aplicados liquidan el pedido receptor y conservan el origen del dinero, sin sumar caja.
+- Los pedidos cancelados que carecen de venta efectiva, las consignaciones y los surtidos internos no generan ventas ni cuentas por cobrar. Los cobros de un pedido cancelado conservan su rastro hasta resolver su devolución.
+- En puntos de venta se reconocen las ventas verificadas en el corte. La comisión corresponde al importe acordado en cada corte. Los cobros siguen el registro fechado de dinero recibido.
+- El costo procede de las líneas históricas. Archivar una ficha no cambia su precio ni su costo registrado. Las compras de empaque, el consumo asignado y las adquisiciones de equipo conservan su procedencia para evitar duplicidades.
+- Las correcciones históricas se registran por revisión inmutable, con origen y responsable. La prueba puede tener precisión mensual. Las fechas de entrega o captura no sustituyen un cobro. Un importe o costo pendiente se declara explícitamente y conserva el bloqueo aplicable.
+- En el cierre por liquidación, una diferencia exclusivamente de conciliación queda visible y registrada en la versión autorizada. Si falta evidencia de liquidación, costo, gasto o hay un fallo de lectura, el resultado operativo sigue incompleto y se impide autorizarlo.

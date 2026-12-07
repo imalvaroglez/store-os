@@ -18,6 +18,7 @@ import {
   query,
   runTransaction,
   setDoc,
+  type DocumentData,
   type Transaction,
   type Unsubscribe,
   updateDoc,
@@ -55,6 +56,7 @@ import { DeliveryEvidenceError, deliveryEvidenceError, deliveryValidationError, 
 import { buildManualPriceEvents, priceChangeEvent, type PriceChangeEvent, type RuleChangeEvent } from "../../lib/priceDiagnostics";
 import { buildCloseSnapshot, CloseSourcesConflict, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
 import type { HistoricalFinancialAdjustment } from "../../lib/monthlyClose";
+import { validPeriod, type SettlementCloseEvidence } from "../../lib/orderSettlement";
 import { buildProfitDistributionDoc, type ProfitDistributionDoc } from "../../lib/profitDistribution";
 import {
   INHERITED_DEPOSIT_PAYMENT_ID,
@@ -819,6 +821,38 @@ export async function loadHistoricalFinancialAdjustments(storeId: string, period
     }
     return [data as HistoricalFinancialAdjustment];
   });
+}
+
+/** Financial policy and documentary evidence share one immutable, store-scoped revision. */
+export async function loadSettlementCloseEvidence(storeId: string): Promise<SettlementCloseEvidence | undefined> {
+  const { db } = getFirebase();
+  const result = await getDocsFromServer(query(collection(db, "closeAdjustments"),
+    where("storeId", "==", storeId), where("kind", "==", "settlement_basis")));
+  if (result.metadata.hasPendingWrites) throw new CloseSourcesConflict();
+  const sorted = result.docs.map((doc) => ({ ...doc.data(), id: doc.id } as DocumentData)).sort((a, b) => a.revision - b.revision);
+  const record = (value: unknown) => !!value && typeof value === "object" && !Array.isArray(value);
+  for (const [index, data] of sorted.entries()) {
+    const evidence = data.evidence;
+    const expectedId = `${storeId}__settlement_basis__v${index + 1}`;
+    if (data.id !== expectedId || data.storeId !== storeId || data.revision !== index + 1
+      || data.supersedes !== (index > 0 ? sorted[index - 1].id : null)
+      || typeof data.createdAt !== "string" || !Number.isFinite(Date.parse(data.createdAt))
+      || typeof data.createdBy !== "string" || !data.createdBy.trim()
+      || !record(evidence) || !validPeriod(evidence.startsIn)
+      || (index > 0 && evidence.startsIn !== sorted[index - 1].evidence.startsIn)
+      || !record(evidence.orders) || !record(evidence.retainedCosts) || !record(evidence.expenses)
+      || Object.values(evidence.orders).some((proof) => !record(proof))
+      || Object.values(evidence.retainedCosts).some((proof) => !record(proof))
+      || Object.values(evidence.expenses).some((proof) => !record(proof))
+      || (evidence.pending !== undefined && (!Array.isArray(evidence.pending)
+        || evidence.pending.some((exception: Record<string, unknown>) =>
+          !record(exception) || !validPeriod(exception.period) || typeof exception.reference !== "string"
+          || typeof exception.reason !== "string" || (exception.scope !== undefined
+            && exception.scope !== "result" && exception.scope !== "collections"))))) {
+      throw new CloseSourcesConflict();
+    }
+  }
+  return sorted[sorted.length - 1]?.evidence as SettlementCloseEvidence | undefined;
 }
 
 /** #458: authorize the official close — IDEMPOTENT by deterministic doc id:

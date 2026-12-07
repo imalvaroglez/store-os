@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.31.5",
+    "date": "2026.12.07",
+    "title": "Cierre por liquidación total de pedidos",
+    "notes": [
+      "En la tienda habilitada, las ventas y sus costos se reconocen al quedar liquidado el pedido. El dinero recibido conserva su fecha y los anticipos se muestran por separado.",
+      "El cierre distingue las partidas que pueden mover el resultado de los pendientes exclusivos de conciliación."
+    ]
+  },
+  {
     "version": "1.31.4",
     "date": "2026.12.07",
     "title": "Regularizaciones históricas en el cierre mensual",

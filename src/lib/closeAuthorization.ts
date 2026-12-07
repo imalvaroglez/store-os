@@ -98,7 +98,7 @@ export function closeStatus(input: {
   if (c.deliveredWithoutDate.length > 0) {
     impediments.push({ reason: `Faltan fechas de entrega verificables que podrían afectar ${monthName}`, queue: "pedidos" });
   }
-  if (c.unconfirmedCollections.length > 0) {
+  if (!close.settlement && c.unconfirmedCollections.length > 0) {
     impediments.push({ reason: `Hay cobros sin fecha que podrían pertenecer a ${monthName}`, queue: "cobros" });
   }
   if (c.linesWithoutCost.length > 0) {
@@ -112,12 +112,12 @@ export function closeStatus(input: {
     impediments.push({ reason: `Cortes de puntos de venta con costo de ${units} ${units === 1 ? "pieza pendiente" : "piezas pendientes"} que podrían afectar ${monthName}`, queue: "costo" });
   }
   if (c.deliveredWithoutLine.length > 0 || c.unreadableData.length > 0) {
-    impediments.push({ reason: "Hay entregas con evidencia que no se puede interpretar del todo", queue: "pedidos" });
+    impediments.push({ reason: close.settlement ? "Hay pedidos o liquidaciones con evidencia pendiente de verificar" : "Hay entregas con evidencia que no se puede interpretar del todo", queue: "pedidos" });
   }
   if (c.unreadableExpenses.length > 0) {
     impediments.push({ reason: "Hay gastos con fecha no interpretable que podrían afectar este periodo" });
   }
-  if (input.reconciliationStale) {
+  if (input.reconciliationStale && !close.settlement) {
     impediments.push({ reason: "La conciliación de cobros quedó desactualizada: los cobros cambiaron después de cotejarse. Vuelve a cotejar y guardar." });
   }
 
@@ -189,6 +189,7 @@ export function buildCloseSnapshot(input: {
   uid: string;
   now: string;
   version: number;
+  reconciliationVerified?: boolean;
 }) {
   const { storeId, close, uid, now, version } = input;
   const id = closeDocId(storeId, close.month, version);
@@ -198,6 +199,11 @@ export function buildCloseSnapshot(input: {
     period: periodKey(close.month),
     version,
     monthLabel: close.monthLabel,
+    ...(close.settlement ? {
+      recognitionBasis: "settlement" as const,
+      reconciliationPending: !input.reconciliationVerified || close.coverage.unconfirmedCollections.length > 0
+        || (close.settlement.reconciliationNotes?.length ?? 0) > 0,
+    } : {}),
     totals: {
       salesCents: close.salesCents,
       costCents: close.costCents,
@@ -222,6 +228,8 @@ export type CloseSnapshotDoc = {
   period: string;
   version: number;
   monthLabel: string;
+  recognitionBasis?: "settlement";
+  reconciliationPending?: boolean;
   totals: {
     salesCents: number;
     costCents: number;
