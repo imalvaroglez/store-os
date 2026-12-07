@@ -23,7 +23,10 @@ test.afterAll(async () => {
 test("#667 abre una tarjeta de pedido con teclado y conserva la acción accesible", async ({ sharedPage: page }) => {
   await gotoSantiHome(page);
   await gotoClean(page, "/pedidos");
-  const openOrder = page.getByRole("button", { name: /^Abrir pedido / }).first();
+  // #715 (1.30.0) replaced the whole-card keyboard action with an explicit
+  // «Editar pedido» button per card — a real Button: focusable, announced by
+  // name, Enter-activatable. The #667 keyboard contract rides that control.
+  const openOrder = page.getByRole("button", { name: "Editar pedido", exact: true }).first();
   await openOrder.focus();
   await expect(openOrder).toBeFocused();
   await page.keyboard.press("Enter");
