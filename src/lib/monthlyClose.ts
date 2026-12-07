@@ -49,8 +49,7 @@ export type MonthlyCloseCoverage = {
  * sales/collections positive, costs/expenses negative, so `sum(details) ==
  * ±figure` reconciles to the exact cent. */
 export type CloseContribution = {
-  /** Effective date (YYYY-MM-DD): entrega para venta/costo, fecha real para
-   * cobro, fecha del gasto — never updatedAt nor capture. */
+  /** Effective date, or YYYY-MM for a documented historical adjustment. */
   date: string;
   kind: "sale" | "cost" | "expense" | "collection";
   reference: string;
@@ -121,10 +120,27 @@ export type MonthlyClose = {
   salesByChannel: Array<{ channel: "pedidos" | "puntos_fisicos"; label: string; totalCents: number }>;
 };
 
+/** Immutable accounting evidence. The period can be known without an effective day. */
+export type HistoricalFinancialAdjustment = {
+  id: string;
+  storeId: string;
+  periodKey: string;
+  orderId: string;
+  salesCents: number;
+  costCents: number;
+  createdAt: string;
+  createdBy: string;
+  evidenceRef: string;
+} & (
+  | { kind: "historical_delivery" }
+  | { kind: "stock_transfer"; baselineSalesCents: number; baselineCostCents: number }
+);
+
 export type CloseInputs = {
   storeId: string;
   month: CloseMonth;
   orders: Order[];
+  historicalAdjustments?: HistoricalFinancialAdjustment[];
   /** Payment records per order id (subcollections, loaded on demand). */
   paymentsByOrder: Record<string, OrderPayment[] | undefined>;
   expenses: LooseExpense[];
@@ -673,6 +689,50 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
         evidence: "verified",
       });
     }
+  }
+
+  const adjustments = (inputs.historicalAdjustments ?? []).filter((entry) =>
+    entry.storeId === storeId && entry.periodKey === monthKey
+  );
+  const adjustmentsByOrder = new Map<string, HistoricalFinancialAdjustment[]>();
+  for (const entry of adjustments) {
+    const existing = adjustmentsByOrder.get(entry.orderId) ?? [];
+    existing.push(entry);
+    adjustmentsByOrder.set(entry.orderId, existing);
+  }
+  for (const [orderId, entries] of adjustmentsByOrder) {
+    const [entry] = entries;
+    const order = orders.find((candidate) => candidate.id === orderId && candidate.storeId === storeId);
+    const reference = order ? orderReference(order) : orderId;
+    const recognized = entry.kind === "historical_delivery";
+    const validEvidence = entries.length === 1 && !!order && !order.convertedToPointId
+      && entry.id === `${storeId}__${monthKey}__${orderId}`
+      && !!entry.evidenceRef?.trim() && !!entry.createdBy?.trim() && Number.isFinite(Date.parse(entry.createdAt))
+      && Number.isSafeInteger(entry.salesCents) && Number.isSafeInteger(entry.costCents);
+    const validRecognition = recognized && order && effectiveOrderStatus(order) === "delivered"
+      && !order.deliveries?.length && entry.salesCents > 0 && entry.costCents >= 0;
+    const validTransfer = entry.kind === "stock_transfer" && order?.orderStatus === "cancelled"
+      && entry.salesCents < 0 && entry.costCents <= 0
+      && entry.baselineSalesCents >= -entry.salesCents && entry.baselineCostCents >= -entry.costCents
+      && details.sales.filter((row) => row.orderId === orderId)
+        .reduce((sum, row) => sum + row.amountCents, 0) === entry.baselineSalesCents
+      && details.costs.filter((row) => row.orderId === orderId)
+        .reduce((sum, row) => sum - row.amountCents, 0) === entry.baselineCostCents;
+    if (!validEvidence || (!validRecognition && !validTransfer)) {
+      coverage.unreadableData.push({ orderId, reference, reason: "Regularización histórica pendiente de verificar" });
+      continue;
+    }
+
+    const common = {
+      date: monthKey, reference, orderId, sourceId: entry.id, evidence: "verified" as const,
+      customerName: customerNameOf(order.customerId),
+      concept: recognized ? "Entrega histórica · periodo acreditado" : "Regularización de surtido interno",
+    };
+    salesCents += entry.salesCents;
+    costCents += entry.costCents;
+    details.sales.push({ ...common, kind: "sale", amountCents: entry.salesCents });
+    if (entry.costCents !== 0) details.costs.push({ ...common, kind: "cost", amountCents: -entry.costCents });
+    if (recognized) coverage.deliveredWithoutDate = coverage.deliveredWithoutDate.filter((row) => row.orderId !== orderId);
   }
 
   coverage.complete =

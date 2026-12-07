@@ -54,6 +54,7 @@ import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../feature
 import { DeliveryEvidenceError, deliveryEvidenceError, deliveryValidationError, orderFullyDelivered } from "../../lib/deliveries";
 import { buildManualPriceEvents, priceChangeEvent, type PriceChangeEvent, type RuleChangeEvent } from "../../lib/priceDiagnostics";
 import { buildCloseSnapshot, CloseSourcesConflict, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
+import type { HistoricalFinancialAdjustment } from "../../lib/monthlyClose";
 import { buildProfitDistributionDoc, type ProfitDistributionDoc } from "../../lib/profitDistribution";
 import {
   INHERITED_DEPOSIT_PAYMENT_ID,
@@ -800,6 +801,24 @@ export async function loadCloseCore(storeId: string) {
     return undefined;
   }))).filter((product) => product !== undefined);
   return { orders, expenses, products, pointOperations, points };
+}
+
+/** Read only the immutable financial adjustments for the reviewed month. */
+export async function loadHistoricalFinancialAdjustments(storeId: string, periodKey: string) {
+  const { db } = getFirebase();
+  const snapshot = await getDocsFromServer(query(collection(db, "closeAdjustments"),
+    where("storeId", "==", storeId), where("periodKey", "==", periodKey)));
+  if (snapshot.metadata.hasPendingWrites) throw new CloseSourcesConflict();
+  return snapshot.docs.flatMap((entry) => {
+    const data = entry.data();
+    if (data.kind !== "historical_delivery" && data.kind !== "stock_transfer") return [];
+    if (data.storeId !== storeId || data.periodKey !== periodKey || data.id !== entry.id
+      || typeof data.orderId !== "string" || typeof data.createdAt !== "string"
+      || typeof data.createdBy !== "string" || typeof data.evidenceRef !== "string") {
+      throw new CloseSourcesConflict();
+    }
+    return [data as HistoricalFinancialAdjustment];
+  });
 }
 
 /** #458: authorize the official close — IDEMPOTENT by deterministic doc id:

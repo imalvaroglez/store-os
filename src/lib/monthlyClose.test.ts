@@ -1037,3 +1037,48 @@ describe("#631 r2 — ajustes correctivos en el desglose por medio", () => {
 
   });
 });
+
+describe("historical financial regularizations", () => {
+  const month = { year: 2026, month: 11 };
+  const legacy = order({ id: "legacy-1", orderStatus: "delivered" });
+  const recognized = {
+    id: "s1__2026-11__legacy-1", storeId: "s1", periodKey: "2026-11", orderId: legacy.id,
+    kind: "historical_delivery" as const, salesCents: 12000, costCents: 3800,
+    createdAt: "2026-12-07T20:00:00Z", createdBy: "owner", evidenceRef: "audit-1",
+  };
+  const bridge = order({
+    id: "bridge-1", orderStatus: "cancelled",
+    items: [{ productId: "p1", productName: "Pulsera", quantity: 2, unitPrice: 80, subtotal: 160, cost: 30 }],
+    deliveries: [{
+      id: "delivery-1", orderId: "bridge-1", storeId: "s1", deliveredAt: "2026-11-18",
+      recordedAt: "2026-11-18T20:00:00Z", by: "owner", lines: [{ productId: "p1", quantity: 2 }],
+    }],
+  });
+  const excluded = {
+    ...recognized, id: "s1__2026-11__bridge-1", orderId: bridge.id, kind: "stock_transfer" as const,
+    salesCents: -8000, costCents: -3000, baselineSalesCents: 16000, baselineCostCents: 6000,
+  };
+
+  it("recognizes a month without a day and excludes only the corroborated transfer", () => {
+    const data = inputs({ month, orders: [legacy, bridge], paymentsByOrder: { [legacy.id]: [payment("p-1", 120, "2026-11-15")] } });
+    const result = monthlyClose({ ...data, historicalAdjustments: [recognized, excluded] });
+    expect(result).toMatchObject({ salesCents: 20000, costCents: 6800, collectionsCents: 12000 });
+    expect(result.coverage.deliveredWithoutDate).toHaveLength(0);
+    expect(result.details.sales).toContainEqual(expect.objectContaining({ date: "2026-11", sourceId: recognized.id, amountCents: 12000 }));
+    expect(result.details.costs.reduce((sum, row) => sum + row.amountCents, 0)).toBe(-6800);
+    expect(result.details.collections).toEqual(monthlyClose(data).details.collections);
+  });
+
+  it("rejects duplicates and changes in the underlying records without fabricating a sale", () => {
+    const data = inputs({ month, orders: [legacy, bridge] });
+    const result = monthlyClose({ ...data, historicalAdjustments: [recognized, recognized, { ...excluded, baselineSalesCents: 9000 }] });
+    expect(result.salesCents).toBe(16000);
+    expect(result.coverage.complete).toBe(false);
+    expect(result.coverage.unreadableData.map((entry) => entry.orderId)).toEqual([legacy.id, bridge.id]);
+    const dated = { ...bridge, id: legacy.id, orderStatus: "delivered" as const };
+    const withDelivery = monthlyClose({ ...data, orders: [dated], historicalAdjustments: [recognized] });
+    expect(withDelivery.salesCents).toBe(16000);
+    expect(withDelivery.coverage.complete).toBe(false);
+    expect(monthlyClose({ ...data, month: { year: 2026, month: 12 }, historicalAdjustments: [recognized, excluded] }).salesCents).toBe(0);
+  });
+});
