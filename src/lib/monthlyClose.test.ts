@@ -1082,3 +1082,52 @@ describe("historical financial regularizations", () => {
     expect(monthlyClose({ ...data, month: { year: 2026, month: 12 }, historicalAdjustments: [recognized, excluded] }).salesCents).toBe(0);
   });
 });
+
+describe("monthly close by full settlement", () => {
+  const policy = { startsIn: "2026-11", orders: {}, expenses: {}, retainedCosts: {} };
+  const month = { year: 2026, month: 11 };
+  const settled = order({
+    id: "order-paid1", orderStatus: "ready",
+    items: [{ productName: "Pieza archivada", productId: "archived", quantity: 1, subtotal: 300, unitPrice: 300, cost: 100 }],
+  });
+  const outside = { ...settled, id: "order-paid2", orderStatus: "delivered" as const };
+  const cancelled = { ...settled, id: "order-canc1", orderStatus: "cancelled" as const };
+  const receipt = (o: Order, id: string, amount: number, date: string, method: OrderPayment["method"] = "cash"): OrderPayment => ({
+    orderId: o.id, storeId: "s1", id, amount, amountCents: amount * 100, date, method,
+    kind: "payment", createdBy: "u1", createdAt: date,
+  });
+  it("reconciles cash, sales, costs and receivables without using delivery dates", () => {
+    const result = monthlyClose(inputs({
+      month, orders: [settled, outside, cancelled], settlementEvidence: policy,
+      paymentsByOrder: {
+        [settled.id]: [receipt(settled, "one", 100, "2026-10-10"), receipt(settled, "two", 200, "2026-11-30", "transfer")],
+        [outside.id]: [receipt(outside, "three", 100, "2026-11-29"), receipt(outside, "four", 200, "2026-12-01")],
+        [cancelled.id]: [receipt(cancelled, "five", 100, "2026-11-30")],
+      },
+    }));
+    expect(result).toMatchObject({
+      salesCents: 30000, costCents: 10000, collectionsCents: 40000,
+      settlement: { advanceCents: 10000, receivablesCents: 20000, refundExposureCents: 10000 },
+      coverage: { deliveredWithoutDate: [], complete: true },
+    });
+    expect(result.details.sales.map((row) => row.orderId)).toEqual([settled.id]);
+    expect(result.details.costs.map((row) => row.orderId)).toEqual([settled.id]);
+  });
+
+  it("allocates a documented legacy receipt only while it has no separate receipt", () => {
+    const old = { ...settled, orderStatus: "delivered" as const, paymentStatus: "paid" as const, deposit: 300 };
+    const base = inputs({
+      month, orders: [old],
+      settlementEvidence: { ...policy, orders: {
+        [old.id]: { kind: "legacy_receipt", date: "2026-11-01", amountCents: 29500,
+          legacyCents: 30000, orderCents: 30000, method: "transfer", sourceRef: "transfer agrupada" },
+      } },
+    });
+    const verified = monthlyClose(base);
+    expect(verified).toMatchObject({ collectionsCents: 29500, salesCents: 0, collectionsByMedium: { undatedCents: 500 } });
+    expect(verified.details.collections[0].concept).toContain("transfer agrupada");
+    const duplicate = monthlyClose({ ...base, paymentsByOrder: { [old.id]: [receipt(old, "new", 295, "2026-11-01")] } });
+    expect(duplicate.collectionsCents).toBe(29500);
+    expect(duplicate.coverage.complete).toBe(false);
+  });
+});

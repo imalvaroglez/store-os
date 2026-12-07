@@ -7,6 +7,7 @@ import {
   loadAdoptedCostBases,
   loadCloseCore,
   loadHistoricalFinancialAdjustments,
+  loadSettlementCloseEvidence,
   loadCloseReconciliation,
   loadStoreProfitDistributions,
   loadLatestClose,
@@ -350,11 +351,11 @@ async function loadCloseSources(storeId: string, period: string) {
     }
     return payments;
   });
-  const [financial, payments, bases, existing, reconciliation, adjustments] = await Promise.allSettled([
+  const [financial, payments, bases, existing, reconciliation, adjustments, settlement] = await Promise.allSettled([
     core, receipts, loadAdoptedCostBases(storeId, true), loadLatestClose(storeId, period, true),
-    loadCloseReconciliation(storeId, period, true), loadHistoricalFinancialAdjustments(storeId, period),
+    loadCloseReconciliation(storeId, period, true), loadHistoricalFinancialAdjustments(storeId, period), loadSettlementCloseEvidence(storeId),
   ]);
-  return { financial, payments, bases, existing, reconciliation, adjustments };
+  return { financial, payments, bases, existing, reconciliation, adjustments, settlement };
 }
 
 type CloseSourceReads = Awaited<ReturnType<typeof loadCloseSources>>;
@@ -448,6 +449,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       storeId: activeStoreId, month,
       orders: core?.orders ?? [],
       historicalAdjustments: resultOf(reads?.adjustments),
+      settlementEvidence: resultOf(reads?.settlement),
       paymentsByOrder: resultOf(reads?.payments) ?? {},
       expenses: core?.expenses ?? [],
       customers: state.customers ?? [],
@@ -458,7 +460,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     });
   };
   const close = computeClose(sources);
-  const loading = !sources || !financial || sources.bases.status === "rejected";
+  const loading = !sources || !financial || sources.bases.status === "rejected" || sources.settlement.status === "rejected";
   const monthName = `${MONTH_NAMES[month.month - 1]} ${month.year}`;
   const isCurrentMonth = offset === 0;
 
@@ -509,8 +511,10 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   if (c.unreadableData.length > 0) {
     pendings.push({
       count: c.unreadableData.length,
-      label: c.unreadableData.length === 1 ? "pedido con datos no interpretables" : "pedidos con datos no interpretables",
-      explanation: "Un dato dañado impide leer este pedido; no se rompe el periodo.",
+      label: close.settlement
+        ? c.unreadableData.length === 1 ? "partida pendiente de verificar" : "partidas pendientes de verificar"
+        : c.unreadableData.length === 1 ? "pedido con datos no interpretables" : "pedidos con datos no interpretables",
+      explanation: close.settlement ? "Incluye pendientes de liquidación o conciliación." : "Un dato dañado impide leer este pedido; no se rompe el periodo.",
     });
   }
   // #630 r2: seal every UNSEEN adopted dimension the close just used —
@@ -749,7 +753,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
               <p className="text-xs text-on-surface-soft mt-1">Todavía no hay entregas verificadas en este periodo.</p>
             )}
             <div className="mt-2">
-              <FormulaRow label="Ventas de productos entregados" cents={loading ? null : close.salesCents} onOpen={() => setDetail("sales")} />
+              <FormulaRow label={close.settlement ? "Ventas de pedidos liquidados y puntos" : "Ventas de productos entregados"} cents={loading ? null : close.salesCents} onOpen={() => setDetail("sales")} />
               {close.salesByChannel.map((channel) =>
                 channel.channel === "puntos_fisicos" && channel.totalCents > 0 ? (
                   <FormulaRow key={channel.channel} label={`· ${channel.label}`} cents={loading ? null : channel.totalCents} onOpen={() => setDetail("sales")} />
@@ -768,6 +772,25 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
               <FormulaRow label="Gastos operativos del mes" cents={loading ? null : -close.expensesCents} signed onOpen={() => setDetail("expenses")} />
               <FormulaRow label="Resultado operativo" cents={loading ? null : close.operatingResultCents} strong onOpen={() => setDetail("result")} />
             </div>
+          </Card>
+        )}
+
+        {close.settlement && !loading && (
+          <Card>
+            <FormulaRow label="Anticipos en pedidos por liquidar" cents={close.settlement.advanceCents} />
+            <FormulaRow label="Cuentas por cobrar acreditadas" cents={close.settlement.receivablesCents} />
+            {close.settlement.refundExposureCents > 0 && (
+              <FormulaRow label="Cobros de cancelaciones por conciliar" cents={close.settlement.refundExposureCents} />
+            )}
+            {close.settlement.equipmentCents > 0 && (
+              <FormulaRow label="Equipo incluido en gastos" cents={close.settlement.equipmentCents} />
+            )}
+            {close.settlement.packagingPurchasesCents > 0 && (
+              <FormulaRow label="Compras de empaque incluidas en gastos" cents={close.settlement.packagingPurchasesCents} />
+            )}
+            {close.settlement.pendingExpensesCents > 0 && (
+              <FormulaRow label="Gastos pendientes de acreditar" cents={close.settlement.pendingExpensesCents} />
+            )}
           </Card>
         )}
 
@@ -1083,7 +1106,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       <FigureDetailSheet
         open={detail === "sales"} onClose={() => setDetail(null)}
         title={`¿De dónde salen estas ${formatMoneyExact(close.salesCents / 100)}?`}
-        concept="Ventas de productos entregados" period={monthName}
+        concept={close.settlement ? "Ventas de pedidos liquidados y puntos" : "Ventas de productos entregados"} period={monthName}
         rows={close.details.sales}
       />
       <FigureDetailSheet

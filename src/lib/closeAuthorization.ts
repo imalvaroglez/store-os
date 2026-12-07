@@ -112,7 +112,7 @@ export function closeStatus(input: {
     impediments.push({ reason: `Cortes de puntos de venta con costo de ${units} ${units === 1 ? "pieza pendiente" : "piezas pendientes"} que podrían afectar ${monthName}`, queue: "costo" });
   }
   if (c.deliveredWithoutLine.length > 0 || c.unreadableData.length > 0) {
-    impediments.push({ reason: "Hay entregas con evidencia que no se puede interpretar del todo", queue: "pedidos" });
+    impediments.push({ reason: close.settlement ? "Hay pedidos o liquidaciones con evidencia pendiente de verificar" : "Hay entregas con evidencia que no se puede interpretar del todo", queue: "pedidos" });
   }
   if (c.unreadableExpenses.length > 0) {
     impediments.push({ reason: "Hay gastos con fecha no interpretable que podrían afectar este periodo" });
@@ -198,6 +198,7 @@ export function buildCloseSnapshot(input: {
     period: periodKey(close.month),
     version,
     monthLabel: close.monthLabel,
+    ...(close.settlement ? { recognitionBasis: "settlement" as const } : {}),
     totals: {
       salesCents: close.salesCents,
       costCents: close.costCents,
@@ -222,6 +223,7 @@ export type CloseSnapshotDoc = {
   period: string;
   version: number;
   monthLabel: string;
+  recognitionBasis?: "settlement";
   totals: {
     salesCents: number;
     costCents: number;
