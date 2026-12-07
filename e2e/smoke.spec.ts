@@ -1,4 +1,5 @@
 import { test as base, expect, type Page } from "@playwright/test";
+import { orderReference } from "../src/lib/orders";
 import { adminToken, FIRESTORE_REST, PROJECT, toFields, loginAsFirstAdmin, gotoSantiHome, switchToStore, openCatalog, gotoClean, writeEmulatorDoc, writeEmulatorDocAsOwner } from "./helpers";
 
 // Real end-to-end smoke against the Firebase Emulator. Firebase Auth persists to
@@ -504,6 +505,59 @@ test("orders can be searched and filtered by KPI", async ({ sharedPage: page }) 
   expect(firstTitle!.y - (searchBox!.y + searchBox!.height)).toBeGreaterThanOrEqual(16);
 });
 
+test("una zona vacía de una tarjeta cancelada no ejecuta la acción del pedido vecino (#715)", async ({ sharedPage: page }, testInfo) => {
+  const suffix = `hitbox-${Date.now()}`;
+  const cancelledId = `e2e_715_cancelled_${Date.now()}`;
+  const neighborId = `e2e_715_neighbor_${Date.now()}`;
+  const now = new Date().toISOString();
+  const makeOrder = (id: string, orderStatus: "cancelled" | "confirmed", customerId: string) => ({
+    id,
+    storeId: "store_santi",
+    customerId,
+    customerName: customerId === "cust_santi_1" ? "María López" : "Carlos Ruiz",
+    items: [{ lineId: `${id}-line`, productName: `Pulsera ${suffix}`, quantity: 1, unitPrice: 100, subtotal: 100 }],
+    deposit: 0,
+    orderStatus,
+    paymentStatus: "unpaid",
+    createdAt: now,
+    updatedAt: now,
+    schemaVersion: 2,
+  });
+  await gotoSantiHome(page);
+  await writeEmulatorDoc("orders", cancelledId, makeOrder(cancelledId, "cancelled", "cust_santi_1"));
+  await writeEmulatorDoc("orders", neighborId, makeOrder(neighborId, "confirmed", "cust_santi_2"));
+  await gotoClean(page, "/pedidos");
+  await page.getByLabel("Buscar pedidos").fill(suffix);
+
+  const cancelledTitle = page.getByRole("heading", { name: `#${orderReference(cancelledId)} · María López` });
+  const neighborTitle = page.getByRole("heading", { name: `#${orderReference(neighborId)} · Carlos Ruiz` });
+  await expect(cancelledTitle).toBeVisible();
+  await expect(neighborTitle).toBeVisible();
+  const cancelledCard = cancelledTitle.locator("xpath=ancestor::div[contains(@class, 'bg-surface')][1]");
+  const neighborCard = neighborTitle.locator("xpath=ancestor::div[contains(@class, 'bg-surface')][1]");
+  const cancelledBox = await cancelledCard.boundingBox();
+  const neighborBox = await neighborCard.boundingBox();
+  const neighborIncident = neighborCard.getByRole("button", { name: "Incidencia" });
+  const incidentBox = await neighborIncident.boundingBox();
+  expect(cancelledBox).toBeTruthy();
+  expect(neighborBox).toBeTruthy();
+  expect(incidentBox).toBeTruthy();
+  await expect(cancelledCard.getByRole("button", { name: "Incidencia" })).toHaveCount(0);
+
+  // Aim where the incident action sits on a full card, using the next order's
+  // action row as the reference. On mobile this used to land on the shorter
+  // cancelled card's neighbor; on desktop it lands within that card's blank
+  // stretch. In either case, blank card surface must not open any order.
+  const targetX = cancelledBox!.x + (incidentBox!.x - neighborBox!.x) + incidentBox!.width / 2;
+  const targetY = cancelledBox!.y + (incidentBox!.y - neighborBox!.y) + incidentBox!.height / 2;
+  await page.mouse.click(targetX, targetY);
+  await expect(page).toHaveURL(/\/pedidos$/);
+  await testInfo.attach("hitbox-cards", { body: await page.screenshot(), contentType: "image/png" });
+
+  await cancelledCard.getByRole("button", { name: "Editar pedido" }).click();
+  await expect(page).toHaveURL(new RegExp(`/pedidos/${cancelledId}$`));
+});
+
 test("data persists across a full reload", async ({ sharedPage: page }) => {
   await gotoSantiHome(page);
   const name = `Persistente E2E ${Date.now()}`;
@@ -620,7 +674,8 @@ test("review order lines by category and edit a selected line", async ({ sharedP
   await expect(page.getByLabel("Producto").first()).toBeFocused();
   await page.getByRole("button", { name: "Guardar pedido" }).click();
   await expect(page.getByRole("heading", { name: "Pedidos", exact: true })).toBeVisible();
-  await page.getByText(/Encargo especial/).first().click();
+  const savedOrder = page.getByText(/Encargo especial/).first().locator("../../..");
+  await savedOrder.getByRole("button", { name: "Editar pedido", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Editar pedido", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Revisar por categoría" }).click();
   await expect(page.getByRole("heading", { name: "Perfumes" })).toBeVisible();
@@ -703,7 +758,7 @@ test("canonical money in the order editor survives a notes save and reload (#225
   await sheet.getByRole("button", { name: "Cerrar", exact: true }).click();
   await expect(card.getByText("$130.00", { exact: true })).toBeVisible();
 
-  await card.getByRole("heading").click();
+  await card.getByRole("button", { name: "Editar pedido", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Editar pedido", exact: true })).toBeVisible();
   const detailedSummary = page.getByRole("group", { name: "Resumen detallado del pedido" });
   const received = detailedSummary.getByText("Recibido", { exact: true }).locator("..");
@@ -730,7 +785,7 @@ test("canonical money in the order editor survives a notes save and reload (#225
   await expect(sheet.getByText("$590.00", { exact: true }).first()).toBeVisible();
   await expect(sheet.getByText("$130.00", { exact: true })).toBeVisible();
   await sheet.getByRole("button", { name: "Cerrar", exact: true }).click();
-  await card.getByRole("heading").click();
+  await card.getByRole("button", { name: "Editar pedido", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Editar pedido", exact: true })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Notas", exact: true })).toHaveValue("Nota conservada sin cambiar cobros");
   await expect(received).toContainText("$590.00");
@@ -800,4 +855,89 @@ test("choose the exact color when adding a line to an existing order (#394)", as
   await gotoClean(page, `/pedidos/${orderId}`);
   await expect(page.getByRole("combobox", { name: /^Color\b/ })).toHaveValue("silver");
   await expect(page.getByLabel("Producto", { exact: true }).first()).toHaveValue(baseProduct.name);
+});
+
+test("an order line requires a configured size from its selected color (#695)", async ({ sharedPage: page }, testInfo) => {
+  await page.setViewportSize(testInfo.project.use.viewport ?? { width: 1280, height: 800 });
+  const now = new Date().toISOString();
+  const product = {
+    storeId: "store_santi", name: "Anillo talla #695", sku: "ANILLO-695", category: "jewelry",
+    price: 300, quantityOnHand: 6, status: "published", createdAt: now, updatedAt: now,
+    variants: [
+      {
+        id: "v_gold", color: "Dorado", sku: "ANILLO-D", cost: 100,
+        sizes: [
+          { id: "gold-6", size: "6", sku: "ANILLO-D-6", cost: 100, quantityOnHand: 2, createdAt: now, updatedAt: now },
+          { id: "gold-5", size: "5", sku: "ANILLO-D-5", cost: 100, quantityOnHand: 0, createdAt: now, updatedAt: now },
+        ],
+      },
+      {
+        id: "v_silver", color: "Plateado", sku: "ANILLO-P", cost: 100,
+        sizes: [
+          { id: "silver-8", size: "8", sku: "ANILLO-P-8", cost: 100, quantityOnHand: 3, createdAt: now, updatedAt: now },
+          { id: "silver-6", size: "6", sku: "ANILLO-P-6", cost: 100, quantityOnHand: 1, createdAt: now, updatedAt: now },
+        ],
+      },
+    ],
+  };
+  await writeEmulatorDoc("products", "ring_sizes695", product);
+  const orderId = "order_sizes695_e2e";
+  await writeEmulatorDoc("orders", orderId, {
+    storeId: "store_santi", customerId: "cust_santi_1",
+    items: [{ lineId: "existing", productName: "Pieza anterior", quantity: 1, unitPrice: 50, subtotal: 50 }],
+    deposit: 0, orderStatus: "confirmed", paymentStatus: "unpaid", schemaVersion: 2, createdAt: now, updatedAt: now,
+  });
+
+  await gotoSantiHome(page);
+  await gotoClean(page, `/pedidos/${orderId}`);
+  await expect(page.getByRole("heading", { name: "Editar pedido", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "+ Agregar línea" }).click();
+  const productField = page.getByRole("combobox", { name: "Producto", exact: true }).first();
+  await productField.fill(product.name);
+  const design = page.getByRole("option", { name: /Anillo talla #695.*Dorado.*Plateado/ });
+  await expect(design).toBeVisible();
+  if (testInfo.project.name === "desktop") {
+    if (await design.getAttribute("aria-selected") !== "true") await productField.press("ArrowDown");
+    await expect(design).toHaveAttribute("aria-selected", "true");
+    await productField.press("Enter");
+  } else {
+    await design.click();
+  }
+
+  const color = page.getByRole("combobox", { name: /^Color\b/ }).last();
+  const save = page.getByRole("button", { name: "Guardar pedido", exact: true });
+  await save.focus();
+  await save.press("Enter");
+  await expect(page.getByText(/Elige el color del artículo/)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Editar pedido", exact: true })).toBeVisible();
+
+  await color.selectOption("v_gold");
+  const size = page.getByRole("combobox", { name: /^Talla\b/ }).last();
+  await expect(size.locator("option")).toHaveText([
+    "Elige la talla de este producto", "6 (existencia 2)", "5 — agotada",
+  ]);
+  await color.selectOption("v_silver");
+  await expect(size).toHaveValue("");
+  await expect(size.locator("option")).toHaveText([
+    "Elige la talla de este producto", "8 (existencia 3)", "6 (existencia 1)",
+  ]);
+  await color.selectOption("v_gold");
+  await expect(size).toHaveValue("");
+
+  await save.focus();
+  await save.press("Enter");
+  await expect(page.getByText(/Elige la talla del artículo/)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Editar pedido", exact: true })).toBeVisible();
+
+  await size.selectOption("gold-6");
+  await expect(size).toHaveValue("gold-6");
+  await page.getByRole("button", { name: "Revisar por categoría" }).click();
+  await expect(page.getByText(/Anillo talla #695 · Dorado · 6/)).toBeVisible();
+  await expect(page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).resolves.toBe(true);
+  await save.click();
+  await expect(page.getByRole("heading", { name: "Pedidos", exact: true })).toBeVisible();
+
+  await gotoClean(page, `/pedidos/${orderId}`);
+  await expect(page.getByRole("combobox", { name: /^Color\b/ }).last()).toHaveValue("v_gold");
+  await expect(page.getByRole("combobox", { name: /^Talla\b/ }).last()).toHaveValue("gold-6");
 });

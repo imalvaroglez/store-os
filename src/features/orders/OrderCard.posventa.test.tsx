@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, within } from "@testing-library/react";
 import { OrderCard } from "./OrderCard";
 import { ToastProvider } from "../../design-system";
 import type { Order } from "../../types";
@@ -92,7 +92,7 @@ describe("#455 r3 — tarjeta conciliada con posventa", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Incidencia/i }));
     expect(screen.getByText(/Cerrar la incidencia no cambia el total ni el saldo/i)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Editar pedido" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Editar pedido" }));
     expect(onEdit).toHaveBeenCalledOnce();
   });
 
