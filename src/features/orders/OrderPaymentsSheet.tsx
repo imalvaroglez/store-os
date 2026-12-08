@@ -291,9 +291,11 @@ export function OrderPaymentsSheet({
           <StatRow label="Recibido">
             <Money exact amount={summary.receivedCents / 100} />
           </StatRow>
-          <StatRow label={converted ? "Saldo histórico" : favor ? "A favor" : "Saldo"} tone={!converted && owed ? "danger" : favor && !converted ? "success" : "default"}>
-            <Money exact amount={Math.abs(summary.balanceCents) / 100} />
-          </StatRow>
+          {!cancelled && (
+            <StatRow label={converted ? "Saldo histórico" : favor ? "A favor" : "Saldo"} tone={!converted && owed ? "danger" : favor && !converted ? "success" : "default"}>
+              <Money exact amount={Math.abs(summary.balanceCents) / 100} />
+            </StatRow>
+          )}
         </div>
 
         {/* #559: how much of this saldo is TODAY's order and how much comes
@@ -303,7 +305,7 @@ export function OrderPaymentsSheet({
           storeId={order.storeId}
           customerId={order.customerId}
           currentOrderId={order.id}
-          currentPendingCents={converted ? 0 : Math.max(0, summary.balanceCents)}
+          currentPendingCents={cancelled || converted ? 0 : Math.max(0, summary.balanceCents)}
           currentCreditCents={converted ? 0 : Math.max(0, -summary.balanceCents)}
           expanded
           onVisitOrder={(orderId) => {
@@ -317,7 +319,7 @@ export function OrderPaymentsSheet({
             <p className="text-sm">
               Total del pedido: <Money exact amount={summary.totalCents / 100} />
               {" "}· Saldo a favor aplicado: <Money exact amount={summary.creditAppliedCents / 100} />
-              {" "}· Pendiente por pagar: <Money exact amount={Math.max(0, summary.balanceCents) / 100} />
+              {!cancelled && !converted && <>{" "}· Pendiente por pagar: <Money exact amount={Math.max(0, summary.balanceCents) / 100} /></>}
             </p>
             {(order.creditLedger ?? []).filter((entry) => entry.kind === "application").length > 0 && (
               <ul className="text-xs text-on-surface-soft space-y-0.5">

@@ -387,7 +387,7 @@ describe("#456 — detalles trazables y conciliación", () => {
     expect(dec.costCents).toBe(20000);
     // Detalle de ventas: UNA fila con fecha efectiva, folio y producto.
     expect(dec.details.sales).toHaveLength(1);
-    expect(dec.details.sales[0]).toMatchObject({ amountCents: 50000, date: "2026-12-15", productName: "Collar", reference: "#NOV" });
+    expect(dec.details.sales[0]).toMatchObject({ amountCents: 50000, date: "2026-12-15", productName: "Collar", reference: "#DERNOV" });
     expect(dec.details.costs[0]).toMatchObject({ amountCents: -20000, date: "2026-12-15" });
     // Noviembre: sin ventas NI costos; el anticipo SÍ es cobro del mes.
     const nov = monthlyClose({ ...inputs, month: M(2026, 11) });
@@ -1036,4 +1036,147 @@ describe("#631 r2 — ajustes correctivos en el desglose por medio", () => {
     expect(close.collectionsCents).toBe(150000);
 
   });
+});
+
+describe("historical financial regularizations", () => {
+  const month = { year: 2026, month: 11 };
+  const legacy = order({ id: "legacy-1", orderStatus: "delivered" });
+  const recognized = {
+    id: "s1__2026-11__legacy-1", storeId: "s1", periodKey: "2026-11", orderId: legacy.id,
+    kind: "historical_delivery" as const, salesCents: 12000, costCents: 3800,
+    createdAt: "2026-12-07T20:00:00Z", createdBy: "owner", evidenceRef: "audit-1",
+  };
+  const bridge = order({
+    id: "bridge-1", orderStatus: "cancelled",
+    items: [{ productId: "p1", productName: "Pulsera", quantity: 2, unitPrice: 80, subtotal: 160, cost: 30 }],
+    deliveries: [{
+      id: "delivery-1", orderId: "bridge-1", storeId: "s1", deliveredAt: "2026-11-18",
+      recordedAt: "2026-11-18T20:00:00Z", by: "owner", lines: [{ productId: "p1", quantity: 2 }],
+    }],
+  });
+  const excluded = {
+    ...recognized, id: "s1__2026-11__bridge-1", orderId: bridge.id, kind: "stock_transfer" as const,
+    salesCents: -8000, costCents: -3000, baselineSalesCents: 16000, baselineCostCents: 6000,
+  };
+
+  it("recognizes a month without a day and excludes only the corroborated transfer", () => {
+    const data = inputs({ month, orders: [legacy, bridge], paymentsByOrder: { [legacy.id]: [payment("p-1", 120, "2026-11-15")] } });
+    const result = monthlyClose({ ...data, historicalAdjustments: [recognized, excluded] });
+    expect(result).toMatchObject({ salesCents: 20000, costCents: 6800, collectionsCents: 12000 });
+    expect(result.coverage.deliveredWithoutDate).toHaveLength(0);
+    expect(result.details.sales).toContainEqual(expect.objectContaining({ date: "2026-11", sourceId: recognized.id, amountCents: 12000 }));
+    expect(result.details.costs.reduce((sum, row) => sum + row.amountCents, 0)).toBe(-6800);
+    expect(result.details.collections).toEqual(monthlyClose(data).details.collections);
+  });
+
+  it("rejects duplicates and changes in the underlying records without fabricating a sale", () => {
+    const data = inputs({ month, orders: [legacy, bridge] });
+    const result = monthlyClose({ ...data, historicalAdjustments: [recognized, recognized, { ...excluded, baselineSalesCents: 9000 }] });
+    expect(result.salesCents).toBe(16000);
+    expect(result.coverage.complete).toBe(false);
+    expect(result.coverage.unreadableData.map((entry) => entry.orderId)).toEqual([legacy.id, bridge.id]);
+    const dated = { ...bridge, id: legacy.id, orderStatus: "delivered" as const };
+    const withDelivery = monthlyClose({ ...data, orders: [dated], historicalAdjustments: [recognized] });
+    expect(withDelivery.salesCents).toBe(16000);
+    expect(withDelivery.coverage.complete).toBe(false);
+    expect(monthlyClose({ ...data, month: { year: 2026, month: 12 }, historicalAdjustments: [recognized, excluded] }).salesCents).toBe(0);
+  });
+});
+
+describe("monthly close by full settlement", () => {
+  const policy = { startsIn: "2026-11", orders: {}, expenses: {}, retainedCosts: {} };
+  const month = { year: 2026, month: 11 };
+  const settled = order({
+    id: "order-paid1", orderStatus: "ready",
+    items: [{ productName: "Pieza archivada", productId: "archived", quantity: 1, subtotal: 300, unitPrice: 300, cost: 100 }],
+  });
+  const outside = { ...settled, id: "order-paid2", orderStatus: "delivered" as const };
+  const cancelled = { ...settled, id: "order-canc1", orderStatus: "cancelled" as const };
+  const receipt = (o: Order, id: string, amount: number, date: string, method: OrderPayment["method"] = "cash"): OrderPayment => ({
+    orderId: o.id, storeId: "s1", id, amount, amountCents: amount * 100, date, method,
+    kind: "payment", createdBy: "u1", createdAt: date,
+  });
+  it("reconciles cash, sales, costs and receivables without using delivery dates", () => {
+    const result = monthlyClose(inputs({
+      month, orders: [settled, outside, cancelled], settlementEvidence: policy,
+      paymentsByOrder: {
+        [settled.id]: [receipt(settled, "one", 100, "2026-10-10"), receipt(settled, "two", 200, "2026-11-30", "transfer")],
+        [outside.id]: [receipt(outside, "three", 100, "2026-11-29"), receipt(outside, "four", 200, "2026-12-01")],
+        [cancelled.id]: [receipt(cancelled, "five", 100, "2026-11-30")],
+      },
+    }));
+    expect(result).toMatchObject({
+      salesCents: 30000, costCents: 10000, collectionsCents: 40000,
+      settlement: { advanceCents: 10000, receivablesCents: 20000, refundExposureCents: 10000 },
+      coverage: { deliveredWithoutDate: [], complete: true },
+    });
+    expect(result.details.sales.map((row) => row.orderId)).toEqual([settled.id]);
+    expect(result.details.costs.map((row) => row.orderId)).toEqual([settled.id]);
+  });
+
+  it("allocates a documented legacy receipt only while it has no separate receipt", () => {
+    const old = { ...settled, orderStatus: "delivered" as const, paymentStatus: "paid" as const, deposit: 300 };
+    const base = inputs({
+      month, orders: [old],
+      settlementEvidence: { ...policy, orders: {
+        [old.id]: { kind: "legacy_receipt", date: "2026-11-01", amountCents: 29500,
+          legacyCents: 30000, orderCents: 30000, method: "transfer", sourceRef: "transfer agrupada" },
+      } },
+    });
+    const verified = monthlyClose(base);
+    expect(verified).toMatchObject({ collectionsCents: 29500, salesCents: 0, collectionsByMedium: { undatedCents: 500 } });
+    expect(verified.details.collections[0].concept).toContain("transfer agrupada");
+    const duplicate = monthlyClose({ ...base, paymentsByOrder: { [old.id]: [receipt(old, "new", 295, "2026-11-01")] } });
+    expect(duplicate.collectionsCents).toBe(29500);
+    expect(duplicate.coverage.complete).toBe(false);
+  });
+
+  it("keeps an order with a documented unpaid remainder out of sales, as an advance that does not block the close", () => {
+    const old = { ...settled, orderStatus: "delivered" as const, paymentStatus: "paid" as const, deposit: 300 };
+    const close = monthlyClose(inputs({
+      month, orders: [old],
+      settlementEvidence: { ...policy, orders: { [old.id]: {
+        kind: "legacy_receipt", date: "2026-11-01", amountCents: 29500, unsettledCents: 500, method: "transfer",
+        sourceRef: "transfer agrupada", legacyCents: 30000, orderCents: 30000,
+      } } },
+    }));
+    // No sale and no cost until the order is really settled; the money received is an advance; the balance stays open.
+    expect(close).toMatchObject({
+      salesCents: 0, costCents: 0, collectionsCents: 29500,
+      settlement: { advanceCents: 29500, receivablesCents: 500 }, coverage: { complete: true, unreadableData: [] },
+    });
+    expect(close.details.sales).toEqual([]);
+    expect(close.collectionsByMedium.undatedCents).toBe(0);
+    // Without the documented remainder the same charge is incomplete evidence: visible and blocking.
+    expect(monthlyClose(inputs({
+      month, orders: [old],
+      settlementEvidence: { ...policy, orders: { [old.id]: {
+        kind: "legacy_receipt", date: "2026-11-01", amountCents: 29500, method: "transfer", legacyCents: 30000, orderCents: 30000,
+      } } },
+    }))).toMatchObject({ salesCents: 0, coverage: { complete: false } });
+  });
+});
+
+it("keeps cash-only reconciliation outstanding without blocking a proven operating close", () => {
+  const month = { year: 2026, month: 11 };
+  const legacy = order({ id: "order-paid5", orderStatus: "delivered", paymentStatus: "paid", deposit: 100,
+    items: [{ productName: "Pieza", quantity: 1, subtotal: 100, unitPrice: 100, cost: 30 }],
+  });
+  const evidence = {
+    startsIn: "2026-11",
+    orders: { [legacy.id]: { kind: "settled" as const, date: "2026-11", orderCents: 10000, legacyCents: 10000 } },
+    retainedCosts: {}, expenses: {},
+    pending: [{ period: "2026-11", reference: "corte-1", reason: "Falta el cobro fechado", scope: "collections" as const }],
+  };
+  const close = monthlyClose(inputs({ month, orders: [legacy], settlementEvidence: evidence }));
+  expect(close).toMatchObject({
+    salesCents: 10000, collectionsCents: 0, coverage: { complete: true },
+    settlement: { reconciliationNotes: [{ reference: "corte-1", reason: "Falta el cobro fechado" }] },
+  });
+  expect(close.coverage.unconfirmedCollections).toHaveLength(1);
+
+  const withoutSettlement = monthlyClose(inputs({
+    month, orders: [legacy], settlementEvidence: { ...evidence, orders: {} },
+  }));
+  expect(withoutSettlement).toMatchObject({ salesCents: 0, coverage: { complete: false } });
 });
