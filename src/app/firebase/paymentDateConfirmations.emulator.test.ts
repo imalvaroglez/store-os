@@ -41,9 +41,16 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#629 fechas de cobro conf
     }))).rejects.toThrow();
   });
 
-  it("rechaza importe y fecha que no corresponden a la evidencia fuente", async () => {
+  it("rechaza importe y fechas de calendario imposibles en documentos nuevos", async () => {
     const owner = env.authenticatedContext("owner-uid").firestore();
-    await expect(setDoc(doc(owner, "paymentDateConfirmations/olivia__order-undated__pay-undated__r1"), confirmation({ amountCents: 16999 }))).rejects.toThrow();
-    await expect(setDoc(doc(owner, "paymentDateConfirmations/olivia__order-undated__pay-undated__r1"), confirmation({ date: "2026-02-31" }))).rejects.toThrow();
+    const writeNew = (id: string, overrides: Record<string, unknown> = {}) => setDoc(
+      doc(owner, `paymentDateConfirmations/${id}`),
+      confirmation({ id, ...overrides }),
+    );
+    await expect(writeNew("olivia__order-undated__pay-undated__bad-amount", { amountCents: 16999 })).rejects.toThrow();
+    await expect(writeNew("olivia__order-undated__pay-undated__feb-31", { date: "2026-02-31" })).rejects.toThrow();
+    await expect(writeNew("olivia__order-undated__pay-undated__non-leap-day", { date: "2026-02-29" })).rejects.toThrow();
+    await expect(writeNew("olivia__order-undated__pay-undated__1900-leap-day", { date: "1900-02-29" })).rejects.toThrow();
+    await writeNew("olivia__order-undated__pay-undated__2000-leap-day", { date: "2000-02-29" });
   });
 });
