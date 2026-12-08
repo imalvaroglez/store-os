@@ -422,10 +422,12 @@ describe("#457 — colas de revisión", () => {
 });
 
 describe("#458 — cierre oficial", () => {
-  it("mes en curso: muestra preparación normal y no duplica el aviso de cierre aún no disponible", async () => {
+  it("mes en curso: muestra preparación al día y no habilita el cierre oficial", async () => {
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     await waitFor(() => expect(screen.getByText(/Periodo en curso/)).toBeTruthy());
-    expect(screen.queryByText("Revisión antes de cerrar")).toBeNull();
+    expect(screen.getByText("Preparación para cierre")).toBeTruthy();
+    expect(screen.getAllByText("Al día").length).toBeGreaterThan(0);
+    expect(screen.getByText(/Si el mes terminara hoy/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Cerrar / })).toBeNull();
   });
 

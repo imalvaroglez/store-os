@@ -34,8 +34,19 @@ describe("closeStatus (#458)", () => {
   it("mes en curso: Periodo en curso, sin CTA aunque los números cuadren", () => {
     const status = closeStatus({ month: NOV, today: "2026-11-15", close: baseClose() });
     expect(status.state).toBe("en_curso");
+    expect(status.preparation).toBe("al_dia");
     expect(status.canClose).toBe(false);
-    expect(status.impediments.map((i) => i.reason)).toContain("El mes aún no termina");
+    expect(status.impediments).toEqual([]);
+  });
+
+  it("mes abierto muestra impedimentos del preflight sin permitir cierre anticipado", () => {
+    const close = baseClose();
+    close.coverage.linesWithoutCost = [{ orderId: "o2", reference: "#B", productName: "Aro", quantity: 1 }];
+    const status = closeStatus({ month: { year: 2026, month: 12 }, today: "2026-12-08", close: { ...close, month: { year: 2026, month: 12 } } });
+    expect(status.state).toBe("en_curso");
+    expect(status.preparation).toBe("requiere_atencion");
+    expect(status.canClose).toBe(false);
+    expect(status.impediments.map((item) => item.reason)).toContain("Hay un costo desconocido que podría afectar diciembre");
   });
 
   it("1 de diciembre (CDMX) habilita el preflight para noviembre", () => {

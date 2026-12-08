@@ -20,6 +20,8 @@ export type ExistingClose = {
 
 export type CloseStatus = {
   state: "en_curso" | "en_revision" | "listo" | "cerrado";
+  /** Financial preparation is independent from calendar eligibility to close. */
+  preparation: "al_dia" | "requiere_atencion";
   canClose: boolean;
   impediments: CloseImpediment[];
   closedBy?: string;
@@ -65,6 +67,7 @@ export function closeStatus(input: {
   if (existing) {
     return {
       state: "cerrado",
+      preparation: "al_dia",
       canClose: false,
       impediments: [],
       closedBy: existing.authorizedByUid,
@@ -73,19 +76,14 @@ export function closeStatus(input: {
     };
   }
 
-  if (today <= lastDayOfMonth(month)) {
-    return {
-      state: "en_curso",
-      canClose: false,
-      impediments: [{ reason: "El mes aún no termina" }],
-    };
-  }
+  const periodOpen = today <= lastDayOfMonth(month);
 
   const firstDay = `${month.year}-${String(month.month).padStart(2, "0")}-01`;
   const partialFromActivation = !!input.activationDate && input.activationDate > firstDay;
   if (partialFromActivation) {
     return {
-      state: "en_revision",
+      state: periodOpen ? "en_curso" : "en_revision",
+      preparation: "requiere_atencion",
       canClose: false,
       impediments: [
         {
@@ -130,9 +128,11 @@ export function closeStatus(input: {
     impediments.push({ reason: "La cobertura financiera del periodo está incompleta." });
   }
   if (impediments.length > 0) {
-    return { state: "en_revision", canClose: false, impediments };
+    return { state: periodOpen ? "en_curso" : "en_revision", preparation: "requiere_atencion", canClose: false, impediments };
   }
-  return { state: "listo", canClose: true, impediments: [] };
+  return periodOpen
+    ? { state: "en_curso", preparation: "al_dia", canClose: false, impediments: [] }
+    : { state: "listo", preparation: "al_dia", canClose: true, impediments: [] };
 }
 
 /** Deterministic doc id: retry of the same intent = the same doc. */

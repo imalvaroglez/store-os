@@ -669,6 +669,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     sourcesIssue,
   });
   const isOwner = !!activeStore?.ownerUid && activeStore.ownerUid === draftOwnerId;
+  const canPrepareReconciliation = isOwner || (!!draftOwnerId && (activeStore?.memberUids ?? []).includes(draftOwnerId));
   const reviewFingerprint = (calculation: typeof close, verification: CloseReconciliationDoc | null | undefined) =>
     JSON.stringify([activeStoreId, periodKey, draftOwnerId, calculation, verification ?? null]);
   const readyReview = official.canClose && isOwner ? reviewFingerprint(close, verifiedReconciliation) : null;
@@ -751,7 +752,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   const sealedPeriodDistributedCents = sealedPeriodDistributions.reduce((sum, distribution) => sum + distribution.authorizedAmountCents, 0);
 
   async function saveReconciliation() {
-    if (!activeStore || !isOwner || sourcesIssue || !distributionsLoaded || distributionsFailed) return;
+    if (!activeStore || !canPrepareReconciliation || sourcesIssue || !distributionsLoaded || distributionsFailed) return;
     setSavingRecon(true);
     setReconSaveError(null);
     const cash = parseAmount(observedCashText) ?? null;
@@ -798,7 +799,9 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             <Button variant="ghost" aria-label="Mes siguiente" className="min-w-10" disabled={offset >= 0} onClick={() => setOffset((v) => Math.min(0, v + 1))}>›</Button>
           </div>
         }
-        badge={!existingClose && !isCurrentMonth && pendings.length > 0 ? <Badge tone="warning">En revisión</Badge> : undefined}
+        badge={existingClose ? undefined : <Badge tone={loading ? "neutral" : official.preparation === "requiere_atencion" ? "warning" : "success"}>
+          {loading ? "Información no disponible" : official.preparation === "requiere_atencion" ? "Requiere atención" : close.settlement && (close.settlement.advanceCents > 0 || close.settlement.receivablesCents > 0) ? "Seguimiento pendiente" : "Al día"}
+        </Badge>}
       />
 
       <div className="mx-auto max-w-5xl space-y-4">
@@ -929,8 +932,9 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                 </div>
               ))}
               <p className="text-xs text-on-surface-soft mt-2">
-                Ventas y cobros se agrupan por fechas distintas: la venta cuenta al entregarse; el cobro, al entrar el dinero.
-                La diferencia entre ambas cifras no es una ganancia ni un faltante.
+                {close.settlement
+                  ? "La venta se reconoce cuando el pedido queda liquidado por completo; el cobro se registra en su fecha real."
+                  : "Ventas y cobros se agrupan por sus fechas efectivas. La diferencia entre ambas cifras no es una ganancia ni un faltante."}
               </p>
             </div>
           )}
@@ -953,7 +957,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                     <p className="text-xs text-on-surface-soft">Registrado: <span className="tnum">{loading || paymentsFailed ? "—" : formatMoneyExact(row.registeredCents / 100)}</span></p>
                   </div>
                   <div className="flex items-end gap-2">
-                    {isOwner ? (
+                    {canPrepareReconciliation ? (
                       <div className="w-36">
                         <TextField
                           label={`Observado (${row.label.toLowerCase()})`}
@@ -999,7 +1003,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                 ))}
             </div>
 
-            {isOwner && (
+            {canPrepareReconciliation && (
               <div className="mt-3 space-y-2">
                 <p className="text-sm font-semibold text-ink">Cargo personal de la tarjeta</p>
                 <PersonalChargeForm onAdd={(charge) => setPersonalCharges((prev) => [...prev, charge])} />
@@ -1025,7 +1029,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
               </div>
             )}
 
-            {isOwner && (
+            {canPrepareReconciliation && (
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <Button
                   size="sm"
@@ -1206,11 +1210,16 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
               inmutables; correcciones posteriores generan una nueva versión (#202), nunca editan ésta.
             </p>
           </Card>
-        ) : !isCurrentMonth ? (
+        ) : (
           <Card>
-            <h3 className="text-sm font-semibold text-ink">Revisión antes de cerrar</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-ink">{isCurrentMonth ? "Preparación para cierre" : "Revisión antes de cerrar"}</h3>
+              {!loading && <Badge tone={official.preparation === "requiere_atencion" ? "warning" : "success"}>
+                {official.preparation === "requiere_atencion" ? "Requiere atención" : close.settlement && (close.settlement.advanceCents > 0 || close.settlement.receivablesCents > 0) ? "Seguimiento pendiente" : "Al día"}
+              </Badge>}
+            </div>
             {loading ? (
-              <p role="status" className="text-xs text-on-surface-soft mt-1">Revisando las fuentes del periodo. El cierre estará disponible cuando termine la carga.</p>
+              <p role="status" className="text-xs text-on-surface-soft mt-1">La información financiera todavía no está disponible. No se confirma preparación ni se habilita el cierre.</p>
             ) : official.impediments.length > 0 ? (
               <div className="mt-2 space-y-1">
                 {official.impediments.map((impediment) => (
@@ -1219,6 +1228,13 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                   </div>
                 ))}
               </div>
+            ) : isCurrentMonth ? (
+              <p className="text-xs text-on-surface-soft mt-1">
+                {close.settlement && (close.settlement.advanceCents > 0 || close.settlement.receivablesCents > 0)
+                  ? "Anticipos y saldos pendientes son seguimiento normal. Si el mes terminara hoy, las validaciones actuales no muestran impedimentos financieros."
+                  : "Si el mes terminara hoy, las validaciones actuales no muestran impedimentos financieros."}
+                {" "}El cierre oficial sólo se habilita al concluir el periodo.
+              </p>
             ) : isOwner ? (
               <div className="mt-2">
                 <p className="text-xs text-on-surface-soft">
@@ -1235,7 +1251,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                 confirmation while it stays open, on the card once it closed. */}
             {closeError && !confirmClose && <p role="alert" className="text-xs text-danger mt-2">{closeError}</p>}
           </Card>
-        ) : null}
+        )}
 
         <Dialog
           open={confirmClose}
@@ -1267,7 +1283,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         </Dialog>
 
         <p className="text-xs text-ink-soft px-1">
-          Vista preliminar: ventas al confirmar entrega de cada pieza, cobros en su fecha real, gastos contados una sola vez.
+          Vista preliminar: {close.settlement ? "ventas reconocidas al liquidar totalmente el pedido" : "ventas según la política de reconocimiento de la tienda"}; cobros en su fecha real, gastos contados una sola vez.
           El cierre oficial y los repartos quedan para su etapa operativa.
         </p>
       </div>

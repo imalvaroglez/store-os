@@ -280,7 +280,7 @@ service cloud.firestore {
       // (same null-safe pattern as orders/products).
       allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
       allow list: if canOperateStore(resource.data.storeId);
-      allow create: if isOwner(request.resource.data.storeId)
+      allow create: if isMember(request.resource.data.storeId)
         && request.resource.data.id == id
         && request.resource.data.createdBy == request.auth.uid;
       allow update, delete: if false;
@@ -290,7 +290,7 @@ service cloud.firestore {
     // an OPEN period or PENDING. Owner creates; saved entries are immutable.
     match /closeAdjustments/{id} {
       allow get, list: if canOperateStore(resource.data.storeId);
-      allow create: if isOwner(request.resource.data.storeId)
+      allow create: if isMember(request.resource.data.storeId)
         && request.resource.data.id == id
         && request.resource.data.createdBy == request.auth.uid;
       allow update, delete: if false;
@@ -318,18 +318,18 @@ service cloud.firestore {
 
     // #631: the period's collections reconciliation — Fer's observed totals
     // per medium plus personal-card-charge and prior-distribution-transfer
-    // annotations. Members read; only the OWNER writes (money evidence), and
-    // the doc is editable while the period lives with client-side
+    // annotations. Members may prepare and save reconciliation evidence; the
+    // separate official close remains owner-only. The doc is editable while the period lives with client-side
     // revision-based optimistic concurrency (delete keeps evidence honest:
     // a reconciliation is superseded by saving, never erased).
     match /closeReconciliations/{id} {
       allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
       allow list: if canOperateStore(resource.data.storeId);
-      allow create: if isOwner(request.resource.data.storeId)
+      allow create: if isMember(request.resource.data.storeId)
         && request.resource.data.id == id
         && request.resource.data.updatedBy == request.auth.uid;
-      allow update: if isOwner(resource.data.storeId)
-        && isOwner(request.resource.data.storeId)
+      allow update: if isMember(resource.data.storeId)
+        && isMember(request.resource.data.storeId)
         && request.resource.data.updatedBy == request.auth.uid;
       allow delete: if false;
     }
