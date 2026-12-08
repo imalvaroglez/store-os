@@ -73,16 +73,42 @@ test("#690: los nombres editados de altas nuevas persisten tras guardar, reabrir
   // El documento persistido conserva el nombre exacto — nunca la clave.
   const auth = await adminToken("admin@store.os", "password123");
   const headers = { Authorization: `Bearer ${auth.token}` };
-  const list = await (await fetch(`${FIRESTORE_REST}/products?pageSize=200`, { headers })).json();
-  const names: string[] = [];
-  for (const doc of list.documents ?? []) {
-    const name: string | undefined = doc.fields?.name?.stringValue;
-    if (!name) continue;
-    expect.soft(name, `la ficha ${doc.name} no debe mostrar la clave como nombre`).not.toMatch(/^PROV-[A-Z]\d+$/);
-    names.push(name);
+  type FirestoreValue = {
+    stringValue?: string;
+    arrayValue?: { values?: FirestoreValue[] };
+    mapValue?: { fields?: Record<string, FirestoreValue> };
+  };
+  const purchaseResponse = await fetch(`${FIRESTORE_REST}/purchases/p690_ticket`, { headers });
+  expect(purchaseResponse.status).toBe(200);
+  const purchaseFields = (await purchaseResponse.json()).fields as Record<string, FirestoreValue>;
+  const savedLines = purchaseFields.lines?.arrayValue?.values?.map((value) => {
+    const fields = value.mapValue?.fields ?? {};
+    return {
+      name: fields.name?.stringValue ?? "",
+      productId: fields.productId?.stringValue ?? "",
+    };
+  }) ?? [];
+  expect(savedLines).toHaveLength(4);
+
+  async function readProduct(productId: string) {
+    const response = await fetch(`${FIRESTORE_REST}/products/${encodeURIComponent(productId)}`, { headers });
+    expect(response.status, `se conserva la ficha vinculada ${productId}`).toBe(200);
+    const fields = (await response.json()).fields as Record<string, FirestoreValue>;
+    return fields;
   }
-  expect(names).toContain("Aretes Órbita azul");
-  expect(names).toContain("Anillo Brisa dorada");
-  expect(names).toContain("Collar Nube blanca");
-  expect(names).toContain("Collar Existente QA"); // la preexistente no se renombró
+
+  for (const name of commercialNames) {
+    const matchingLines = savedLines.filter((line) => line.name === name);
+    expect(matchingLines, `una sola línea conserva «${name}»`).toHaveLength(1);
+    const [line] = matchingLines;
+    expect(line.productId).not.toBe("");
+    const productFields = await readProduct(line.productId);
+    expect(productFields.name?.stringValue).toBe(name);
+  }
+
+  const existingLine = savedLines.find((line) => line.name === "Collar Existente QA");
+  expect(existingLine?.productId).toBe("p690_existing");
+  const existingProduct = await readProduct("p690_existing");
+  expect(existingProduct.name?.stringValue).toBe("Collar Existente QA");
+  expect(existingProduct.sku?.stringValue).toBe("QA-690-EX");
 });
