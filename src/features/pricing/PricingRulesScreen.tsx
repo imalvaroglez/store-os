@@ -253,13 +253,25 @@ export function PricingRulesScreen() {
     // connection drops — say "working on it" up front, not after the wait.
     toast.info(`Aplicando ${updates.length} precio(s)… si tu conexión falla, te aviso al terminar.`);
     try {
-      await applyProductPrices(updates);
-      setSelected({});
-      toast.success(
-        skippedBelowCost > 0
-          ? `Precios actualizados en ${updates.length} pieza(s); se omitieron ${skippedBelowCost} por quedar bajo el costo.`
-          : `Precios actualizados en ${updates.length} pieza(s).`
-      );
+      const outcome = await applyProductPrices(updates);
+      const failedIds = outcome?.failedIds ?? [];
+      const unknownIds = outcome?.unknownIds ?? [];
+      const updatedCount = outcome?.updatedIds?.length ?? updates.length;
+      if (failedIds.length || unknownIds.length) {
+        setSelected(Object.fromEntries([...failedIds, ...unknownIds].map((id) => [id, true])));
+        toast.error(`${updatedCount} pieza(s) con precio confirmado; ${failedIds.length} pendiente(s) y ${unknownIds.length} por verificar. Revisa antes de reintentar.`);
+      } else {
+        setSelected({});
+        if (outcome?.projectionFailed) {
+          toast.error("Precios actualizados, pero el catálogo público no se actualizó: usa Republicar catálogo en la tienda.");
+        } else {
+          toast.success(
+            skippedBelowCost > 0
+              ? `Precios actualizados en ${updatedCount} pieza(s); se omitieron ${skippedBelowCost} por quedar bajo el costo.`
+              : `Precios actualizados en ${updatedCount} pieza(s).`
+          );
+        }
+      }
     } catch (error) {
       if (error instanceof PublicCatalogProjectionError) {
         // Prices DID change; only the public projection failed — honest report.
