@@ -276,8 +276,7 @@ describe("#456 — drilldowns trazables", () => {
     expect(screen.getByText(/¿De dónde salen estas \$500\.00\?/)).toBeTruthy();
     expect(screen.getByText("#O1")).toBeTruthy();
     expect(screen.getByText(/Venta entregada · Aro/)).toBeTruthy();
-    expect(screen.getByText(/1 movimiento incluido/)).toBeTruthy();
-    expect(screen.getByText(/cuadra con la cifra del panel/)).toBeTruthy();
+    expect(screen.getByText(/1 venta — cuadra con la cifra del panel/)).toBeTruthy();
     // Búsqueda por folio encuentra la fila; por texto ajeno la vacía.
     fireEvent.change(screen.getByLabelText(/Buscar por folio/), { target: { value: "#O1" } });
     expect(screen.getByText("#O1")).toBeTruthy();
@@ -323,7 +322,7 @@ describe("#456 — drilldowns trazables", () => {
     await waitFor(() => expect(screen.getByText("Estimación incompleta")).toBeTruthy());
   });
 
-  it("cientos de movimientos: carga progresiva y totales siempre visibles", async () => {
+  it("cientes de ventas: todas visibles de una vez, agrupadas, con el total siempre visible", async () => {
     const many = Array.from({ length: 120 }, (_, i) => ({
       id: `o${i}`, storeId: "s1", customerId: "c1",
       items: [{ lineId: `l${i}`, productId: "p1", productName: `Pieza ${i}`, quantity: 1, unitPrice: 100, subtotal: 100, cost: 40 }],
@@ -334,12 +333,11 @@ describe("#456 — drilldowns trazables", () => {
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     const ventasRow = await screen.findByRole("button", { name: "Ver de dónde salen estos $12,000.00" });
     fireEvent.click(ventasRow);
-    expect(screen.getByText(/Mostrar más/)).toBeTruthy();
-    // El total reconciliado está visible sin abrir el resto.
-    expect(screen.getByText(/120 movimientos incluidos/)).toBeTruthy();
+    // Sin paginación interna: la lista usa el alto de la hoja y el total reconciliado queda fijo al pie.
+    expect(screen.queryByText(/Mostrar más/)).toBeNull();
+    expect(screen.getByText(/120 ventas — cuadra con la cifra del panel/)).toBeTruthy();
     expect(screen.getByText("Suma del detalle")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /Mostrar más/ }));
-    expect(screen.queryByText(/Mostrar más/)).toBeNull(); // todo cargado
+    expect(screen.getAllByRole("button", { name: /^Ver pedido #O\d+$/ })).toHaveLength(120);
   });
 });
 
@@ -598,7 +596,7 @@ describe("#594 — el cierre sella la revisión que se vio en la vista previa", 
     fireEvent.click((await screen.findByText("Ventas de productos entregados")).closest("button")!);
     const detail = within(await screen.findByRole("dialog"));
     expect(detail.getByText("#123456")).toBeInTheDocument();
-    fireEvent.click(detail.getByRole("button", { name: "Ver" }));
+    fireEvent.click(detail.getByRole("button", { name: "Ver pedido #123456" }));
     expect(window.location.pathname).toBe("/pedidos/order_abcdef-123456/ver");
   });
 

@@ -68,6 +68,9 @@ export type CloseContribution = {
   evidence: "verified" | "pending" | "inherited";
 };
 
+/** The row concept of an order the settlement evidence proves completely paid. */
+export const SETTLED_SALE_CONCEPT = "Pedido completamente liquidado";
+
 export type CollectionGroupKey = "anticipos_del_mes" | "liquidaciones_del_mes" | "pagos_de_ventas_previas" | "sin_clasificar" | "reembolsos_posventa" | "cobros_de_puntos";
 
 export const COLLECTION_GROUP_LABELS: Record<CollectionGroupKey, string> = {
@@ -343,7 +346,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
         salesCents += orderRecognition.grossCents;
         details.sales.push({
           ...common, kind: "sale", amountCents: orderRecognition.grossCents, evidence: "verified",
-          concept: "Pedido completamente liquidado",
+          concept: SETTLED_SALE_CONCEPT,
         });
         // A completed return before settlement never contributes merchandise cost twice.
         const returned = new Map<string, number>();
