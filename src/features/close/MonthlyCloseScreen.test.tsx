@@ -58,6 +58,11 @@ function currentMonthIso(day: number, hourUtc = 12): string {
   return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}T${String(hourUtc).padStart(2, "0")}:00:00.000Z`;
 }
 
+function previousMonthKey(): string {
+  const [year, month] = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Mexico_City", year: "numeric", month: "2-digit" }).format(new Date()).split("-").map(Number);
+  return month === 1 ? `${year - 1}-12` : `${year}-${String(month - 1).padStart(2, "0")}`;
+}
+
 const contractOrder: Order = {
   id: "o1",
   storeId: "s1",
@@ -179,13 +184,13 @@ describe("MonthlyCloseScreen (vista previa, solo lectura)", () => {
       { ...contractOrder, id: "o_nocost", items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 500, subtotal: 500 }] },
     ];
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
-    await waitFor(() => expect(screen.getByText(/Hay información pendiente de revisar/i)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Preparación del periodo")).toBeTruthy());
     // Agrupados por causa con conteo — no feeds de identificadores.
     expect(screen.getByText(/1 pedido entregado sin fecha verificable/)).toBeTruthy();
     expect(screen.getByText(/No podemos determinar a qué mes pertenecen/)).toBeTruthy();
     expect(screen.getByText(/producto vendido sin costo conocido/)).toBeTruthy();
     expect(screen.getByText(/Puede afectar la utilidad/)).toBeTruthy();
-    expect(screen.getByText("En revisión")).toBeTruthy();
+    expect(screen.queryByText("En revisión")).toBeNull();
     // #457: cada causa abre su COLA en la misma tarea (botón «Revisar»).
     const revisarPedidos = screen.getByRole("button", { name: "Revisar pedidos" });
     fireEvent.click(revisarPedidos);
@@ -252,7 +257,7 @@ describe("#129 r2 — devoluciones de revisión", () => {
     expect(screen.getByText(/1 gasto con fecha no interpretable/)).toBeTruthy();
     expect(screen.getByText(/Quedaron fuera del cálculo; revisa Gastos antes de cerrar/)).toBeTruthy();
     expect(screen.getByText("Abrir Gastos")).toBeTruthy();
-    expect(screen.getByText("En revisión")).toBeTruthy();
+    expect(screen.queryByText("En revisión")).toBeNull();
   });
 
   it("pieza entregada cuya línea ya no existe queda VISIBLE en cobertura", async () => {
@@ -264,7 +269,7 @@ describe("#129 r2 — devoluciones de revisión", () => {
     mocks.state.orders = [staleLine];
     mocks.loadOrderPaymentsDocs.mockClear().mockImplementation(async (ids: string[]) => Object.fromEntries(ids.map((id) => [id, []])));
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
-    await waitFor(() => expect(screen.getByText(/Hay información pendiente de revisar/i)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Preparación del periodo")).toBeTruthy());
     // La pieza queda a la vista como fila agrupada con su conteo.
     expect(screen.getByText(/1 pieza entregada que ya no está en el pedido/)).toBeTruthy();
     expect(screen.getByText(/La evidencia de entrega se conserva/)).toBeTruthy();
@@ -382,7 +387,7 @@ describe("#457 — colas de revisión", () => {
   it("la cola de pedidos sin fecha: conteo honesto («por determinar», no un 0 falso), búsqueda y acción por fila", async () => {
     withGaps();
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
-    await screen.findByText(/Hay información pendiente de revisar/i);
+    await screen.findByText("Preparación del periodo");
     fireEvent.click(screen.getByRole("button", { name: "Revisar pedidos" }));
     expect(screen.getByText("Pedidos entregados sin fecha")).toBeTruthy();
     expect(screen.getByText(/2 por revisar/)).toBeTruthy();
@@ -397,7 +402,7 @@ describe("#457 — colas de revisión", () => {
   it("la cola de cobros sin fecha ahora SÍ se abre (antes quedaba informativa)", async () => {
     withGaps();
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
-    await screen.findByText(/Hay información pendiente de revisar/i);
+    await screen.findByText("Preparación del periodo");
     // La fila de cobros es la segunda causa con botón Revisar.
     fireEvent.click(screen.getByRole("button", { name: "Revisar cobros" }));
     expect(screen.getByText("Cobros sin fecha")).toBeTruthy();
@@ -408,7 +413,7 @@ describe("#457 — colas de revisión", () => {
   it("la cola de costo muestra producto y piezas, con acción «Ver producto»", async () => {
     withGaps();
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
-    await screen.findByText(/Hay información pendiente de revisar/i);
+    await screen.findByText("Preparación del periodo");
     fireEvent.click(screen.getByRole("button", { name: "Revisar costo" }));
     expect(screen.getByText("Productos sin costo")).toBeTruthy();
     expect(screen.getByText(/Aro ×1/)).toBeTruthy();
@@ -417,10 +422,10 @@ describe("#457 — colas de revisión", () => {
 });
 
 describe("#458 — cierre oficial", () => {
-  it("mes en curso: «El mes aún no termina» y SIN botón de cerrar aunque todo cuadre", async () => {
+  it("mes en curso: muestra preparación normal y no duplica el aviso de cierre aún no disponible", async () => {
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
-    await waitFor(() => expect(screen.getByText("Revisión antes de cerrar")).toBeTruthy());
-    expect(screen.getByText(/El mes aún no termina/)).toBeTruthy();
+    await waitFor(() => expect(screen.getByText(/Periodo en curso/)).toBeTruthy());
+    expect(screen.queryByText("Revisión antes de cerrar")).toBeNull();
     expect(screen.queryByRole("button", { name: /Cerrar / })).toBeNull();
   });
 
@@ -441,7 +446,7 @@ describe("#458 — cierre oficial", () => {
     window.history.replaceState({}, "", "/");
     cleanup();
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
-    await screen.findByText("Revisión antes de cerrar");
+    await screen.findByText(/Periodo en curso/);
     // El mes actual está en curso: usar el botón Cerrar del mes anterior no
     // aplica aquí; validamos el flujo en el mes anterior navegando.
     fireEvent.click(screen.getByRole("button", { name: "Mes anterior" }));
@@ -472,7 +477,7 @@ describe("#458 — cierre oficial", () => {
     mocks.draftOwnerId = "u_someone_else";
     cleanup();
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
-    await screen.findByText("Revisión antes de cerrar");
+    await screen.findByText(/Periodo en curso/);
     fireEvent.click(screen.getByRole("button", { name: "Mes anterior" }));
     await waitFor(() => expect(screen.getByText(/Solo la dueña de la tienda puede confirmar/)).toBeTruthy());
     expect(screen.queryByRole("button", { name: /Cerrar / })).toBeNull();
@@ -480,17 +485,28 @@ describe("#458 — cierre oficial", () => {
 
   it("mes YA cerrado: sello con versión y enlace a reparto; sin CTA doble", async () => {
     mocks.draftOwnerId = "u_owner";
-    mocks.loadLatestClose.mockReset().mockResolvedValue({
-      id: "s1__prev__v1", storeId: "s1", period: "2026-10", version: 1,
+    const period = previousMonthKey();
+    const closeId = `s1__${period}__v1`;
+    mocks.loadLatestClose.mockReset().mockImplementation(async (_storeId, requestedPeriod) => requestedPeriod === period ? ({
+      id: closeId, storeId: "s1", period, version: 1,
       authorizedByUid: "u_owner", authorizedAt: "2026-11-02T10:00:00.000Z",
       totals: { operatingResultCents: 25000 },
-    });
+    }) : null);
+    mocks.loadStoreProfitDistributions.mockResolvedValue([{
+      id: `s1__${period}__distribution`, intentId: "distribution", storeId: "s1", period, closeId,
+      authorizedAmountCents: 12345, split: { ferCents: 6173, oliviaCents: 3703, investorCents: 2469 },
+      status: "authorized", authorizedByUid: "u_owner", authorizedAt: "2026-12-02T10:00:00.000Z",
+      createdBy: "u_owner", createdAt: "2026-12-02T10:00:00.000Z",
+    }]);
     cleanup();
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
     await waitFor(() => expect(screen.getAllByText(/Cerrado/).length).toBeGreaterThanOrEqual(1)); // sello + subtítulo
     expect(screen.getByText(/versión 1/)).toBeTruthy();
     expect(screen.getByRole("button", { name: /Ir a reparto de utilidades/ })).toBeTruthy();
+    expect(screen.getByText("$123.45")).toBeTruthy();
+    expect(screen.queryByText("En revisión")).toBeNull();
+    expect(screen.queryByText(/Información que requiere revisión/)).toBeNull();
     expect(screen.queryByRole("button", { name: /^Cerrar / })).toBeNull();
   });
 });
@@ -959,7 +975,7 @@ describe("#629 r2 — la cola conserva su contexto y explica el camino de eviden
     mocks.state.orders = [gaps, otro];
     mocks.loadOrderPaymentsDocs.mockReset().mockResolvedValue({});
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
-    await screen.findByText(/Hay información pendiente de revisar/i);
+    await screen.findByText("Preparación del periodo");
     fireEvent.click(screen.getByRole("button", { name: "Revisar pedidos" }));
     const buscar = screen.getByLabelText(/Buscar por folio, clienta o producto/);
     fireEvent.change(buscar, { target: { value: "d1" } });
@@ -977,7 +993,7 @@ describe("#629 r2 — la cola conserva su contexto y explica el camino de eviden
     mocks.state.orders = [gaps];
     mocks.loadOrderPaymentsDocs.mockReset().mockResolvedValue({});
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
-    await screen.findByText(/Hay información pendiente de revisar/i);
+    await screen.findByText("Preparación del periodo");
     fireEvent.click(screen.getByRole("button", { name: "Revisar pedidos" }));
     expect(screen.getByText(/Confirma qué piezas se entregaron/)).toBeTruthy();
     expect(screen.getByText(/fecha real \(hoy o anterior\)/i)).toBeTruthy();
@@ -988,7 +1004,7 @@ describe("#629 r2 — la cola conserva su contexto y explica el camino de eviden
     mocks.state.orders = [gap];
     mocks.loadOrderPaymentsDocs.mockReset().mockResolvedValue({});
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
-    await screen.findByText(/Hay información pendiente de revisar/i);
+    await screen.findByText("Preparación del periodo");
     fireEvent.click(screen.getByRole("button", { name: "Revisar pedidos" }));
     expect(screen.queryByLabelText(/Buscar por folio, clienta o producto/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Solo por determinar" })).toBeNull();

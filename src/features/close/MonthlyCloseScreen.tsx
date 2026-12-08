@@ -421,7 +421,11 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   const [retry, setRetry] = useState(0);
   const month = useMemo(() => shiftMonth(cdmxCurrentMonth(), offset), [offset]);
   useEffect(() => {
-    try { sessionStorage.setItem(MONTH_OFFSET_KEY, String(offset)); } catch { /* Private mode: month is not persisted. */ }
+    try {
+      sessionStorage.setItem(MONTH_OFFSET_KEY, String(offset));
+    } catch {
+      // Private-mode storage may be unavailable; month navigation still works.
+    }
   }, [offset]);
   const periodKey = `${month.year}-${String(month.month).padStart(2, "0")}`;
   const activeStoreId = activeStore?.id ?? "";
@@ -449,6 +453,13 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   const storeOrders = financial?.orders ?? [];
   const existingClose = resultOf(sources?.existing);
   const adoptedBases = resultOf(sources?.bases) ?? [];
+  const adjustmentsFailed = sources?.closeAdjustments.status === "rejected";
+  const pendingAdjustments = (resultOf(sources?.closeAdjustments) ?? []).filter((entry) =>
+    entry.kind === "pending" && (!entry.appliesTo || entry.appliesTo === periodKey)
+  );
+  const pendingOriginAdjustments = (resultOf(sources?.closeAdjustments) ?? []).filter((entry) =>
+    entry.kind === "pending" && existingClose?.id === entry.originCloseId
+  );
   const paymentsFailed = sources?.financial.status === "fulfilled" && sources.payments.status === "rejected";
   const sourcesIssue = paymentsFailed ? "No se pudieron verificar todos los cobros del periodo."
     : stateStatus === "error" || (sources && Object.values(sources).some((source) => source.status === "rejected"))
@@ -467,12 +478,26 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   const [reconSaveError, setReconSaveError] = useState<string | null>(null);
   const [reconLoadedId, setReconLoadedId] = useState<typeof request | null>(null);
   const [distributions, setDistributions] = useState<ProfitDistributionDoc[]>([]);
+  const [distributionsLoaded, setDistributionsLoaded] = useState(false);
+  const [distributionsFailed, setDistributionsFailed] = useState(false);
   useEffect(() => {
     let alive = true;
     if (!activeStoreId) return;
+    setDistributions([]);
+    setDistributionsLoaded(false);
+    setDistributionsFailed(false);
     loadStoreProfitDistributions(activeStoreId)
-      .then((docs) => { if (alive) setDistributions(docs); })
-      .catch(() => { if (alive) setDistributions([]); });
+      .then((docs) => {
+        if (!alive) return;
+        setDistributions(docs);
+        setDistributionsLoaded(true);
+        setDistributionsFailed(false);
+      })
+      .catch(() => {
+        if (!alive) return;
+        setDistributionsLoaded(false);
+        setDistributionsFailed(true);
+      });
     return () => { alive = false; };
   }, [activeStoreId]);
   useEffect(() => {
@@ -501,8 +526,6 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     });
   };
   const close = computeClose(sources);
-  const closeAdjustments = resultOf(sources?.closeAdjustments) ?? [];
-  const adjustmentsFailed = sources?.closeAdjustments?.status === "rejected";
   const loading = !sources || !financial || sources.bases.status === "rejected" || sources.settlement.status === "rejected";
   const monthName = `${MONTH_NAMES[month.month - 1]} ${month.year}`;
   const isCurrentMonth = offset === 0;
@@ -645,12 +668,6 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     reconciliationStale,
     sourcesIssue,
   });
-  const pendingAdjustments = closeAdjustments.filter((entry) =>
-    entry.kind === "pending" && (!entry.appliesTo || entry.appliesTo === periodKey)
-  );
-  const pendingOriginAdjustments = closeAdjustments.filter((entry) =>
-    entry.kind === "pending" && existingClose?.id === entry.originCloseId
-  );
   const isOwner = !!activeStore?.ownerUid && activeStore.ownerUid === draftOwnerId;
   const reviewFingerprint = (calculation: typeof close, verification: CloseReconciliationDoc | null | undefined) =>
     JSON.stringify([activeStoreId, periodKey, draftOwnerId, calculation, verification ?? null]);
@@ -682,6 +699,8 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         month, today: cdmxToday(), close: recalculated,
         existing: resultOf(fresh.existing) ?? undefined,
         activationDate: activeStore?.createdAt?.slice(0, 10),
+        paymentsFailed: fresh.payments.status === "rejected",
+        adjustmentsFailed: fresh.closeAdjustments.status === "rejected",
         reconciliationStale: !!verification && verification.sourceFingerprint !== collectionsSourcesFingerprint(recalculated),
       });
       if (!isCurrent() || !eligible.canClose || reviewFingerprint(recalculated, verification) !== reviewed) {
@@ -726,9 +745,13 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     priorDistributionTransfers: priorTransfers,
     distributions: distributions.filter((doc_) => doc_.storeId === activeStoreId),
   });
+  const sealedPeriodDistributions = existingClose
+    ? distributions.filter((doc_) => doc_.storeId === activeStoreId && doc_.period === periodKey && doc_.closeId === existingClose.id)
+    : [];
+  const sealedPeriodDistributedCents = sealedPeriodDistributions.reduce((sum, distribution) => sum + distribution.authorizedAmountCents, 0);
 
   async function saveReconciliation() {
-    if (!activeStore || !isOwner || sourcesIssue) return;
+    if (!activeStore || !isOwner || sourcesIssue || !distributionsLoaded || distributionsFailed) return;
     setSavingRecon(true);
     setReconSaveError(null);
     const cash = parseAmount(observedCashText) ?? null;
@@ -775,7 +798,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             <Button variant="ghost" aria-label="Mes siguiente" className="min-w-10" disabled={offset >= 0} onClick={() => setOffset((v) => Math.min(0, v + 1))}>›</Button>
           </div>
         }
-        badge={pendings.length > 0 ? <Badge tone="warning">En revisión</Badge> : undefined}
+        badge={!existingClose && !isCurrentMonth && pendings.length > 0 ? <Badge tone="warning">En revisión</Badge> : undefined}
       />
 
       <div className="mx-auto max-w-5xl space-y-4">
@@ -946,13 +969,19 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                       </p>
                     )}
                     <span className="pb-2 text-xs">
-                      {!loading && !paymentsFailed && row.status === "cuadra" && <Badge tone="success">{row.attributedCents > 0 ? `cuadra · ${signedMoney(row.attributedCents)} de repartos previos` : "cuadra"}</Badge>}
-                      {!loading && !paymentsFailed && row.status === "diferencia_pendiente" && <Badge tone="warning">diferencia {signedMoney(row.differenceCents ?? 0)}{row.attributedCents > 0 ? ` · ${signedMoney(row.attributedCents)} de repartos previos` : ""}</Badge>}
+                      {!loading && !paymentsFailed && distributionsLoaded && !distributionsFailed && row.status === "cuadra" && <Badge tone="success">{row.attributedCents > 0 ? `cuadra · ${signedMoney(row.attributedCents)} de repartos previos` : "cuadra"}</Badge>}
+                      {!loading && !paymentsFailed && distributionsLoaded && !distributionsFailed && row.status === "diferencia_pendiente" && <Badge tone="warning">diferencia {signedMoney(row.differenceCents ?? 0)}{row.attributedCents > 0 ? ` · ${signedMoney(row.attributedCents)} de repartos previos` : ""}</Badge>}
+                      {!distributionsLoaded && <Badge>Verificando repartos previos…</Badge>}
                       {row.status === "sin_cotejar" && <Badge>sin cotejar</Badge>}
                     </span>
                   </div>
                 </div>
               ))}
+              {distributionsFailed && (
+                <p role="alert" className="text-xs text-danger">
+                  No se pudieron verificar repartos previos; la conciliación no se puede dar por confirmada ni guardar.
+                </p>
+              )}
               {close.collectionsByMedium.undatedCents > 0 && (
                 <p className="text-xs text-on-surface-soft">
                   Cobros «Fecha por confirmar» por {formatMoneyExact(close.collectionsByMedium.undatedCents / 100)} quedan fuera del cotejo hasta registrar su fecha.
@@ -1001,7 +1030,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                 <Button
                   size="sm"
                   variant="secondary"
-                  disabled={savingRecon || !!sourcesIssue || reconLoadedId !== request}
+                  disabled={savingRecon || !!sourcesIssue || !distributionsLoaded || distributionsFailed || reconLoadedId !== request}
                   onClick={saveReconciliation}
                 >
                   {savingRecon ? "Guardando…" : "Guardar conciliación"}
@@ -1049,9 +1078,9 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           </p>
         )}
         {/* Grouped pendings: one row per cause. No empty warning container. */}
-        {pendings.length > 0 ? (
+        {!existingClose && pendings.length > 0 ? (
           <Card>
-            <h3 className="text-sm font-semibold text-ink">⚠ Hay información pendiente de revisar</h3>
+            <h3 className="text-sm font-semibold text-ink">{isCurrentMonth ? "Preparación del periodo" : "Información que requiere revisión"}</h3>
             <div className="mt-2 space-y-2">
               {pendings.map((pending) => (
                 <div key={pending.label} className="flex flex-wrap items-baseline justify-between gap-2">
@@ -1060,6 +1089,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                       {pending.count} {pending.label}
                     </p>
                     <p className="text-xs text-on-surface-soft">{pending.explanation}</p>
+                    {isCurrentMonth && pending.onOpen && <Badge tone="warning">Requiere atención</Badge>}
                   </div>
                   {pending.onOpen && (
                     <Button size="sm" variant="secondary" onClick={pending.onOpen}>
@@ -1071,7 +1101,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             </div>
           </Card>
         ) : (
-          !loading && storeOrders.length > 0 && (
+          !existingClose && !loading && storeOrders.length > 0 && (
             <p className="text-sm text-on-surface-soft px-1">Sin pendientes detectados para este periodo.</p>
           )
         )}
@@ -1134,6 +1164,18 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                 <span className="tnum">{formatMoneyExact((existingClose.totals.operatingResultCents ?? 0) / 100)}</span>
               </div>
             </div>
+            {distributionsLoaded ? (
+              sealedPeriodDistributions.length > 0 ? (
+                <p className="text-sm mt-2">
+                  Reparto autorizado: <span className="tnum font-semibold">{formatMoneyExact(sealedPeriodDistributedCents / 100)}</span>
+                  {sealedPeriodDistributions.length > 1 ? ` · ${sealedPeriodDistributions.length} autorizaciones` : ""}.
+                </p>
+              ) : (
+                <p className="text-xs text-on-surface-soft mt-2">No hay un reparto autorizado ligado a esta versión del cierre.</p>
+              )
+            ) : distributionsFailed ? (
+              <p role="alert" className="text-xs text-danger mt-2">No se pudo verificar si esta versión del cierre tiene un reparto autorizado.</p>
+            ) : null}
             {/* Divergence: later edits recalculate a DIFFERENT live figure —
                 visible, never silently overriding the sealed version. */}
             {(typeof existingClose.fingerprint === "string"
@@ -1164,12 +1206,10 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
               inmutables; correcciones posteriores generan una nueva versión (#202), nunca editan ésta.
             </p>
           </Card>
-        ) : official.state !== "en_curso" || existingClose === null ? (
+        ) : !isCurrentMonth ? (
           <Card>
             <h3 className="text-sm font-semibold text-ink">Revisión antes de cerrar</h3>
-            {official.state === "en_curso" ? (
-              <p className="text-xs text-on-surface-soft mt-1">El mes aún no termina — un cierre sólo puede autorizarse al finalizar el periodo.</p>
-            ) : loading ? (
+            {loading ? (
               <p role="status" className="text-xs text-on-surface-soft mt-1">Revisando las fuentes del periodo. El cierre estará disponible cuando termine la carga.</p>
             ) : official.impediments.length > 0 ? (
               <div className="mt-2 space-y-1">

@@ -15,9 +15,9 @@ The preferred role assignment is Codex for Development and ZCode for independent
 
 ## Product stage and story intake (PO mandate, 2026-12-08)
 
-Store OS is in a **maturation and functional consolidation** stage. Priority order: finish existing work, guarantee financial integrity, fix defects, and improve UI/UX. **A new feature is admitted only with an explicit request from Fer and PO approval**, both recorded in the issue; consolidation, defect, and integrity work does not need that gate. Do not duplicate issues, reactivate discarded work, or invent functionality.
+Store OS is in a **maturation and functional consolidation** stage. Prioritize finishing existing work, financial integrity, stability, defects, and UI/UX. **A new feature is admitted only with an explicit request from Fer and PO approval**, both recorded in the issue; consolidation, defect, and integrity work does not need that gate. Do not duplicate issues, reactivate discarded work, or invent functionality.
 
-The system must reduce Olivia's operational and administrative load: do not transfer technical complexity to the operator or create unnecessary manual obligations. Completed processes remain completed unless concrete evidence justifies revisiting them.
+Reduce the user's operational and administrative load. Do not transfer technical complexity to the operator or create manual obligations, reviews, forms, or processes without a demonstrated operational need. Completed processes remain completed unless concrete evidence justifies revisiting them. Distinguish normal operating states from actionable exceptions, explain concrete intervention needs, and preserve financial uncertainty and all integrity controls. This directive applies immediately to all sessions and work categories; behavior changes still follow product controls in this policy.
 
 ## Financial integrity — absolute priority (PO mandate, 2026-12-07)
 
