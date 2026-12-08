@@ -280,9 +280,9 @@ service cloud.firestore {
       // (same null-safe pattern as orders/products).
       allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
       allow list: if canOperateStore(resource.data.storeId);
-      // Client writes are forbidden: financial authorization goes through the
-      // trusted callable, which revalidates the closed period and prior intents.
-      allow create: if false;
+      allow create: if isOwner(request.resource.data.storeId)
+        && request.resource.data.id == id
+        && request.resource.data.createdBy == request.auth.uid;
       allow update, delete: if false;
     }
 

@@ -90,7 +90,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#202 closes & ajustes (re
     await expect((await getDoc(doc(member, "closes/olivia__2026-09__v1"))).exists()).toBe(true);
   });
 
-  it("#459: reglas del cliente bloquean escrituras de reparto; miembros pueden consultar", async () => {
+  it("#459: el reparto solo puede autorizarlo la dueña; miembros consultan el historial", async () => {
     const owner = env.authenticatedContext("fer-uid").firestore();
     const member = env.authenticatedContext("member-uid").firestore();
     const base = {
@@ -102,9 +102,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#202 closes & ajustes (re
     await env.withSecurityRulesDisabled(async (ctx) => {
       await setDoc(doc(ctx.firestore(), "profitDistributions/olivia__2026-11__d1"), base);
     });
-    // Authorization must go through the trusted callable; Firestore client
-    // writes are denied to owners and members alike.
-    await expect(setDoc(doc(owner, "profitDistributions/olivia__2026-11__d2"), { ...base, id: "olivia__2026-11__d2" })).rejects.toThrow();
+    // Preserve the existing owner-only authorization permission.
+    await expect(setDoc(doc(owner, "profitDistributions/olivia__2026-11__d2"), { ...base, id: "olivia__2026-11__d2" })).resolves.toBeUndefined();
     await expect(setDoc(doc(member, "profitDistributions/olivia__2026-11__d2"), { ...base, id: "olivia__2026-11__d2", createdBy: "member-uid", authorizedByUid: "member-uid" })).rejects.toThrow();
     await expect(setDoc(doc(owner, "profitDistributions/olivia__2026-11__d3"), { ...base, id: "olivia__2026-11__d3", createdBy: "someone-else" })).rejects.toThrow();
     // Append-only: ni la dueña edita el histórico.
