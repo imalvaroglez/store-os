@@ -279,6 +279,14 @@ describe("deliveryEvidenceError (#584)", () => {
     expect(split).toBeNull();
   });
 
+  it("protects the recorded sale price and cost of delivered pieces", () => {
+    const delivered = { ...RING, cost: 40 };
+    const previous = orderOf([delivered], [delivery([{ productId: "p1", quantity: 2 }], "2026-11-10")]);
+    expect(deliveryEvidenceError(previous, [{ ...delivered, unitPrice: 110 }])).toContain("precio");
+    expect(deliveryEvidenceError(previous, [{ ...delivered, cost: 41 }])).toContain("costo");
+    expect(deliveryEvidenceError(previous, [delivered])).toBeNull();
+  });
+
   it("deriva histórica (entrega sin línea guardada) no bloquea el editor", () => {
     const drift = orderOf([{ ...RING }], [delivery([{ productId: "p7", quantity: 3 }], "2026-11-10")]);
     expect(deliveryEvidenceError(drift, [{ ...RING }])).toBeNull();

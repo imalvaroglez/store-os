@@ -1,4 +1,4 @@
-import type { Order, OrderDelivery, OrderItem } from "../types";
+import type { Order, OrderDelivery, OrderDeliveryLine, OrderItem } from "../types";
 import { orderItems } from "./orders";
 import { deliveredByDimension, stockDimensionKey } from "./inventory";
 
@@ -93,6 +93,15 @@ export function deliveryValidationError(order: Order, event: Pick<OrderDelivery,
   return null;
 }
 
+/** The financial close historically resolves delivery lines by product and variant. */
+export function deliveryValuationItem(
+  items: OrderItem[],
+  line: Pick<OrderDeliveryLine, "productId" | "variantId">
+): OrderItem | undefined {
+  const key = stockDimensionKey(line.productId, line.variantId);
+  return items.find((item) => stockDimensionKey(item.productId ?? "", item.variantId) === key);
+}
+
 /** #584: the save was rejected because a line with delivered pieces would be
  * rewritten — the editor shows THIS message; the capture and the delivery
  * evidence stay intact. */
@@ -148,6 +157,18 @@ export function deliveryEvidenceError(
     }
     const where = `${line?.productName ?? "La pieza"}${line?.variantColor ? ` · ${line.variantColor}` : ""}${line?.variantSize ? ` · talla ${line.variantSize}` : ""}`;
     return `«${where}» ya tiene ${quantity} ${quantity === 1 ? "pieza entregada" : "piezas entregadas"}: no se puede quitar la línea ni bajar la cantidad por debajo de lo entregado, porque la entrega quedaría sin respaldo. Si esas piezas no se entregaron, registra la diferencia desde la incidencia del pedido.`;
+  }
+  // Preserve the exact inputs read by the close. The quantity guard above
+  // cannot detect repricing, recosting or reordering same-product lines.
+  for (const event of previous.deliveries ?? []) {
+    for (const line of event.lines) {
+      const before = deliveryValuationItem(savedItems, line);
+      const after = deliveryValuationItem(nextItems, line);
+      if (!before || !after) continue;
+      if (before.unitPrice !== after.unitPrice || before.cost !== after.cost) {
+        return `«${before.productName}» tiene una entrega registrada. El precio y el costo de esa entrega deben conservarse. Registra cualquier ajuste desde la incidencia del pedido.`;
+      }
+    }
   }
   return null;
 }
