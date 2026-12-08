@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProductStockUpdate } from "./inventory";
+import { orderAmountCents } from "./orderMoney";
 import {
   allocateCents,
   effectiveSaleExpenseCents,
@@ -43,6 +44,14 @@ describe("purchase acquisition costs", () => {
     expect(result.filter((value) => value === 63)).toHaveLength(60);
     expect(result.filter((value) => value === 62)).toHaveLength(10);
     expect(allocateCents(4400, [...weights].reverse()).reverse()).toEqual(result);
+  });
+  it("uses the canonical decimal conversion rule for purchase amounts", () => {
+    const purchaseWithHalfCent: Purchase = {
+      ...base,
+      lines: [{ ...base.lines[0], quantity: 1, unitCost: 1.005 }],
+    };
+
+    expect(purchaseCostAllocation(purchaseWithHalfCent)[0].merchandiseCents).toBe(101);
   });
   it("allocates 150 pesos of supplier shipping across 100 pieces", () => {
     const purchase: Purchase = { ...base, sourcingExpenses: [], tickets: [{ id: "one", shipping: 150, totalConfirmed: 1150 }], lines: [{ ...base.lines[0], quantity: 100 }] };
@@ -414,5 +423,27 @@ describe("#461 recepción por combinación color × talla", () => {
     ]));
     expect(result.variantUpdates?.get("d1")?.variants.find((v) => v.id === "v_a")!.quantityOnHand).toBe(4);
     expect(result.variantUpdates?.get("d1")?.variants.find((v) => v.id === "v_b")!.quantityOnHand).toBe(2);
+  });
+  it("rechaza el costo desconocido en vez de recibirlo como cero", () => {
+    expect(() => purchaseInventoryUpdates([design({})], purchase([{ variantId: "v_gold", unitCost: undefined }]))).toThrow(/costo .*desconocido/i);
+  });
+
+  it("conserva al centavo el costo de la compra al repartirlo entre las piezas de una variante", () => {
+    const product = design({
+      storeId: base.storeId,
+      cost: 0,
+      variants: [{ id: "v_gold", color: "Dorado", cost: 0, quantityOnHand: 0, photos: [], createdAt: "", updatedAt: "" }],
+    });
+    const purchaseWithShipping: import("../types").Purchase = {
+      ...base,
+      lines: [{ ...base.lines[0], productId: "d1", variantId: "v_gold" }],
+    };
+
+    const result = purchaseInventoryUpdates([product], purchaseWithShipping);
+    const variantCost = result.variantUpdates!.get("d1")!.variants[0].cost!;
+
+    // Oráculo manual: 70 × $10 + $44 de envío = $744.00 = 74,400 centavos.
+    expect(result.costAllocations!.reduce((sum, line) => sum + line.totalCents, 0)).toBe(74400);
+    expect(orderAmountCents(variantCost, 70)).toBe(74400);
   });
 });

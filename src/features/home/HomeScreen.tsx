@@ -15,6 +15,7 @@ import { ordersForStore, productsToRestock, customersForStore } from "../../lib/
 import { monthRanking, currentMonth } from "../../lib/resellerRanking";
 import { stockAlertLevel, stockAlertText } from "../../lib/inventory";
 import { orderProfitBreakdown } from "../../lib/saleProfit";
+import { moneyToCents } from "../../lib/money";
 import { effectiveOrderStatus, orderCountsTowardToPay, orderItems, orderReference, orderTotals } from "../../lib/orders";
 import { setReturnOrigin } from "../../lib/returnOrigin";
 import { StaleOrderError } from "../../app/firebase/firestoreData";
@@ -135,7 +136,7 @@ export function HomeScreen() {
     const o = orders.find((x) => x.id === orderId);
     if (!o) return;
     const { balance } = orderTotals(o);
-    setExpressPrefillCents(balance > 0 ? Math.round(balance * 100) : null);
+    setExpressPrefillCents(balance > 0 ? moneyToCents(balance) : null);
     setPaymentsOrderId(o.id);
   }
 

@@ -1,6 +1,29 @@
 // Money helpers. All amounts flow through here so formatting stays in one place.
 // Currency is Mexican Peso (MXN).
 
+/** Convert pesos to cents with exact decimal parsing and one half-up rounding. */
+export function moneyToCents(amount: number, quantity = 1): number {
+  if (!Number.isFinite(amount) || !Number.isSafeInteger(quantity) || quantity < 0) {
+    throw new RangeError("Invalid money amount");
+  }
+  const negative = amount < 0;
+  const [coefficient, exponentText] = Math.abs(amount).toString().toLowerCase().split("e");
+  const exponent = Number(exponentText ?? 0);
+  const [whole, fraction = ""] = coefficient.split(".");
+  const value = BigInt(whole + fraction) * BigInt(quantity);
+  const scale = fraction.length - exponent - 2;
+  const cents = scale <= 0 ? value * 10n ** BigInt(-scale) : (() => {
+    const divisor = 10n ** BigInt(scale);
+    const quotient = value / divisor;
+    return quotient + ((value % divisor) * 2n >= divisor ? 1n : 0n);
+  })();
+  const signedCents = negative ? -cents : cents;
+  if (signedCents > BigInt(Number.MAX_SAFE_INTEGER) || signedCents < BigInt(Number.MIN_SAFE_INTEGER)) {
+    throw new RangeError("Money amount exceeds safe precision");
+  }
+  return Number(signedCents);
+}
+
 /** Format a number as MXN currency, e.g. 1250 -> "$1,250". */
 export function formatMoney(amount: number | undefined | null): string {
   if (amount == null || Number.isNaN(amount)) return "$0";

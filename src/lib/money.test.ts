@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   formatMoney,
+  moneyToCents,
   formatMoneyExact,
   publicPrice,
   profit,
@@ -11,6 +12,7 @@ import {
   sanitizeSignedIntegerInput,
 } from "./money";
 import type { Product } from "../types";
+import { orderAmountCents } from "./orderMoney";
 
 describe("formatMoney", () => {
   it("formats MXN with thousands separators", () => {
@@ -124,5 +126,31 @@ describe("formatMoney · negativos (#327 revisión)", () => {
     expect(formatMoney(-100)).toBe("-$100");
     expect(formatMoney(-1250)).toBe("-$1,250");
     expect(formatMoney(100)).toBe("$100");
+  });
+});
+
+
+describe("moneyToCents — canonical decimal conversion", () => {
+  it.each([
+    [1.005, 1, 101],
+    [10.005, 1, 1001],
+    [0.1, 3, 30],
+    [-1.005, 1, -101],
+    [1e-7, 1, 0],
+  ])("converts %s pesos × %s to literal cents %s", (amount, quantity, expected) => {
+    expect(moneyToCents(amount, quantity)).toBe(expected);
+  });
+
+  it("matches orderAmountCents for every non-negative boundary case", () => {
+    for (const [amount, quantity] of [[0, 1], [0.005, 1], [1.005, 1], [10.005, 7], [1e-7, 1000]] as const) {
+      expect(moneyToCents(amount, quantity)).toBe(orderAmountCents(amount, quantity));
+    }
+  });
+
+  it("rejects non-finite values, invalid quantities, and cents outside safe integer range", () => {
+    expect(() => moneyToCents(Number.NaN)).toThrow();
+    expect(() => moneyToCents(1, -1)).toThrow();
+    expect(() => moneyToCents(1, 1.5)).toThrow();
+    expect(() => moneyToCents(Number.MAX_SAFE_INTEGER)).toThrow();
   });
 });

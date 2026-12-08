@@ -1,5 +1,5 @@
 import type { Order, OrderItem } from "../../types";
-import { formatMoneyPlain } from "../../lib/money";
+import { formatMoneyPlain, moneyToCents } from "../../lib/money";
 import { orderAmountCents } from "../../lib/orderMoney";
 import { effectiveOrderStatus, orderItems, orderReference, orderTotals } from "../../lib/orders";
 import { groupOrderLines } from "./orderGrouping";
@@ -40,7 +40,7 @@ export function orderTicketText(order: Order, storeName: string, currentCustomer
   // never a hand-rolled subtraction (which overstated debt after refunds or
   // credit). "Total" stays the sum of the listed pieces.
   const totals = orderTotals(order);
-  const balanceCents = Math.round(totals.balance * 100);
+  const balanceCents = moneyToCents(totals.balance);
   // #306: a fresh order with nothing received owes exactly the Total — the
   // Saldo line would just repeat it. Show Saldo only when money/credit already
   // moved (partial), and a real surplus as "A tu favor" (#306 Fer-reader
@@ -51,7 +51,7 @@ export function orderTicketText(order: Order, storeName: string, currentCustomer
   // incident without cash changes the real debt — that Saldo must show.
   const saldoDiffers = balanceCents !== totalCents;
   const showSaldo = balanceCents > 0 && (moneyMoved || saldoDiffers);
-  const favorCents = Math.round(totals.availableCredit * 100);
+  const favorCents = moneyToCents(totals.availableCredit);
   const date = order.createdAt ? longDate(order.createdAt) : "";
 
   const lines: string[] = [
@@ -140,8 +140,8 @@ export function orderTicketData(order: Order, storeName: string, currentCustomer
   // Canonical balance (#168 F4 + #189 + #203): net of applied saldo a favor
   // and posventa adjustments — never a hand-rolled subtraction. The Saldo
   // hides only when it would repeat the Total verbatim (#306 review P1).
-  const balanceCents = Math.round(totals.balance * 100);
-  const favorCents = Math.round(totals.availableCredit * 100);
+  const balanceCents = moneyToCents(totals.balance);
+  const favorCents = moneyToCents(totals.availableCredit);
   const showSaldo = balanceCents > 0 && (moneyMoved || balanceCents !== totalCents);
   return {
     storeName,

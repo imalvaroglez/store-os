@@ -3,7 +3,7 @@ import { Button, Card, Dialog, Money, StatRow, TextField, useToast } from "../..
 import { useStore } from "../../app/StoreProvider";
 import { positionOfStore, PURCHASE_PAYMENT_METHOD_LABEL } from "./position";
 import { todayIso } from "../../lib/dates";
-import { parseAmount } from "../../lib/money";
+import { moneyToCents, parseAmount } from "../../lib/money";
 import { formatMoneyExact } from "../../lib/money";
 
 // #279 frente 1: the from-activation position on Inicio — three registered
@@ -59,7 +59,7 @@ export function FinancialPositionCard() {
   const cardDebtCents = position?.cardDebtCents ?? 0;
   const draftAmountCents = (() => {
     const amount = parseAmount(amountText);
-    return amount !== undefined ? Math.round(amount * 100) : 0;
+    return amount !== undefined ? moneyToCents(amount) : 0;
   })();
   const overpayCents = position && draftAmountCents > 0 ? draftAmountCents - cardDebtCents : 0;
   const isOverpay = overpayCents > 0;

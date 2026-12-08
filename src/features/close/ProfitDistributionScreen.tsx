@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Badge, Button, Card, Dialog, Money, Screen, ScreenHeader, SelectField, TextField } from "../../design-system";
-import { parseAmount } from "../../lib/money";
+import { moneyToCents, parseAmount } from "../../lib/money";
 import { uid } from "../../lib/ids";
 import {
   accumulatedLossBefore,
@@ -26,7 +26,7 @@ import { useStore } from "../../app/StoreProvider";
 
 const cents = (text: string): number => {
   const parsed = parseAmount(text);
-  return parsed == null ? 0 : Math.round(parsed * 100);
+  return parsed == null ? 0 : moneyToCents(parsed);
 };
 
 // #219 (Cierre/Reparto audit): a REAL money authorization never rounds a
@@ -34,7 +34,7 @@ const cents = (text: string): number => {
 // in PESOS after canonical rounding (same contract as Cobros/Compras).
 const hasSubCentFraction = (text: string): boolean => {
   const parsed = parseAmount(text);
-  return parsed != null && Math.abs(parsed - Math.round(parsed * 100) / 100) > 1e-9;
+  return parsed != null && Math.abs(parsed - moneyToCents(parsed) / 100) > 1e-9;
 };
 
 const money = (value: number) =>
