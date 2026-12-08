@@ -13,9 +13,11 @@ Classify work as **governance**, **operations/incidents**, or **product developm
 
 The preferred role assignment is Codex for Development and ZCode for independent Testing and separate Release. Roles do not prescribe model/version. Follow the detailed role and handoff contract in [docs/agent-operating-model.md](docs/agent-operating-model.md) and delivery gates in [LOOPS.md](LOOPS.md).
 
-## Maduración y consolidación funcional — directiva permanente del PO (2026-12-08)
+## Product stage and story intake (PO mandate, 2026-12-08)
 
-Store OS prioriza concluir el trabajo existente, la integridad financiera, la estabilidad y mejorar la UI/UX. Solo se incorporan funcionalidades nuevas por solicitud explícita de Fer y aprobación del PO. Reducir progresivamente la carga operativa y administrativa de la usuaria: no añadir obligaciones, revisiones manuales, formularios o procesos sin una necesidad operativa demostrada; la complejidad técnica la absorbe Store OS. Un proceso concluido permanece concluido salvo evidencia concreta que justifique revisarlo. La interfaz distingue estados normales de operación de excepciones que requieren intervención, preserva y muestra la incertidumbre financiera y mantiene todos los controles de integridad. Esta directiva se aplica de inmediato a todas las sesiones y categorías; los cambios de comportamiento siguen los controles de producto de esta política.
+Store OS is in a **maturation and functional consolidation** stage. Prioritize finishing existing work, financial integrity, stability, defects, and UI/UX. **A new feature is admitted only with an explicit request from Fer and PO approval**, both recorded in the issue; consolidation, defect, and integrity work does not need that gate. Do not duplicate issues, reactivate discarded work, or invent functionality.
+
+Reduce the user's operational and administrative load. Do not transfer technical complexity to the operator or create manual obligations, reviews, forms, or processes without a demonstrated operational need. Completed processes remain completed unless concrete evidence justifies revisiting them. Distinguish normal operating states from actionable exceptions, explain concrete intervention needs, and preserve financial uncertainty and all integrity controls. This directive applies immediately to all sessions and work categories; behavior changes still follow product controls in this policy.
 
 ## Financial integrity — absolute priority (PO mandate, 2026-12-07)
 

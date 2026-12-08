@@ -2,7 +2,7 @@
 
 Este Lean SDLC rige el **desarrollo del producto**. La issue contiene el contrato y el [tablero Store OS](https://github.com/users/imalvaroglez/projects/1) registra su estado.
 
-La maduración funcional sigue la decisión permanente del PO de [AGENTS.md](AGENTS.md): priorizar terminación, integridad, estabilidad y UI/UX; nuevas funciones requieren solicitud explícita de Fer y aprobación del PO. Al diseñar recorridos, no trasladar complejidad técnica a la operadora ni añadir revisiones o capturas manuales sin necesidad demostrada. Los avisos distinguen preparación normal de incidencias accionables, y los procesos concluidos solo se revisan ante evidencia concreta.
+Durante la etapa de consolidación (PO, 2026-12-08), se prioriza terminar el trabajo existente, la integridad financiera, la estabilidad, los defectos y la UI/UX. Una funcionalidad nueva sólo se admite con solicitud explícita de Fer y aprobación del PO registradas en la issue. Al diseñar recorridos, no trasladar complejidad técnica a la operadora ni añadir obligaciones, revisiones, formularios o capturas manuales sin necesidad demostrada. Los avisos distinguen preparación normal de incidencias accionables, explican concretamente la intervención requerida y preservan la incertidumbre financiera. Los procesos concluidos solo se revisan ante evidencia concreta. Ver [AGENTS.md](AGENTS.md).
 
 ## Clasifica el trabajo antes de elegir el proceso
 
