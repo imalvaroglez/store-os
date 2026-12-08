@@ -6,7 +6,14 @@ export type SettlementProof =
   | { kind: "consignment"; orderCents: number }
   | { kind: "settled"; date: string; orderCents: number; legacyCents: number }
   | { kind: "prior"; latestPeriod: string; orderCents: number; legacyCents: number }
-  | { kind: "legacy_receipt"; date: string; amountCents: number; method: "cash" | "transfer" | "unknown"; sourceRef?: string; orderCents: number; legacyCents: number };
+  | {
+    kind: "legacy_receipt"; date: string; amountCents: number; method: "cash" | "transfer" | "unknown"; sourceRef?: string;
+    orderCents: number; legacyCents: number;
+    /** A documented charge that did NOT settle the order: the exact part of the registered value it left
+     * unpaid (charge + remainder == order value). That remainder is not money and not a sale — the order
+     * stays an advance with an open balance until it is really settled. */
+    unsettledCents?: number;
+  };
 
 export type SettlementResult = {
   grossCents: number;
@@ -114,12 +121,19 @@ export function orderSettlement(order: Order, payments: OrderPayment[], period: 
     && order.paymentStatus === "paid" && payments.length === 0 && legacy >= value && value > 0 && !incidents.length) {
     return result;
   }
+  // A documented remainder must account for the registered value EXACTLY; anything else is not evidence.
+  let documentedRemainder = true;
+  if (proof?.kind === "legacy_receipt" && proof.unsettledCents !== undefined) {
+    const { amountCents, unsettledCents } = proof;
+    documentedRemainder = Number.isSafeInteger(unsettledCents) && unsettledCents > 0 && amountCents + unsettledCents === value;
+  }
   if (validProof && proof.kind === "legacy_receipt" && (validDay(proof.date) || validPeriod(proof.date))
     && payments.length === 0 && Number.isSafeInteger(proof.amountCents) && proof.amountCents > 0 && proof.amountCents <= legacy
-    && ["cash", "transfer", "unknown"].includes(proof.method)) {
+    && documentedRemainder && ["cash", "transfer", "unknown"].includes(proof.method)) {
     update(proof.date, "cash", proof.amountCents);
     result.legacyReceipt = proof;
-    undated -= proof.amountCents;
+    // A documented remainder explains the inherited deposit without presenting it as money received.
+    undated -= proof.amountCents + (proof.unsettledCents ?? 0);
   }
   if (validProof && proof.kind === "settled" && (validDay(proof.date) || validPeriod(proof.date))
     && order.paymentStatus === "paid" && payments.length === 0 && legacy > 0 && legacy + credit >= value

@@ -32,6 +32,7 @@ import { Dialog } from "../../design-system/Dialog";
 import { useStore } from "../../app/StoreProvider";
 import { formatMoneyExact } from "../../lib/money";
 import { signedAmountCents } from "../orders/payments";
+import { readableReference, SalesBreakdown } from "./SalesBreakdown";
 
 // #129 (etapa de solo lectura) · #455 — composición contractual del dashboard
 // de cierre: una columna narrativa con protagonista de resultado, fórmula de
@@ -51,11 +52,6 @@ function shiftMonth(base: CloseMonth, offset: number): CloseMonth {
 }
 
 const MONTH_NAMES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
-
-function readableReference(reference: string, date?: string): string {
-  if (/^corte_(?:corr_)?/i.test(reference)) return date ? `Corte del ${formatDate(date)}` : "Corte del punto";
-  return reference;
-}
 
 /** Signed, 2-decimal, es-MX — the formula's costs and expenses carry a minus. */
 function signedMoney(cents: number): string {
@@ -1108,12 +1104,15 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       </div>
 
       {/* #456 drilldowns — the same-task detail for every figure. */}
-      <FigureDetailSheet
+      <Sheet
         open={detail === "sales"} onClose={() => setDetail(null)}
         title={`¿De dónde salen estas ${formatMoneyExact(close.salesCents / 100)}?`}
-        concept={close.settlement ? "Ventas de pedidos liquidados y puntos" : "Ventas de productos entregados"} period={monthName}
-        rows={close.details.sales}
-      />
+      >
+        <SalesBreakdown
+          rows={close.details.sales}
+          subtitle={`${close.settlement ? "Ventas de pedidos liquidados y puntos" : "Ventas de productos entregados"} · ${monthName} · hora Centro de México`}
+        />
+      </Sheet>
       <FigureDetailSheet
         open={detail === "costs"} onClose={() => setDetail(null)}
         title={`¿De dónde salen estos ${formatMoneyExact(close.costCents / 100)}?`}

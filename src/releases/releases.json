@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.31.6",
+    "date": "2026.12.07",
+    "title": "Cierre mensual: liquidaciones acreditadas y desglose de ventas",
+    "notes": [
+      "El desglose de ventas se presenta por clienta: cada pedido con su folio, fecha de liquidación e importe, con subtotales por clienta y el total que cuadra con la cifra del cierre.",
+      "Un pedido que recibió menos que su precio registrado no cuenta como venta: lo recibido aparece como anticipo y la diferencia como saldo por cobrar, sin bloquear el cierre.",
+      "Las liquidaciones acreditadas de pedidos de meses anteriores dejan de aparecer como pendientes de verificar."
+    ]
+  },
+  {
     "version": "1.31.5",
     "date": "2026.12.07",
     "title": "Cierre por liquidación total de pedidos",

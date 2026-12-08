@@ -42,6 +42,20 @@ describe("settlement basis", () => {
       .toMatchObject({ grossCents: 30000, recognizedAt: "2026-11" });
     expect(orderSettlement(o, [], "2026-11", { kind: "settled", date: "2026-11", orderCents: 29999, legacyCents: 30000 }).unverified).toBeTruthy();
   });
+  it("keeps an order unsettled when a documented charge leaves part of its value unpaid — never a sale", () => {
+    const o = order({ deposit: 190, paymentStatus: "paid", items: [{ productName: "Pieza", quantity: 1, subtotal: 190, unitPrice: 190, cost: 100 }] });
+    const charge = { kind: "legacy_receipt", date: "2026-11-01", amountCents: 18500, method: "transfer", orderCents: 19000, legacyCents: 19000 } as const;
+    // $185 of $190 without the documented remainder: the evidence is incomplete and the order stays unreadable.
+    expect(orderSettlement(o, [], "2026-11", charge)).toMatchObject({ grossCents: 0, unverified: true, receivableCents: 0 });
+    // With the remainder documented: no sale, the charge is an advance and the unpaid $5 is the open balance.
+    expect(orderSettlement(o, [], "2026-11", { ...charge, unsettledCents: 500 })).toMatchObject({
+      grossCents: 0, advanceCents: 18500, receivableCents: 500, unverified: false, unresolvedLegacyCents: 0,
+    });
+    // A remainder that does not account for the registered value exactly is not evidence.
+    for (const unsettledCents of [499, 501, 0, -500, 12.5]) {
+      expect(orderSettlement(o, [], "2026-11", { ...charge, unsettledCents }).unverified, `remainder ${unsettledCents}`).toBe(true);
+    }
+  });
   it("keeps a receipt reversal from manufacturing a recognized sale", () => {
     const payments = [payment("tender", "2026-11-10", 300), payment("undo", "2026-11-11", -100)];
     expect(orderSettlement(order(), payments, "2026-11")).toMatchObject({ grossCents: 0, advanceCents: 20000, receivableCents: 10000 });
