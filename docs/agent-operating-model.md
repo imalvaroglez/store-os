@@ -4,7 +4,7 @@ La issue es el contrato de negocio. El [tablero Store OS](https://github.com/use
 
 ## Clasificación y vigencia — decisión del PO, 2 de diciembre de 2026
 
-Antes de elegir el proceso, distingue **gobierno/administración**, **operación/mantenimiento/incidentes** y **desarrollo del producto**. Las decisiones explícitas del PO sobre gobierno rigen de inmediato. Los archivos versionados usan el control de cambios del repositorio, pero una integración o release de la aplicación no es condición para aplicarlas. En incidentes, separa contención/recuperación inmediata, diagnóstico, corrección permanente y prevención; no detengas una recuperación segura y autorizada por esperar un PR de mejora. El código de herramientas operativas conserva control de versiones y pruebas/revisiones proporcionales al riesgo. Solo desarrollo de producto sigue automáticamente el Lean SDLC completo. Seguridad, privacidad, permisos, integridad de datos y cero costos rigen en las tres categorías. Ningún rol o sesión puede leer o escribir datos de producción; Release puede comprobar solo metadatos de despliegue como versión, identidad y SHA.
+Antes de elegir el proceso, distingue **gobierno/administración**, **operación/mantenimiento/incidentes** y **desarrollo del producto**. Las decisiones explícitas del PO sobre gobierno rigen de inmediato. Los archivos versionados usan el control de cambios del repositorio, pero una integración o release de la aplicación no es condición para aplicarlas. En incidentes, separa contención/recuperación inmediata, diagnóstico, corrección permanente y prevención; no detengas una recuperación segura y autorizada por esperar un PR de mejora. El código de herramientas operativas conserva control de versiones y pruebas/revisiones proporcionales al riesgo. Solo desarrollo de producto sigue automáticamente el Lean SDLC completo. Seguridad, privacidad, permisos, integridad de datos y cero costos rigen en las tres categorías. Ningún rol o sesión tiene autorización ordinaria para leer o escribir datos de producción; Release puede comprobar solo metadatos de despliegue como versión, identidad y SHA. Para una auditoría o un incidente, el PO puede conceder una autorización extraordinaria, explícita, delimitada y de solo lectura, que no constituye precedente de acceso general ni se extiende a otras sesiones; las escrituras y regularizaciones productivas requieren su propia autorización.
 
 ## Roles
 
@@ -35,6 +35,15 @@ Estas asignaciones indican roles, no modelos ni versiones fijos, y están sujeta
 
 La asignación o activación de cada revisor corresponde al PO. Si no hay revisores independientes disponibles o no puede preservarse el contexto separado, deja Code/UX pendiente y bloquea aprobación; no presentes dos perspectivas de la misma persona/agente como revisiones independientes.
 
+## Dictamen de Integridad Financiera
+
+Decisión del PO, 7 de diciembre de 2026. Todo cambio de clase F2 o F3 lleva un dictamen de Integridad Financiera, además de los dictámenes de Código y de UX. Se registra de forma explícita y verificable dentro de los mecanismos de revisión existentes y no crea sesiones adicionales permanentes. Las reglas, la clasificación y la evidencia exigida están en [docs/FINANCIAL-INTEGRITY.md](FINANCIAL-INTEGRITY.md).
+
+- **Code Review** verifica los invariantes, los contratos, la autorización y los riesgos técnicos. Lo registra el revisor independiente de Código, con un apartado propio en su informe, sobre el SHA exacto y sin conclusiones del autor.
+- **Testing** confirma de forma independiente los resultados financieros y los recorridos operativos: recalcula las cifras y no reutiliza las tablas del autor sin verificarlas.
+- **Release** verifica los dictámenes aplicables sobre el SHA exacto que libera.
+- **Bloqueo:** un Código aprobado, una UX aprobada y un CI verde no compensan una falla de integridad financiera. Un defecto confirmado bloquea el candidato, se registra como incidente financiero y regresa a Development con su reproducción.
+
 ## Entornos de Testing
 
 Para misiones de operadora, pruebas integrales y regresiones entre módulos, Testing prefiere Firebase conectado en `store-os-dev` y la tienda permanente Olivia QA, preparada con datos sintéticos representativos, historial comercial y escenarios complejos reutilizables. Los emuladores se reservan principalmente para TDD, CI, pruebas deterministas, concurrencia controlada y pruebas de volumen. La validación recorre ciclos comerciales completos y verifica efectos en dinero, inventario, obligaciones e historial. Conserva privacidad, aislamiento de producción, compatibilidad de versiones y estructura entre ambientes y cero costos; ningún dato sintético se copia a producción.
@@ -49,9 +58,9 @@ La profundidad es **proporcional al riesgo y tamaño**: no convertir un ajuste t
 
 1. **Intención de negocio:** quién opera, qué intenta lograr, por qué importa y cuál es el resultado observable.
 2. **Estado actual y recorrido objetivo:** pasos antes/después, acción principal, información requerida, excepciones y continuidad del contexto. Considerar operación habitual y volumen realista.
-3. **Reglas del dominio y datos:** definiciones, fórmulas, estados, permisos, origen de verdad, validaciones, efectos secundarios y casos límite. Señalar explícitamente lo que falta decidir; no inventar valores.
+3. **Reglas del dominio y datos:** definiciones, fórmulas, estados, permisos, origen de verdad, validaciones, efectos secundarios y casos límite. Señalar explícitamente lo que falta decidir; no inventar valores. En historias con impacto financiero, directo o indirecto, fijar la clase de riesgo (F0–F3, con su etiqueta `fin:F*`) y los invariantes afectados conforme a [docs/FINANCIAL-INTEGRITY.md](FINANCIAL-INTEGRITY.md).
 4. **Contrato de interfaz si aplica:** distribución y jerarquía concretas (filas/columnas, etiquetas, importes, acciones), estados vacío/carga/error, móvil/escritorio, accesibilidad y ejemplos suficientes para reproducir la intención visual. No dejar la experiencia a interpretaciones genéricas de "hacerlo intuitivo" o "más compacto".
-5. **Criterios de aceptación verificables:** escenarios normales, negativos, regresiones y datos representativos. Separar resultado esperado de sugerencias de implementación; precisar evidencia esperada en QA.
+5. **Criterios de aceptación verificables:** escenarios normales, negativos, regresiones y datos representativos. Separar resultado esperado de sugerencias de implementación; precisar evidencia esperada en QA. En historias financieramente sensibles, los resultados esperados se calculan de forma independiente del código y fijan conciliación exacta, casos negativos y datos históricos.
 6. **Restricciones y alcance:** dependencias, no objetivos, seguridad, aislamiento multitienda, dinero/inventario, Firestore, costos, migración y consecuencias sobre datos existentes cuando corresponda.
 7. **Puertas de decisión:** qué ya resolvió el PO, qué sigue pendiente, si Fer debe validar algo, y qué condición bloquea desarrollo, merge o publicación.
 

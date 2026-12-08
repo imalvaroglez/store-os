@@ -1,5 +1,26 @@
 # Respaldos de producción: Mac → iCloud
 
+> ## Estado — decisión del PO del 8 de diciembre de 2026
+>
+> La protección de producción de Firestore descansa en las **copias de seguridad
+> programadas nativas de Firebase** (proyecto `store-os-f7cf8`, base `(default)`:
+> programación diaria, retención de 14 días, instantáneas exitosas verificadas
+> del 4 al 7 de diciembre de 2026; PITR inhabilitado). El PO decidió adoptar la
+> vía nativa en lugar de continuar con la herramienta local de este documento,
+> «que no funcionaba como esperábamos». La decisión es un hecho y rige desde su
+> fecha; este archivo la registra para trazabilidad.
+>
+> La herramienta local quedó **retirada**: no hay `LaunchAgent` ni runtime
+> instalados, y la última copia en el destino autorizado es del 17 de noviembre
+> de 2026. El resto de este documento se conserva como referencia del diseño y
+> las decisiones históricas de esa herramienta; sus procedimientos ya no
+> describen el mecanismo de protección vigente.
+>
+> Pendiente para la protección integral (según #647 y #693): estrategia aprobada
+> para Auth y Storage, restauración aislada comprobada de la vía nativa (con el
+> límite de costo registrado) y el comprobante de custodia independiente que
+> exige la compuerta de release.
+
 Herramienta interna para Firestore, Firebase Auth y Storage. No cambia la app ni
 instala tareas al hacer merge. Refs #182. Su aceptación operativa requiere una
 copia real restaurada por el propio script y una ejecución programada. La descarga remota de iCloud queda fuera del alcance por indicación del usuario.
