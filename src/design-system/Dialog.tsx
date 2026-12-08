@@ -11,6 +11,8 @@ export function Dialog({
   children,
   footer,
   wide = false,
+  pinnedFooter = false,
+  pinnedNotice,
 }: {
   open: boolean;
   title: string;
@@ -22,6 +24,14 @@ export function Dialog({
    * warehouse stocking) get a wider panel; every other dialog keeps the
    * compact default. */
   wide?: boolean;
+  /** #598: the actions stay pinned at the bottom of the panel while only the
+   * content scrolls — a capture longer than a phone screen never hides its
+   * confirm. Off by default: every other dialog keeps scrolling as a whole. */
+  pinnedFooter?: boolean;
+  /** #598: read right above the actions, inside the same pinned zone — the
+   * reason that blocks them or that a refusal gave. It never scrolls out of
+   * sight under a long content, and it asks for the pinned zone by itself. */
+  pinnedNotice?: ReactNode;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
   const lastFocused = useRef<HTMLElement | null>(null);
@@ -40,7 +50,9 @@ export function Dialog({
     const focusables = () =>
       panel?.querySelectorAll<HTMLElement>('button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])') ?? [];
 
-    const first = focusables()[0];
+    // A field the screen marks with data-autofocus receives the initial focus
+    // (opt-in: a rate the operator must not touch by accident never comes first).
+    const first = panel?.querySelector<HTMLElement>("[data-autofocus]") ?? focusables()[0];
     first?.focus();
 
     const onKey = (e: KeyboardEvent) => {
@@ -82,6 +94,9 @@ export function Dialog({
   }, [open]);
 
   if (!open) return null;
+  // The column needs actions to pin; a notice asks for the pinned zone by
+  // itself, so a reason is never dropped for forgetting the flag.
+  const pinned = !!footer && (pinnedFooter || !!pinnedNotice);
 
   return (
     <div
@@ -89,19 +104,28 @@ export function Dialog({
       style={{ animation: "dialogIn var(--motion-fast) var(--ease-smooth)" }}
     >
       <div className="absolute inset-0 bg-ink/40 backdrop-blur-[2px]" onClick={onClose} aria-hidden />
+      {/* #598 pinned: a column — title and actions keep their place, the body
+          between them is the only part that scrolls (same idea as Sheet's
+          sticky band: the padding lives on the children, not on the panel). */}
       <div
         ref={panelRef}
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`relative bg-paper rounded-sheet w-full ${wide ? "max-w-3xl" : "max-w-sm"} shadow-lift p-5 max-h-[92vh] overflow-y-auto`}
+        className={`relative bg-paper rounded-sheet w-full ${wide ? "max-w-3xl" : "max-w-sm"} shadow-lift max-h-[92vh] ${pinned ? "flex flex-col overflow-hidden" : "p-5 overflow-y-auto"}`}
         style={{ animation: "dialogPop var(--motion-base) var(--ease-spring)" }}
       >
-        <h2 className={`serif-display text-xl font-semibold mb-2 ${tone === "danger" ? "text-danger" : "text-ink"}`}>
+        <h2 className={`serif-display text-xl font-semibold mb-2 ${tone === "danger" ? "text-danger" : "text-ink"} ${pinned ? "shrink-0 px-5 pt-5" : ""}`}>
           {title}
         </h2>
-        <div className="text-ink-soft text-sm mb-5">{children}</div>
-        {footer && <div className="flex justify-end gap-2">{footer}</div>}
+        <div className={`text-ink-soft text-sm ${pinned ? "min-h-0 flex-1 overflow-y-auto px-5 pb-3" : "mb-5"}`}>{children}</div>
+        {footer && !pinned && <div data-dialog-footer className="flex justify-end gap-2">{footer}</div>}
+        {pinned && (
+          <div data-dialog-footer className="shrink-0 border-t border-rule/70 px-5 py-4">
+            {pinnedNotice && <div className="mb-2 space-y-2">{pinnedNotice}</div>}
+            {footer && <div className="flex justify-end gap-2">{footer}</div>}
+          </div>
+        )}
       </div>
     </div>
   );

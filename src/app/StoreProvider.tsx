@@ -52,6 +52,7 @@ import {
   savePointIdentityTrusted,
   type PointRename,
   registerPointCutTrusted,
+  managePointOperationIntentTrusted,
   registerPointCutPaymentTrusted,
   annulPointCutTrusted,
   correctPointCutTrusted,
@@ -62,7 +63,6 @@ import {
   withdrawExhibitorsTrusted,
   type StockPointLine,
   type StockPointResult,
-  type WithdrawLine,
   type WithdrawResult,
   type DeliverExhibitorLine,
   type DeliverExhibitorsResult,
@@ -75,7 +75,9 @@ import {
   loadCardPayments,
   saveCardPayment,
   convertOrderToFirstSurtidoTx,
+  updatePointCommission as updatePointCommissionTx,
 } from "./firebase/firestoreData";
+import type { CommissionFraction } from "../lib/pointCutCommission";
 import { effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, paymentStatusForOrder } from "../lib/orders";
 import { deliveryWithBalanceBlocked, sameInstallmentPlan, uncoveredBalanceCents } from "../features/orders/installments";
 import {
@@ -111,6 +113,8 @@ import {
   saveStorePackaging,
   savePricingRules,
   saveCategoryPricingRules,
+  type ProductPriceApplyResult,
+  type ProductPriceApplyUpdate,
   applyProductPrices as applyProductPricesBatch,
   recordRuleChangeEvent,
   projectPublicForStore,
@@ -399,9 +403,8 @@ type StoreContextValue = {
     pricingRules: PricingRulesConfig,
     ruleEvent?: { categoryId: string | null; summary: string }
   ) => Promise<void>;
-  /** #289: apply ONLY prices — scoped batch write (never a full product
-   * upsert), public catalog republished once from the merged local state. */
-  applyProductPrices: (updates: Array<{ id: string; prices: Record<string, number> }>) => Promise<void>;
+  /** Apply only reviewed prices and report per-product outcomes. */
+  applyProductPrices: (updates: ProductPriceApplyUpdate[]) => Promise<ProductPriceApplyResult & { projectionFailed?: boolean }>;
   /** #280: save ONE category's rules atomically — other categories, byTier and
    * byProduct are overlaid on the fresh Firestore doc, never replaced from a
    * stale client clone. `null` deletes the category's table. P0-2:
@@ -487,12 +490,16 @@ type StoreContextValue = {
   /** #524: create/update a point of sale (config doc, client-writable). */
   savePoint: (point: PointOfSale) => Promise<void>;
   renamePoint: (input: PointRename) => Promise<boolean>;
+  /** #599: edit the point's SUGGESTED commission — prospective only; the
+   * saved point is applied at once. */
+  updatePointCommission: (point: PointOfSale, commission: CommissionFraction) => Promise<void>;
   /** #524: convert a confirmed order into a point's first surtido (trusted
    * callable; idempotent per intentId). */
   convertOrderToFirstSurtido: (params: { storeId: string; pointId: string; orderId: string; physicalDate: string; intentId: string }) => Promise<ConvertOrderResult>;
   /** #524: register a point's corte (sales + write-offs + confirmed
    * commission, effective date) through the trusted callable. */
   registerPointCut: (params: RegisterPointCutParams) => Promise<RegisterPointCutResult>;
+  managePointOperationIntent: (input: Parameters<typeof managePointOperationIntentTrusted>[0]) => ReturnType<typeof managePointOperationIntentTrusted>;
   /** #524: register a corte's full payment on its real date + method. */
   registerPointCutPayment: (params: RegisterPointCutPaymentParams) => Promise<RegisterPointCutPaymentResult>;
   /** #524: annul the latest unpaid corte (motive required). */
@@ -504,7 +511,7 @@ type StoreContextValue = {
    * confirmed by the operator); republishes public availability after. */
   stockPoint: (params: { storeId: string; pointId: string; physicalDate: string; intentId: string; lines: StockPointLine[] }) => Promise<StockPointResult>;
   /** #524: return sellable pieces from the point to their exact variant. */
-  withdrawFromPoint: (params: { storeId: string; pointId: string; intentId: string; lines: WithdrawLine[] }) => Promise<WithdrawResult>;
+  withdrawFromPoint: (params: Parameters<typeof withdrawFromPointTrusted>[0]) => Promise<WithdrawResult>;
   /** #524 Exhibidores: register one fixture delivery (rows of name + pieces
    * + optional unit cost; apertura flag) through the trusted callable. */
   deliverPointExhibitors: (params: {
@@ -1028,28 +1035,45 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const existing = state.stores.find((store) => store.id === state.activeStoreId);
       if (!existing) throw new Error("No se encontró la tienda.");
       const updatedAt = nowIso();
-      if (cloud) {
-        // #335 r2: uid enables the per-tier events for EFFECTIVE changes.
-        await applyProductPricesBatch(existing, updates, updatedAt, user?.uid, user?.email);
-        // Republish the PUBLIC catalog once from the freshest local products
-        // merged with the new prices — projection prices mirror the private
-        // doc; other public fields come from the live subscription state.
-        const byId = new Map(updates.map((update) => [update.id, update.prices]));
-        const nextProducts = state.products.map((p) =>
-          p.storeId === existing.id && byId.has(p.id) ? { ...p, prices: { ...(p.prices ?? {}), ...byId.get(p.id) } } : p
-        );
-        try {
-          await projectPublicForStore(existing, nextProducts, state.categories);
-        } catch (error) {
-          throw new PublicCatalogProjectionError(error);
+      const outcome: ProductPriceApplyResult = cloud
+        ? await applyProductPricesBatch(existing, updates, updatedAt, user?.uid, user?.email)
+        : {
+            updatedIds: updates.map((update) => update.id),
+            failedIds: [],
+            unknownIds: [],
+            pricesById: Object.fromEntries(updates.map((update) => {
+              const product = state.products.find((candidate) => candidate.id === update.id);
+              return [update.id, { ...(product?.prices ?? {}), ...update.prices }];
+            })),
+          };
+
+      const updatedIds = new Set(outcome.updatedIds);
+      const requestedById = new Map(updates.map((update) => [update.id, update.prices]));
+      const nextProducts = state.products.map((product) => {
+        if (product.storeId !== existing.id || !updatedIds.has(product.id)) return product;
+        const prices = outcome.pricesById[product.id] ?? { ...(product.prices ?? {}), ...requestedById.get(product.id) };
+        const next = { ...product, prices, updatedAt };
+        dispatch({ type: "UPDATE_PRODUCT", product: next });
+        return next;
+      });
+
+      let projectionFailed = false;
+      if (cloud && outcome.updatedIds.length > 0) {
+        const missingFromState = outcome.updatedIds.some((id) => !state.products.some((product) => product.id === id && product.storeId === existing.id));
+        if (missingFromState) {
+          projectionFailed = true;
+        } else {
+          try {
+            // Publish only after Firestore confirms commits, using the fresh
+            // complete tier maps returned by each product transaction.
+            await projectPublicForStore(existing, nextProducts, state.categories);
+          } catch {
+            projectionFailed = true;
+          }
         }
       }
-      for (const update of updates) {
-        const product = state.products.find((p) => p.id === update.id);
-        if (product) {
-          dispatch({ type: "UPDATE_PRODUCT", product: { ...product, prices: { ...(product.prices ?? {}), ...update.prices } } });
-        }
-      }
+
+      return { ...outcome, projectionFailed };
     },
     saveCategoryPricingRules: async (categoryId, rules, expectedSignature, ruleEvent) => {
       const existing = state.stores.find((store) => store.id === state.activeStoreId);
@@ -1817,6 +1841,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       dispatch({ type: "UPSERT_POINT", point });
       return true;
     },
+    updatePointCommission: async (point, commission) => {
+      requireAuthenticatedUser();
+      const saved = await updatePointCommissionTx(point, commission);
+      dispatch({ type: "UPSERT_POINT", point: saved });
+    },
     convertOrderToFirstSurtido: async (params) => {
       requireAuthenticatedUser();
       return convertOrderToFirstSurtidoTx(params);
@@ -1824,6 +1853,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     registerPointCut: async (params) => {
       requireAuthenticatedUser();
       return registerPointCutTrusted(params);
+    },
+    managePointOperationIntent: async (input) => {
+      requireAuthenticatedUser();
+      return managePointOperationIntentTrusted(input);
     },
     registerPointCutPayment: async (params) => {
       requireAuthenticatedUser();

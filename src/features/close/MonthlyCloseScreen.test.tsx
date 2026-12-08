@@ -20,6 +20,9 @@ const mocks = vi.hoisted(() => ({
   },
   activeStore: { id: "s1", name: "Tienda", type: "inventory_tiered" },
   loadOrderPaymentsDocs: vi.fn(),
+  loadCloseCore: vi.fn(),
+  loadHistoricalFinancialAdjustments: vi.fn(),
+  loadSettlementCloseEvidence: vi.fn(),
   draftOwnerId: undefined as string | undefined,
   loadLatestClose: vi.fn(async () => null as unknown),
   loadAdoptedCostBases: vi.fn(async () => [] as unknown),
@@ -32,6 +35,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../app/StoreProvider", () => ({ useStore: () => ({ state: mocks.state, activeStore: mocks.activeStore, stateStatus: "ready", draftOwnerId: mocks.draftOwnerId ?? "u_owner" }) }));
 vi.mock("../../app/firebase/firestoreData", () => ({
   loadOrderPaymentsDocs: mocks.loadOrderPaymentsDocs,
+  loadCloseCore: mocks.loadCloseCore,
+  loadHistoricalFinancialAdjustments: mocks.loadHistoricalFinancialAdjustments,
+  loadSettlementCloseEvidence: mocks.loadSettlementCloseEvidence,
   loadLatestClose: mocks.loadLatestClose,
   authorizeMonthlyClose: mocks.authorizeMonthlyClose,
   loadAdoptedCostBases: mocks.loadAdoptedCostBases,
@@ -79,7 +85,10 @@ beforeEach(() => {
   mocks.state.pointOperations = [];
   mocks.state.points = [];
   mocks.state.products = [];
-  mocks.loadOrderPaymentsDocs.mockReset().mockResolvedValue(payments);
+  mocks.loadOrderPaymentsDocs.mockReset().mockImplementation(async (ids: string[]) => Object.fromEntries(ids.map((id) => [id, payments[id] ?? []])));
+  mocks.loadHistoricalFinancialAdjustments.mockReset().mockResolvedValue([]);
+  mocks.loadSettlementCloseEvidence.mockReset().mockResolvedValue(undefined);
+  mocks.loadCloseCore.mockReset().mockImplementation(async () => ({ ...mocks.state }));
   mocks.loadLatestClose.mockReset().mockResolvedValue(null);
   mocks.loadAdoptedCostBases.mockReset().mockResolvedValue([]);
   mocks.adoptCostBase.mockReset().mockImplementation(async (base: unknown) => base);
@@ -179,7 +188,7 @@ describe("#129 r2 — devoluciones de revisión", () => {
     mocks.loadOrderPaymentsDocs.mockClear().mockResolvedValue({ o_paid: [pay("pay_before", 200)] });
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     await waitFor(() => expect(screen.getByText(/Dinero recibido durante/)).toBeTruthy());
-    expect(mocks.loadOrderPaymentsDocs).toHaveBeenCalledWith(["o_paid"]);
+    expect(mocks.loadOrderPaymentsDocs).toHaveBeenCalledWith(["o_paid"], true);
     await waitFor(() => expect(screen.getAllByText("$200.00").length).toBeGreaterThanOrEqual(1));
   });
 
@@ -191,7 +200,7 @@ describe("#129 r2 — devoluciones de revisión", () => {
       paymentsReceivedCents: 15000,
     });
     mocks.state.orders = [bad];
-    mocks.loadOrderPaymentsDocs.mockClear().mockResolvedValue({});
+    mocks.loadOrderPaymentsDocs.mockClear().mockImplementation(async (ids: string[]) => Object.fromEntries(ids.map((id) => [id, []])));
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     await waitFor(() => expect(screen.getByText("Ventas de productos entregados")).toBeTruthy());
     // La vista sigue viva; la causa dañada queda agrupada y contada.
@@ -210,7 +219,7 @@ describe("#129 r2 — devoluciones de revisión", () => {
       ...contractOrder,
       saleExpenses: [{ id: "sup_c1", at: NOW, by: "u1", amountCents: 57, description: "Bolsa", expenseId: "sup_consumido", supplyConsumptionId: "c1" }],
     }];
-    mocks.loadOrderPaymentsDocs.mockClear().mockResolvedValue({});
+    mocks.loadOrderPaymentsDocs.mockClear().mockImplementation(async (ids: string[]) => Object.fromEntries(ids.map((id) => [id, []])));
 
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
 
@@ -228,7 +237,7 @@ describe("#129 r2 — devoluciones de revisión", () => {
       deliveries: [{ id: "d1", orderId: "o_stale", storeId: "s1", deliveredAt: currentMonthIso(5).slice(0, 10), recordedAt: NOW, by: "u1", lines: [{ productId: "p1", quantity: 1 }] }],
     });
     mocks.state.orders = [staleLine];
-    mocks.loadOrderPaymentsDocs.mockClear().mockResolvedValue({});
+    mocks.loadOrderPaymentsDocs.mockClear().mockImplementation(async (ids: string[]) => Object.fromEntries(ids.map((id) => [id, []])));
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     await waitFor(() => expect(screen.getByText(/Hay información pendiente de revisar/i)).toBeTruthy());
     // La pieza queda a la vista como fila agrupada con su conteo.
@@ -245,7 +254,7 @@ describe("#455 estados del contrato", () => {
       items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 300, subtotal: 300, cost: 500 }],
     };
     mocks.state.orders = [losing];
-    mocks.loadOrderPaymentsDocs.mockClear().mockResolvedValue({});
+    mocks.loadOrderPaymentsDocs.mockClear().mockImplementation(async (ids: string[]) => Object.fromEntries(ids.map((id) => [id, []])));
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     await waitFor(() => expect(screen.getByText("PÉRDIDA OPERATIVA ESTIMADA")).toBeTruthy());
     expect(screen.getByText("−$200.00")).toBeTruthy();
@@ -267,8 +276,7 @@ describe("#456 — drilldowns trazables", () => {
     expect(screen.getByText(/¿De dónde salen estas \$500\.00\?/)).toBeTruthy();
     expect(screen.getByText("#O1")).toBeTruthy();
     expect(screen.getByText(/Venta entregada · Aro/)).toBeTruthy();
-    expect(screen.getByText(/1 movimiento incluido/)).toBeTruthy();
-    expect(screen.getByText(/cuadra con la cifra del panel/)).toBeTruthy();
+    expect(screen.getByText(/1 venta — cuadra con la cifra del panel/)).toBeTruthy();
     // Búsqueda por folio encuentra la fila; por texto ajeno la vacía.
     fireEvent.change(screen.getByLabelText(/Buscar por folio/), { target: { value: "#O1" } });
     expect(screen.getByText("#O1")).toBeTruthy();
@@ -314,7 +322,7 @@ describe("#456 — drilldowns trazables", () => {
     await waitFor(() => expect(screen.getByText("Estimación incompleta")).toBeTruthy());
   });
 
-  it("cientos de movimientos: carga progresiva y totales siempre visibles", async () => {
+  it("cientes de ventas: todas visibles de una vez, agrupadas, con el total siempre visible", async () => {
     const many = Array.from({ length: 120 }, (_, i) => ({
       id: `o${i}`, storeId: "s1", customerId: "c1",
       items: [{ lineId: `l${i}`, productId: "p1", productName: `Pieza ${i}`, quantity: 1, unitPrice: 100, subtotal: 100, cost: 40 }],
@@ -325,12 +333,11 @@ describe("#456 — drilldowns trazables", () => {
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     const ventasRow = await screen.findByRole("button", { name: "Ver de dónde salen estos $12,000.00" });
     fireEvent.click(ventasRow);
-    expect(screen.getByText(/Mostrar más/)).toBeTruthy();
-    // El total reconciliado está visible sin abrir el resto.
-    expect(screen.getByText(/120 movimientos incluidos/)).toBeTruthy();
+    // Sin paginación interna: la lista usa el alto de la hoja y el total reconciliado queda fijo al pie.
+    expect(screen.queryByText(/Mostrar más/)).toBeNull();
+    expect(screen.getByText(/120 ventas — cuadra con la cifra del panel/)).toBeTruthy();
     expect(screen.getByText("Suma del detalle")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /Mostrar más/ }));
-    expect(screen.queryByText(/Mostrar más/)).toBeNull(); // todo cargado
+    expect(screen.getAllByRole("button", { name: /^Ver pedido #O\d+$/ })).toHaveLength(120);
   });
 });
 
@@ -342,6 +349,7 @@ describe("#457 — colas de revisión", () => {
       { ...contractOrder, id: "order_nc", items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 500, subtotal: 500 }] },
     ];
     mocks.loadOrderPaymentsDocs.mockReset().mockResolvedValue({
+      order_d1: [], order_d2: [],
       order_nc: [{ id: "nd", orderId: "order_nc", storeId: "s1", date: "", method: "cash", kind: "payment", amount: 170, createdAt: "", createdBy: "u1" }],
     });
   };
@@ -422,11 +430,13 @@ describe("#458 — cierre oficial", () => {
       authorizedByUid: "u_owner", authorizedAt: "2026-12-01T10:00:00.000Z",
       totals: { operatingResultCents: 0 },
     };
-    mocks.loadLatestClose.mockResolvedValue(sealedSnapshot);
+    mocks.loadLatestClose.mockResolvedValueOnce(null).mockResolvedValue(sealedSnapshot);
     fireEvent.click(screen.getByRole("button", { name: "Confirmar cierre" }));
     await waitFor(() => expect(mocks.authorizeMonthlyClose).toHaveBeenCalledTimes(1));
     const snapshot = mocks.authorizeMonthlyClose.mock.calls[0][0];
     expect(snapshot.version).toBe(1);
+    expect(snapshot.totals.collectionsCents).toBe(0);
+    expect(snapshot.coverageComplete).toBe(true);
     expect(snapshot.authorizedByUid).toBe("u_owner");
     expect(typeof snapshot.totals.operatingResultCents).toBe("number"); // totales del periodo (0 es válido sin ventas)
     // Sello de versión autorizada.
@@ -489,6 +499,83 @@ describe("#594 — el cierre sella la revisión que se vio en la vista previa", 
     return dialog;
   }
 
+  it("blocks authorization when loading receipts fails", async () => {
+    mocks.loadOrderPaymentsDocs.mockRejectedValue(new Error("offline"));
+    asOwnerOfLastMonth();
+    fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
+    await screen.findByText("No se pudieron cargar los cobros.");
+    expect(screen.queryByText(/Periodo íntegro y verificado/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Cerrar / })).toBeNull();
+    expect(mocks.authorizeMonthlyClose).not.toHaveBeenCalled();
+  });
+
+  it("blocks pending and partial receipt loads, then retries with exact positive receipts", async () => {
+    const dated = { ...payments.o1[0], date: `${PREV_MONTH}-10`, amount: 250.13 };
+    let complete: (value: Record<string, OrderPayment[]>) => void = () => {};
+    const pending = new Promise<Record<string, OrderPayment[]>>((resolve) => { complete = resolve; });
+    mocks.loadOrderPaymentsDocs.mockReturnValue(pending);
+    asOwnerOfLastMonth();
+    fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
+    await waitFor(() => expect(mocks.loadOrderPaymentsDocs).toHaveBeenCalled());
+    expect(screen.queryByRole("button", { name: /Cerrar / })).toBeNull();
+    complete({});
+    await screen.findByText("No se pudieron cargar los cobros.");
+    expect(screen.queryByRole("button", { name: /Cerrar / })).toBeNull();
+    mocks.loadOrderPaymentsDocs.mockResolvedValue({ o1: [dated] });
+    fireEvent.click(screen.getByRole("button", { name: "Reintentar fuentes" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Cerrar / }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar cierre" }));
+    await waitFor(() => expect(mocks.authorizeMonthlyClose).toHaveBeenCalledTimes(1));
+    expect(mocks.authorizeMonthlyClose.mock.calls[0][0]).toMatchObject({
+      totals: { collectionsCents: 25013 }, coverageComplete: true,
+    });
+  });
+
+  it.each(["receipts", "expenses", "historical adjustments", "settlement evidence", "changed receipts"] as const)(
+    "rechecks %s at confirmation and never sends an invalid snapshot",
+    async (failure) => {
+      asOwnerOfLastMonth();
+      fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
+      fireEvent.click(await screen.findByRole("button", { name: /Cerrar / }));
+      if (failure === "receipts") mocks.loadOrderPaymentsDocs.mockRejectedValueOnce(new Error("offline"));
+      if (failure === "expenses") mocks.loadCloseCore.mockRejectedValueOnce(new Error("offline"));
+      if (failure === "historical adjustments") mocks.loadHistoricalFinancialAdjustments.mockRejectedValueOnce(new Error("offline"));
+      if (failure === "settlement evidence") mocks.loadSettlementCloseEvidence.mockRejectedValueOnce(new Error("offline"));
+      if (failure === "changed receipts") mocks.loadOrderPaymentsDocs.mockResolvedValueOnce({
+        o1: [{ ...payments.o1[0], date: `${PREV_MONTH}-10`, amount: 210 }],
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Confirmar cierre" }));
+      await screen.findByText(/Las fuentes del cierre cambiaron/);
+      expect(screen.queryByRole("dialog", { name: /Confirmar cierre de/ })).toBeNull();
+      expect(mocks.authorizeMonthlyClose).not.toHaveBeenCalled();
+    },
+  );
+
+  it("blocks while a mandatory cost source is unavailable", async () => {
+    mocks.loadAdoptedCostBases.mockRejectedValue(new Error("costs offline"));
+    asOwnerOfLastMonth();
+    fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
+    await screen.findByRole("button", { name: "Reintentar fuentes" });
+    expect(screen.queryByRole("button", { name: /Cerrar / })).toBeNull();
+    expect(mocks.authorizeMonthlyClose).not.toHaveBeenCalled();
+  });
+
+  it("discards an in-flight confirmation after changing to another month", async () => {
+    asOwnerOfLastMonth();
+    fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Cerrar / }));
+    let finish: (value: typeof payments) => void = () => {};
+    mocks.loadOrderPaymentsDocs.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar cierre" }));
+    await screen.findByRole("button", { name: "Autorizando…" });
+    await waitFor(() => expect(mocks.loadOrderPaymentsDocs.mock.calls.length).toBeGreaterThanOrEqual(3));
+    // Navigate outside the modal as a router/store switch can do during the await.
+    fireEvent.click(screen.getByRole("button", { name: "Mes anterior", hidden: true }));
+    finish(payments);
+    await screen.findByText(/Las fuentes del cierre cambiaron/);
+    expect(mocks.authorizeMonthlyClose).not.toHaveBeenCalled();
+  });
+
   it("la autorización lleva los cortes y cobros que la vista previa mostró", async () => {
     const reviewed: PointOperation[] = [
       lastMonthCut("corte_nov_a"),
@@ -500,6 +587,17 @@ describe("#594 — el cierre sella la revisión que se vio en la vista previa", 
 
     await waitFor(() => expect(mocks.authorizeMonthlyClose).toHaveBeenCalledTimes(1));
     expect(mocks.authorizeMonthlyClose.mock.calls[0][1]).toBe(reviewed);
+  });
+
+  it("opens the exact order shown with its canonical folio", async () => {
+    const id = "order_abcdef-123456";
+    mocks.state.orders = [{ ...contractOrder, id }];
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click((await screen.findByText("Ventas de productos entregados")).closest("button")!);
+    const detail = within(await screen.findByRole("dialog"));
+    expect(detail.getByText("#123456")).toBeInTheDocument();
+    fireEvent.click(detail.getByRole("button", { name: "Ver pedido #123456" }));
+    expect(window.location.pathname).toBe("/pedidos/order_abcdef-123456/ver");
   });
 
   it("el detalle de ventas usa una referencia legible y oculta IDs internos de cortes", async () => {
@@ -899,7 +997,7 @@ describe("#630 r2 — la base adoptada se sella y congela", () => {
   beforeEach(() => {
     (mocks.state as { products?: unknown }).products = [legacyProduct];
     mocks.state.orders = [legacyOrder];
-    mocks.loadOrderPaymentsDocs.mockReset().mockResolvedValue({});
+    mocks.loadOrderPaymentsDocs.mockReset().mockImplementation(async (ids: string[]) => Object.fromEntries(ids.map((id) => [id, []])));
   });
   afterEach(() => {
     delete (mocks.state as { products?: unknown }).products;
