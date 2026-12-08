@@ -1130,6 +1130,31 @@ describe("monthly close by full settlement", () => {
     expect(duplicate.collectionsCents).toBe(29500);
     expect(duplicate.coverage.complete).toBe(false);
   });
+
+  it("keeps an order with a documented unpaid remainder out of sales, as an advance that does not block the close", () => {
+    const old = { ...settled, orderStatus: "delivered" as const, paymentStatus: "paid" as const, deposit: 300 };
+    const close = monthlyClose(inputs({
+      month, orders: [old],
+      settlementEvidence: { ...policy, orders: { [old.id]: {
+        kind: "legacy_receipt", date: "2026-11-01", amountCents: 29500, unsettledCents: 500, method: "transfer",
+        sourceRef: "transfer agrupada", legacyCents: 30000, orderCents: 30000,
+      } } },
+    }));
+    // No sale and no cost until the order is really settled; the money received is an advance; the balance stays open.
+    expect(close).toMatchObject({
+      salesCents: 0, costCents: 0, collectionsCents: 29500,
+      settlement: { advanceCents: 29500, receivablesCents: 500 }, coverage: { complete: true, unreadableData: [] },
+    });
+    expect(close.details.sales).toEqual([]);
+    expect(close.collectionsByMedium.undatedCents).toBe(0);
+    // Without the documented remainder the same charge is incomplete evidence: visible and blocking.
+    expect(monthlyClose(inputs({
+      month, orders: [old],
+      settlementEvidence: { ...policy, orders: { [old.id]: {
+        kind: "legacy_receipt", date: "2026-11-01", amountCents: 29500, method: "transfer", legacyCents: 30000, orderCents: 30000,
+      } } },
+    }))).toMatchObject({ salesCents: 0, coverage: { complete: false } });
+  });
 });
 
 it("keeps cash-only reconciliation outstanding without blocking a proven operating close", () => {
