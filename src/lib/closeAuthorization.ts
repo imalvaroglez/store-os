@@ -102,7 +102,7 @@ export function closeStatus(input: {
     impediments.push({ reason: `Faltan fechas de entrega verificables que podrían afectar ${monthName}`, queue: "pedidos" });
   }
   if (!close.settlement && c.unconfirmedCollections.length > 0) {
-    impediments.push({ reason: `Hay cobros sin fecha que podrían pertenecer a ${monthName}`, queue: "cobros" });
+    impediments.push({ reason: "Hay cobros sin periodo confirmado; revisa su impacto antes de cerrar o repartir", queue: "cobros" });
   }
   if (c.linesWithoutCost.length > 0) {
     impediments.push({ reason: `Hay un costo desconocido que podría afectar ${monthName}`, queue: "costo" });

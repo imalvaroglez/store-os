@@ -73,7 +73,7 @@ describe("closeStatus (#458)", () => {
     close.coverage.unconfirmedCollections = [{ orderId: "o3", reference: "#C", paymentId: "p", amountCents: 17000 }];
     const status = closeStatus({ month: NOV, today: "2026-12-01", close });
     expect(status.canClose).toBe(false);
-    expect(status.impediments.map((i) => i.reason)).toContain("Hay cobros sin fecha que podrían pertenecer a noviembre");
+    expect(status.impediments.map((i) => i.reason)).toContain("Hay cobros sin periodo confirmado; revisa su impacto antes de cerrar o repartir");
   });
 
   it("cobros no disponibles por falla de carga impiden declarar integro el periodo", () => {

@@ -403,11 +403,26 @@ describe("#457 — colas de revisión", () => {
     withGaps();
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     await screen.findByText("Preparación del periodo");
+    expect(screen.getByRole("heading", { name: "Cobros sin periodo confirmado" })).toBeTruthy();
+    const preparationCard = screen.getByRole("heading", { name: "Preparación del periodo" }).parentElement;
+    expect(preparationCard).toBeTruthy();
+    expect(within(preparationCard as HTMLElement).queryByText(/cobro sin fecha/i)).toBeNull();
     // La fila de cobros es la segunda causa con botón Revisar.
     fireEvent.click(screen.getByRole("button", { name: "Revisar cobros" }));
     expect(screen.getByText("Cobros sin fecha")).toBeTruthy();
     expect(screen.getByText(/Cobro sin fecha verificable/)).toBeTruthy();
     expect(screen.getAllByText(/\$170\.00/).length).toBeGreaterThanOrEqual(1); // fila de la cola
+  });
+
+  it("mantiene la restricción por cobro sin fecha sin atribuirla al mes revisado", async () => {
+    withGaps();
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await screen.findByText("Preparación del periodo");
+    expect(screen.getByRole("heading", { name: "Cobros sin periodo confirmado" }).parentElement?.textContent).toMatch(/No se asignan a ningún periodo hasta contar con evidencia verificable/);
+    fireEvent.click(screen.getByRole("button", { name: "Mes anterior" }));
+    await screen.findByText("Información que requiere revisión");
+    expect(screen.getByRole("heading", { name: "Cobros sin periodo confirmado" })).toBeTruthy();
+    expect(screen.queryByText(/podrían pertenecer a/)).toBeNull();
   });
 
   it("la cola de costo muestra producto y piezas, con acción «Ver producto»", async () => {

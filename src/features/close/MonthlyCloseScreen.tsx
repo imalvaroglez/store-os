@@ -550,15 +550,6 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       onOpen: () => setQueue("pedidos"),
     });
   }
-  if (c.unconfirmedCollections.length > 0) {
-    pendings.push({
-      count: c.unconfirmedCollections.length,
-      label: c.unconfirmedCollections.length === 1 ? "cobro sin fecha" : "cobros sin fecha",
-      explanation: "No sabemos en qué periodo debe reconocerse cada entrada de dinero.",
-      actionLabel: "Revisar cobros",
-      onOpen: () => setQueue("cobros"),
-    });
-  }
   if (c.linesWithoutCost.length > 0) {
     const pieces = c.linesWithoutCost.reduce((sum, entry) => sum + entry.quantity, 0);
     pendings.push({
@@ -1087,6 +1078,19 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             {inheritedPieces} {inheritedPieces === 1 ? "línea usa el costo de catálogo como base heredada de transición" : "líneas usan el costo de catálogo como base heredada de transición"}
             (piezas registradas antes de la política de costos históricos). El detalle de costos muestra la base adoptada.
           </p>
+        )}
+        {c.unconfirmedCollections.length > 0 && (
+          <Card>
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-ink">Cobros sin periodo confirmado</h3>
+                <p className="text-xs text-on-surface-soft">
+                  {c.unconfirmedCollections.length} {c.unconfirmedCollections.length === 1 ? "cobro conserva" : "cobros conservan"} su importe y origen fuera de los totales por periodo. No se asignan a ningún periodo hasta contar con evidencia verificable; revisa su impacto antes de cerrar o repartir.
+                </p>
+              </div>
+              <Button size="sm" variant="secondary" onClick={() => setQueue("cobros")}>Revisar cobros</Button>
+            </div>
+          </Card>
         )}
         {/* Grouped pendings: one row per cause. No empty warning container. */}
         {!existingClose && pendings.length > 0 ? (
