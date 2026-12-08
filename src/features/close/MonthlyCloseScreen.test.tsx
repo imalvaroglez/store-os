@@ -110,6 +110,33 @@ beforeEach(() => {
 });
 
 describe("MonthlyCloseScreen (vista previa, solo lectura)", () => {
+  it("comunica la liquidación total como reconocimiento y no la fecha de entrega", async () => {
+    const currentMonth = currentMonthIso(1).slice(0, 7);
+    mocks.state.orders = [contractOrder, {
+      ...contractOrder,
+      id: "legacy-undated-delivery",
+      orderStatus: "delivered",
+      deliveries: undefined,
+      promisedDate: `${currentMonth}-10`,
+    }];
+    mocks.loadSettlementCloseEvidence.mockResolvedValue({
+      startsIn: currentMonth,
+      orders: {},
+      retainedCosts: {},
+      expenses: {},
+    });
+
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+
+    expect(await screen.findByText("Ventas de pedidos liquidados y puntos")).toBeTruthy();
+    expect(screen.queryByText("Ventas de productos entregados")).toBeNull();
+    expect(screen.queryByText(/Todavía no hay entregas verificadas en este periodo/)).toBeNull();
+    expect(screen.getByText(/ventas reconocidas al liquidar totalmente el pedido/)).toBeTruthy();
+    expect(screen.getByText("REFERENCIA ESTIMADA DE PEDIDOS HEREDADOS")).toBeTruthy();
+    expect(screen.getByText(/no se reconoce como venta ni determina el mes comercial/)).toBeTruthy();
+    expect(screen.queryByText(/la venta cuenta al entregarse|ventas al confirmar entrega/i)).toBeNull();
+  });
+
   it("muestra el cierre del mes vigente con el caso del contrato", async () => {
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     await waitFor(() => expect(mocks.loadOrderPaymentsDocs).toHaveBeenCalled());
@@ -716,7 +743,7 @@ describe("#629 — preparación del mes y referencia estimada", () => {
     await waitFor(() => expect(screen.getByText(/IMPACTO ESTIMADO DE PEDIDOS HEREDADOS/i)).toBeTruthy());
     expect(screen.getByText("$300.00")).toBeTruthy();
     expect(screen.getByText(/Referencia: fecha prometida/i)).toBeTruthy();
-    expect(screen.getByText(/No están en el resultado verificado/i)).toBeTruthy();
+    expect(screen.getByText(/El importe superior es una venta estimada, fuera del resultado verificado/i)).toBeTruthy();
     expect(screen.getByText("Todavía no hay entregas verificadas en este periodo.")).toBeTruthy();
   });
 

@@ -819,20 +819,23 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         {!loading && close.estimatedLegacyDeliveries.rows.length > 0 && (
           <Card>
             <p className="text-xs font-semibold tracking-wide text-on-surface-soft flex flex-wrap items-center gap-2">
-              IMPACTO ESTIMADO DE PEDIDOS HEREDADOS <Badge>Referencia: fecha prometida</Badge>
+              {close.settlement ? "REFERENCIA ESTIMADA DE PEDIDOS HEREDADOS" : "IMPACTO ESTIMADO DE PEDIDOS HEREDADOS"} <Badge>Referencia: fecha prometida</Badge>
             </p>
             <p className="tnum text-2xl leading-tight mt-1 text-ink">
               {close.estimatedLegacyDeliveries.salesCents === null
-                ? "ventas por confirmar"
+                ? close.settlement ? "valor por confirmar" : "ventas por confirmar"
                 : signedMoney(close.estimatedLegacyDeliveries.salesCents)}
             </p>
             <p className="text-sm text-on-surface-soft mt-1">
               {close.estimatedLegacyDeliveries.rows.length === 1
                 ? "1 pedido entregado antes de la evidencia de entregas"
                 : `${close.estimatedLegacyDeliveries.rows.length} pedidos entregados antes de la evidencia de entregas`}
-              {" "}con fecha prometida en este mes. Su costo estimado:{" "}
+              {" con fecha prometida en este mes."}
+              {close.settlement
+                ? " El importe superior es una referencia de entrega: no se reconoce como venta ni determina el mes comercial; la venta se reconoce al liquidarse totalmente el pedido."
+                : " El importe superior es una venta estimada, fuera del resultado verificado; la evidencia real determina su tratamiento según la política vigente."}
+              {" Costo estimado: "}
               {close.estimatedLegacyDeliveries.costCents === null ? "pendiente de costo" : signedMoney(close.estimatedLegacyDeliveries.costCents)}.
-              No están en el resultado verificado; con evidencia de entrega real, entrarán a su mes.
             </p>
           </Card>
         )}
@@ -840,13 +843,17 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         {/* The 5-row formula — aligned, tabular, subtotals as separators. */}
         {!loading && !paymentsFailed && close.salesCents === 0 && close.expensesCents === 0 && close.collectionsCents === 0 ? (
           <Card>
-            <p className="text-sm text-on-surface-soft">Todavía no hay entregas verificadas en este periodo.</p>
+            <p className="text-sm text-on-surface-soft">{close.settlement
+              ? "Todavía no hay ventas reconocidas por liquidación total en este periodo."
+              : "Todavía no hay entregas verificadas en este periodo."}</p>
           </Card>
         ) : (
           <Card>
             <h3 className="text-sm font-semibold text-ink">¿Cómo llegamos a este resultado?</h3>
             {!loading && close.salesCents === 0 && (
-              <p className="text-xs text-on-surface-soft mt-1">Todavía no hay entregas verificadas en este periodo.</p>
+              <p className="text-xs text-on-surface-soft mt-1">{close.settlement
+                ? "Todavía no hay ventas reconocidas por liquidación total en este periodo."
+                : "Todavía no hay entregas verificadas en este periodo."}</p>
             )}
             <div className="mt-2">
               <FormulaRow label={close.settlement ? "Ventas de pedidos liquidados y puntos" : "Ventas de productos entregados"} cents={loading ? null : close.salesCents} onOpen={() => setDetail("sales")} />
