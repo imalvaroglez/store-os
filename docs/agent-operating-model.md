@@ -4,7 +4,7 @@ La issue es el contrato de negocio. El [tablero Store OS](https://github.com/use
 
 ## Clasificación y vigencia — decisión del PO, 2 de diciembre de 2026
 
-Antes de elegir el proceso, distingue **gobierno/administración**, **operación/mantenimiento/incidentes** y **desarrollo del producto**. Las decisiones explícitas del PO sobre gobierno rigen de inmediato. Los archivos versionados usan el control de cambios del repositorio, pero una integración o release de la aplicación no es condición para aplicarlas. En incidentes, separa contención/recuperación inmediata, diagnóstico, corrección permanente y prevención; no detengas una recuperación segura y autorizada por esperar un PR de mejora. El código de herramientas operativas conserva control de versiones y pruebas/revisiones proporcionales al riesgo. Solo desarrollo de producto sigue automáticamente el Lean SDLC completo. Seguridad, privacidad, permisos, integridad de datos y cero costos rigen en las tres categorías. Ningún rol o sesión puede leer o escribir datos de producción; Release puede comprobar solo metadatos de despliegue como versión, identidad y SHA.
+Antes de elegir el proceso, distingue **gobierno/administración**, **operación/mantenimiento/incidentes** y **desarrollo del producto**. Las decisiones explícitas del PO sobre gobierno rigen de inmediato. Los archivos versionados usan el control de cambios del repositorio, pero una integración o release de la aplicación no es condición para aplicarlas. En incidentes, separa contención/recuperación inmediata, diagnóstico, corrección permanente y prevención; no detengas una recuperación segura y autorizada por esperar un PR de mejora. El código de herramientas operativas conserva control de versiones y pruebas/revisiones proporcionales al riesgo. Solo desarrollo de producto sigue automáticamente el Lean SDLC completo. Seguridad, privacidad, permisos, integridad de datos y cero costos rigen en las tres categorías. Ningún rol o sesión tiene autorización ordinaria para leer o escribir datos de producción; Release puede comprobar solo metadatos de despliegue como versión, identidad y SHA. Para una auditoría o un incidente, el PO puede conceder una autorización extraordinaria, explícita, delimitada y de solo lectura, que no constituye precedente de acceso general ni se extiende a otras sesiones; las escrituras y regularizaciones productivas requieren su propia autorización.
 
 ## Roles
 
@@ -35,6 +35,15 @@ Estas asignaciones indican roles, no modelos ni versiones fijos, y están sujeta
 
 La asignación o activación de cada revisor corresponde al PO. Si no hay revisores independientes disponibles o no puede preservarse el contexto separado, deja Code/UX pendiente y bloquea aprobación; no presentes dos perspectivas de la misma persona/agente como revisiones independientes.
 
+## Dictamen de Integridad Financiera
+
+Decisión del PO, 7 de diciembre de 2026. Todo cambio de clase F2 o F3 lleva un dictamen de Integridad Financiera, además de los dictámenes de Código y de UX. Se registra de forma explícita y verificable dentro de los mecanismos de revisión existentes y no crea sesiones adicionales permanentes. Las reglas, la clasificación y la evidencia exigida están en [docs/FINANCIAL-INTEGRITY.md](FINANCIAL-INTEGRITY.md).
+
+- **Code Review** verifica los invariantes, los contratos, la autorización y los riesgos técnicos. Lo registra el revisor independiente de Código, con un apartado propio en su informe, sobre el SHA exacto y sin conclusiones del autor.
+- **Testing** confirma de forma independiente los resultados financieros y los recorridos operativos: recalcula las cifras y no reutiliza las tablas del autor sin verificarlas.
+- **Release** verifica los dictámenes aplicables sobre el SHA exacto que libera.
+- **Bloqueo:** un Código aprobado, una UX aprobada y un CI verde no compensan una falla de integridad financiera. Un defecto confirmado bloquea el candidato, se registra como incidente financiero y regresa a Development con su reproducción.
+
 ## Entornos de Testing
 
 Para misiones de operadora, pruebas integrales y regresiones entre módulos, Testing prefiere Firebase conectado en `store-os-dev` y la tienda permanente Olivia QA, preparada con datos sintéticos representativos, historial comercial y escenarios complejos reutilizables. Los emuladores se reservan principalmente para TDD, CI, pruebas deterministas, concurrencia controlada y pruebas de volumen. La validación recorre ciclos comerciales completos y verifica efectos en dinero, inventario, obligaciones e historial. Conserva privacidad, aislamiento de producción, compatibilidad de versiones y estructura entre ambientes y cero costos; ningún dato sintético se copia a producción.
@@ -49,9 +58,9 @@ La profundidad es **proporcional al riesgo y tamaño**: no convertir un ajuste t
 
 1. **Intención de negocio:** quién opera, qué intenta lograr, por qué importa y cuál es el resultado observable.
 2. **Estado actual y recorrido objetivo:** pasos antes/después, acción principal, información requerida, excepciones y continuidad del contexto. Considerar operación habitual y volumen realista.
-3. **Reglas del dominio y datos:** definiciones, fórmulas, estados, permisos, origen de verdad, validaciones, efectos secundarios y casos límite. Señalar explícitamente lo que falta decidir; no inventar valores.
+3. **Reglas del dominio y datos:** definiciones, fórmulas, estados, permisos, origen de verdad, validaciones, efectos secundarios y casos límite. Señalar explícitamente lo que falta decidir; no inventar valores. En historias con impacto financiero, directo o indirecto, fijar la clase de riesgo (F0–F3, con su etiqueta `fin:F*`) y los invariantes afectados conforme a [docs/FINANCIAL-INTEGRITY.md](FINANCIAL-INTEGRITY.md).
 4. **Contrato de interfaz si aplica:** distribución y jerarquía concretas (filas/columnas, etiquetas, importes, acciones), estados vacío/carga/error, móvil/escritorio, accesibilidad y ejemplos suficientes para reproducir la intención visual. No dejar la experiencia a interpretaciones genéricas de "hacerlo intuitivo" o "más compacto".
-5. **Criterios de aceptación verificables:** escenarios normales, negativos, regresiones y datos representativos. Separar resultado esperado de sugerencias de implementación; precisar evidencia esperada en QA.
+5. **Criterios de aceptación verificables:** escenarios normales, negativos, regresiones y datos representativos. Separar resultado esperado de sugerencias de implementación; precisar evidencia esperada en QA. En historias financieramente sensibles, los resultados esperados se calculan de forma independiente del código y fijan conciliación exacta, casos negativos y datos históricos.
 6. **Restricciones y alcance:** dependencias, no objetivos, seguridad, aislamiento multitienda, dinero/inventario, Firestore, costos, migración y consecuencias sobre datos existentes cuando corresponda.
 7. **Puertas de decisión:** qué ya resolvió el PO, qué sigue pendiente, si Fer debe validar algo, y qué condición bloquea desarrollo, merge o publicación.
 
@@ -70,13 +79,26 @@ Antes de escribir UI, Development define composición, jerarquía, estados y rec
 
 Al comenzar y antes de entregar, comprueba `git status --short --untracked-files=all` y conserva los cambios ajenos. Usa una rama desde `main`, cambios atómicos con mensajes Conventional Commits y sin trailer `Co-Authored-By`. Guarda capturas y evidencia temporal fuera del árbol de código. Si queda trabajo sin commit, deja en issue/PR qué falta, quién lo retoma y la ruta del worktree; si el PR sigue activo, conserva el worktree limpio. Retira worktrees solo después de confirmar que commits, cambios y archivos locales necesarios están a salvo; ante una ruta desaparecida, usa primero `git worktree prune --dry-run --verbose`. En la entrega indica si el worktree queda limpio y conservado, retirado o con trabajo pendiente documentado.
 
+## Coordinación operativa por memoria (decisión permanente del PO, 2026-12-08)
+
+Todas las sesiones de Store OS, independientemente del agente utilizado, utilizan `store-os-memory` como mecanismo de **coordinación operativa**, además de su función de continuidad y aprendizaje técnico:
+
+- **Registrar asignaciones activas:** responsable, rama, worktree, PR y estado del trabajo. **Consultarlas antes de intervenir** en una historia y mantenerlas actualizadas durante la ejecución.
+- **Comunicar** en la memoria las entregas, transferencias de responsabilidad y conclusiones de misión.
+- Un **worktree abandonado o una rama con conflictos no es evidencia** de que existe otro responsable activo. Si el PO asigna una historia sin responsable activo, la sesión la **asume**, preserva el trabajo existente y resuelve autónomamente los impedimentos técnicos.
+- Una **historia bloqueada no detiene** las demás actividades ejecutables.
+- **No trasladar al PO la coordinación rutinaria** entre sesiones.
+- La memoria **complementa** al tablero y a GitHub: no sustituye sus registros ni compromete la independencia de Testing (las reflexiones del implementador siguen sin pasarse al QA independiente).
+
+Si la memoria no está disponible, la coordinación degradada se documenta en las issues/PRs correspondientes y no bloquea el trabajo; al recuperarse, se registran las asignaciones vigentes.
+
 ## Memoria técnica y reflexiones editoriales (acuerdo del PO, 2026-11-18)
 
 El MCP `store-os-memory` de Codex/ZCode sirve ante todo para **continuidad y aprendizaje técnico**. Como uso secundario, las reflexiones pueden aportar material a una bitácora profesional **personal** del PO en X (Twitter). No es una tarea de marketing, ni un requisito adicional para dar por terminada una issue.
 
 - **Cuándo registrar:** solo si surge una decisión de arquitectura con alternativas reales, un experimento, un error corregido, un incidente con lección transferible, una mejora de calidad/UX o una hipótesis refutada. Evitar notas repetitivas, logros triviales y conclusiones prematuras.
 - **Qué registrar:** fecha, proyecto y rol que observó el hecho; contexto/problema, opciones consideradas, decisión y motivo, evidencia verificable (issue/PR/test/commit cuando corresponda), resultado efectivamente observado, incertidumbres y aprendizaje reutilizable. Separar hechos comprobados de expectativas. Puede identificarse como `candidato editorial — pendiente de revisión`, usando texto o etiquetas compatibles con el servidor, sin suponer un esquema o API que no exista.
-- **Cómo preservar el trabajo:** usar el `store-os-memory` ya configurado, **si está disponible y autorizado para esos datos**. No presuponer que las instancias de Codex y ZCode apuntan al mismo almacenamiento: verificarlo antes de depender de memoria compartida. Si falla, no bloquear el desarrollo, QA ni release. La memoria no sustituye el contrato de la issue, evidencia de PR, pruebas ni tablero.
+- **Cómo preservar el trabajo:** usar el `store-os-memory` ya configurado, **si está disponible y autorizado para esos datos**. No presuponer que las instancias de Codex y ZCode apuntan al mismo almacenamiento: verificarlo antes de depender de memoria compartida. Si falla, no bloquear el desarrollo, QA ni release. La memoria no sustituye el contrato de la issue, evidencia de PR, pruebas ni tablero; para asignaciones y responsables, aplica además la sección de [coordinación operativa](#coordinación-operativa-por-memoria-decisión-permanente-del-po-2026-12-08).
 - **Independencia del QA:** las reflexiones del implementador acerca de la entrega en revisión **no se pasan como contexto al QA independiente** ni a quienes Testing convoque como apoyo. El QA puede documentar después sus hallazgos propios, manteniendo la distinción entre evidencia y opinión.
 - **Seguridad y privacidad:** no introducir en reflexiones destinadas a reutilización editorial secretos, credenciales, tokens, información personal de clientas o terceros, importes o estrategias comerciales privadas, datos productivos, vulnerabilidades no divulgadas, detalles internos del empleador (incluido IBM), clientes o arquitectura no pública. La memoria privada **no implica permiso de publicación**. Cuando un aprendizaje parta de información sensible, abstraerlo hasta un principio general no identificable; si no es posible, no marcarlo como candidato.
 - **Selección editorial:** aproximadamente **cada 2–3 días**, y solo cuando haya material relevante, se podrán seleccionar aprendizajes y preparar hasta **tres propuestas** de publicaciones personales en primera persona. Preferir problema → decisión/experimento → resultado verificable → lección. No atribuirse acciones no ejecutadas ni inventar métricas; diferenciar proyectos personales de trabajo profesional. Cualquier referencia a IBM será a alto nivel, a título personal y sujeta a sus políticas aplicables.
