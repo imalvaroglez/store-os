@@ -39,6 +39,9 @@
   "callables": [
     "applyCredit",
     "releaseCredit",
+    "refundCancelledOrder",
+    "applyOrderIncidentFinancialEvent",
+    "ensureOrderIncidentCommitmentSnapshot",
     "convertOrderToFirstSurtido",
     "savePointIdentity",
     "stockPointFromWarehouse",

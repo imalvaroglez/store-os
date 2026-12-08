@@ -9,7 +9,6 @@ import {
 
 const PLATFORM_ADMIN_EMAILS = new Set(["admin@store.os", "imalvaroglez@gmail.com"]);
 const INCIDENT_RESOLUTIONS = new Set(["replacement_equivalent", "replacement_with_difference", "wait_restock", "refund"]);
-const CALLABLE_OPTIONS = { region: "us-east1", maxInstances: 3, retry: false, memory: "256MiB", timeoutSeconds: 30, minInstances: 0 };
 const CONVERTED_ORDER_MESSAGE = "Este pedido se convirtió en surtido de un punto de venta; su mercancía se administra en Puntos de venta.";
 
 function isPlatformAdmin(auth) {
@@ -122,7 +121,14 @@ function agreedSolutionStuckReason(incident, products) {
 }
 
 export const applyOrderIncidentFinancialEvent = onCall(
-  CALLABLE_OPTIONS,
+  {
+    region: "us-east1",
+    maxInstances: 3,
+    retry: false,
+    memory: "256MiB",
+    timeoutSeconds: 30,
+    minInstances: 0,
+  },
   async (req) => {
     if (!req.auth?.uid) throw new HttpsError("unauthenticated", "Inicia sesión.");
     const { storeId, orderId, incidentId } = req.data ?? {};
@@ -277,7 +283,14 @@ export const applyOrderIncidentFinancialEvent = onCall(
  * freeze incident edits until this Admin transaction establishes the reserve.
  */
 export const ensureOrderIncidentCommitmentSnapshot = onCall(
-  CALLABLE_OPTIONS,
+  {
+    region: "us-east1",
+    maxInstances: 3,
+    retry: false,
+    memory: "256MiB",
+    timeoutSeconds: 30,
+    minInstances: 0,
+  },
   async (req) => {
     if (!req.auth?.uid) throw new HttpsError("unauthenticated", "Inicia sesión.");
     const { storeId, orderId } = req.data ?? {};
