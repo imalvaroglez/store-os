@@ -18,8 +18,10 @@ const mocks = vi.hoisted(() => ({
     points: [] as PointOfSale[],
     products: [] as Product[],
   },
-  activeStore: { id: "s1", name: "Tienda", type: "inventory_tiered" },
+  activeStore: { id: "s1", name: "Tienda", type: "inventory_tiered", ownerUid: undefined as string | undefined, memberUids: [] as string[] },
   loadOrderPaymentsDocs: vi.fn(),
+  loadUndatedPaymentDateConfirmations: vi.fn(),
+  confirmUndatedPaymentDate: vi.fn(),
   loadCloseCore: vi.fn(),
   loadHistoricalFinancialAdjustments: vi.fn(),
   loadSettlementCloseEvidence: vi.fn(),
@@ -36,6 +38,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../../app/StoreProvider", () => ({ useStore: () => ({ state: mocks.state, activeStore: mocks.activeStore, stateStatus: "ready", draftOwnerId: mocks.draftOwnerId ?? "u_owner" }) }));
 vi.mock("../../app/firebase/firestoreData", () => ({
   loadOrderPaymentsDocs: mocks.loadOrderPaymentsDocs,
+  loadUndatedPaymentDateConfirmations: mocks.loadUndatedPaymentDateConfirmations,
+  confirmUndatedPaymentDate: mocks.confirmUndatedPaymentDate,
   loadCloseCore: mocks.loadCloseCore,
   loadHistoricalFinancialAdjustments: mocks.loadHistoricalFinancialAdjustments,
   loadSettlementCloseEvidence: mocks.loadSettlementCloseEvidence,
@@ -96,6 +100,8 @@ beforeEach(() => {
   mocks.state.points = [];
   mocks.state.products = [];
   mocks.loadOrderPaymentsDocs.mockReset().mockImplementation(async (ids: string[]) => Object.fromEntries(ids.map((id) => [id, payments[id] ?? []])));
+  mocks.loadUndatedPaymentDateConfirmations.mockReset().mockResolvedValue([]);
+  mocks.confirmUndatedPaymentDate.mockReset().mockResolvedValue(undefined);
   mocks.loadHistoricalFinancialAdjustments.mockReset().mockResolvedValue([]);
   mocks.loadSettlementCloseEvidence.mockReset().mockResolvedValue(undefined);
   mocks.loadCloseCore.mockReset().mockImplementation(async () => ({ ...mocks.state }));
@@ -726,6 +732,42 @@ describe("#594 — el cierre sella la revisión que se vio en la vista previa", 
 
 
 describe("#629 — preparación del mes y referencia estimada", () => {
+  it("la dueña confirma desde la cola una fecha respaldada sin editar el recibo", async () => {
+    mocks.activeStore.ownerUid = "u_owner";
+    mocks.activeStore.memberUids = ["u_owner", "u_member"];
+    mocks.loadOrderPaymentsDocs.mockResolvedValue({
+      o1: [{ ...payments.o1[0], id: "pay_undated", date: undefined, amount: 350 }],
+    });
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Revisar cobros" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Confirmar fecha con evidencia" }));
+    expect(screen.getByLabelText("Fecha del cobro según evidencia")).toHaveValue("");
+    fireEvent.change(screen.getByLabelText("Fecha del cobro según evidencia"), { target: { value: "2026-12-04" } });
+    fireEvent.change(screen.getByLabelText("Referencia de evidencia"), { target: { value: "Comprobante ref. 84" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar fecha confirmada" }));
+
+    await waitFor(() => expect(mocks.confirmUndatedPaymentDate).toHaveBeenCalledWith({
+      storeId: "s1", orderId: "o1", paymentId: "pay_undated", date: "2026-12-04",
+      evidenceRef: "Comprobante ref. 84", expectedRevision: 0,
+    }));
+  });
+
+  it("un miembro ve la ruta para la dueña sin poder confirmar la fecha del cobro", async () => {
+    mocks.activeStore.ownerUid = "u_owner";
+    mocks.activeStore.memberUids = ["u_owner", "u_member"];
+    mocks.draftOwnerId = "u_member";
+    mocks.loadOrderPaymentsDocs.mockResolvedValue({
+      o1: [{ ...payments.o1[0], id: "pay_undated", date: undefined, amount: 350 }],
+    });
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Revisar cobros" }));
+    expect(await screen.findByText(/Solo la dueña puede confirmar la fecha con evidencia/i)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Confirmar fecha con evidencia" })).toBeNull();
+    expect(mocks.confirmUndatedPaymentDate).not.toHaveBeenCalled();
+  });
+
   it("el heredado con promesa del mes muestra su impacto estimado APARTE del resultado verificado", async () => {
     mocks.state.orders = [
       {

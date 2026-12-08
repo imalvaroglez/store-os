@@ -1,4 +1,4 @@
-import type { LooseExpense, Order, OrderPayment, PointOperation } from "../types";
+import type { LooseExpense, Order, OrderPayment, OrderPaymentMethod, PointOperation } from "../types";
 import { orderAmountCents } from "./orderMoney";
 import { effectiveOrderStatus, orderItems, orderReference as canonicalOrderReference } from "./orders";
 import { LOOSE_EXPENSE_CATEGORY_LABEL } from "../types";
@@ -159,11 +159,34 @@ export type HistoricalFinancialAdjustment = {
   | { kind: "stock_transfer"; baselineSalesCents: number; baselineCostCents: number }
 );
 
+/** Immutable owner confirmation that supplies a verified effective date for
+ * one pre-existing undated receipt. It never changes the receipt amount or
+ * method; corrections are newer linked revisions. */
+export type UndatedPaymentDateConfirmation = {
+  id: string;
+  storeId: string;
+  kind: "payment_date_confirmation";
+  orderId: string;
+  paymentId: string;
+  amountCents: number;
+  method: OrderPaymentMethod;
+  date: string;
+  evidenceRef: string;
+  revision: number;
+  supersedes: string | null;
+  createdAt: string;
+  createdBy: string;
+};
+
+export const paymentDateConfirmationDocId = (storeId: string, orderId: string, paymentId: string, revision: number) =>
+  `${storeId}__${orderId}__${paymentId}__r${revision}`;
+
 export type CloseInputs = {
   storeId: string;
   month: CloseMonth;
   orders: Order[];
   historicalAdjustments?: HistoricalFinancialAdjustment[];
+  paymentDateConfirmations?: UndatedPaymentDateConfirmation[];
   settlementEvidence?: SettlementCloseEvidence;
   /** Payment records per order id (subcollections, loaded on demand). */
   paymentsByOrder: Record<string, OrderPayment[] | undefined>;
@@ -336,16 +359,51 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     }
   };
 
+  for (const confirmation of inputs.paymentDateConfirmations ?? []) {
+    if (confirmation.storeId === storeId && !orders.some((order) => order.storeId === storeId && order.id === confirmation.orderId)) {
+      coverage.unreadableData.push({ orderId: confirmation.orderId, reference: confirmation.orderId, reason: `Confirmación de fecha de cobro sin pedido de origen (${confirmation.paymentId}).` });
+    }
+  }
+
   for (const order of orders) {
     if (order.storeId !== storeId) continue;
     const items = orderItems(order);
     const datedPayments = paymentsByOrder[order.id] ?? [];
-    const orderRecognition = settlementEvidence && orderSettlement(order, datedPayments, monthKey, settlementEvidence.orders[order.id]);
+    const orderConfirmations = (inputs.paymentDateConfirmations ?? []).filter((entry) => entry.orderId === order.id);
+    const confirmationByPayment = new Map<string, UndatedPaymentDateConfirmation>();
+    const invalidConfirmationIds = new Set<string>();
+    for (const confirmation of orderConfirmations) {
+      const payment = datedPayments.find((entry) => entry.id === confirmation.paymentId);
+      const expectedId = paymentDateConfirmationDocId(storeId, order.id, confirmation.paymentId, confirmation.revision);
+      const valid = !confirmationByPayment.has(confirmation.paymentId)
+        && confirmation.storeId === storeId
+        && confirmation.id === expectedId
+        && Number.isSafeInteger(confirmation.amountCents)
+        && isDateOnlyString(confirmation.date)
+        && !!confirmation.evidenceRef?.trim()
+        && Number.isSafeInteger(confirmation.revision) && confirmation.revision > 0
+        && confirmation.supersedes === (confirmation.revision === 1
+          ? null : paymentDateConfirmationDocId(storeId, order.id, confirmation.paymentId, confirmation.revision - 1))
+        && !!confirmation.createdBy?.trim() && Number.isFinite(Date.parse(confirmation.createdAt))
+        && !!payment && payment.kind === "payment" && !payment.date
+        && payment.method === confirmation.method && signedCents(payment.amount) === confirmation.amountCents;
+      if (valid) confirmationByPayment.set(confirmation.paymentId, confirmation);
+      else invalidConfirmationIds.add(confirmation.paymentId);
+    }
+    const effectivePayments = datedPayments.map((payment) => {
+      if (invalidConfirmationIds.has(payment.id)) return payment;
+      const confirmation = confirmationByPayment.get(payment.id);
+      return confirmation ? { ...payment, date: confirmation.date } : payment;
+    });
+    for (const paymentId of invalidConfirmationIds) {
+      coverage.unreadableData.push({ orderId: order.id, reference: orderReference(order), reason: `Confirmación de fecha de cobro no válida (${paymentId}).` });
+    }
+    const orderRecognition = settlementEvidence && orderSettlement(order, effectivePayments, monthKey, settlementEvidence.orders[order.id]);
     const receiptProof = orderRecognition?.legacyReceipt;
-    const effectivePayments = receiptProof ? [...datedPayments, {
+    const effectiveReceipts = receiptProof ? [...effectivePayments, {
       id: `documented_legacy:${order.id}`, orderId: order.id, storeId, amount: receiptProof.amountCents / 100,
       date: receiptProof.date, kind: "payment" as const, method: receiptProof.method,
-    }] : datedPayments;
+    }] : effectivePayments;
     if (settlement && orderRecognition) {
       settlement.advanceCents += orderRecognition.advanceCents;
       settlement.receivablesCents += orderRecognition.receivableCents;
@@ -523,7 +581,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       .filter((d) => typeof d.deliveredAt === "string" && /^\d{4}-\d{2}-\d{2}/.test(d.deliveredAt))
       .map((d) => d.deliveredAt.slice(0, 10))
       .sort();
-    for (const payment of effectivePayments) {
+    for (const payment of effectiveReceipts) {
       // #458 r3 (UX review): a dated ADJUSTMENT participates SIGNED in its
       // date month — the operadora's own corrective path discounts. Skipping
       // them left duplicated collections standing after a repair.

@@ -296,6 +296,59 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // #629: an owner may add append-only evidence for the real date of an
+    // existing undated receipt. It cannot change money, method, or the receipt.
+    match /paymentDateConfirmations/{id} {
+      allow get, list: if canOperateStore(resource.data.storeId);
+      allow create: if isOwner(request.resource.data.storeId)
+        && request.resource.data.keys().hasOnly([
+          'id', 'storeId', 'kind', 'orderId', 'paymentId', 'amountCents', 'method',
+          'date', 'evidenceRef', 'revision', 'supersedes', 'createdAt', 'createdBy'
+        ])
+        && request.resource.data.keys().hasAll([
+          'id', 'storeId', 'kind', 'orderId', 'paymentId', 'amountCents', 'method',
+          'date', 'evidenceRef', 'revision', 'supersedes', 'createdAt', 'createdBy'
+        ])
+        && request.resource.data.id == id
+        && request.resource.data.kind == 'payment_date_confirmation'
+        && request.resource.data.orderId is string && request.resource.data.orderId.size() > 0
+        && request.resource.data.paymentId is string && request.resource.data.paymentId.size() > 0
+        && request.resource.data.amountCents is int && request.resource.data.amountCents > 0
+        && request.resource.data.amountCents <= 9007199254740991
+        && request.resource.data.method in ['cash', 'transfer', 'unknown']
+        && request.resource.data.date is string
+        && request.resource.data.date.matches('^\\d{4}-(0[1-9]|1[0-2])-([0-2][0-9]|3[01])$')
+        && request.resource.data.evidenceRef is string
+        && request.resource.data.evidenceRef.size() > 0
+        && request.resource.data.evidenceRef.size() <= 200
+        && request.resource.data.revision is int && request.resource.data.revision > 0
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.createdBy == request.auth.uid
+        && exists(/databases/$(database)/documents/orders/$(request.resource.data.orderId))
+        && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.storeId == request.resource.data.storeId
+        && exists(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId))
+        && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data.storeId == request.resource.data.storeId
+        && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data.orderId == request.resource.data.orderId
+        && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data.kind == 'payment'
+        && !('date' in get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data)
+        && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data.method == request.resource.data.method
+        && ((('amountCents' in get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data)
+              && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data.amountCents == request.resource.data.amountCents)
+            || (!('amountCents' in get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data)
+              && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data.amount * 100 == request.resource.data.amountCents))
+        && ((request.resource.data.revision == 1 && request.resource.data.supersedes == null)
+          || (request.resource.data.revision > 1
+            && request.resource.data.supersedes is string
+            && exists(/databases/$(database)/documents/paymentDateConfirmations/$(request.resource.data.supersedes))
+            && get(/databases/$(database)/documents/paymentDateConfirmations/$(request.resource.data.supersedes)).data.storeId == request.resource.data.storeId
+            && get(/databases/$(database)/documents/paymentDateConfirmations/$(request.resource.data.supersedes)).data.orderId == request.resource.data.orderId
+            && get(/databases/$(database)/documents/paymentDateConfirmations/$(request.resource.data.supersedes)).data.paymentId == request.resource.data.paymentId
+            && get(/databases/$(database)/documents/paymentDateConfirmations/$(request.resource.data.supersedes)).data.amountCents == request.resource.data.amountCents
+            && get(/databases/$(database)/documents/paymentDateConfirmations/$(request.resource.data.supersedes)).data.method == request.resource.data.method
+            && get(/databases/$(database)/documents/paymentDateConfirmations/$(request.resource.data.supersedes)).data.revision == request.resource.data.revision - 1));
+      allow update, delete: if false;
+    }
+
     // #630: adopted transition cost bases — the FROZEN catalog cost that
     // governed when a recognized line of pre-policy merchandise first adopted
     // it. Create-only by the store's own operators; immutable afterwards

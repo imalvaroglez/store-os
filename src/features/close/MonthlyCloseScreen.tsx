@@ -7,12 +7,14 @@ import {
   loadAdoptedCostBases,
   loadCloseCore,
   loadHistoricalFinancialAdjustments,
+  loadUndatedPaymentDateConfirmations,
   loadSettlementCloseEvidence,
   loadCloseReconciliation,
   loadCloseAdjustmentsForStore,
   loadStoreProfitDistributions,
   loadLatestClose,
   loadOrderPaymentsDocs,
+  confirmUndatedPaymentDate,
   saveCloseReconciliation,
 } from "../../app/firebase/firestoreData";
 import {
@@ -27,7 +29,7 @@ import { parseAmount } from "../../lib/money";
 import { uid } from "../../lib/ids";
 import { formatDate, todayIso } from "../../lib/dates";
 import { cdmxMonthKey, cdmxToday, monthlyClose, type CloseMonth } from "../../lib/monthlyClose";
-import { pendingQueues, type Queue } from "../../lib/closeQueues";
+import { pendingQueues, type Queue, type QueueRow } from "../../lib/closeQueues";
 import { buildCloseSnapshot, CloseSourcesConflict, closeStatus, collectionsSourcesFingerprint, nextCloseVersion, snapshotFingerprint } from "../../lib/closeAuthorization";
 import { Dialog } from "../../design-system/Dialog";
 import { useStore } from "../../app/StoreProvider";
@@ -203,7 +205,7 @@ function FigureDetailSheet({
  * hash feeds. Search + state/affectation filters + progressive load; the
  * counts never claim a false zero («desconocido» ≠ «no afecta»). */
 function QueueSheet({
-  open, onClose, title, queue, periodKey, evidenceHint,
+  open, onClose, title, queue, periodKey, evidenceHint, confirmablePaymentIds, onConfirmPaymentDate,
 }: {
   open: boolean;
   onClose: () => void;
@@ -214,6 +216,8 @@ function QueueSheet({
   periodKey: string;
   /** #629 r2: the evidence-backed path this queue's rows resolve through. */
   evidenceHint?: string;
+  confirmablePaymentIds?: ReadonlySet<string>;
+  onConfirmPaymentDate?: (row: QueueRow) => void;
 }) {
   const [query, setQuery] = useState("");
   const [affectation, setAffectation] = useState<"todas" | "desconocido">("todas");
@@ -261,6 +265,9 @@ function QueueSheet({
             }}>
               {row.linkPath === "/productos" ? "Ver producto" : row.linkPath.startsWith("/pedidos/") ? "Ver este pedido" : "Ver pedido"}
             </Button>
+            {row.paymentId && confirmablePaymentIds?.has(`${row.orderId}__${row.paymentId}`) && onConfirmPaymentDate && (
+              <Button size="sm" onClick={() => onConfirmPaymentDate(row)}>Confirmar fecha con evidencia</Button>
+            )}
           </div>
         ))}
         {filtered.length > visible && (
@@ -391,12 +398,12 @@ async function loadCloseSources(storeId: string, period: string) {
     }
     return payments;
   });
-  const [financial, payments, bases, existing, reconciliation, adjustments, settlement, closeAdjustments] = await Promise.allSettled([
+  const [financial, payments, bases, existing, reconciliation, adjustments, settlement, closeAdjustments, paymentDateConfirmations] = await Promise.allSettled([
     core, receipts, loadAdoptedCostBases(storeId, true), loadLatestClose(storeId, period, true),
     loadCloseReconciliation(storeId, period, true), loadHistoricalFinancialAdjustments(storeId, period), loadSettlementCloseEvidence(storeId),
-    loadCloseAdjustmentsForStore(storeId),
+    loadCloseAdjustmentsForStore(storeId), loadUndatedPaymentDateConfirmations(storeId),
   ]);
-  return { financial, payments, bases, existing, reconciliation, adjustments, settlement, closeAdjustments };
+  return { financial, payments, bases, existing, reconciliation, adjustments, settlement, closeAdjustments, paymentDateConfirmations };
 }
 
 type CloseSourceReads = Awaited<ReturnType<typeof loadCloseSources>>;
@@ -518,6 +525,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       storeId: activeStoreId, month,
       orders: core?.orders ?? [],
       historicalAdjustments: resultOf(reads?.adjustments),
+      paymentDateConfirmations: resultOf(reads?.paymentDateConfirmations),
       settlementEvidence: resultOf(reads?.settlement),
       paymentsByOrder: resultOf(reads?.payments) ?? {},
       expenses: core?.expenses ?? [], customers: state.customers ?? [],
@@ -526,7 +534,9 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     });
   };
   const close = computeClose(sources);
-  const loading = !sources || !financial || sources.bases.status === "rejected" || sources.settlement.status === "rejected";
+  const paymentDateConfirmations = resultOf(sources?.paymentDateConfirmations) ?? [];
+  const loading = !sources || !financial || sources.bases.status === "rejected" || sources.settlement.status === "rejected"
+    || sources.paymentDateConfirmations.status === "rejected";
   const monthName = `${MONTH_NAMES[month.month - 1]} ${month.year}`;
   const isCurrentMonth = offset === 0;
 
@@ -538,6 +548,51 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     orders: storeOrders,
     customers: state.customers ?? [],
   });
+  const paymentRecords = resultOf(sources?.payments) ?? {};
+  const confirmablePaymentIds = !loading && !paymentsFailed ? new Set(c.unconfirmedCollections.flatMap((entry) => {
+    if (entry.convertedOrder || entry.paymentId === "anticipo_sin_recibo") return [];
+    const source = paymentRecords[entry.orderId]?.find((payment) => payment.id === entry.paymentId);
+    return source?.kind === "payment" && !source.date ? [`${entry.orderId}__${entry.paymentId}`] : [];
+  })) : new Set<string>();
+  const openDateConfirmation = (row: QueueRow) => {
+    setDateConfirmationRow(row);
+    setDateConfirmation("");
+    setDateEvidenceRef("");
+    setDateConfirmationError(null);
+  };
+  const saveDateConfirmation = async () => {
+    if (!dateConfirmationRow?.paymentId || !activeStoreId || !isOwner) return;
+    const payment = paymentRecords[dateConfirmationRow.orderId]?.find((entry) => entry.id === dateConfirmationRow.paymentId);
+    if (!payment || payment.kind !== "payment" || payment.date) {
+      setDateConfirmationError("El recibo cambió o ya tiene fecha. Actualiza la preparación y vuelve a revisar.");
+      return;
+    }
+    if (!dateConfirmation || !dateEvidenceRef.trim()) {
+      setDateConfirmationError("Registra la fecha respaldada y una referencia de evidencia.");
+      return;
+    }
+    setDateConfirmationSaving(true);
+    setDateConfirmationError(null);
+    try {
+      const previous = paymentDateConfirmations.find((entry) =>
+        entry.orderId === dateConfirmationRow.orderId && entry.paymentId === dateConfirmationRow.paymentId
+      );
+      await confirmUndatedPaymentDate({
+        storeId: activeStoreId,
+        orderId: dateConfirmationRow.orderId,
+        paymentId: dateConfirmationRow.paymentId,
+        date: dateConfirmation,
+        evidenceRef: dateEvidenceRef.trim(),
+        expectedRevision: previous?.revision ?? 0,
+      });
+      setDateConfirmationRow(null);
+      setRetry((attempt) => attempt + 1);
+    } catch (error) {
+      setDateConfirmationError(error instanceof Error ? error.message : "No se pudo confirmar la fecha del cobro.");
+    } finally {
+      setDateConfirmationSaving(false);
+    }
+  };
   // Grouped pendings: one row per CAUSE with a count and a human explanation —
   // never a feed of individual hashes.
   const pendings: Array<{ count: number; label: string; explanation: string; actionLabel?: string; onOpen?: () => void }> = [];
@@ -660,6 +715,11 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     sourcesIssue,
   });
   const isOwner = !!activeStore?.ownerUid && activeStore.ownerUid === draftOwnerId;
+  const [dateConfirmationRow, setDateConfirmationRow] = useState<QueueRow | null>(null);
+  const [dateConfirmation, setDateConfirmation] = useState("");
+  const [dateEvidenceRef, setDateEvidenceRef] = useState("");
+  const [dateConfirmationSaving, setDateConfirmationSaving] = useState(false);
+  const [dateConfirmationError, setDateConfirmationError] = useState<string | null>(null);
   const canPrepareReconciliation = isOwner || (!!draftOwnerId && (activeStore?.memberUids ?? []).includes(draftOwnerId));
   const reviewFingerprint = (calculation: typeof close, verification: CloseReconciliationDoc | null | undefined) =>
     JSON.stringify([activeStoreId, periodKey, draftOwnerId, calculation, verification ?? null]);
@@ -998,11 +1058,11 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
               )}
               {(close.collectionsByMedium.adjustmentsCents ?? 0) !== 0 && (
                 <p className="text-xs text-on-surface-soft">
-                  Ajustes correctivos sin medio por {signedMoney(close.collectionsByMedium.adjustmentsCents)} participan en el total registrado.
+                  Cobros o ajustes sin medio confirmado por {signedMoney(close.collectionsByMedium.adjustmentsCents)} participan en el total registrado.
                 </p>
               )}
               {reconciliationView.notes
-                .filter((note) => note.includes("reparto") || note.includes("ajustes correctivos sin medio"))
+                .filter((note) => note.includes("reparto") || note.includes("sin medio confirmado"))
                 .map((note) => (
                   <p key={note} className="text-xs text-on-surface-soft">{note}</p>
                 ))}
@@ -1349,8 +1409,45 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         periodKey={periodKey}
         evidenceHint="Confirma qué piezas se entregaron y su fecha real (hoy o anterior) desde la consulta del pedido. Esa evidencia resuelve la excepción en su periodo."
       />
-      <QueueSheet open={queue === "cobros"} onClose={() => setQueue(null)} title="Cobros sin fecha" queue={queues.cobrosSinFecha} periodKey={periodKey} />
+      <QueueSheet
+        open={queue === "cobros"}
+        onClose={() => setQueue(null)}
+        title="Cobros sin fecha"
+        queue={queues.cobrosSinFecha}
+        periodKey={periodKey}
+        confirmablePaymentIds={isOwner ? confirmablePaymentIds : undefined}
+        onConfirmPaymentDate={isOwner ? openDateConfirmation : undefined}
+        evidenceHint={!isOwner ? "Solo la dueña puede confirmar la fecha con evidencia. Pídele que la registre desde esta cola; la membresía permite preparar la conciliación, no alterar evidencia de cobro." : undefined}
+      />
       <QueueSheet open={queue === "costo"} onClose={() => setQueue(null)} title="Productos sin costo" queue={queues.sinCosto} periodKey={periodKey} />
+
+      <Dialog
+        open={!!dateConfirmationRow}
+        title="Confirmar fecha del cobro"
+        onClose={() => setDateConfirmationRow(null)}
+        footer={(
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" disabled={dateConfirmationSaving} onClick={() => setDateConfirmationRow(null)}>Cancelar</Button>
+            <Button disabled={dateConfirmationSaving} onClick={() => void saveDateConfirmation()}>
+              {dateConfirmationSaving ? "Guardando…" : "Guardar fecha confirmada"}
+            </Button>
+          </div>
+        )}
+      >
+        <p className="text-sm text-on-surface">
+          {dateConfirmationRow?.reference} · {dateConfirmationRow?.amountCents === undefined
+            ? "importe desconocido"
+            : formatMoneyExact(dateConfirmationRow.amountCents / 100)}
+        </p>
+        <p className="text-xs text-on-surface-soft mt-2">
+          Captura la fecha que sustenta el comprobante. Se conserva el recibo y su importe; no se infiere la fecha por entrega ni se cambia el medio de pago.
+        </p>
+        <div className="mt-3 space-y-2">
+          <TextField label="Fecha del cobro según evidencia" type="date" value={dateConfirmation} onChange={(event) => setDateConfirmation(event.target.value)} />
+          <TextField label="Referencia de evidencia" placeholder="Folio o descripción breve" value={dateEvidenceRef} onChange={(event) => setDateEvidenceRef(event.target.value)} />
+        </div>
+        {dateConfirmationError && <p role="alert" className="text-sm text-danger mt-2">{dateConfirmationError}</p>}
+      </Dialog>
 
       <FigureDetailSheet
         open={detail === "collections" && !loading && !paymentsFailed} onClose={() => setDetail(null)}

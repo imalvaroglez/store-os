@@ -1104,6 +1104,36 @@ describe("#631 — cobros por medio para la conciliación", () => {
     }));
     expect(dic.collectionsByMedium).toEqual({ cashCents: 30000, transferCents: 60000, undatedCents: 17000, adjustmentsCents: 0 });
   });
+
+  it("atribuye un cobro sin fecha solo tras una confirmación auditable de la dueña", () => {
+    const o = order({ id: "o1", orderStatus: "delivered", items: [], deliveries: [] });
+    const confirmation = {
+      id: "s1__o1__pay_nodate__r1", storeId: "s1", kind: "payment_date_confirmation" as const, orderId: "o1", paymentId: "pay_nodate",
+      amountCents: 17000, method: "cash" as const, date: "2026-12-04", evidenceRef: "Comprobante ref. 84",
+      revision: 1, supersedes: null, createdAt: "2026-12-08T12:00:00.000Z", createdBy: "u_owner",
+    };
+    const dic = monthlyClose(inputs({
+      month: { year: 2026, month: 12 }, orders: [o],
+      paymentsByOrder: { o1: [payment("pay_nodate", 170)] },
+      paymentDateConfirmations: [confirmation],
+    }));
+    expect(dic.collectionsCents).toBe(17000);
+    expect(dic.collectionsByMedium).toEqual({ cashCents: 17000, transferCents: 0, undatedCents: 0, adjustmentsCents: 0 });
+    expect(dic.coverage.unconfirmedCollections).toEqual([]);
+    expect(dic.details.collections[0]).toMatchObject({ date: "2026-12-04", sourceId: "pay_nodate", amountCents: 17000 });
+  });
+
+  it("no usa una confirmación con importe distinto y mantiene el cobro desconocido", () => {
+    const o = order({ id: "o1", orderStatus: "delivered", items: [], deliveries: [] });
+    const dic = monthlyClose(inputs({
+      month: { year: 2026, month: 12 }, orders: [o],
+      paymentsByOrder: { o1: [payment("pay_nodate", 170)] },
+      paymentDateConfirmations: [{ id: "s1__o1__pay_nodate__r1", storeId: "s1", kind: "payment_date_confirmation", orderId: "o1", paymentId: "pay_nodate", amountCents: 16999, method: "cash", date: "2026-12-04", evidenceRef: "Comprobante ref. 84", revision: 1, supersedes: null, createdAt: "2026-12-08T12:00:00.000Z", createdBy: "u_owner" }],
+    }));
+    expect(dic.collectionsCents).toBe(0);
+    expect(dic.coverage.unconfirmedCollections).toMatchObject([{ paymentId: "pay_nodate", amountCents: 17000 }]);
+    expect(dic.coverage.unreadableData).toHaveLength(1);
+  });
 });
 
 describe("#631 r2 — ajustes correctivos en el desglose por medio", () => {
