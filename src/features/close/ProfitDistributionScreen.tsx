@@ -37,8 +37,10 @@ const hasSubCentFraction = (text: string): boolean => {
   return parsed != null && Math.abs(parsed - Math.round(parsed * 100) / 100) > 1e-9;
 };
 
-const money = (value: number) =>
-  `${value < 0 ? "−" : ""}$${(Math.abs(value) / 100).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const money = (value: number | null | undefined) =>
+  value == null || !Number.isFinite(value)
+    ? "No disponible"
+    : `${value < 0 ? "−" : ""}$${(Math.abs(value) / 100).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 const MONTH_NAMES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 
@@ -95,19 +97,23 @@ export function ProfitDistributionScreen() {
   const isOwner = !!activeStore?.ownerUid && activeStore.ownerUid === draftOwnerId;
 
   const lossBefore = useMemo(() => accumulatedLossBefore(closes, period || "~"), [closes, period]);
+  const missingResultPeriods = useMemo(() => closes
+    .filter((candidate) => candidate.period <= period && !Number.isFinite(candidate.totals.operatingResultCents))
+    .map((candidate) => candidate.period), [closes, period]);
+  const resultSourcesComplete = !!close && missingResultPeriods.length === 0;
   const alreadyAuthorized = useMemo(
     () => distributions.reduce((sum, d) => sum + d.authorizedAmountCents, 0),
     [distributions]
   );
 
   const proposal = useMemo(() => {
-    if (!close) return null;
+    if (!close || !resultSourcesComplete) return null;
     return proposeDistribution({
-      operatingResultCents: close.totals.operatingResultCents ?? 0,
+      operatingResultCents: close.totals.operatingResultCents,
       accumulatedLossCents: lossBefore,
       proposedAmountCents: cents(amountText),
     });
-  }, [close, lossBefore, amountText]);
+  }, [close, lossBefore, amountText, resultSourcesComplete]);
 
   if (!activeStore) return null;
 
@@ -128,7 +134,7 @@ export function ProfitDistributionScreen() {
   }
 
   const baseCents = proposal?.baseCents ?? 0;
-  const maxPending = Math.max(0, baseCents - alreadyAuthorized);
+  const maxPending = proposal ? Math.max(0, baseCents - alreadyAuthorized) : null;
   const proposalSplit = proposal?.split;
 
   return (
@@ -157,11 +163,11 @@ export function ProfitDistributionScreen() {
           <div className="mt-2 space-y-1">
             <div className="flex items-baseline justify-between text-sm">
               <span className="text-on-surface-soft">Utilidad operativa del periodo</span>
-              <span className="tnum">{money(close?.totals.operatingResultCents ?? 0)}</span>
+              <span className="tnum">{money(close?.totals.operatingResultCents)}</span>
             </div>
             <div className="flex items-baseline justify-between text-sm">
               <span className="text-on-surface-soft">Pérdidas previas compensadas</span>
-              <span className="tnum">{money(-lossBefore)}</span>
+              <span className="tnum">{resultSourcesComplete ? money(-lossBefore) : "No disponible"}</span>
             </div>
             <div className="flex items-baseline justify-between text-sm">
               <span className="text-on-surface-soft">Utilidad ya autorizada</span>
@@ -175,6 +181,11 @@ export function ProfitDistributionScreen() {
           <p className="mt-2 text-xs text-on-surface-soft">
             Liquidez y obligaciones: no confirmadas — este máximo NO es efectivo para retirar sin conciliación de caja (#279).
           </p>
+          {close && !resultSourcesComplete && (
+            <p role="alert" className="mt-2 text-xs text-danger">
+              Falta el resultado del periodo en el cierre de {missingResultPeriods.map(periodLabel).join(", ")}. Revisa esos cierres y solicita una versión corregida antes de autorizar.
+            </p>
+          )}
         </Card>
 
         <Card>
@@ -204,11 +215,11 @@ export function ProfitDistributionScreen() {
                   </div>
                   <div className="flex items-baseline justify-between text-sm border-t border-rule pt-1">
                     <span className="text-on-surface-soft">Remanente sin autorizar</span>
-                    <span className="tnum">{money(Math.max(0, maxPending - cents(amountText)))}</span>
+                    <span className="tnum">{money(Math.max(0, (maxPending ?? 0) - cents(amountText)))}</span>
                   </div>
                 </div>
               )}
-              {cents(amountText) > maxPending && !hasSubCentFraction(amountText) && (
+              {maxPending !== null && cents(amountText) > maxPending && !hasSubCentFraction(amountText) && (
                 <p className="mt-2 text-xs text-danger">El importe supera el máximo por resultados pendiente.</p>
               )}
               {hasSubCentFraction(amountText) && (
@@ -216,7 +227,7 @@ export function ProfitDistributionScreen() {
               )}
               <Button
                 className="mt-3"
-                disabled={authorizing || hasSubCentFraction(amountText) || cents(amountText) <= 0 || cents(amountText) > maxPending || !close}
+                disabled={authorizing || maxPending === null || hasSubCentFraction(amountText) || cents(amountText) <= 0 || cents(amountText) > maxPending || !close}
                 onClick={() => {
                   if (!close) return;
                   const amount = cents(amountText);

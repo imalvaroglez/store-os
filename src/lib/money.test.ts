@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   formatMoney,
   formatMoneyExact,
+  formatMoneyPlain,
   publicPrice,
   profit,
   parseAmount,
@@ -22,10 +23,11 @@ describe("formatMoney", () => {
     expect(formatMoney(12.6)).toBe("$13");
     expect(formatMoney(12.4)).toBe("$12");
   });
-  it("handles undefined/NaN", () => {
-    expect(formatMoney(undefined)).toBe("$0");
-    expect(formatMoney(NaN)).toBe("$0");
-    expect(formatMoney(null)).toBe("$0");
+  it("distinguishes an unknown amount from a real zero", () => {
+    expect(formatMoney(undefined)).toBe("No disponible");
+    expect(formatMoney(NaN)).toBe("No disponible");
+    expect(formatMoney(null)).toBe("No disponible");
+    expect(formatMoney(0)).toBe("$0");
   });
 });
 
@@ -101,9 +103,20 @@ describe("formatMoneyExact", () => {
     expect(formatMoneyExact(10001.68)).toBe("$10,001.68");
     expect(formatMoneyExact(9.91)).toBe("$9.91");
   });
-  it("falls back to $0.00 for invalid input", () => {
-    expect(formatMoneyExact(undefined)).toBe("$0.00");
-    expect(formatMoneyExact(NaN)).toBe("$0.00");
+  it("distinguishes an unknown amount from a real zero", () => {
+    expect(formatMoneyExact(undefined)).toBe("No disponible");
+    expect(formatMoneyExact(null)).toBe("No disponible");
+    expect(formatMoneyExact(NaN)).toBe("No disponible");
+    expect(formatMoneyExact(0)).toBe("$0.00");
+  });
+});
+
+describe("formatMoneyPlain", () => {
+  it("does not format unknown amounts as a real zero", () => {
+    expect(formatMoneyPlain(undefined)).toBe("No disponible");
+    expect(formatMoneyPlain(null)).toBe("No disponible");
+    expect(formatMoneyPlain(NaN)).toBe("No disponible");
+    expect(formatMoneyPlain(0)).toBe("$0");
   });
 });
 
