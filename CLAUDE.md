@@ -1,6 +1,6 @@
 # Claude instructions for Store OS
 
-Follow [AGENTS.md](AGENTS.md) as the canonical project policy. It applies equally to all agents and contains the binding rules for security, data integrity, costs, issue states, Lean SDLC, independent Testing, coordination, memory, and model/reasoning/speed governance. Do not duplicate or weaken those rules here.
+Follow [AGENTS.md](AGENTS.md) as the canonical project policy. It applies equally to all agents and contains the binding rules for financial integrity, session start, security, data integrity, costs, issue states, Lean SDLC, independent Testing, coordination, memory, and model/reasoning/speed governance. Do not duplicate or weaken those rules here.
 
 Before product work, read [LOOPS.md](LOOPS.md) and the relevant parts of [docs/agent-operating-model.md](docs/agent-operating-model.md). For UI work consult [docs/DESIGN.md](docs/DESIGN.md); for architecture, [README.md](README.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); for release or recovery, consult the applicable runbook named in AGENTS.md. These procedures are mandatory when their conditions apply.
 

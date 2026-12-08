@@ -27,7 +27,10 @@ vi.mock("firebase/firestore", async (importOriginal) => ({
   collection: (...segments: unknown[]) => ({ path: segments.join("/") }),
   query: (ref: { path: string }, ...constraints: unknown[]) => ({ ref, constraints }),
   where: (field: string, op: string, value: unknown) => ({ field, op, value }),
-  setDoc: mocks.setDoc,
+  runTransaction: async (_db: unknown, callback: (tx: { set: typeof mocks.setDoc }) => Promise<unknown>) => {
+    await callback({ set: mocks.setDoc });
+    if (mocks.writeError) throw mocks.writeError;
+  },
   getDocFromServer: mocks.getDocFromServer,
   getDocs: mocks.getDocs,
   getDocsFromServer: mocks.getDocsFromServer,
@@ -67,6 +70,8 @@ const CONFLICT = {
   message: "Cambió un corte o cobro de este periodo. Revisa los importes antes de confirmar el cierre.",
 };
 
+const verified = () => true;
+
 describe("#594 authorizeMonthlyClose sella la revisión que se vio en la vista previa", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -76,9 +81,7 @@ describe("#594 authorizeMonthlyClose sella la revisión que se vio en la vista p
     mocks.getDocs.mockImplementation(async () => ({ empty: true, docs: [] }));
     mocks.getDocFromServer.mockImplementation(async () => ({ data: () => (mocks.revision === undefined ? undefined : { revision: mocks.revision }) }));
     mocks.getDocsFromServer.mockImplementation(async () => ({ docs: mocks.serverOps.map((data) => ({ id: data.id, data: () => data })) }));
-    mocks.setDoc.mockImplementation(async () => {
-      if (mocks.writeError) throw mocks.writeError;
-    });
+    mocks.setDoc.mockImplementation(() => {});
   });
 
   it("escribe el cierre con la revisión vigente cuando los cortes y cobros del periodo son los que se revisaron", async () => {
@@ -86,7 +89,7 @@ describe("#594 authorizeMonthlyClose sella la revisión que se vio en la vista p
     const reviewed = [corte("corte_a"), cobro("cobro_1")];
     mocks.serverOps = reviewed;
 
-    await expect(authorizeMonthlyClose(snapshot, reviewed)).resolves.toEqual({ id: snapshot.id, version: 1 });
+    await expect(authorizeMonthlyClose(snapshot, reviewed, verified)).resolves.toEqual({ id: snapshot.id, version: 1 });
 
     expect(mocks.setDoc).toHaveBeenCalledTimes(1);
     expect(mocks.setDoc.mock.calls[0][1]).toMatchObject({ id: snapshot.id, period: "2026-11", pointRevision: 4 });
@@ -97,7 +100,7 @@ describe("#594 authorizeMonthlyClose sella la revisión que se vio en la vista p
     const reduced = { ...TOTALS, grossSaleCents: 68000, commissionCents: 13600, netCents: 54400, soldCostCents: 45000, resultCents: 9400 };
     mocks.serverOps = [corte("corte_a", { status: "anulado" }), corte("corte_corr_x", { replacesCorteId: "corte_a", totals: reduced })];
 
-    await expect(authorizeMonthlyClose(snapshot, [corte("corte_a")])).rejects.toMatchObject(CONFLICT);
+    await expect(authorizeMonthlyClose(snapshot, [corte("corte_a")], verified)).rejects.toMatchObject(CONFLICT);
 
     expect(mocks.setDoc).not.toHaveBeenCalled();
   });
@@ -106,7 +109,7 @@ describe("#594 authorizeMonthlyClose sella la revisión que se vio en la vista p
     mocks.revision = 3;
     mocks.serverOps = [corte("corte_a", { status: "anulado" })];
 
-    await expect(authorizeMonthlyClose(snapshot, [corte("corte_a")])).rejects.toMatchObject(CONFLICT);
+    await expect(authorizeMonthlyClose(snapshot, [corte("corte_a")], verified)).rejects.toMatchObject(CONFLICT);
 
     expect(mocks.setDoc).not.toHaveBeenCalled();
   });
@@ -116,7 +119,7 @@ describe("#594 authorizeMonthlyClose sella la revisión que se vio en la vista p
     const reviewed = [corte("corte_a")];
     mocks.serverOps = [...reviewed, cobro("cobro_1")];
 
-    await expect(authorizeMonthlyClose(snapshot, reviewed)).rejects.toMatchObject(CONFLICT);
+    await expect(authorizeMonthlyClose(snapshot, reviewed, verified)).rejects.toMatchObject(CONFLICT);
 
     expect(mocks.setDoc).not.toHaveBeenCalled();
   });
@@ -136,7 +139,7 @@ describe("#594 authorizeMonthlyClose sella la revisión que se vio en la vista p
       cobro("cobro_dic", { date: "2026-12-03" }),
     ];
 
-    await expect(authorizeMonthlyClose(snapshot, reviewed)).resolves.toEqual({ id: snapshot.id, version: 1 });
+    await expect(authorizeMonthlyClose(snapshot, reviewed, verified)).resolves.toEqual({ id: snapshot.id, version: 1 });
 
     expect(mocks.setDoc.mock.calls[0][1]).toMatchObject({ pointRevision: 2 });
   });
@@ -151,7 +154,7 @@ describe("#594 authorizeMonthlyClose sella la revisión que se vio en la vista p
       .mockImplementationOnce(async () => ({ data: () => ({ revision: 5 }) }));
 
     // The review matched, so the write WAS attempted; the rules are what refused it.
-    await expect(authorizeMonthlyClose(snapshot, [corte("corte_a")])).rejects.toMatchObject(CONFLICT);
+    await expect(authorizeMonthlyClose(snapshot, [corte("corte_a")], verified)).rejects.toMatchObject(CONFLICT);
     expect(mocks.setDoc).toHaveBeenCalledTimes(1);
   });
 
@@ -161,24 +164,31 @@ describe("#594 authorizeMonthlyClose sella la revisión que se vio en la vista p
     const refusal = Object.assign(new Error("Missing or insufficient permissions."), { code: "permission-denied" });
     mocks.writeError = refusal;
 
-    await expect(authorizeMonthlyClose(snapshot, [corte("corte_a")])).rejects.toBe(refusal);
+    await expect(authorizeMonthlyClose(snapshot, [corte("corte_a")], verified)).rejects.toBe(refusal);
     expect(mocks.setDoc).toHaveBeenCalledTimes(1);
   });
 
-  it("un cliente antiguo que no entrega cortes revisados escribe sin revisión: las reglas deciden", async () => {
-    mocks.revision = 4;
+  it("refuses an incomplete snapshot before attempting a write", async () => {
+    await expect(authorizeMonthlyClose({ ...snapshot, coverageComplete: false }, [], verified))
+      .rejects.toMatchObject({ name: "CloseSourcesConflict" });
+    expect(mocks.setDoc).not.toHaveBeenCalled();
+  });
 
-    await expect(authorizeMonthlyClose(snapshot)).resolves.toEqual({ id: snapshot.id, version: 1 });
-
-    expect(mocks.setDoc.mock.calls[0][1]).not.toHaveProperty("pointRevision");
-    expect(mocks.getDocFromServer).not.toHaveBeenCalled();
-    expect(mocks.getDocsFromServer).not.toHaveBeenCalled();
+  it("refuses a review invalidated during the final point read", async () => {
+    let current = true;
+    mocks.getDocsFromServer.mockImplementationOnce(async () => {
+      current = false;
+      return { docs: [] };
+    });
+    await expect(authorizeMonthlyClose(snapshot, [], () => current))
+      .rejects.toMatchObject({ name: "CloseSourcesConflict" });
+    expect(mocks.setDoc).not.toHaveBeenCalled();
   });
 
   it("reintento: si el cierre ya existe, responde idempotente sin volver a leer ni escribir", async () => {
     mocks.getDocs.mockResolvedValueOnce({ empty: false, docs: [{ id: snapshot.id, data: () => ({ version: 1 }) }] });
 
-    await expect(authorizeMonthlyClose(snapshot, [corte("corte_a")])).resolves.toEqual({ id: snapshot.id, version: 1 });
+    await expect(authorizeMonthlyClose(snapshot, [corte("corte_a")], verified)).resolves.toEqual({ id: snapshot.id, version: 1 });
 
     expect(mocks.setDoc).not.toHaveBeenCalled();
     expect(mocks.getDocFromServer).not.toHaveBeenCalled();

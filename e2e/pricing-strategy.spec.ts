@@ -43,6 +43,10 @@ test.beforeAll(async ({ browser }) => {
     ownerUid: uid,
     memberUids: [uid],
     defaultTierId: "t_retail",
+    packaging: {
+      materials: [{ id: "bolsa", name: "Bolsa", estimatedCost: 0.57 }],
+      byTier: Object.fromEntries(["t_retail", "t_girly", "t_iconic"].map((id) => [id, { perPiece: [{ materialId: "bolsa", units: 1 }], perOrder: [] }])),
+    },
     priceTiers: [
       { id: "t_retail", label: "Regular", order: 1 },
       { id: "t_girly", label: "Girly", order: 2 },
@@ -84,6 +88,19 @@ test.beforeAll(async ({ browser }) => {
       updatedAt: now,
     });
   }
+  await writeEmulatorDoc("products", "estrategia_alessandra", {
+    storeId: STORE_ID,
+    name: "Alessandra",
+    category: "other",
+    categoryIds: [CAT_ID],
+    isPublic: true,
+    status: "published",
+    cost: 27.63,
+    prices: { t_retail: 125, t_girly: 95, t_iconic: 45 },
+    quantityOnHand: 1,
+    createdAt: now,
+    updatedAt: now,
+  });
   // #289: representative volume — a real catalog, not a convenient 2-object
   // fixture. 260 extra pieces (200 Relojes with the same two cost clusters,
   // every 5th sold out; 60 in another category) on top of the 20 above.
@@ -188,48 +205,50 @@ test("quitar la tabla elimina las reglas y no resucita tras recargar", async ({ 
   await expect(page.getByRole("button", { name: /Quitar tabla de esta categoría/ })).toHaveCount(0);
 });
 
-test("recorrido completo: tabla de Relojes → revisar por categoría → aplicar SOLO precios autorizados (#289)", async ({ sharedPage: page }) => {
+test("recorrido completo: revisar y aplicar precios desde Estrategia, sin salir de la categoría (#426)", async ({ sharedPage: page }, testInfo) => {
   // #386 family: this journey legitimately waits up to 60s for the apply
   // confirmation alone; the default 40s test timeout cut it short under
   // emulator load.
   test.setTimeout(120_000);
-  // 1) Estrategia: proponer, ajustar un precio (Iconic banda baja 160→150) y guardar.
+  // 1) Estrategia: proponer, editar la banda baja para el escenario Alessandra y guardar.
   await openStrategy(page);
   await openHowComputed(page);
   await expect(page.getByText(/Elegidas 2 bandas/)).toBeVisible();
   await page.getByRole("button", { name: /Editar esta propuesta/ }).click();
-  await page.getByLabel("Iconic (pesos)").first().fill("150");
+  await page.getByLabel("Regular (pesos)").first().fill("120");
+  await page.getByLabel("Girly (pesos)").first().fill("90");
+  await page.getByLabel("Iconic (pesos)").first().fill("60");
   await page.getByRole("button", { name: /Guardar tabla/ }).click();
   // #335 r4: saving now also records the rule-change event (one extra
   // emulator round-trip in the same action) — CI runners need headroom over
   // the default actionTimeout (#386 budget precedent).
   await expect(page.getByRole("button", { name: "Sin cambios" })).toBeVisible({ timeout: 20000 });
 
-  // 2) El puente ofrece la revisión contextual de UNA categoría (280 piezas de Relojes, no todo el catálogo).
-  const bridge = page.getByRole("button", { name: /Revisar precios pendientes de esta categoría \(\d+\)/ });
-  await expect(bridge).toBeVisible({ timeout: 10000 });
-  await bridge.click();
-
-  // 3) Reglas conserva el contexto: piezas con cambios primero, sin recorrer el catálogo completo.
-  await expect(page.getByText(/Revisando la categoría Relojes/)).toBeVisible({ timeout: 15000 });
-  await expect(page.getByText("Con cambios pendientes", { exact: true })).toBeVisible();
-  // Las 60 piezas de Aretes no aparecen en la revisión de Relojes.
+  // 2) La revisión se abre en la misma ruta y limita el cálculo a Relojes.
+  await expect(page.getByText(/221 piezas en la categoría/)).toBeVisible();
+  await page.getByRole("button", { name: /Revisar cambios/ }).click();
+  await expect(page.getByRole("region", { name: "Impacto de precios de la categoría" })).toBeVisible();
+  await expect(page).toHaveURL(/\/productos\/estrategia/);
+  // Las 60 piezas de Aretes no entran en el cálculo de Relojes.
   await expect(page.getByText("Arete volumen 1", { exact: true })).toHaveCount(0);
+  const reviewScreenshot = await page.screenshot({ path: testInfo.outputPath(`revision-${testInfo.project.name}.png`) });
+  await testInfo.attach(`revision-${testInfo.project.name}`, { body: reviewScreenshot, contentType: "image/png" });
 
-  // 4) Selección masiva ACOTADA al filtro y a las disponibles; agotadas solo con opt-in.
-  const eligible = await page.getByRole("button", { name: /Seleccionar elegibles \((\d+)\)/ }).innerText();
-  const eligibleCount = Number(eligible.match(/\((\d+)\)/)![1]);
-  expect(eligibleCount).toBeGreaterThan(0);
-  await page.getByRole("button", { name: /Seleccionar elegibles/ }).click();
-  await page.getByRole("button", { name: /Aplicar seleccionados/ }).click();
+  // 3) Busca Alessandra entre las 221 piezas, selecciona solo esa pieza y confirma.
+  await page.getByRole("button", { name: /Limpiar selección/ }).click();
+  await page.getByLabel("Buscar producto").fill("Alessandra");
+  await expect(page.getByRole("region", { name: "Cambios de la categoría" }).getByText("Alessandra", { exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Cambios de la categoría" }).getByText(/Costo de compra.*27\.63/)).toBeVisible();
+  await page.getByRole("button", { name: /Seleccionar cambios seguros \(1\)/ }).click();
+  await page.getByRole("button", { name: /Aplicar 3 precios en 1 producto/ }).click();
+  await expect(page.getByRole("dialog", { name: "Confirmar cambios de precio" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Confirmar cambios de precio" }).getByText(/No se modifican costos ni existencias/)).toBeVisible();
+  await page.getByRole("button", { name: "Confirmar y aplicar" }).click();
+  const impactRegion = page.getByRole("region", { name: "Impacto de precios de la categoría" });
+  await expect(impactRegion.getByRole("status")).toContainText("1 producto actualizado.", { timeout: 60000 });
+  await expect(impactRegion.getByRole("alert")).toHaveCount(0);
 
-  // 5) Resumen antes de escribir; confirmación explícita.
-  await expect(page.getByText(/precio\(s\) con cambio seguro en/)).toBeVisible({ timeout: 10000 });
-  await expect(page.getByText(/Solo se escriben los precios/)).toBeVisible();
-  await page.getByRole("button", { name: /^Aplicar \d+ precio/ }).click();
-  await expect(page.getByText(/Precios actualizados en \d+ pieza/)).toBeVisible({ timeout: 60000 });
-
-  // 6) Verificación REST: SOLO precios autorizados; inventario, costos y otras categorías intactos.
+  // 4) Verificación REST: SOLO precios autorizados; inventario, costos y otras categorías intactos.
   const auth = await adminToken(ADMIN_EMAIL, "password123");
   const read = async (id: string) => {
     const response = await fetch(`${FIRESTORE_REST}/products/${id}`, { headers: { Authorization: `Bearer ${auth.token}` } });
@@ -238,17 +257,41 @@ test("recorrido completo: tabla de Relojes → revisar por categoría → aplica
     const number = (key: string) => Number(doc.fields[key]?.integerValue ?? doc.fields[key]?.doubleValue);
     return { doc, number };
   };
-  const cheap = await read("estrategia_p1"); // costo 20 → banda baja → Iconic 150
+  const alessandra = await read("estrategia_alessandra");
   const pricey = await read("estrategia_p13"); // costo 95 → banda alta → Iconic 170 SIN cambio
   const other = await read("estrategia_vol_a1"); // otra categoría → intacto
-  const iconPrice = (entry: Awaited<ReturnType<typeof read>>) => {
+  const prices = (entry: Awaited<ReturnType<typeof read>>) => {
     const map = entry.doc.fields.prices as unknown as { mapValue: { fields: Record<string, { integerValue?: string }> } };
-    return Number(map.mapValue.fields.t_iconic.integerValue);
+    return Object.fromEntries(Object.entries(map.mapValue.fields).map(([tier, value]) => [tier, Number(value.integerValue)]));
   };
-  expect(iconPrice(cheap)).toBe(150); // precio autorizado aplicado
-  expect(cheap.number("quantityOnHand")).toBe(1); // inventario intacto
-  expect(cheap.number("cost")).toBe(20); // costo intacto
-  expect(iconPrice(pricey)).toBe(170); // sin cambio: ya estaba en ese precio
+  expect(prices(alessandra)).toMatchObject({ t_retail: 120, t_girly: 90, t_iconic: 60 });
+  expect(alessandra.number("quantityOnHand")).toBe(1); // inventario intacto
+  expect(alessandra.number("cost")).toBe(27.63); // costo intacto
+  expect(prices(pricey).t_iconic).toBe(170); // sin cambio: ya estaba en ese precio
   expect(pricey.number("quantityOnHand")).toBe(1);
-  expect(iconPrice(other)).toBe(60); // otra categoría: intacta
+  expect(prices(other).t_iconic).toBe(60); // otra categoría: intacta
+
+  const publicResponse = await fetch(`${FIRESTORE_REST}/publicCatalogs/${STORE_ID}`, {
+    headers: { Authorization: `Bearer ${auth.token}` },
+  });
+  expect(publicResponse.ok).toBeTruthy();
+  type FirestoreValue = {
+    stringValue?: string;
+    integerValue?: string;
+    doubleValue?: number;
+    mapValue?: { fields: Record<string, FirestoreValue> };
+    arrayValue?: { values?: FirestoreValue[] };
+  };
+  const publicFields = (await publicResponse.json() as { fields: Record<string, FirestoreValue> }).fields;
+  const publicProducts = publicFields.products?.arrayValue?.values ?? [];
+  const publicAlessandra = publicProducts
+    .map((value) => value.mapValue?.fields)
+    .find((fields) => fields?.name?.stringValue === "Alessandra");
+  const publicPrices = publicAlessandra?.prices?.mapValue?.fields;
+  expect(Number(publicPrices?.t_retail?.integerValue ?? publicPrices?.t_retail?.doubleValue)).toBe(120);
+  expect(Number(publicPrices?.t_girly?.integerValue ?? publicPrices?.t_girly?.doubleValue)).toBe(90);
+  expect(Number(publicPrices?.t_iconic?.integerValue ?? publicPrices?.t_iconic?.doubleValue)).toBe(60);
+
+  const appliedScreenshot = await page.screenshot({ path: testInfo.outputPath(`aplicado-${testInfo.project.name}.png`) });
+  await testInfo.attach(`aplicado-${testInfo.project.name}`, { body: appliedScreenshot, contentType: "image/png" });
 });

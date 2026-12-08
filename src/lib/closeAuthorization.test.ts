@@ -218,3 +218,18 @@ describe("#631 r2 — huella de los orígenes de la conciliación", () => {
     expect(status.impediments).toHaveLength(0);
   });
 });
+
+it("allows the operating close despite cash-only verification, never despite material uncertainty", () => {
+  const close = baseClose({ settlement: {
+    advanceCents: 0, receivablesCents: 0, refundExposureCents: 0,
+    equipmentCents: 0, packagingPurchasesCents: 0, pendingExpensesCents: 0,
+    reconciliationNotes: [{ reference: "c1", reason: "Cotejo de caja" }],
+  } });
+  close.coverage.unconfirmedCollections = [{ orderId: "a", reference: "#A", paymentId: "p", amountCents: 10000 }];
+  const inputs = { month: NOV, today: "2026-12-01", close, reconciliationStale: true };
+  expect(closeStatus(inputs).canClose).toBe(true);
+  expect(buildCloseSnapshot({ storeId: "s", close, uid: "owner", now: "2026-12-01", version: 1 }).reconciliationPending).toBe(true);
+  expect(closeStatus({ ...inputs, sourcesIssue: "No se pudo leer la fuente" }).canClose).toBe(false);
+  close.coverage.unreadableData.push({ orderId: "b", reference: "#B", reason: "Liquidación no acreditada" });
+  expect(closeStatus(inputs).canClose).toBe(false);
+});

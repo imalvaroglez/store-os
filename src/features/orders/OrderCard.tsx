@@ -238,7 +238,9 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
             );
           })()}
         </div>
-        {planView ? (
+        {status === "cancelled" ? (
+          <StatRow label="Recibido"><Money exact amount={totals.paid} /></StatRow>
+        ) : planView ? (
           <>
             <StatRow label="Recibido"><Money exact amount={planView.receivedCents / 100} /></StatRow>
             <StatRow
