@@ -981,6 +981,13 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                   </div>
                 </div>
               ))}
+              {!canPrepareReconciliation && (
+                <div className="mt-2 rounded-md bg-surface-muted p-3 text-xs text-on-surface-soft">
+                  <p>Tu cuenta no figura como integrante de esta tienda. La conciliación la puede preparar la dueña o una persona integrante.</p>
+                  <p className="mt-1">Pide a la dueña que invite tu cuenta desde Configuración de tienda, sección Miembros.</p>
+                  <p className="mt-1">El cierre oficial y el reparto siguen reservados a la dueña.</p>
+                </div>
+              )}
               {distributionsFailed && (
                 <p role="alert" className="text-xs text-danger">
                   No se pudieron verificar repartos previos; la conciliación no se puede dar por confirmada ni guardar.

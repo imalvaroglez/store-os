@@ -746,6 +746,8 @@ describe("#631 — conciliación de cobros por medio", () => {
   });
   afterEach(() => {
     delete (mocks.activeStore as { ownerUid?: string }).ownerUid;
+    delete (mocks.activeStore as { memberUids?: string[] }).memberUids;
+    mocks.draftOwnerId = undefined;
   });
 
   it("la dueña captura lo observado, ve la diferencia pendiente y guarda la conciliación", async () => {
@@ -764,6 +766,21 @@ describe("#631 — conciliación de cobros por medio", () => {
     const saved = mocks.saveCloseReconciliation.mock.calls[0][0] as { observed?: { cashCents?: number }; revision: number };
     expect(saved.observed).toEqual({ cashCents: 30000 });
     expect(saved.revision).toBe(0);
+  });
+
+  it("explica al operador sin permiso de conciliación cómo solicitar acceso sin confundirlo con autorizar el cierre", async () => {
+    (mocks.activeStore as { ownerUid?: string; memberUids?: string[] }).ownerUid = "u_owner";
+    (mocks.activeStore as { memberUids?: string[] }).memberUids = ["u_owner"];
+    mocks.draftOwnerId = "u_operator";
+
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await waitFor(() => expect(screen.getByText("Conciliación de cobros")).toBeTruthy());
+
+    expect(screen.queryByLabelText("Observado (efectivo)")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Guardar conciliación" })).toBeNull();
+    expect(screen.getByText(/La conciliación la puede preparar la dueña o una persona integrante/i)).toBeTruthy();
+    expect(screen.getByText(/Pide a la dueña que invite tu cuenta desde Configuración de tienda, sección Miembros/i)).toBeTruthy();
+    expect(screen.getByText(/El cierre oficial y el reparto siguen reservados a la dueña/i)).toBeTruthy();
   });
 
   it("un cargo personal y una transferencia de reparto se anotan y viajan en el guardado", async () => {
