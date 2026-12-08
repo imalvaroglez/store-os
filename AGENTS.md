@@ -13,6 +13,12 @@ Classify work as **governance**, **operations/incidents**, or **product developm
 
 The preferred role assignment is Codex for Development and ZCode for independent Testing and separate Release. Roles do not prescribe model/version. Follow the detailed role and handoff contract in [docs/agent-operating-model.md](docs/agent-operating-model.md) and delivery gates in [LOOPS.md](LOOPS.md).
 
+## Product stage and story intake (PO mandate, 2026-12-08)
+
+Store OS is in a **maturation and functional consolidation** stage. Priority order: finish existing work, guarantee financial integrity, fix defects, and improve UI/UX. **A new feature is admitted only with an explicit request from Fer and PO approval**, both recorded in the issue; consolidation, defect, and integrity work does not need that gate. Do not duplicate issues, reactivate discarded work, or invent functionality.
+
+The system must reduce Olivia's operational and administrative load: do not transfer technical complexity to the operator or create unnecessary manual obligations. Completed processes remain completed unless concrete evidence justifies revisiting them.
+
 ## Financial integrity — absolute priority (PO mandate, 2026-12-07)
 
 **The integrity of money is Store OS's absolute priority.** Financial reliability takes precedence over implementation speed, stories completed, release frequency, UX improvements, new features, performance, and ordinary backlog goals. Store OS administers real money, merchandise, obligations, and economic decisions: one wrong figure can cause losses, undue charges, excess profit distributions, or wrong business decisions. An app that works technically is not an app that produces correct financial results. [docs/FINANCIAL-INTEGRITY.md](docs/FINANCIAL-INTEGRITY.md) holds the invariants, the F0–F3 classification, and the gates; it is mandatory for any change with direct or indirect financial impact. Every rule in this section was decided by the PO.
