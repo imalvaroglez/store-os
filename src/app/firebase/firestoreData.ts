@@ -652,6 +652,16 @@ export async function loadProfitDistributions(
     .sort((a, b) => (a.authorizedAt < b.authorizedAt ? -1 : 1));
 }
 
+export class ProfitDistributionHistoryUnavailableError extends Error {
+  readonly cause: unknown;
+
+  constructor(cause?: unknown) {
+    super("Profit distribution history is unavailable");
+    this.name = "ProfitDistributionHistoryUnavailableError";
+    this.cause = cause;
+  }
+}
+
 /** #459: authorize a distribution — IDEMPOTENT per period; rules enforce
  * OWNER-ONLY (same contract as closes).
  * #459 r4 (CRÍTICO): existence is checked with the store-scoped QUERY — a
@@ -673,6 +683,13 @@ export async function authorizeProfitDistribution(
   const ref = doc(db, "profitDistributions", doc_.id);
   const existing = await getDoc(ref);
   if (existing.exists()) return { id: doc_.id };
+  // A new authorization cannot proceed on an unknown period history. Keep this
+  // precondition in the shared persistence helper as well as in the screen.
+  try {
+    await loadProfitDistributions(doc_.storeId, doc_.period);
+  } catch (cause) {
+    throw new ProfitDistributionHistoryUnavailableError(cause);
+  }
   try {
     await setDoc(ref, doc_ as unknown as Record<string, unknown>);
     return { id: doc_.id };
