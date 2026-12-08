@@ -792,7 +792,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     <Screen>
       <ScreenHeader
         title="Cierre mensual"
-        subtitle={`${monthName} · ${isCurrentMonth ? "Periodo en curso · " : existingClose ? "Cerrado · importes de la versión sellada" : "Vista preliminar"}`}
+        subtitle={`${monthName} · ${isCurrentMonth ? `Periodo en curso · Corte al ${formatDate(cdmxToday())} (CDMX)` : existingClose ? "Cerrado · importes de la versión sellada" : "Vista preliminar"}`}
         action={
           <div className="flex items-center gap-1" aria-label="Cambio de mes">
             <Button variant="ghost" aria-label="Mes anterior" className="min-w-10" onClick={() => setOffset((v) => v - 1)}>‹</Button>
@@ -800,7 +800,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           </div>
         }
         badge={existingClose ? undefined : <Badge tone={loading ? "neutral" : official.preparation === "requiere_atencion" ? "warning" : "success"}>
-          {loading ? "Información no disponible" : official.preparation === "requiere_atencion" ? "Requiere atención" : close.settlement && (close.settlement.advanceCents > 0 || close.settlement.receivablesCents > 0) ? "Seguimiento pendiente" : "Al día"}
+          {loading ? "Información no disponible" : official.preparation === "requiere_atencion" ? "Requiere atención" : close.settlement && (close.settlement.advanceCents > 0 || close.settlement.receivablesCents > 0) ? "Seguimiento pendiente" : "Periodo al día"}
         </Badge>}
       />
 
@@ -1222,7 +1222,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-ink">{isCurrentMonth ? "Preparación para cierre" : "Revisión antes de cerrar"}</h3>
               {!loading && <Badge tone={official.preparation === "requiere_atencion" ? "warning" : "success"}>
-                {official.preparation === "requiere_atencion" ? "Requiere atención" : close.settlement && (close.settlement.advanceCents > 0 || close.settlement.receivablesCents > 0) ? "Seguimiento pendiente" : "Al día"}
+                {official.preparation === "requiere_atencion" ? "Requiere atención" : close.settlement && (close.settlement.advanceCents > 0 || close.settlement.receivablesCents > 0) ? "Seguimiento pendiente" : "Periodo al día"}
               </Badge>}
             </div>
             {loading ? (

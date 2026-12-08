@@ -426,7 +426,8 @@ describe("#458 — cierre oficial", () => {
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     await waitFor(() => expect(screen.getByText(/Periodo en curso/)).toBeTruthy());
     expect(screen.getByText("Preparación para cierre")).toBeTruthy();
-    expect(screen.getAllByText("Al día").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Periodo al día").length).toBeGreaterThan(0);
+    expect(screen.getByText(/Corte al .+ \(CDMX\)/)).toBeTruthy();
     expect(screen.getByText(/Si el mes terminara hoy/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Cerrar / })).toBeNull();
   });
