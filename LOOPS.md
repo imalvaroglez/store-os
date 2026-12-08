@@ -2,6 +2,8 @@
 
 Este Lean SDLC rige el **desarrollo del producto**. La issue contiene el contrato y el [tablero Store OS](https://github.com/users/imalvaroglez/projects/1) registra su estado.
 
+Durante la etapa de consolidación (PO, 2026-12-08), una funcionalidad nueva sólo se admite con solicitud explícita de Fer y aprobación del PO registradas en la issue; se prioriza terminar el trabajo existente, la integridad financiera, los defectos y la UI/UX. Ver [AGENTS.md](AGENTS.md).
+
 ## Clasifica el trabajo antes de elegir el proceso
 
 - **Gobierno y administración:** las decisiones explícitas del PO rigen de inmediato. Aplica cambios administrativos autorizados sin esperar una versión de Store OS. Si requieren archivos versionados, usa el control de cambios del repositorio; su integración no es requisito para que la decisión tenga vigencia y no implica por sí sola una liberación del producto.
