@@ -270,9 +270,14 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
           })()}
         </div>
         {status === "cancelled" ? (
+          <>
+          <StatRow label="Total recibido">
+            <Money exact amount={(planView?.receivedCents ?? Math.round(totals.paid * 100)) / 100} />
+          </StatRow>
           <StatRow label="Por devolver">
             <Money exact amount={Math.max(0, (planView?.receivedCents ?? Math.round(totals.paid * 100)) - incidentsRefundExecutedCents(order.incidents) - creditFieldCents(order, "creditConsumedCents")) / 100} />
           </StatRow>
+          </>
         ) : planView ? (
           <>
             <StatRow label="Recibido"><Money exact amount={planView.receivedCents / 100} /></StatRow>

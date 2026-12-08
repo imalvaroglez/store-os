@@ -4,6 +4,7 @@ export { refundCancelledOrder } from "./refundCancelledOrder.mjs";
 export { applyOrderIncidentFinancialEvent, ensureOrderIncidentCommitmentSnapshot } from "./incidentRefundCommitment.mjs";
 export { convertOrderToFirstSurtido } from "./convertOrderToPoint.mjs";
 export { registerPointCut, registerPointCutPayment, annulPointCut, correctPointCut } from "./pointCut.mjs";
+export { managePointOperationIntent } from "./pointOperationIntents.mjs";
 export { savePointIdentity } from "./pointIdentity.mjs";
 export { stockPointFromWarehouse, withdrawFromPoint } from "./pointStock.mjs";
 export { deliverPointExhibitors, confirmPointExhibitorCost, withdrawPointExhibitors } from "./pointExhibitors.mjs";

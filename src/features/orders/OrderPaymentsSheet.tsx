@@ -357,7 +357,7 @@ export function OrderPaymentsSheet({
             <p className="text-sm">
               Total del pedido: <Money exact amount={summary.totalCents / 100} />
               {" "}· Saldo a favor aplicado: <Money exact amount={summary.creditAppliedCents / 100} />
-              {" "}· Pendiente por pagar: <Money exact amount={Math.max(0, summary.balanceCents) / 100} />
+              {!cancelled && <>{" "}· Pendiente por pagar: <Money exact amount={Math.max(0, summary.balanceCents) / 100} /></>}
             </p>
             {(order.creditLedger ?? []).filter((entry) => entry.kind === "application").length > 0 && (
               <ul className="text-xs text-on-surface-soft space-y-0.5">

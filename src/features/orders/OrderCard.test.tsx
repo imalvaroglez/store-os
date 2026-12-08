@@ -249,6 +249,7 @@ describe("estimated profit on the order card", () => {
     };
     render(<ToastProvider><OrderCard order={cancelled} onEdit={() => {}} /></ToastProvider>);
 
+    expect(screen.getByText("Total recibido").parentElement).toHaveTextContent("$75.00");
     expect(screen.getByText("Por devolver").parentElement).toHaveTextContent("$75.00");
     expect(screen.queryByText("Recibido")).toBeNull();
     expect(screen.queryByText("Saldo")).toBeNull();
