@@ -13,6 +13,10 @@ Classify work as **governance**, **operations/incidents**, or **product developm
 
 The preferred role assignment is Codex for Development and ZCode for independent Testing and separate Release. Roles do not prescribe model/version. Follow the detailed role and handoff contract in [docs/agent-operating-model.md](docs/agent-operating-model.md) and delivery gates in [LOOPS.md](LOOPS.md).
 
+## Maduración y consolidación funcional — directiva permanente del PO (2026-12-08)
+
+Store OS prioriza concluir el trabajo existente, la integridad financiera, la estabilidad y mejorar la UI/UX. Solo se incorporan funcionalidades nuevas por solicitud explícita de Fer y aprobación del PO. Reducir progresivamente la carga operativa y administrativa de la usuaria: no añadir obligaciones, revisiones manuales, formularios o procesos sin una necesidad operativa demostrada; la complejidad técnica la absorbe Store OS. Un proceso concluido permanece concluido salvo evidencia concreta que justifique revisarlo. La interfaz distingue estados normales de operación de excepciones que requieren intervención, preserva y muestra la incertidumbre financiera y mantiene todos los controles de integridad. Esta directiva se aplica de inmediato a todas las sesiones y categorías; los cambios de comportamiento siguen los controles de producto de esta política.
+
 ## Financial integrity — absolute priority (PO mandate, 2026-12-07)
 
 **The integrity of money is Store OS's absolute priority.** Financial reliability takes precedence over implementation speed, stories completed, release frequency, UX improvements, new features, performance, and ordinary backlog goals. Store OS administers real money, merchandise, obligations, and economic decisions: one wrong figure can cause losses, undue charges, excess profit distributions, or wrong business decisions. An app that works technically is not an app that produces correct financial results. [docs/FINANCIAL-INTEGRITY.md](docs/FINANCIAL-INTEGRITY.md) holds the invariants, the F0–F3 classification, and the gates; it is mandatory for any change with direct or indirect financial impact. Every rule in this section was decided by the PO.

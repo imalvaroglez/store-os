@@ -2,6 +2,8 @@
 
 Este Lean SDLC rige el **desarrollo del producto**. La issue contiene el contrato y el [tablero Store OS](https://github.com/users/imalvaroglez/projects/1) registra su estado.
 
+La maduración funcional sigue la decisión permanente del PO de [AGENTS.md](AGENTS.md): priorizar terminación, integridad, estabilidad y UI/UX; nuevas funciones requieren solicitud explícita de Fer y aprobación del PO. Al diseñar recorridos, no trasladar complejidad técnica a la operadora ni añadir revisiones o capturas manuales sin necesidad demostrada. Los avisos distinguen preparación normal de incidencias accionables, y los procesos concluidos solo se revisan ante evidencia concreta.
+
 ## Clasifica el trabajo antes de elegir el proceso
 
 - **Gobierno y administración:** las decisiones explícitas del PO rigen de inmediato. Aplica cambios administrativos autorizados sin esperar una versión de Store OS. Si requieren archivos versionados, usa el control de cambios del repositorio; su integración no es requisito para que la decisión tenga vigencia y no implica por sí sola una liberación del producto.
