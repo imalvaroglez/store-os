@@ -170,4 +170,67 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("synthetic financial lifec
     expect(close.details.expenses).toHaveLength(1);
     expect(close.operatingResultCents).toBe(-1500);
   });
+
+  it("reconciles partial, settled-undelivered, cancelled/refunded, converted, and historically regularized orders once", async () => {
+    const partial: Order = {
+      id: "matrix-partial", storeId: STORE, customerId: "life-customer",
+      items: [{ lineId: "partial-line", productName: "Parcial", quantity: 1, unitPrice: 100, subtotal: 100, cost: 40 }],
+      deposit: 0, orderStatus: "delivered", paymentStatus: "unpaid",
+      deliveries: [{ id: "partial-delivery", orderId: "matrix-partial", storeId: STORE,
+        deliveredAt: "2026-12-04", recordedAt: "2026-12-04T12:00:00.000Z", by: "life-owner",
+        lines: [{ productId: "partial-product", quantity: 1 }] }],
+      createdAt: "2026-12-01T12:00:00.000Z", updatedAt: "2026-12-04T12:00:00.000Z",
+    };
+    const settledUndelivered: Order = {
+      ...partial, id: "matrix-undelivered", orderStatus: "confirmed", paymentStatus: "unpaid",
+      items: [{ lineId: "undelivered-line", productName: "Liquidado sin entregar", quantity: 1, unitPrice: 200, subtotal: 200, cost: 80 }],
+      deliveries: undefined,
+    };
+    const cancelled: Order = {
+      ...partial, id: "matrix-cancelled", orderStatus: "cancelled", paymentStatus: "unpaid",
+      items: [{ lineId: "cancelled-line", productName: "Cancelado", quantity: 1, unitPrice: 50, subtotal: 50, cost: 20 }],
+      deliveries: undefined,
+    };
+    const converted: Order = {
+      ...partial, id: "matrix-converted", orderStatus: "delivered", paymentStatus: "paid",
+      convertedToPointId: "life-point", deliveries: undefined,
+      items: [{ lineId: "converted-line", productName: "Convertido a punto", quantity: 1, unitPrice: 70, subtotal: 70, cost: 30 }],
+    };
+    const regularized: Order = {
+      ...partial, id: "matrix-prior", orderStatus: "delivered", paymentStatus: "paid", deliveries: undefined,
+      deposit: 60,
+      items: [{ lineId: "prior-line", productName: "Regularizado antes", quantity: 1, unitPrice: 60, subtotal: 60, cost: 25 }],
+    };
+    const receiptFor = (orderId: string, id: string, amount: number, date: string, kind: "payment" | "adjustment" = "payment"): OrderPayment => ({
+      id, orderId, storeId: STORE, amount, amountCents: amount * 100, date,
+      method: "transfer", kind, ...(kind === "adjustment" ? { note: "Devolución sintética" } : {}),
+      createdAt: `${date}T12:00:00.000Z`, createdBy: "life-owner",
+    });
+    const orders = [partial, settledUndelivered, cancelled, converted, regularized];
+    const proof = {
+      startsIn: "2026-11", orders: {
+        [regularized.id]: { kind: "prior" as const, latestPeriod: "2026-11", orderCents: 6000, legacyCents: 6000 },
+      }, retainedCosts: {}, expenses: {},
+    };
+    const paymentsByOrder = {
+      [partial.id]: [receiptFor(partial.id, "partial-half", 50, "2026-12-02")],
+      [settledUndelivered.id]: [receiptFor(settledUndelivered.id, "undelivered-paid", 200, "2026-12-03")],
+      [cancelled.id]: [receiptFor(cancelled.id, "cancelled-paid", 50, "2026-12-01"), receiptFor(cancelled.id, "cancelled-refund", -50, "2026-12-02", "adjustment")],
+      [converted.id]: [receiptFor(converted.id, "converted-paid", 70, "2026-12-03")],
+      [regularized.id]: [],
+    };
+    const close = monthlyClose({
+      storeId: STORE, month: { year: 2026, month: 12 }, orders, paymentsByOrder, expenses: [], settlementEvidence: proof,
+    });
+
+    // Independent control table in cents: only the fully paid undelivered order is a new sale ($200).
+    // The partial order remains a $50 advance/$50 receivable despite delivery; cancellation nets $0 cash;
+    // converted stock and the prior-period regularization cannot create another order sale or collection.
+    expect([close.salesCents, close.costCents, close.collectionsCents, close.operatingResultCents]).toEqual([20000, 8000, 25000, 12000]);
+    expect([close.settlement?.advanceCents, close.settlement?.receivablesCents]).toEqual([5000, 5000]);
+    expect(close.details.sales.map((row) => row.orderId)).toEqual([settledUndelivered.id]);
+    expect(close.details.costs.reduce((sum, row) => sum - row.amountCents, 0)).toBe(8000);
+    expect(close.details.collections.reduce((sum, row) => sum + row.amountCents, 0)).toBe(25000);
+    expect(close.coverage.complete).toBe(true);
+  });
 });
