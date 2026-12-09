@@ -22,6 +22,7 @@ FIRESTORE_FILES=(
   src/app/firebase/protoCreditRules.emulator.test.ts
   src/app/firebase/republishStockSignals.emulator.test.ts
   src/app/firebase/financialRules.emulator.test.ts
+  src/app/firebase/financialLifecycle.emulator.test.ts
   src/app/firebase/closeAdjustments.emulator.test.ts
   src/app/firebase/staleWrites.emulator.test.ts
   src/app/firebase/combinationSizes.emulator.test.ts
