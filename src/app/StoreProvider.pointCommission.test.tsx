@@ -56,7 +56,11 @@ beforeEach(() => {
   hooks.user = { uid: "owner-1", role: "member", email: "owner@example.test" } as AppUser;
   hooks.load.mockReset().mockResolvedValue(stateWith(POINT));
   hooks.snapshot = null;
-  hooks.subscribe.mockReset().mockImplementation((...args) => { hooks.snapshot = args[args.length - 1]; });
+  hooks.subscribe.mockReset().mockImplementation((_user, initialState, onState) => {
+    hooks.snapshot = onState;
+    onState(initialState);
+    return vi.fn();
+  });
   hooks.commission.mockReset();
 });
 
