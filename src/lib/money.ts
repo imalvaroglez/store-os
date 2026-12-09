@@ -3,7 +3,7 @@
 
 /** Format a number as MXN currency, e.g. 1250 -> "$1,250". */
 export function formatMoney(amount: number | undefined | null): string {
-  if (amount == null || Number.isNaN(amount)) return "$0";
+  if (amount == null || !Number.isFinite(amount)) return "No disponible";
   const rounded = Math.round(amount);
   // Signed corrections (#327 review): keep the sign BEFORE the currency so a
   // negative cobrado reads "-$100", never the confusing "$-100".
@@ -19,14 +19,14 @@ const exactMXN = new Intl.NumberFormat("es-MX", {
   maximumFractionDigits: 2,
 });
 export function formatMoneyExact(amount: number | undefined | null): string {
-  if (amount == null || Number.isNaN(amount)) return exactMXN.format(0);
+  if (amount == null || !Number.isFinite(amount)) return "No disponible";
   return exactMXN.format(amount);
 }
 
 /** #306 — ticket/share format: whole pesos without the ".00" noise, real
  * cents kept ("$770", "$770.50"). Exact amounts underneath never round. */
 export function formatMoneyPlain(amount: number | undefined | null): string {
-  if (amount == null || Number.isNaN(amount)) return "$0";
+  if (amount == null || !Number.isFinite(amount)) return "No disponible";
   return Number.isInteger(amount) ? formatMoney(amount) : exactMXN.format(amount);
 }
 

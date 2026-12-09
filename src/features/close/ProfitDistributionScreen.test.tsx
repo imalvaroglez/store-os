@@ -55,6 +55,19 @@ describe("ProfitDistributionScreen (#459 reparto real)", () => {
     expect(screen.getByText(/Liquidez y obligaciones: no confirmadas/i)).toBeTruthy();
   });
 
+  it("does not show a missing sealed result as zero or enable authorization", async () => {
+    mocks.loadClosesForStore.mockResolvedValue([{
+      ...closeDoc("2026-11", 300000),
+      totals: { salesCents: 0, costCents: 0, expensesCents: 0, collectionsCents: 0 },
+    }]);
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+    await waitFor(() => expect(screen.getByText(/Cerrado · v1/i)).toBeTruthy());
+    expect(screen.getAllByText("No disponible").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/falta el resultado del periodo/i)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/Importe a autorizar/i), { target: { value: "100" } });
+    expect(screen.getByRole("button", { name: /Revisar y autorizar/i })).toBeDisabled();
+  });
+
   it("la dueña autoriza $400 sobre $3,000 → $200/$120/$80 y $2,600 remanente; con confirmación explícita", async () => {
     render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
     await waitFor(() => expect(screen.getByRole("button", { name: /Revisar y autorizar/i })).toBeTruthy());
