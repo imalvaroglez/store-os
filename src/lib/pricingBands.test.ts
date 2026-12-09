@@ -47,6 +47,14 @@ function multimodalCategory(): BandProduct[] {
 }
 
 describe("proposeCategoryBands", () => {
+  it("keeps non-finite costs out of suggested prices and reports them as missing", () => {
+    const products = [...multimodalCategory(), product(Number.POSITIVE_INFINITY)];
+    const proposal = proposeCategoryBands({ products, categoryId: "cat", tiers: TIERS });
+
+    expect(proposal?.analysis.withoutCost).toBe(1);
+    expect(proposal?.warnings.some((warning) => warning.includes("sin costo confiable"))).toBe(true);
+  });
+
   it("is deterministic: same input, same proposal", () => {
     const products = multimodalCategory();
     const a = proposeCategoryBands({ products, categoryId: "cat", tiers: TIERS });
@@ -122,6 +130,18 @@ describe("proposeCategoryBands", () => {
     const band = proposal?.bands?.[0];
     expect(band?.priceSupport.t_iconic).toBe("weak");
     expect(band?.prices.t_iconic).toBe(50);
+  });
+
+  it("keeps contributions pending when a packaging cost is not finite", () => {
+    const products = multimodalCategory();
+    const packaging: StorePackaging = {
+      materials: [{ id: "bag", name: "Bolsa", estimatedCost: Number.POSITIVE_INFINITY } as never],
+      byTier: Object.fromEntries(TIERS.map((tier) => [tier.id, { perPiece: [{ materialId: "bag", units: 1 }], perOrder: [] }])),
+    } as StorePackaging;
+    const proposal = proposeCategoryBands({ products, categoryId: "cat", tiers: TIERS, packaging });
+
+    expect(proposal?.warnings.some((warning) => warning.includes("faltan costos de empaque"))).toBe(true);
+    expect(proposal?.bands?.every((band) => TIERS.every((tier) => band.minContribution[tier.id] === null))).toBe(true);
   });
 
   it("keeps band limits on acquisition cost; packaging only moves contribution", () => {

@@ -19,7 +19,7 @@ import { suppliersForStore, productsForStore } from "../../lib/selectors";
 import { todayIso, nowIso, formatDate } from "../../lib/dates";
 import { lastPaymentMethodUsed, PURCHASE_PAYMENT_METHOD_LABEL } from "../financial/position";
 import type { PurchasePaymentMethod } from "../../types";
-import { formatMoney, formatMoneyExact, parseAmount, sanitizeDecimalInput } from "../../lib/money";
+import { formatMoney, formatMoneyExact, moneyToCents, parseAmount, sanitizeDecimalInput } from "../../lib/money";
 import { tiersForStore } from "../../lib/pricing";
 import { slugify, suggestSkuBase, uniqueProductSku, uniqueProductSlug } from "../../lib/catalog";
 import { uid } from "../../lib/ids";
@@ -373,7 +373,7 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
   function setExpenseAmount(id: string, raw: string) {
     setExpenseAmountDrafts((previous) => ({ ...previous, [id]: raw }));
     const parsed = parseAmount(raw);
-    const amount = parsed == null ? 0 : Math.round(parsed * 100) / 100;
+    const amount = parsed == null ? 0 : moneyToCents(parsed) / 100;
     updateExpense(id, { amount });
   }
   function setQuantity(idx: number, raw: string) {
@@ -548,7 +548,7 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
       toast.error("Escribe un importe mayor que cero.");
       return;
     }
-    const amount = Math.round(parsed * 100) / 100;
+    const amount = moneyToCents(parsed) / 100;
     setSavingLate(true);
     try {
       const updated = await adjustReceivedPurchase(draft, { ...lateExpense, amount });
@@ -1266,7 +1266,7 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
                 onChange={(e) => {
                   setLateAmountDraft(e.target.value);
                   const parsed = parseAmount(e.target.value);
-                  setLateExpense({ ...lateExpense!, amount: parsed == null ? 0 : Math.round(parsed * 100) / 100 });
+                  setLateExpense({ ...lateExpense!, amount: parsed == null ? 0 : moneyToCents(parsed) / 100 });
                 }}
               />
               <TextField

@@ -1,4 +1,4 @@
-import { parseAmount, formatMoneyExact } from "../../lib/money";
+import { moneyToCents, parseAmount, formatMoneyExact } from "../../lib/money";
 import { legacyPurchaseTicket } from "../../lib/purchases";
 import { purchaseTicketTotals, purchaseTotals, type Purchase } from "../../types";
 
@@ -28,13 +28,12 @@ export function purchaseReviewIssues(purchase: Purchase, drafts: Record<string, 
       if (cost == null || !Number.isFinite(cost) || cost < 0) {
         issues.push({ ticketId: ticket.id, target: costKey, message: `${name}: Costo unitario debe ser un importe válido, positivo o cero.`, input: true });
       }
-      // #219 (Compras audit): money moves in whole centavos — a sub-cent cost
-      // must be rejected, never silently rounded. Compare in PESOS after the
-      // canonical rounding: an absolute epsilon on the cents product drifts
-      // with magnitude and rejected VALID two-decimal amounts ≥ $131,072.02
-      // (review H1 — 0 false positives swept to $10M).
-      if (cost != null && Number.isFinite(cost) && Math.abs(cost - Math.round(cost * 100) / 100) > 1e-9) {
-        issues.push({ ticketId: ticket.id, target: costKey, message: `${name}: escribe el costo en pesos con centavos (máximo dos decimales).`, input: true });
+      if (cost != null && Number.isFinite(cost) && quantity != null && Number.isSafeInteger(quantity) && quantity > 0) {
+        try {
+          moneyToCents(cost, quantity);
+        } catch {
+          issues.push({ ticketId: ticket.id, target: costKey, message: `${name}: el costo total supera la precisión segura permitida.`, input: true });
+        }
       }
       if (line.sourceAmountType === "unknown") {
         issues.push({ ticketId: ticket.id, target: `source:${line.lineId}`, message: `${name}: elige si el importe del PDF es unitario o total por línea.` });
@@ -53,7 +52,7 @@ export function purchaseReviewIssues(purchase: Purchase, drafts: Record<string, 
       }
       // #219 (Compras audit): same whole-centavos contract, same peso-space
       // comparison (see the cost check above).
-      if (amount != null && Number.isFinite(amount) && Math.abs(amount - Math.round(amount * 100) / 100) > 1e-9) {
+      if (amount != null && Number.isFinite(amount) && moneyToCents(amount) / 100 !== amount) {
         issues.push({ ticketId: ticket.id, target: key, message: `${label}: escribe el importe en pesos con centavos (máximo dos decimales).`, input: true });
       }
     }

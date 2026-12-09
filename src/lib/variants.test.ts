@@ -443,11 +443,11 @@ describe("revision 23-nov — piezas de un color con tallas, claves y costo al u
   });
 
   it("al unir dos estantes de la misma combinación el costo se pondera; un dato faltante jamás se vuelve cero ni borra el conocido", () => {
-    expect(mergeCombinationCost(400, 2, 450, 3)).toBeCloseTo(430, 6);
+    expect(mergeCombinationCost(400, 2, 450, 3)).toBe(430);
     expect(mergeCombinationCost(undefined, 3, 450, 3)).toBe(450); // desconocido → el que llega (como en una recepción)
     expect(mergeCombinationCost(400, 2, undefined, 3)).toBe(400); // el que llega no trae costo → se conserva el conocido
     expect(mergeCombinationCost(undefined, 3, undefined, 3)).toBeUndefined();
-    expect(mergeCombinationCost(0, 4, 200, 2)).toBeCloseTo(200 * 2 / 6, 6); // cero confirmado promedia como cero
+    expect(mergeCombinationCost(0, 4, 200, 2)).toBe(200 / 3); // cero confirmado promedia como cero
     expect(mergeCombinationCost(undefined, undefined, 450, 3)).toBe(450); // estante sin rastrear
     expect(mergeCombinationCost(400, undefined, undefined, undefined)).toBe(400);
   });
