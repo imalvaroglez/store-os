@@ -1,5 +1,20 @@
 [
   {
+    "version": "1.32.0",
+    "date": "2026.12.09",
+    "title": "Dinero protegido al centavo y pedidos convertidos que quedan en historial",
+    "notes": [
+      "Sin el historial completo de pagos, la app ya no ofrece autorizar repartos: la autorización exige evidencia disponible.",
+      "Toda cifra financiera muestra si su fuente está completa; lo incompleto no se presenta como final.",
+      "La aritmética de costos conserva la precisión exacta en centavos al capturar y validar.",
+      "Un pedido convertido a punto de venta queda como historial en Cobros, Entregas e incidencias: nada lo modifica después.",
+      "Cobros, Entregas y Empaques muestran el folio del pedido con el que trabajas, para no operar el equivocado.",
+      "Productos: busca por nombre, clave o variante y filtra por categoría, existencias, precio y más.",
+      "La app carga menos datos al entrar: solo los de la tienda activa.",
+      "Más pruebas automáticas de todo el ciclo del dinero: cuidado por dentro."
+    ]
+  },
+  {
     "version": "1.31.6",
     "date": "2026.12.07",
     "title": "Cierre mensual: liquidaciones acreditadas y desglose de ventas",
