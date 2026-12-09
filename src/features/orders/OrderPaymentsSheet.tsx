@@ -16,6 +16,7 @@ import { uid } from "../../lib/ids";
 import { formatMoneyExact, parseAmount, sanitizeMoneyInput } from "../../lib/money";
 import { navigate } from "../../lib/router";
 import type { Order, OrderPayment } from "../../types";
+import { CONVERTED_ORDER_MESSAGE, ConvertedOrderError, StaleOrderError } from "../../app/firebase/firestoreData";
 import { PAYMENT_METHOD_LABELS, maxAdjustmentSubtractCents, paymentSummary, signedAmountCents } from "./payments";
 import { PriorDebtsPanel } from "./PriorDebtsPanel";
 import { INSTALLMENT_FREQUENCY_LABELS, installmentPlanView } from "./installments";
@@ -43,11 +44,13 @@ export function OrderPaymentsSheet({
   order,
   open,
   onClose,
+  onConverted,
   prefillAmountCents,
 }: {
   order: Order;
   open: boolean;
   onClose: () => void;
+  onConverted?: (pointId: string) => void;
   /** #279 r3 B1: the express "Cobrar" opens this sheet with the NET pending
    * amount ready — the operator confirms method and date and the receipt is
    * VALID payment evidence that feeds the caja. Never a silent deposit. */
@@ -151,6 +154,12 @@ export function OrderPaymentsSheet({
       onDone();
     } catch (error) {
       if (!active()) return;
+      const convertedPointId = error instanceof StaleOrderError ? error.current?.convertedToPointId : undefined;
+      if (error instanceof ConvertedOrderError || convertedPointId) {
+        onConverted?.(convertedPointId ?? "converted");
+        toast.error(CONVERTED_ORDER_MESSAGE);
+        return;
+      }
       toast.error(
         error instanceof Error && error.message
           ? error.message
@@ -283,7 +292,7 @@ export function OrderPaymentsSheet({
             <Money exact amount={summary.receivedCents / 100} />
           </StatRow>
           {!cancelled && (
-            <StatRow label={favor ? "A favor" : "Saldo"} tone={owed ? "danger" : favor ? "success" : "default"}>
+            <StatRow label={converted ? "Saldo histórico" : favor ? "A favor" : "Saldo"} tone={!converted && owed ? "danger" : favor && !converted ? "success" : "default"}>
               <Money exact amount={Math.abs(summary.balanceCents) / 100} />
             </StatRow>
           )}
@@ -296,8 +305,8 @@ export function OrderPaymentsSheet({
           storeId={order.storeId}
           customerId={order.customerId}
           currentOrderId={order.id}
-          currentPendingCents={cancelled ? 0 : Math.max(0, summary.balanceCents)}
-          currentCreditCents={Math.max(0, -summary.balanceCents)}
+          currentPendingCents={cancelled || converted ? 0 : Math.max(0, summary.balanceCents)}
+          currentCreditCents={converted ? 0 : Math.max(0, -summary.balanceCents)}
           expanded
           onVisitOrder={(orderId) => {
             onClose();
@@ -310,7 +319,7 @@ export function OrderPaymentsSheet({
             <p className="text-sm">
               Total del pedido: <Money exact amount={summary.totalCents / 100} />
               {" "}· Saldo a favor aplicado: <Money exact amount={summary.creditAppliedCents / 100} />
-              {!cancelled && <>{" "}· Pendiente por pagar: <Money exact amount={Math.max(0, summary.balanceCents) / 100} /></>}
+              {!cancelled && !converted && <>{" "}· Pendiente por pagar: <Money exact amount={Math.max(0, summary.balanceCents) / 100} /></>}
             </p>
             {(order.creditLedger ?? []).filter((entry) => entry.kind === "application").length > 0 && (
               <ul className="text-xs text-on-surface-soft space-y-0.5">
@@ -492,9 +501,9 @@ export function OrderPaymentsSheet({
             <div className="space-y-1">
               <p className="text-sm font-semibold text-on-surface">Mercancía en punto de venta: no se registran cobros aquí.</p>
               <p className="text-xs text-on-surface-soft">
-                Este pedido surtió un punto de venta; su venta y su cobro se registran en el corte del punto.
-                Los cobros ya registrados quedan como evidencia.
+                El saldo histórico no se incluye en el total por cobrar; el cobro se registra en el corte del punto. Los cobros ya registrados quedan como evidencia.
               </p>
+              <Button variant="ghost" size="sm" onClick={() => { onClose(); navigate("/ventas/puntos"); }}>Ir a Puntos de venta</Button>
             </div>
           ) : cancelled ? (
             <div className="space-y-1">
