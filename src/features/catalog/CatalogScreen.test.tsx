@@ -135,6 +135,25 @@ function changeSelect(label: string, value: string) {
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 }
 
+/**
+ * Real typing, one character at a time (the userEvent technique without the
+ * dependency): every keystroke commits through React's controlled value, so a
+ * value that gets trimmed/rewritten on re-render shows up here exactly as it
+ * does for an operator — the trailing Space of "Anillo dorado" is the
+ * regression that a single fireEvent.change can never catch.
+ */
+async function typeRealText(label: string, text: string) {
+  const input = screen.getByLabelText(label) as HTMLInputElement;
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!;
+  for (const char of text) {
+    fireEvent.keyDown(input, { key: char });
+    setter.call(input, input.value + char);
+    fireEvent.input(input);
+    fireEvent.keyUp(input, { key: char });
+  }
+  return input;
+}
+
 async function renderCatalog(state: AppState) {
   const Wrapper = withState(state);
   const view = render(<Wrapper><CatalogScreen /></Wrapper>);
@@ -175,6 +194,115 @@ afterEach(() => {
 });
 
 describe("CatalogScreen filtro por categoría real", () => {
+  it("combina búsqueda sin acentos, categoría y disponibilidad, y Limpiar restaura el catálogo", async () => {
+    const state = sortFilterState();
+    state.products[0] = { ...state.products[0], name: "Anillo Corazón", sku: "ANI-01" };
+    state.products[1] = { ...state.products[1], name: "Anillo corazon plata", sku: "ANI-02" };
+    const view = await renderCatalog(state);
+    const names = () => Array.from(view.container.querySelectorAll("h3")).map((h) => h.textContent ?? "");
+
+    fireEvent.change(screen.getByLabelText("Buscar productos"), { target: { value: "corazon" } });
+    changeSelect("Categoría", CAT_ANILLOS);
+    changeSelect("Disponible", "positive");
+
+    await waitFor(() => expect(names()).toEqual(["Anillo Corazón"]));
+    expect(screen.getByText(/1 de 3 productos/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Limpiar filtros" }));
+    await waitFor(() => expect(names()).toHaveLength(3));
+  });
+
+  it("distingue existencia en cero, negativa y sin dato al filtrar", async () => {
+    const state = sortFilterState();
+    state.products.push(tieredProduct({ id: "p4", name: "Anillo sin dato", quantityOnHand: undefined }));
+    const view = await renderCatalog(state);
+    const names = () => Array.from(view.container.querySelectorAll("h3")).map((h) => h.textContent ?? "");
+
+    changeSelect("Disponible", "zero");
+    await waitFor(() => expect(names()).toEqual(["anillo perla"]));
+    changeSelect("Disponible", "negative");
+    await waitFor(() => expect(names()).toEqual(["Aretes Luna"]));
+    changeSelect("Disponible", "missing");
+    await waitFor(() => expect(names()).toEqual(["Anillo sin dato"]));
+  });
+
+  it("combina estado de publicación y rango de precio en filtros avanzados", async () => {
+    const state = sortFilterState();
+    state.products[0] = { ...state.products[0], status: "published", price: 320 };
+    state.products[1] = { ...state.products[1], status: "published", price: 150 };
+    state.products[2] = { ...state.products[2], status: "archived", price: 500 };
+    const view = await renderCatalog(state);
+    const names = () => Array.from(view.container.querySelectorAll("h3")).map((h) => h.textContent ?? "");
+
+    fireEvent.click(screen.getByRole("button", { name: "Más filtros" }));
+    changeSelect("Publicación", "published");
+    fireEvent.change(screen.getByLabelText("Precio desde"), { target: { value: "200" } });
+    await waitFor(() => expect(names()).toEqual(["Anillo Blossom"]));
+    fireEvent.click(screen.getByRole("button", { name: "Ver 1 productos" }));
+    expect(screen.queryByRole("dialog", { name: "Más filtros" })).toBeNull();
+  });
+
+  it("encuentra la clave de color y deja visible el color de la variante en el resultado", async () => {
+    const state = sortFilterState();
+    state.products[0] = {
+      ...state.products[0],
+      sku: "ANI",
+      variants: [{ ...variant("v1", "Dóral", 3), sku: "ANI-D" }],
+    };
+    const view = await renderCatalog(state);
+
+    fireEvent.change(screen.getByLabelText("Buscar productos"), { target: { value: "ani-d" } });
+    await waitFor(() => expect(cardNames()).toEqual(["Anillo Blossom"]));
+    expect(view.container.textContent).toContain("Dóral");
+    expect(view.container.textContent).toContain("ANI-D");
+  });
+
+  it("encuentra la clave compuesta que se muestra para una variante, en búsqueda y filtros", async () => {
+    const state = sortFilterState();
+    state.products[0] = {
+      ...state.products[0],
+      sku: "ANI-01",
+      variants: [{ ...variant("v1", "Dóral", 3), skuSuffix: "D" }],
+    };
+    const view = await renderCatalog(state);
+    const names = () => Array.from(view.container.querySelectorAll("h3")).map((h) => h.textContent ?? "");
+
+    expect(screen.getAllByText("Comprometido").some((label) => label.className.includes("whitespace-nowrap"))).toBe(true);
+
+    fireEvent.change(screen.getByLabelText("Buscar productos"), { target: { value: "ani-01-d" } });
+    await waitFor(() => expect(names()).toEqual(["Anillo Blossom"]));
+    fireEvent.change(screen.getByLabelText("Buscar productos"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Más filtros" }));
+    fireEvent.change(screen.getByLabelText("Color o clave de variante"), { target: { value: "ani-01-d" } });
+    await waitFor(() => expect(names()).toEqual(["Anillo Blossom"]));
+  });
+
+  it("filtra disponible, comprometido y físico con las mismas reservas que muestra la ficha", async () => {
+    const state = sortFilterState();
+    state.products[0] = { ...state.products[0], quantityOnHand: 0 };
+    state.products[1] = { ...state.products[1], quantityOnHand: 4 };
+    const now = "2026-11-10T10:00:00.000Z";
+    state.orders = [
+      { id: "order_p1", storeId: OLIVIA, items: [{ lineId: "l1", productId: "p1", productName: "Anillo Blossom", quantity: 2, unitPrice: 300, subtotal: 600 }], deposit: 0, orderStatus: "confirmed", paymentStatus: "unpaid", schemaVersion: 2, createdAt: now, updatedAt: now },
+      { id: "order_p2", storeId: OLIVIA, items: [{ lineId: "l2", productId: "p2", productName: "anillo perla", quantity: 1, unitPrice: 300, subtotal: 300 }], deposit: 0, orderStatus: "confirmed", paymentStatus: "unpaid", schemaVersion: 2, createdAt: now, updatedAt: now },
+    ] as never;
+    const view = await renderCatalog(state);
+    const names = () => Array.from(view.container.querySelectorAll("h3")).map((h) => h.textContent ?? "");
+
+    changeSelect("Ordenar por", "committed");
+    await waitFor(() => expect(names()).toEqual(["Anillo Blossom", "anillo perla", "Aretes Luna"]));
+    changeSelect("Ordenar por", "physical");
+    await waitFor(() => expect(names()).toEqual(["Aretes Luna", "Anillo Blossom", "anillo perla"]));
+
+    fireEvent.click(screen.getByRole("button", { name: "Más filtros" }));
+    changeSelect("Comprometido", "positive");
+    await waitFor(() => expect(names()).toHaveLength(2));
+    changeSelect("Físico", "positive");
+    await waitFor(() => expect(names()).toEqual(["Anillo Blossom", "anillo perla"]));
+    changeSelect("Comprometido", "all");
+    changeSelect("Físico", "negative");
+    await waitFor(() => expect(names()).toEqual(["Aretes Luna"]));
+  });
+
   it("separa fichas fusionadas en Archivados y el enlace abre el diseño unificado", async () => {
     const state = sortFilterState();
     state.products.push(tieredProduct({
@@ -527,9 +655,9 @@ describe("CatalogScreen orden", () => {
     changeSelect("Ordenar por", "name");
     expect(cardNames()).toEqual(["Anillo Blossom", "anillo perla", "Aretes Luna"]);
 
-    const toggle = within(container).getByLabelText("Orden ascendente");
+    const toggle = within(container).getByRole("button", { name: /Cambiar dirección/ });
     fireEvent.click(toggle);
-    expect(within(container).getByLabelText("Orden descendente")).toBeTruthy();
+    expect(within(container).getByRole("button", { name: /Orden: .*\. Cambiar dirección/ })).toBeTruthy();
     expect(cardNames()).toEqual(["Aretes Luna", "anillo perla", "Anillo Blossom"]);
   });
 
@@ -539,7 +667,7 @@ describe("CatalogScreen orden", () => {
     changeSelect("Ordenar por", "price");
     expect(cardNames()).toEqual(["Aretes Luna", "Anillo Blossom", "anillo perla"]);
 
-    fireEvent.click(screen.getByLabelText("Orden ascendente"));
+    fireEvent.click(screen.getByRole("button", { name: /Cambiar dirección/ }));
     expect(cardNames()).toEqual(["Anillo Blossom", "anillo perla", "Aretes Luna"]);
   });
 
@@ -554,14 +682,14 @@ describe("CatalogScreen orden", () => {
 describe("CatalogScreen cobertura extra de direcciones y filtro vacío", () => {
   it("cambiar la dirección en el orden por defecto muestra los más antiguos primero", async () => {
     await renderCatalog(sortFilterState());
-    fireEvent.click(screen.getByLabelText("Orden descendente"));
+    fireEvent.click(screen.getByRole("button", { name: /Cambiar dirección/ }));
     expect(cardNames()).toEqual(["Anillo Blossom", "anillo perla", "Aretes Luna"]);
   });
 
   it("orden por stock en descendente: mayores existencias primero", async () => {
     await renderCatalog(sortFilterState());
     changeSelect("Ordenar por", "stock");
-    fireEvent.click(screen.getByLabelText("Orden ascendente"));
+    fireEvent.click(screen.getByRole("button", { name: /Cambiar dirección/ }));
     expect(cardNames()).toEqual(["Anillo Blossom", "anillo perla", "Aretes Luna"]);
   });
 
@@ -697,13 +825,61 @@ describe("CatalogScreen · no perder el editor por un cierre (#461)", () => {
 describe("CatalogScreen · buscador (#461)", () => {
   it("busca por nombre sin acentos ni mayúsculas y por clave; cuenta y limpia", async () => {
     await renderCatalog(sortFilterState());
-    fireEvent.change(await screen.findByLabelText("Buscar"), { target: { value: "BLOSSOM" } });
+    fireEvent.change(await screen.findByLabelText("Buscar productos"), { target: { value: "BLOSSOM" } });
     await waitFor(() => expect(cardNames()).toEqual(["Anillo Blossom"]));
-    fireEvent.change(screen.getByLabelText("Buscar"), { target: { value: "ARETES" } });
+    fireEvent.change(screen.getByLabelText("Buscar productos"), { target: { value: "ARETES" } });
     await waitFor(() => expect(cardNames()).toEqual(["Aretes Luna"]));
-    fireEvent.change(screen.getByLabelText("Buscar"), { target: { value: "zzz" } });
+    fireEvent.change(screen.getByLabelText("Buscar productos"), { target: { value: "zzz" } });
     await waitFor(() => expect(screen.getByText(/Sin resultados/)).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "Limpiar" }));
+    fireEvent.click(screen.getByRole("button", { name: "Limpiar filtros" }));
     await waitFor(() => expect(cardNames().length).toBe(3));
   });
+
+  it("espacio real de teclado: «Anillo dorado» tecleado letra por letra conserva el espacio y filtra", async () => {
+    const state = sortFilterState();
+    state.products[0] = { ...state.products[0], name: "Anillo dorado", sku: "DOR-01" };
+    state.products[1] = { ...state.products[1], name: "Aretes Luna", sku: "ARE-02" };
+    await renderCatalog(state);
+
+    // Regression (PO, producción 1.30.0): the controlled value was trimmed
+    // before re-rendering, so a real Space press vanished from the box and
+    // the query became «Anillodorado». One fireEvent.change with the full
+    // string cannot reproduce it; per-keystroke commits can.
+    const input = await typeRealText("Buscar productos", "Anillo dorado");
+    expect(input.value).toBe("Anillo dorado");
+    await waitFor(() => expect(cardNames()).toEqual(["Anillo dorado"]));
+  });
+
+  it("Fecha de alta: etiqueta explica el registro, la fecha es consultable al ordenar y la dirección se lee como resultado", async () => {
+    const state = sortFilterState();
+    // alta vs modificación: p1 editada DESPUÉS pero registrada ANTES que p2.
+    state.products[0] = { ...state.products[0], name: "Anillo Corazón", createdAt: "2026-08-01", updatedAt: "2026-09-01" };
+    state.products[1] = { ...state.products[1], name: "anillo perla", createdAt: "2026-08-05", updatedAt: "2026-08-02" };
+    // empate de alta: desempate determinista por nombre.
+    state.products[2] = { ...state.products[2], name: "Aretes Luna", createdAt: "2026-08-05" };
+    await renderCatalog(state);
+
+    changeSelect("Ordenar por", "createdAt");
+    // Dirección comprensible y por defecto vigente: recientes primero.
+    expect(screen.getByRole("button", { name: /Más recientes primero/ })).toBeTruthy();
+    // La ficha consultada al ordenar: alta es-MX, no la modificación (p1 editada el 1-sep sigue siendo alta 1-ago).
+    expect(screen.getByText("Fecha de alta: 1 ago 2026")).toBeTruthy();
+    expect(screen.getAllByText("Fecha de alta: 5 ago 2026")).toHaveLength(2);
+    // Orden por alta descendente con empate resuelto por nombre: perla < Luna? No — "anillo perla" vs "Aretes Luna" (es collation).
+    await waitFor(() => expect(cardNames()).toEqual(["anillo perla", "Aretes Luna", "Anillo Corazón"]));
+
+    // Invertir: más antiguas primero, misma fecha consultable.
+    fireEvent.click(screen.getByRole("button", { name: /Cambiar dirección/ }));
+    await waitFor(() => expect(screen.getByRole("button", { name: /Más antiguas primero/ })).toBeTruthy());
+    await waitFor(() => expect(cardNames()).toEqual(["Anillo Corazón", "anillo perla", "Aretes Luna"]));
+  });
+
+  it("Fecha de alta sin dato válido: «Fecha no disponible» y orden determinista", async () => {
+    const state = sortFilterState();
+    state.products[0] = { ...state.products[0], name: "Anillo Corazón", createdAt: "" };
+    await renderCatalog(state);
+    changeSelect("Ordenar por", "createdAt");
+    expect(screen.getByText(/Fecha no disponible/)).toBeTruthy();
+  });
+
 });
