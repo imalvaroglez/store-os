@@ -2,7 +2,7 @@ name: CI
 
 # CI/CD pipeline. Vercel Git auto-deploy is disabled; deploys run only after
 # build-test and rules-and-e2e pass.
-#   - PR / branch push → validation with dev credentials and Firebase emulators.
+#   - PR / push to main → validation with dev credentials and Firebase emulators.
 #   - Push to main with runtime changes → dev functions (verified) → dev rules + Vercel Preview.
 #   - Governance/tooling-only changes → PR/branch validation, without a main-push deploy.
 #   - Manual main run with release_production=true → release guard →
@@ -16,7 +16,7 @@ on:
   merge_group:
   push:
     # A push to main validates and publishes only to the dev Preview target.
-    branches: ['**']
+    branches: [main]
   workflow_dispatch:
     inputs:
       release_production:
