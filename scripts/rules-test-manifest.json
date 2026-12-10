@@ -210,6 +210,21 @@
       "file": "src/app/firebase/storage.rules.matrix.test.ts",
       "runner": "storage",
       "required": true
+    },
+    {
+      "file": "src/app/firebase/convertedOrderLocks.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/financialLifecycle.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/settlementClose.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
     }
   ]
 }

@@ -379,7 +379,7 @@ describe("#402 limpieza de ruido en Estrategia de precios", () => {
       { id: "m1", name: "Caja", unit: "pieza" as const, estimatedCost: 8, createdAt: "", updatedAt: "" },
       { id: "m2", name: "Bolsa", unit: "pieza" as const, estimatedCost: 3, createdAt: "", updatedAt: "" },
     ],
-    byTier: Object.fromEntries(configured.map((tierId) => [tierId, { perPiece: [{ materialId: "m1", quantity: 1 }] }])),
+    byTier: Object.fromEntries(configured.map((tierId) => [tierId, { perPiece: [{ materialId: "m1", units: 1 }] }])),
   }) as unknown as StorePackaging;
 
   it("estado 1 — todos sin configurar: EXACTAMENTE un aviso neutro, sin rojo informativo, con acción a Empaques", async () => {

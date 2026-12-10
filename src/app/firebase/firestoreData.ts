@@ -18,6 +18,7 @@ import {
   query,
   runTransaction,
   setDoc,
+  type DocumentData,
   type Transaction,
   type Unsubscribe,
   updateDoc,
@@ -53,7 +54,9 @@ import { rulesSignature } from "../../lib/pricingRules";
 import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../features/orders/installments";
 import { DeliveryEvidenceError, deliveryEvidenceError, deliveryValidationError, orderFullyDelivered } from "../../lib/deliveries";
 import { buildManualPriceEvents, priceChangeEvent, type PriceChangeEvent, type RuleChangeEvent } from "../../lib/priceDiagnostics";
-import { buildCloseSnapshot, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
+import { buildCloseSnapshot, CloseSourcesConflict, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
+import type { HistoricalFinancialAdjustment } from "../../lib/monthlyClose";
+import { validPeriod, type SettlementCloseEvidence } from "../../lib/orderSettlement";
 import { buildProfitDistributionDoc, type ProfitDistributionDoc } from "../../lib/profitDistribution";
 import {
   INHERITED_DEPOSIT_PAYMENT_ID,
@@ -64,12 +67,12 @@ import {
 } from "../../features/orders/payments";
 import { incidentsRefundCommittedCents, incidentsSaleAdjustmentCents, orderAmountCents } from "../../lib/orderMoney";
 import { normalizeEmail, type AppUser } from "./auth";
-import type { AppState, Store, Storefront, Product, ProductVariant, VariantSize, Customer, Order, Category, Supplier, Purchase, OrderPayment, OrderCreditLedgerEntry, LooseExpense, ExpenseAssignment, OrderSaleExpense, SupplyConsumption, StorePackaging, PricingRulesConfig, PricingRule, OrderDelivery, CardPayment, StoreFinancials } from "../../types";
+import type { AppState, Store, Storefront, Product, ProductVariant, VariantSize, Order, Category, Purchase, OrderPayment, OrderCreditLedgerEntry, LooseExpense, ExpenseAssignment, OrderSaleExpense, SupplyConsumption, StorePackaging, PricingRulesConfig, PricingRule, OrderDelivery, CardPayment, StoreFinancials, PointOfSale } from "../../types";
 import { applyCreditTrusted, releaseCreditTrusted } from "./creditFunctions";
 import { convertOrderTrusted, type ConvertOrderResult } from "./pointFunctions";
 import { IncidentEvidenceError, agreedSolutionStuckReason, incidentEvidenceError, incidentState } from "../../features/orders/incidents";
 import { reconcileIncidentMoney, restitutionReleasedCents } from "../../features/orders/incidentMoney";
-import type { OrderIncident, OrderIncidentEvent, RankingConfirmation, PointEntry, PointOfSale, PointExhibitor, PointOperation } from "../../types";
+import type { OrderIncident, OrderIncidentEvent, RankingConfirmation, PointEntry, PointOperation } from "../../types";
 import { formatMoneyExact, publicPrice } from "../../lib/money";
 import { tiersForStore, defaultTier } from "../../lib/pricing";
 import { sameCommissionRate, storedCommissionRate, type CommissionFraction } from "../../lib/pointCutCommission";
@@ -97,10 +100,14 @@ export const COLLECTIONS = ["stores", "products", "categories", "suppliers", "pu
 // (callable-only writes; never in COLLECTIONS) — merchandise entries and
 // operations, plus the Exhibidores registry (pointExhibitors).
 const POINT_LISTENERS = ["points", "pointEntries", "pointOperations", "pointExhibitors"] as const;
+const CLOUD_STATE_COLLECTIONS = [
+  "products", "categories", "suppliers", "purchases", "customers", "orders", "expenses",
+  "supplierLinks", "rankingConfirmations", ...POINT_LISTENERS,
+] as const;
 type CollectionName = (typeof COLLECTIONS)[number];
 
-/** Load all cloud data visible to the user. */
-export async function loadCloudState(user: AppUser): Promise<AppState> {
+/** Load the authorized store directory; business documents arrive via listeners. */
+export async function loadCloudState(user: AppUser, requestedStoreId?: string | null): Promise<AppState> {
   const { db } = getFirebase();
 
   // Super_admins can operate every store, so they need the complete business
@@ -120,151 +127,106 @@ export async function loadCloudState(user: AppUser): Promise<AppState> {
     stores = snap.docs.map((d) => ({ ...(d.data() as Store), id: d.id }));
   }
 
-  const storeIds = stores.map((s) => s.id);
-
-  // Fetch each entity collection scoped to the accessible stores. For a
-  // super_admin this is the full collection (no `in`-query size limit); for
-  // members it remains scoped to their store set.
-  async function forStores<T extends { storeId: string }>(name: "products" | "categories" | "suppliers" | "purchases" | "customers" | "orders" | "expenses" | "supplierLinks" | "rankingConfirmations" | "points" | "pointEntries" | "pointOperations" | "pointExhibitors"): Promise<T[]> {
-    if (storeIds.length === 0) return [];
-    const q = user.role === "super_admin"
-      ? collection(db, name)
-      : query(collection(db, name), where("storeId", "in", storeIds));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ ...(d.data() as T), id: d.id }));
-  }
-
-  const [products, categories, suppliers, purchases, customers, orders, expenses, supplierLinks, rankingConfirmations, points, pointEntries, pointOperations, pointExhibitors] = await Promise.all([
-    forStores<Product>("products"),
-    forStores<Category>("categories"),
-    forStores<Supplier>("suppliers"),
-    forStores<Purchase>("purchases"),
-    forStores<Customer>("customers"),
-    forStores<Order>("orders"),
-    forStores<LooseExpense>("expenses"),
-    // #211: confirmed supplier-code associations, same store scoping.
-    forStores<SupplierProductLink>("supplierLinks" as never),
-    forStores<RankingConfirmation>("rankingConfirmations" as never),
-    // #524: points of sale, their stock evidence and the Exhibidores registry.
-    forStores<PointOfSale>("points"),
-    forStores<PointEntry>("pointEntries"),
-    forStores<PointOperation>("pointOperations"),
-    forStores<PointExhibitor>("pointExhibitors"),
-  ]);
+  // Preserve the current selection when it is still accessible; otherwise
+  // keep the existing first-accessible-store fallback. `null` is an explicit
+  // request to stay in the store picker, while `undefined` means initial load.
+  const activeStoreId = requestedStoreId === null
+    ? null
+    : stores.find((store) => store.id === requestedStoreId)?.id ?? stores[0]?.id ?? null;
 
   return {
     stores,
-    activeStoreId: stores[0]?.id ?? null,
-    products,
-    categories,
-    suppliers,
-    purchases,
-    customers,
-    orders,
-    expenses,
-    supplierLinks,
-    rankingConfirmations,
-    points,
-    pointEntries,
-    pointOperations,
-    pointExhibitors,
+    activeStoreId,
+    products: [],
+    categories: [],
+    suppliers: [],
+    purchases: [],
+    customers: [],
+    orders: [],
+    expenses: [],
+    supplierLinks: [],
+    rankingConfirmations: [],
+    points: [],
+    pointEntries: [],
+    pointOperations: [],
+    pointExhibitors: [],
   };
 }
 
-/** Subscribe to live cloud updates; returns an unsubscribe. */
+/** Subscribe to store metadata and live business updates for the active store. */
 export function subscribeCloudState(
   user: AppUser,
+  initialState: AppState,
   onChange: (state: AppState) => void,
-  onError?: (error: Error) => void
+  onError?: (error: Error) => void,
+  onStoresChange?: (stores: Store[]) => void
 ): Unsubscribe {
   const { db } = getFirebase();
-  // Both roles subscribe to the stores they can see, then scope entity listeners
-  // by those store ids (see below). A super_admin sees every full store doc;
-  // members see only their member stores.
+  const activeStoreId = initialState.activeStoreId;
+  let currentState = initialState;
+  const initialCollections = new Set<(typeof CLOUD_STATE_COLLECTIONS)[number]>();
+  let ready = !activeStoreId;
+  // The directory is needed by the store picker. Its updates do not reload
+  // business collections, so an inactive store cannot cause a full reload.
   const storesQ =
     user.role === "super_admin"
       ? collection(db, "stores")
       : query(collection(db, "stores"), where("memberUids", "array-contains", user.uid));
 
-  // Re-load everything on any entity change. Watch all four collections so edits
-  // made on another device propagate live (not just stores).
-  //
-  // Scoping: members use `where("storeId", "in", [...])` and must NEVER
-  // receive another store's entities over the wire. A super_admin uses the
-  // full entity collection, which avoids the Firestore `in` limit.
-  // If the member is added to a NEW store mid-session, the scoped storesQ
-  // listener fires → triggerReload → loadCloudState re-reads everything (now
-  // including the new store), so the data still arrives via the full reload path.
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  // ponytail: trailing debounce is enough — we don't need leading-edge delivery.
-  // 150ms coalesces the near-simultaneous fires from a multi-collection write
-  // into one loadCloudState call.
-  const DEBOUNCE_MS = 150;
-  const triggerReload = () => {
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(async () => {
-      timer = null;
-      try {
-        onChange(await loadCloudState(user));
-      } catch (error) {
-        onError?.(error instanceof Error ? error : new Error("Firestore request failed."));
-      }
-    }, DEBOUNCE_MS);
-  };
+  let tornDown = false;
+  // loadCloudState has already confirmed an empty directory with the server;
+  // don't mistake the listener's initial empty cache snapshot for an outage.
+  let directoryServerConfirmedEmpty = initialState.stores.length === 0;
 
   const unsubscribers: Unsubscribe[] = [];
-  // If teardown runs before the member's one-shot store read resolves, stop
-  // registering listeners (and avoid leaking after teardown).
-  let tornDown = false;
+  try {
+    unsubscribers.push(onSnapshot(
+      storesQ,
+      (snap) => {
+        if (tornDown) return;
+        if (!snap.metadata.fromCache) directoryServerConfirmedEmpty = snap.empty;
+        if (emptySnapshotFromCacheIsFailure(snap)) {
+          if (!directoryServerConfirmedEmpty) onError?.(new Error(STARTUP_LOAD_ERROR));
+          return;
+        }
+        const stores = snap.docs.map((record) => ({ ...(record.data() as Store), id: record.id }));
+        currentState = { ...currentState, stores };
+        onStoresChange?.(stores);
+      },
+      onError
+    ));
 
-  // Stores listener is always live — storesQ is already role-scoped above.
-  // #554: an empty-from-cache delivery (backend unreachable, nothing cached)
-  // is an error to surface, never a "0 stores" ready state.
-  unsubscribers.push(onSnapshot(
-    storesQ,
-    (snap) => {
-      if (emptySnapshotFromCacheIsFailure(snap)) {
-        onError?.(new Error(STARTUP_LOAD_ERROR));
-        return;
+    if (activeStoreId) {
+      for (const name of CLOUD_STATE_COLLECTIONS) {
+        const entityQ = query(collection(db, name), where("storeId", "==", activeStoreId));
+        let receivedInitialSnapshot = false;
+        unsubscribers.push(onSnapshot(entityQ, { includeMetadataChanges: true }, (snap) => {
+          if (tornDown) return;
+          // An empty local cache is not evidence that this store has no business
+          // records. Wait for the server snapshot before publishing readiness;
+          // otherwise an offline store switch flashes a false empty workspace.
+          if (emptySnapshotFromCacheIsFailure(snap)) return;
+          const records = snap.docs.map((record) => ({ ...(record.data() as { storeId: string }), id: record.id }));
+          currentState = { ...currentState, [name]: records } as AppState;
+          if (!receivedInitialSnapshot) {
+            receivedInitialSnapshot = true;
+            initialCollections.add(name);
+          }
+          if (!ready && initialCollections.size === CLOUD_STATE_COLLECTIONS.length) ready = true;
+          if (ready) onChange(currentState);
+        }, onError));
       }
-      triggerReload();
-    },
-    onError
-  ));
-
-  // Members use storeId-filtered listeners because Firestore rules cannot use
-  // rules as filters. Super_admins can use full collection listeners because
-  // their role is independent of resource data and avoids the `in` limit.
-  // If a member is added to a new store mid-session, storesQ fires and the full
-  // state reloads; the next subscription is scoped to the new store set.
-  function registerEntityListeners(storeIds: string[]) {
-    if (tornDown) return;
-    if (storeIds.length === 0 && user.role !== "super_admin") return;
-    for (const name of ["products", "categories", "suppliers", "purchases", "customers", "orders", "expenses", ...POINT_LISTENERS] as const) {
-      const entityQ = user.role === "super_admin"
-        ? collection(db, name)
-        : query(collection(db, name), where("storeId", "in", storeIds));
-      unsubscribers.push(onSnapshot(entityQ, triggerReload, onError));
+    } else {
+      onChange(currentState);
     }
+  } catch (error) {
+    tornDown = true;
+    for (const unsubscribe of unsubscribers) unsubscribe();
+    throw error;
   }
-
-  // Read accessible stores once, then register scoped listeners.
-  getDocs(storesQ)
-    .then((snap) => {
-      // Both roles receive stores/{id} docs here; the super_admin query is global
-      // and the member query is scoped by membership. Both yield store ids.
-      registerEntityListeners(snap.docs.map((d) => d.id));
-    })
-    .catch((error) => {
-      onError?.(error instanceof Error ? error : new Error("Firestore request failed."));
-    });
 
   return () => {
     tornDown = true;
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
-    }
     for (const fn of unsubscribers) fn();
   };
 }
@@ -649,6 +611,16 @@ export async function loadProfitDistributions(
     .sort((a, b) => (a.authorizedAt < b.authorizedAt ? -1 : 1));
 }
 
+export class ProfitDistributionHistoryUnavailableError extends Error {
+  readonly cause: unknown;
+
+  constructor(cause?: unknown) {
+    super("Profit distribution history is unavailable");
+    this.name = "ProfitDistributionHistoryUnavailableError";
+    this.cause = cause;
+  }
+}
+
 /** #459: authorize a distribution — IDEMPOTENT per period; rules enforce
  * OWNER-ONLY (same contract as closes).
  * #459 r4 (CRÍTICO): existence is checked with the store-scoped QUERY — a
@@ -670,6 +642,13 @@ export async function authorizeProfitDistribution(
   const ref = doc(db, "profitDistributions", doc_.id);
   const existing = await getDoc(ref);
   if (existing.exists()) return { id: doc_.id };
+  // A new authorization cannot proceed on an unknown period history. Keep this
+  // precondition in the shared persistence helper as well as in the screen.
+  try {
+    await loadProfitDistributions(doc_.storeId, doc_.period);
+  } catch (cause) {
+    throw new ProfitDistributionHistoryUnavailableError(cause);
+  }
   try {
     await setDoc(ref, doc_ as unknown as Record<string, unknown>);
     return { id: doc_.id };
@@ -688,12 +667,14 @@ export async function authorizeProfitDistribution(
 /** #458: read the latest AUTHORIZED close snapshot for a period (if any). */
 export async function loadLatestClose(
   storeId: string,
-  period: string
+  period: string,
+  fromServer = false,
 ): Promise<(CloseSnapshotDoc & { id: string }) | null> {
   const { db } = getFirebase();
-  const snap = await getDocs(
+  const snap = await (fromServer ? getDocsFromServer : getDocs)(
     query(collection(db, "closes"), where("storeId", "==", storeId), where("period", "==", period))
   );
+  if (fromServer && snap.metadata.hasPendingWrites) throw new CloseSourcesConflict();
   const docs = snap.docs.map((d) => ({ ...(d.data() as CloseSnapshotDoc), id: d.id }));
   if (docs.length === 0) return null;
   return docs.sort((a, b) => (b.version ?? 0) - (a.version ?? 0))[0];
@@ -763,14 +744,103 @@ export async function updatePointCommission(
   });
 }
 
+/** The close needs complete server reads scoped to its own store. */
+export async function loadCloseCore(storeId: string) {
+  const { db } = getFirebase();
+  async function read<T>(name: string): Promise<Array<T & { id: string }>> {
+    const snapshot = await getDocsFromServer(query(collection(db, name), where("storeId", "==", storeId)));
+    if (snapshot.metadata.hasPendingWrites) throw new CloseSourcesConflict();
+    return snapshot.docs.map((entry) => ({ ...(entry.data() as T), id: entry.id }));
+  }
+  const [rawOrders, expenses, pointOperations, points] = await Promise.all([
+    read<Order>("orders"), read<LooseExpense>("expenses"),
+    read<PointOperation>("pointOperations"), read<PointOfSale>("points"),
+  ]);
+  // Incomplete point evidence must not be silently omitted by the close.
+  const dated = (value: string | undefined) => !!value && /^\d{4}-\d{2}-\d{2}/.test(value)
+    && Number.isFinite(Date.parse(value));
+  for (const op of pointOperations) {
+    if (op.kind === "corte" && op.status !== "anulado"
+      && (!dated(op.effectiveDate) || !op.totals || !Number.isSafeInteger(op.totals.grossSaleCents)
+      || !Number.isSafeInteger(op.totals.commissionCents))) throw new CloseSourcesConflict();
+    if (op.kind === "cobro" && (!dated(op.date) || !Number.isSafeInteger(op.amountCents))) {
+      throw new CloseSourcesConflict();
+    }
+  }
+  const orders = rawOrders.map((order) => migrateOrder(order));
+  // Catalog prices are irrelevant here. Only a missing historical cost can
+  // need a server read of that particular product's transition base.
+  const productIds = new Set(orders.flatMap((order) => orderItems(order)
+    .flatMap((item) => item.cost === undefined && item.productId ? [item.productId] : [])));
+  const products = (await Promise.all([...productIds].map(async (id) => {
+    const snapshot = await getDocFromServer(doc(db, "products", id));
+    if (snapshot.metadata.hasPendingWrites) throw new CloseSourcesConflict();
+    if (snapshot.exists() && snapshot.get("storeId") === storeId) return { ...snapshot.data(), id } as Product;
+    return undefined;
+  }))).filter((product) => product !== undefined);
+  return { orders, expenses, products, pointOperations, points };
+}
+
+/** Read only the immutable financial adjustments for the reviewed month. */
+export async function loadHistoricalFinancialAdjustments(storeId: string, periodKey: string) {
+  const { db } = getFirebase();
+  const snapshot = await getDocsFromServer(query(collection(db, "closeAdjustments"),
+    where("storeId", "==", storeId), where("periodKey", "==", periodKey)));
+  if (snapshot.metadata.hasPendingWrites) throw new CloseSourcesConflict();
+  return snapshot.docs.flatMap((entry) => {
+    const data = entry.data();
+    if (data.kind !== "historical_delivery" && data.kind !== "stock_transfer") return [];
+    if (data.storeId !== storeId || data.periodKey !== periodKey || data.id !== entry.id
+      || typeof data.orderId !== "string" || typeof data.createdAt !== "string"
+      || typeof data.createdBy !== "string" || typeof data.evidenceRef !== "string") {
+      throw new CloseSourcesConflict();
+    }
+    return [data as HistoricalFinancialAdjustment];
+  });
+}
+
+/** Financial policy and documentary evidence share one immutable, store-scoped revision. */
+export async function loadSettlementCloseEvidence(storeId: string): Promise<SettlementCloseEvidence | undefined> {
+  const { db } = getFirebase();
+  const result = await getDocsFromServer(query(collection(db, "closeAdjustments"),
+    where("storeId", "==", storeId), where("kind", "==", "settlement_basis")));
+  if (result.metadata.hasPendingWrites) throw new CloseSourcesConflict();
+  const sorted = result.docs.map((doc) => ({ ...doc.data(), id: doc.id } as DocumentData)).sort((a, b) => a.revision - b.revision);
+  const record = (value: unknown) => !!value && typeof value === "object" && !Array.isArray(value);
+  for (const [index, data] of sorted.entries()) {
+    const evidence = data.evidence;
+    const expectedId = `${storeId}__settlement_basis__v${index + 1}`;
+    if (data.id !== expectedId || data.storeId !== storeId || data.revision !== index + 1
+      || data.supersedes !== (index > 0 ? sorted[index - 1].id : null)
+      || typeof data.createdAt !== "string" || !Number.isFinite(Date.parse(data.createdAt))
+      || typeof data.createdBy !== "string" || !data.createdBy.trim()
+      || !record(evidence) || !validPeriod(evidence.startsIn)
+      || (index > 0 && evidence.startsIn !== sorted[index - 1].evidence.startsIn)
+      || !record(evidence.orders) || !record(evidence.retainedCosts) || !record(evidence.expenses)
+      || Object.values(evidence.orders).some((proof) => !record(proof))
+      || Object.values(evidence.retainedCosts).some((proof) => !record(proof))
+      || Object.values(evidence.expenses).some((proof) => !record(proof))
+      || (evidence.pending !== undefined && (!Array.isArray(evidence.pending)
+        || evidence.pending.some((exception: Record<string, unknown>) =>
+          !record(exception) || !validPeriod(exception.period) || typeof exception.reference !== "string"
+          || typeof exception.reason !== "string" || (exception.scope !== undefined
+            && exception.scope !== "result" && exception.scope !== "collections"))))) {
+      throw new CloseSourcesConflict();
+    }
+  }
+  return sorted[sorted.length - 1]?.evidence as SettlementCloseEvidence | undefined;
+}
+
 /** #458: authorize the official close — IDEMPOTENT by deterministic doc id:
  * a retry (double click, reconnect) lands on the same doc and returns the
  * authorized snapshot without a second write. Firestore rules enforce
  * OWNER-ONLY creation (#202 closes contract); a rejected write propagates. */
 export async function authorizeMonthlyClose(
   snapshot: ReturnType<typeof buildCloseSnapshot>,
-  reviewedPointOperations?: PointOperation[]
+  reviewedPointOperations: PointOperation[],
+  isReviewCurrent: () => boolean,
 ): Promise<{ id: string; version: number }> {
+  if (snapshot.coverageComplete !== true || !isReviewCurrent?.()) throw new CloseSourcesConflict();
   const { db } = getFirebase();
   // #458 r3 (UX review): a DIRECT get of a doc that may not exist makes the
   // rules dereference resource.data on null → permission-denied (the FIRST
@@ -784,24 +854,22 @@ export async function authorizeMonthlyClose(
     return { id: sameIntent.docs[0].id, version: data.version ?? snapshot.version };
   }
   const revisionRef = doc(db, "adminStores", snapshot.storeId, "pointCloseRevisions", snapshot.period);
-  const pointRevision = reviewedPointOperations === undefined
-    ? undefined
-    : (await getDocFromServer(revisionRef)).data()?.revision ?? 0;
-  if (reviewedPointOperations !== undefined) {
-    const ops = await getDocsFromServer(query(collection(db, "pointOperations"), where("storeId", "==", snapshot.storeId)));
-    const currentOps = ops.docs.map((record) => ({ ...record.data(), id: record.id }) as PointOperation);
-    const reviewed = reviewedPointOperations.filter((op) => op.storeId === snapshot.storeId);
-    if (pointCloseSignature(currentOps, snapshot.period) !== pointCloseSignature(reviewed, snapshot.period)) {
-      throw pointCloseConflict();
-    }
+  const pointRevision = (await getDocFromServer(revisionRef)).data()?.revision ?? 0;
+  const ops = await getDocsFromServer(query(collection(db, "pointOperations"), where("storeId", "==", snapshot.storeId)));
+  const currentOps = ops.docs.map((record) => ({ ...record.data(), id: record.id }) as PointOperation);
+  const reviewed = reviewedPointOperations.filter((op) => op.storeId === snapshot.storeId);
+  if (pointCloseSignature(currentOps, snapshot.period) !== pointCloseSignature(reviewed, snapshot.period)) {
+    throw pointCloseConflict();
   }
   try {
-    await setDoc(doc(db, "closes", snapshot.id), {
-      ...snapshot,
-      ...(pointRevision === undefined ? {} : { pointRevision }),
+    // A transaction fails offline. A queued write could otherwise be sent
+    // after the operator's review has already become invalid.
+    await runTransaction(db, async (tx) => {
+      if (!isReviewCurrent()) throw new CloseSourcesConflict();
+      tx.set(doc(db, "closes", snapshot.id), { ...snapshot, pointRevision });
     });
   } catch (error) {
-    if (pointRevision !== undefined && (error as { code?: string })?.code === "permission-denied") {
+    if ((error as { code?: string })?.code === "permission-denied") {
       const latestRevision = (await getDocFromServer(revisionRef)).data()?.revision ?? 0;
       if (latestRevision !== pointRevision) throw pointCloseConflict();
     }
@@ -1078,7 +1146,7 @@ export function creditEditCoverageError(docData: Record<string, unknown> | undef
   // un-materialized deposit (#168 F2) — accumulator-only misses pre-payments
   // model docs and blocks legitimate edits with a misleading reason.
   const received = docReceivedCents((docData ?? {}) as Partial<Order> & Record<string, unknown>);
-  const total = Math.round(orderTotals(next).estimatedTotal * 100);
+  const total = orderAmountCents(orderTotals(next).estimatedTotal);
   if (consumed > 0 && consumed > Math.max(0, received - total)) {
     return `Este pedido sostiene ${formatMoneyExact(consumed / 100)} de saldo a favor ya usados en otros pedidos y el cambio dejaría ese dinero sin respaldo. Restituye ese saldo (o quita su uso) antes de guardar este cambio.`;
   }
@@ -1090,6 +1158,23 @@ export function creditEditCoverageError(docData: Record<string, unknown> | undef
 
 export class CreditCoverageError extends Error {}
 export class CreditCustomerChangeError extends Error {}
+
+/**
+ * #563: a converted order is HISTORY — its merchandise, sale and cobro live
+ * in the point of sale's cut. Every commercial/evidence transaction rejects
+ * it with the same explanation (where it is administered), BEFORE writing
+ * anything. The rules repeat the lock for direct client writes to
+ * `convertedToPointId`; only the conversion callable (Admin SDK) may set it.
+ */
+export const CONVERTED_ORDER_MESSAGE =
+  "Este pedido se convirtió en surtido de un punto de venta; su mercancía se administra en Puntos de venta.";
+export class ConvertedOrderError extends Error {}
+
+export function assertOrderNotConverted(data: Record<string, unknown>): void {
+  if (typeof data.convertedToPointId === "string" && data.convertedToPointId) {
+    throw new ConvertedOrderError(CONVERTED_ORDER_MESSAGE);
+  }
+}
 
 /**
  * #461: a color-level delta on a color that NOW sells by size. That color has
@@ -1164,6 +1249,11 @@ export async function saveOrderWithStockTx(
     // removes or reshapes it re-derives a smaller effective total and invents
     // saldo a favor; fail closed BEFORE any money/stock math runs. Edits
     // unrelated to the evidence (notes, other lines) pass untouched.
+    // #563: a converted order is history — the ordinary save is one of the
+    // paths that must reject it (the editor shows a read-only notice). It runs
+    // FIRST so the operator always gets the «where it is managed» explanation,
+    // not a line-level evidence error for a document that no longer edits.
+    if (previous) assertOrderNotConverted(snap.data() as Record<string, unknown>);
     const evidenceError = incidentEvidenceError(previous, orderItems(order));
     if (evidenceError) throw new IncidentEvidenceError(evidenceError);
     // #584: delivered pieces are evidence of what the clienta received — an
@@ -1577,6 +1667,9 @@ export async function registerOrderPaymentTx(
       }
       return { payments: [receipt], order };
     }
+    // #563: a converted order's cobro lives in the point's cut — reject the
+    // write with the Spanish explanation before any money math runs.
+    assertOrderNotConverted(orderSnap.data() as Record<string, unknown>);
     // #369: a cancelled order admits NO new cobros — the money has no exit
     // (compensations exclude cancelled orders, incidents reject them, and it
     // cannot be deleted with evidence). Signed adjustments (a devolución's
@@ -1762,6 +1855,8 @@ export async function materializeInheritedDepositTx(params: {
     if (!snap.exists()) throw new Error("No se encontró el pedido.");
     const data = snap.data() as Record<string, unknown>;
     if ((data.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
+    // #563: a converted order is history — this transaction is closed for it.
+    assertOrderNotConverted(data);
     if (data.inheritedDepositMaterialized === true) throw new Error("El anticipo ya está registrado.");
     if ("paymentsReceivedCents" in data) {
       throw new Error("El pedido ya tiene cobros: la fecha del anticipo se registra junto con el siguiente cobro.");
@@ -1893,6 +1988,10 @@ export async function deleteOrderWithStockTx(
     })) {
       throw new Error("El pedido tiene una incidencia con pieza retenida. Líbrala (autorizar venta, baja o reemplazo del proveedor) antes de borrar el pedido.");
     }
+    // #563: a converted order backs the point of sale's entries and cuts —
+    // deleting it would strand that evidence. Same Spanish explanation the
+    // rules denial would lack.
+    assertOrderNotConverted(snap.data() as Record<string, unknown>);
     const previous = migrateOrder({ ...snap.data(), id: orderId });
     if ((previous.revision ?? 0) !== expectedRevision) throw new StaleOrderError();
     // A zero accumulator can still have payments and offsetting adjustments.
@@ -3157,6 +3256,8 @@ export async function openIncidentTx(params: {
     const data = snap.data() as Record<string, unknown>;
     if ((data.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
     if (data.orderStatus === "cancelled") throw new Error("Un pedido cancelado no admite incidencias.");
+    // #563: a converted order's merchandise moves live in the point's cut.
+    assertOrderNotConverted(data);
     const incidents = Array.isArray(data.incidents) ? [...(data.incidents as OrderIncident[])] : [];
     if (incidents.some((existing) => existing.id === incident.id)) return migrateOrder({ ...data, id: orderId });
     if (!incident.events?.some((event) => event.kind === "opened")) {
@@ -3200,6 +3301,8 @@ export async function applyIncidentEventTx(params: {
     if (!snap.exists()) throw new Error("No se encontró el pedido.");
     const data = snap.data() as Record<string, unknown>;
     if ((data.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
+    // #563: a converted order is history — this transaction is closed for it.
+    assertOrderNotConverted(data);
     const incidents = Array.isArray(data.incidents) ? (data.incidents as OrderIncident[]) : [];
     const index = incidents.findIndex((existing) => existing.id === incidentId);
     if (index < 0) throw new Error("No se encontró la incidencia.");
@@ -3665,6 +3768,8 @@ export async function assignExpenseTx(params: {
       if (!orderSnap.exists()) throw new Error("No se encontró el pedido.");
       const orderData = orderSnap.data() as Record<string, unknown>;
       if ((orderData.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
+      // #563: a converted order is history — this transaction is closed for it.
+      assertOrderNotConverted(orderData);
       const charge: OrderSaleExpense = {
         id: `asg_${assignment.id}`,
         at: assignment.at,
@@ -3721,6 +3826,8 @@ export async function consumeSupplyTx(params: {
       if (!orderSnap.exists()) throw new Error("No se encontró el pedido.");
       const orderData = orderSnap.data() as Record<string, unknown>;
       if ((orderData.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
+      // #563: a converted order is history — this transaction is closed for it.
+      assertOrderNotConverted(orderData);
     }
     const updatedAt = consumption.at;
     const nextSupply = {
@@ -3770,6 +3877,8 @@ export async function registerDeliveryTx(params: {
     if (!snap.exists()) throw new Error("No se encontró el pedido.");
     const data = snap.data() as Record<string, unknown>;
     if ((data.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
+    // #563: a converted order is history — this transaction is closed for it.
+    assertOrderNotConverted(data);
     if (data.orderStatus === "cancelled") throw new Error("Un pedido cancelado no admite entregas.");
     const deliveries = Array.isArray(data.deliveries) ? [...(data.deliveries as OrderDelivery[])] : [];
     // Idempotent retry: the same intent id already landed — nothing to do.
@@ -4087,9 +4196,10 @@ export function adoptedCostBaseDocId(storeId: string, productId: string, variant
   return `${storeId}__${productId}__${variantId ?? "-"}`;
 }
 
-export async function loadAdoptedCostBases(storeId: string): Promise<Array<AdoptedCostBaseDoc & { id: string }>> {
+export async function loadAdoptedCostBases(storeId: string, fromServer = false): Promise<Array<AdoptedCostBaseDoc & { id: string }>> {
   const { db } = getFirebase();
-  const snap = await getDocs(query(collection(db, "costBases"), where("storeId", "==", storeId)));
+  const snap = await (fromServer ? getDocsFromServer : getDocs)(query(collection(db, "costBases"), where("storeId", "==", storeId)));
+  if (fromServer && snap.metadata.hasPendingWrites) throw new CloseSourcesConflict();
   return snap.docs.map((entry) => ({ ...(entry.data() as AdoptedCostBaseDoc), id: entry.id }));
 }
 
@@ -4106,12 +4216,16 @@ export async function adoptCostBase(base: AdoptedCostBaseDoc): Promise<AdoptedCo
   });
 }
 
-export async function loadOrderPaymentsDocs(orderIds: string[]): Promise<Record<string, OrderPayment[]>> {
+export async function loadOrderPaymentsDocs(orderIds: string[], fromServer = false): Promise<Record<string, OrderPayment[]>> {
   const { db } = getFirebase();
   const result: Record<string, OrderPayment[]> = {};
-  for (const orderId of orderIds) {
-    const snap = await getDocs(query(collection(db, "orders", orderId, "payments")));
-    result[orderId] = snap.docs.map((doc) => ({ ...(doc.data() as OrderPayment), id: doc.id }));
+  const batchSize = fromServer ? 8 : 1;
+  for (let start = 0; start < orderIds.length; start += batchSize) {
+    await Promise.all(orderIds.slice(start, start + batchSize).map(async (orderId) => {
+      const snap = await (fromServer ? getDocsFromServer : getDocs)(collection(db, "orders", orderId, "payments"));
+      if (fromServer && snap.metadata.hasPendingWrites) throw new CloseSourcesConflict();
+      result[orderId] = snap.docs.map((doc) => ({ ...(doc.data() as OrderPayment), id: doc.id }));
+    }));
   }
   return result;
 }
@@ -4190,10 +4304,12 @@ export async function convertOrderToFirstSurtidoTx(params: {
 /** #631: load the period's reconciliation (null = sin cotejar todavía). */
 export async function loadCloseReconciliation(
   storeId: string,
-  period: string
+  period: string,
+  fromServer = false,
 ): Promise<CloseReconciliationDoc | null> {
   const { db } = getFirebase();
-  const snap = await getDoc(doc(db, "closeReconciliations", closeReconciliationDocId(storeId, period)));
+  const snap = await (fromServer ? getDocFromServer : getDoc)(doc(db, "closeReconciliations", closeReconciliationDocId(storeId, period)));
+  if (fromServer && snap.metadata.hasPendingWrites) throw new CloseSourcesConflict();
   if (!snap.exists()) return null;
   return { ...(snap.data() as CloseReconciliationDoc), id: snap.id };
 }

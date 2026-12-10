@@ -1010,7 +1010,7 @@ export function ProductForm({
                         label="Costo del color"
                         inputMode="decimal"
                         placeholder={cost || "0"}
-                        value={variantCostDrafts[variant.id] ?? (variant.cost != null ? String(Math.round(variant.cost * 100) / 100) : "")}
+                        value={variantCostDrafts[variant.id] ?? (variant.cost != null ? String(variant.cost) : "")}
                         onChange={(e) => {
                           const value = sanitizeMoneyInput(e.target.value).replace(/^-/, "");
                           setVariantCostDrafts((drafts) => ({ ...drafts, [variant.id]: value }));
@@ -1080,8 +1080,8 @@ export function ProductForm({
                             <TextField
                               label="Costo de la talla"
                               inputMode="decimal"
-                              placeholder={variant.cost != null ? String(Math.round(variant.cost * 100) / 100) : cost || "0"}
-                              value={variantMoneyDrafts[`${variant.id}:size:${size.id}:cost`] ?? (size.cost != null ? String(Math.round(size.cost * 100) / 100) : "")}
+                              placeholder={variant.cost != null ? String(variant.cost) : cost || "0"}
+                              value={variantMoneyDrafts[`${variant.id}:size:${size.id}:cost`] ?? (size.cost != null ? String(size.cost) : "")}
                               onChange={(e) => {
                                 const key = `${variant.id}:size:${size.id}:cost`;
                                 const raw = sanitizeMoneyInput(e.target.value);

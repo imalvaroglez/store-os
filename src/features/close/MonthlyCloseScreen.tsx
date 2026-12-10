@@ -1,16 +1,18 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge, Button, Card, Screen, ScreenHeader, Sheet, TextField } from "../../design-system";
 import { navigate } from "../../lib/router";
 import {
   adoptCostBase,
   authorizeMonthlyClose,
   loadAdoptedCostBases,
+  loadCloseCore,
+  loadHistoricalFinancialAdjustments,
+  loadSettlementCloseEvidence,
   loadCloseReconciliation,
   loadStoreProfitDistributions,
   loadLatestClose,
   loadOrderPaymentsDocs,
   saveCloseReconciliation,
-  type AdoptedCostBaseDoc,
 } from "../../app/firebase/firestoreData";
 import {
   closeReconciliationDocId,
@@ -25,11 +27,12 @@ import { uid } from "../../lib/ids";
 import { formatDate, todayIso } from "../../lib/dates";
 import { cdmxMonthKey, cdmxToday, monthlyClose, type CloseMonth } from "../../lib/monthlyClose";
 import { pendingQueues, type Queue } from "../../lib/closeQueues";
-import { buildCloseSnapshot, closeStatus, collectionsSourcesFingerprint, nextCloseVersion, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
+import { buildCloseSnapshot, CloseSourcesConflict, closeStatus, collectionsSourcesFingerprint, nextCloseVersion } from "../../lib/closeAuthorization";
 import { Dialog } from "../../design-system/Dialog";
 import { useStore } from "../../app/StoreProvider";
-import { formatMoneyExact } from "../../lib/money";
-import type { OrderPayment } from "../../types";
+import { formatMoneyExact, moneyToCents } from "../../lib/money";
+import { signedAmountCents } from "../orders/payments";
+import { readableReference, SalesBreakdown } from "./SalesBreakdown";
 
 // #129 (etapa de solo lectura) · #455 — composición contractual del dashboard
 // de cierre: una columna narrativa con protagonista de resultado, fórmula de
@@ -49,11 +52,6 @@ function shiftMonth(base: CloseMonth, offset: number): CloseMonth {
 }
 
 const MONTH_NAMES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
-
-function readableReference(reference: string, date?: string): string {
-  if (/^corte_(?:corr_)?/i.test(reference)) return date ? `Corte del ${formatDate(date)}` : "Corte del punto";
-  return reference;
-}
 
 /** Signed, 2-decimal, es-MX — the formula's costs and expenses carry a minus. */
 function signedMoney(cents: number): string {
@@ -149,7 +147,7 @@ function FigureDetailSheet({
             <div className="flex items-baseline gap-2 shrink-0">
               <span className="tnum">{signedMoney(row.amountCents)}</span>
               {row.orderId && (
-                <Button size="sm" variant="ghost" className="px-2! py-0! min-h-0! text-xs!" onClick={() => navigate("/pedidos")}>
+                <Button size="sm" variant="ghost" className="px-2! py-0! min-h-0! text-xs!" onClick={() => navigate(`/pedidos/${encodeURIComponent(row.orderId!)}/ver`)}>
                   Ver
                 </Button>
               )}
@@ -275,7 +273,7 @@ function PersonalChargeForm({ onAdd }: { onAdd: (charge: PersonalCardCharge) => 
           onAdd({
             id: `pc_${uid()}`,
             date,
-            amountCents: Math.round(amount * 100),
+            amountCents: moneyToCents(amount),
             motive: motive.trim(),
             confirmedBy: "owner",
             confirmedAt: new Date().toISOString(),
@@ -314,7 +312,7 @@ function PriorTransferForm({ onAdd }: { onAdd: (transfer: PriorDistributionTrans
           onAdd({
             id: `tr_${uid()}`,
             date,
-            amountCents: Math.round(amount * 100),
+            amountCents: moneyToCents(amount),
             medium: "transfer",
             ...(distributionId.trim() ? { distributionId: distributionId.trim() } : {}),
             confirmedBy: "owner",
@@ -331,6 +329,34 @@ function PriorTransferForm({ onAdd }: { onAdd: (transfer: PriorDistributionTrans
   );
 }
 
+async function loadCloseSources(storeId: string, period: string) {
+  const core = loadCloseCore(storeId);
+  const receipts = core.then(async ({ orders }) => {
+    const payments = await loadOrderPaymentsDocs(orders.map((order) => order.id), true);
+    for (const order of orders) {
+      const rows = payments[order.id];
+      if (!Array.isArray(rows) || rows.some((row) => row.orderId !== order.id || row.storeId !== storeId
+        || !Number.isFinite(row.amount) || !["payment", "adjustment"].includes(row.kind)
+        || (!!row.date && !/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(row.date)))) {
+        throw new CloseSourcesConflict();
+      }
+      if (typeof order.paymentsReceivedCents === "number"
+        && rows.reduce((sum, row) => sum + signedAmountCents(row.amount), 0) !== order.paymentsReceivedCents) {
+        throw new CloseSourcesConflict();
+      }
+    }
+    return payments;
+  });
+  const [financial, payments, bases, existing, reconciliation, adjustments, settlement] = await Promise.allSettled([
+    core, receipts, loadAdoptedCostBases(storeId, true), loadLatestClose(storeId, period, true),
+    loadCloseReconciliation(storeId, period, true), loadHistoricalFinancialAdjustments(storeId, period), loadSettlementCloseEvidence(storeId),
+  ]);
+  return { financial, payments, bases, existing, reconciliation, adjustments, settlement };
+}
+
+type CloseSourceReads = Awaited<ReturnType<typeof loadCloseSources>>;
+const resultOf = <T,>(result?: PromiseSettledResult<T>) => result?.status === "fulfilled" ? result.value : undefined;
+
 export function MonthlyCloseScreen() {
 
 function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: string): string {
@@ -343,77 +369,43 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   // #457: which review QUEUE is open (null = none).
   const [queue, setQueue] = useState<null | "pedidos" | "cobros" | "costo">(null);
   // #458: the period's AUTHORIZED snapshot (null = not closed) + confirm dialog.
-  const [existingClose, setExistingClose] = useState<(CloseSnapshotDoc & { id: string }) | null>(null);
-  const [confirmClose, setConfirmClose] = useState(false);
+  const [reviewed, setReviewed] = useState<string | null>(null);
+  const latestReview = useRef<string | null>(null);
   const [authorizing, setAuthorizing] = useState(false);
   const [closeError, setCloseError] = useState<string | null>(null);
-  const [paymentsByOrder, setPaymentsByOrder] = useState<Record<string, OrderPayment[]>>({});
-  const [loadingPayments, setLoadingPayments] = useState(true);
-  // #129: a failed cobros load must SAY so — silent $0 would read as "no hay
-  // cobros" and mislead the preview.
-  const [paymentsFailed, setPaymentsFailed] = useState(false);
-
+  const [retry, setRetry] = useState(0);
   const month = useMemo(() => shiftMonth(cdmxCurrentMonth(), offset), [offset]);
-  const storeOrders = useMemo(
-    () => state.orders.filter((order) => order.storeId === activeStore?.id),
-    [state.orders, activeStore?.id]
-  );
-  // Cobros on demand: only orders with delivery evidence or a pending legacy
-  // anticipo can contribute dated cobros — the preview's own reads (no listener).
-  const paymentOrderIds = useMemo(
-    () => storeOrders
-      .filter((order) => (order.deliveries?.length ?? 0) > 0 || order.deposit > 0 || (order.paymentsReceivedCents ?? 0) > 0)
-      .map((order) => order.id),
-    [storeOrders]
-  );
-
-  useEffect(() => {
-    let alive = true;
-    setLoadingPayments(true);
-    loadOrderPaymentsDocs(paymentOrderIds)
-      .then((loaded) => {
-        if (alive) {
-          setPaymentsByOrder(loaded);
-          setPaymentsFailed(false);
-        }
-      })
-      .catch(() => {
-        if (alive) {
-          setPaymentsByOrder({});
-          setPaymentsFailed(true);
-        }
-      })
-      .finally(() => {
-        if (alive) setLoadingPayments(false);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [paymentOrderIds.join(",")]);
-
   const periodKey = `${month.year}-${String(month.month).padStart(2, "0")}`;
   const activeStoreId = activeStore?.id ?? "";
+  // The shared provider may replace its arrays after unrelated writes. Only
+  // changed records for this store invalidate this review's financial reads.
+  const liveSources = useMemo(() => JSON.stringify([
+    state.orders, state.expenses, state.products, state.points, state.pointOperations,
+  ].map((records) => (records ?? []).filter((row) => row.storeId === activeStoreId))), [
+    activeStoreId, state.orders, state.expenses, state.products, state.points, state.pointOperations,
+  ]);
+  const request = useMemo(() => ({ activeStoreId, periodKey, stateStatus, retry, liveSources }), [
+    activeStoreId, periodKey, stateStatus, retry, liveSources,
+  ]);
+  const [loaded, setLoaded] = useState<{ request: typeof request; sources: CloseSourceReads }>();
+  const sources = loaded?.request === request ? loaded.sources : undefined;
   useEffect(() => {
+    if (!request.activeStoreId || request.stateStatus !== "ready") return;
     let alive = true;
-    if (!activeStoreId) return;
-    loadLatestClose(activeStoreId, periodKey)
-      .then((snapshot) => { if (alive) setExistingClose(snapshot); })
-      .catch(() => { if (alive) setExistingClose(null); });
+    void loadCloseSources(request.activeStoreId, request.periodKey).then((reads) => {
+      if (alive) setLoaded({ request, sources: reads });
+    });
     return () => { alive = false; };
-  }, [activeStoreId, periodKey]);
-
-  // #630 r2: the store's ADOPTED (frozen) transition bases — loaded once per
-  // store; a recognized line seals its base the FIRST time it adopts so a
-  // later catalog edit never rewrites the historical utility.
-  const [adoptedBases, setAdoptedBases] = useState<Array<AdoptedCostBaseDoc & { id: string }>>([]);
-  useEffect(() => {
-    let alive = true;
-    if (!activeStoreId) return;
-    loadAdoptedCostBases(activeStoreId)
-      .then((bases) => { if (alive) setAdoptedBases(bases); })
-      .catch(() => { if (alive) setAdoptedBases([]); });
-    return () => { alive = false; };
-  }, [activeStoreId]);
+  }, [request]);
+  const financial = resultOf(sources?.financial);
+  const storeOrders = financial?.orders ?? [];
+  const existingClose = resultOf(sources?.existing);
+  const adoptedBases = resultOf(sources?.bases) ?? [];
+  const paymentsFailed = sources?.financial.status === "fulfilled" && sources.payments.status === "rejected";
+  const sourcesIssue = paymentsFailed ? "No se pudieron verificar todos los cobros del periodo."
+    : stateStatus === "error" || (sources && Object.values(sources).some((source) => source.status === "rejected"))
+    ? "No se pudieron verificar todas las fuentes financieras del periodo."
+    : !sources ? "Las fuentes financieras del periodo todavía se están cargando." : undefined;
 
   // #631: the period's collections reconciliation — Fer's observed totals per
   // medium plus personal-card/prior-distribution annotations (owner writes).
@@ -425,7 +417,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   const [priorTransfers, setPriorTransfers] = useState<PriorDistributionTransfer[]>([]);
   const [savingRecon, setSavingRecon] = useState(false);
   const [reconSaveError, setReconSaveError] = useState<string | null>(null);
-  const [reconLoadedId, setReconLoadedId] = useState<string | null>(null);
+  const [reconLoadedId, setReconLoadedId] = useState<typeof request | null>(null);
   const [distributions, setDistributions] = useState<ProfitDistributionDoc[]>([]);
   useEffect(() => {
     let alive = true;
@@ -436,62 +428,41 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     return () => { alive = false; };
   }, [activeStoreId]);
   useEffect(() => {
-    let alive = true;
-    const identity = `${activeStoreId}__${periodKey}`;
-    if (!activeStoreId) return;
-    setReconError(false);
-    setReconciliation(null);
-    setObservedCashText("");
-    setObservedTransferText("");
-    setPersonalCharges([]);
-    setPriorTransfers([]);
-    setReconLoadedId(null);
-    loadCloseReconciliation(activeStoreId, periodKey)
-      .then((doc_) => {
-        if (!alive) return;
-        setReconciliation(doc_);
-        setObservedCashText(typeof doc_?.observed?.cashCents === "number" ? String(doc_.observed.cashCents / 100) : "");
-        setObservedTransferText(typeof doc_?.observed?.transferCents === "number" ? String(doc_.observed.transferCents / 100) : "");
-        setPersonalCharges(doc_?.personalCardCharges ?? []);
-        setPriorTransfers(doc_?.priorDistributionTransfers ?? []);
-        setReconLoadedId(identity);
-      })
-      .catch(() => {
-        if (!alive) return;
-        setReconError(true);
-        setReconLoadedId(identity);
-      });
-    return () => { alive = false; };
-  }, [activeStoreId, periodKey]);
+    const reconciliationRead = sources?.reconciliation;
+    const doc_ = resultOf(reconciliationRead);
+    setReconError(reconciliationRead?.status === "rejected");
+    setReconciliation(doc_ ?? null);
+    setObservedCashText(typeof doc_?.observed?.cashCents === "number" ? String(doc_.observed.cashCents / 100) : "");
+    setObservedTransferText(typeof doc_?.observed?.transferCents === "number" ? String(doc_.observed.transferCents / 100) : "");
+    setPersonalCharges(doc_?.personalCardCharges ?? []);
+    setPriorTransfers(doc_?.priorDistributionTransfers ?? []);
+    setReconLoadedId(reconciliationRead?.status === "fulfilled" ? request : null);
+  }, [sources?.reconciliation, request]);
 
-  if (!activeStore) return null;
-  const close = monthlyClose({
-    storeId: activeStore.id,
-    month,
-    orders: storeOrders,
-    paymentsByOrder,
-    expenses: state.expenses,
-    customers: state.customers ?? [],
-    // #524: physical points' cortes/cobros fold into the month by their own
-    // effective/real dates, with their channel subtotal.
-    pointOperations: state.pointOperations,
-    points: state.points,
-    // #630: catalog cost + registration date — ONLY to resolve the transition
-    // base of merchandise registered before the historical-cost policy.
-    products: state.products,
-    // #630 r2: frozen bases govern over the live catalog.
-    adoptedCostBases: adoptedBases.map((base) => ({ productId: base.productId, variantId: base.variantId ?? undefined, unitCost: base.unitCost })),
-  });
-
-  // #455: skeleton of stable structure while anything is still loading — a
-  // dash placeholder, never a $0 with a definitive look (#406 lesson).
-  const loading = stateStatus !== "ready" || loadingPayments;
+  const computeClose = (reads: CloseSourceReads | undefined) => {
+    const core = resultOf(reads?.financial);
+    return monthlyClose({
+      storeId: activeStoreId, month,
+      orders: core?.orders ?? [],
+      historicalAdjustments: resultOf(reads?.adjustments),
+      settlementEvidence: resultOf(reads?.settlement),
+      paymentsByOrder: resultOf(reads?.payments) ?? {},
+      expenses: core?.expenses ?? [],
+      customers: state.customers ?? [],
+      pointOperations: core?.pointOperations,
+      points: core?.points,
+      products: core?.products,
+      adoptedCostBases: (resultOf(reads?.bases) ?? []).map((base) => ({ ...base, variantId: base.variantId ?? undefined })),
+    });
+  };
+  const close = computeClose(sources);
+  const loading = !sources || !financial || sources.bases.status === "rejected" || sources.settlement.status === "rejected";
   const monthName = `${MONTH_NAMES[month.month - 1]} ${month.year}`;
   const isCurrentMonth = offset === 0;
 
   const c = close.coverage;
   const queues = pendingQueues({
-    storeId: activeStore.id,
+    storeId: activeStoreId,
     month,
     coverage: c,
     orders: storeOrders,
@@ -536,8 +507,10 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   if (c.unreadableData.length > 0) {
     pendings.push({
       count: c.unreadableData.length,
-      label: c.unreadableData.length === 1 ? "pedido con datos no interpretables" : "pedidos con datos no interpretables",
-      explanation: "Un dato dañado impide leer este pedido; no se rompe el periodo.",
+      label: close.settlement
+        ? c.unreadableData.length === 1 ? "partida pendiente de verificar" : "partidas pendientes de verificar"
+        : c.unreadableData.length === 1 ? "pedido con datos no interpretables" : "pedidos con datos no interpretables",
+      explanation: close.settlement ? "Incluye pendientes de liquidación o conciliación." : "Un dato dañado impide leer este pedido; no se rompe el periodo.",
     });
   }
   // #630 r2: seal every UNSEEN adopted dimension the close just used —
@@ -548,7 +521,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     .sort()
     .join(";");
   useEffect(() => {
-    if (loading || !activeStoreId || !inheritedSignature) return;
+    if (loading || sourcesIssue || !activeStoreId || !inheritedSignature) return;
     let alive = true;
     (async () => {
       for (const line of close.coverage.linesWithInheritedCost) {
@@ -566,7 +539,12 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             adoptedAt: new Date().toISOString(),
             adoptedBy: draftOwnerId ?? "",
           });
-          if (alive) setAdoptedBases((prev) => (prev.some((base) => base.id === sealed.id) ? prev : [...prev, sealed]));
+          if (alive) setLoaded((prev) => {
+            if (!prev || prev.request !== request || prev.sources.bases.status !== "fulfilled") return prev;
+            const value = prev.sources.bases.value;
+            if (value.some((base) => base.id === sealed.id)) return prev;
+            return { ...prev, sources: { ...prev.sources, bases: { status: "fulfilled", value: [...value, sealed] } } };
+          });
         } catch {
           // Best-effort seal: retry on the next computation.
         }
@@ -574,7 +552,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     })();
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeStoreId, inheritedSignature, loading]);
+  }, [request, inheritedSignature, loading, sourcesIssue]);
 
   // #630: transition bases are INFORMATIONAL — the merchandise predates the
   // historical-cost policy, so no captured cost is ever coming. One note with
@@ -597,7 +575,9 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   // saved doc stores the fingerprint of the cobros it cotejó; a mismatch (or
   // a pre-fix doc without one) reads as INVALIDADA, never as «Guardada».
   const sourcesFingerprint = collectionsSourcesFingerprint(close);
-  const reconciliationStale = !!reconciliation && reconciliation.sourceFingerprint !== sourcesFingerprint;
+  const verifiedReconciliation = reconLoadedId === request
+    ? reconciliation : resultOf(sources?.reconciliation);
+  const reconciliationStale = !!verifiedReconciliation && verifiedReconciliation.sourceFingerprint !== sourcesFingerprint;
 
   // #458 r2: CDMX date (never the UTC slice — the UTC day rolls 6h early)
   // and the store's activation date: a mid-month activation makes the period
@@ -607,12 +587,70 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     today: cdmxToday(),
     close,
     existing: existingClose ?? undefined,
-    activationDate: activeStore.createdAt?.slice(0, 10),
+    activationDate: activeStore?.createdAt?.slice(0, 10),
     // #631 r2: a saved reconciliation over OTHER sources is stale — the
     // period cannot be declared íntegro on top of a dead verification.
     reconciliationStale,
+    sourcesIssue,
   });
-  const isOwner = !!activeStore.ownerUid && activeStore.ownerUid === draftOwnerId;
+  const isOwner = !!activeStore?.ownerUid && activeStore.ownerUid === draftOwnerId;
+  const reviewFingerprint = (calculation: typeof close, verification: CloseReconciliationDoc | null | undefined) =>
+    JSON.stringify([activeStoreId, periodKey, draftOwnerId, calculation, verification ?? null]);
+  const readyReview = official.canClose && isOwner ? reviewFingerprint(close, verifiedReconciliation) : null;
+  const confirmClose = reviewed !== null && reviewed === readyReview;
+  useLayoutEffect(() => {
+    latestReview.current = confirmClose ? reviewed : null;
+    return () => { latestReview.current = null; };
+  }, [confirmClose, reviewed]);
+  useEffect(() => {
+    if (reviewed === null || reviewed === readyReview) return;
+    setReviewed(null);
+    setCloseError(new CloseSourcesConflict().message);
+  }, [reviewed, readyReview]);
+
+  async function confirmAuthorization() {
+    if (!confirmClose || !reviewed || !draftOwnerId || authorizing) return;
+    const isCurrent = () => latestReview.current === reviewed;
+    setAuthorizing(true);
+    setCloseError(null);
+    try {
+      const fresh = await loadCloseSources(activeStoreId, periodKey);
+      if (Object.values(fresh).some((source) => source.status !== "fulfilled")) throw new CloseSourcesConflict();
+      const core = resultOf(fresh.financial);
+      if (!core) throw new CloseSourcesConflict();
+      const recalculated = computeClose(fresh);
+      const verification = resultOf(fresh.reconciliation);
+      const eligible = closeStatus({
+        month, today: cdmxToday(), close: recalculated,
+        existing: resultOf(fresh.existing) ?? undefined,
+        activationDate: activeStore?.createdAt?.slice(0, 10),
+        reconciliationStale: !!verification && verification.sourceFingerprint !== collectionsSourcesFingerprint(recalculated),
+      });
+      if (!isCurrent() || !eligible.canClose || reviewFingerprint(recalculated, verification) !== reviewed) {
+        throw new CloseSourcesConflict();
+      }
+      const snapshot = buildCloseSnapshot({
+        storeId: activeStoreId, close: recalculated, uid: draftOwnerId,
+        now: new Date().toISOString(), version: nextCloseVersion(resultOf(fresh.existing)?.version),
+        reconciliationVerified: !!verification && verification.sourceFingerprint === collectionsSourcesFingerprint(recalculated),
+      });
+      await authorizeMonthlyClose(snapshot, core.pointOperations, isCurrent);
+      setReviewed(null);
+      setRetry((attempt) => attempt + 1);
+    } catch (error: unknown) {
+      if (error instanceof Error && (error.name === "PointCloseConflict" || error.name === "CloseSourcesConflict")) {
+        setReviewed(null);
+        setCloseError(error.message);
+        setRetry((attempt) => attempt + 1);
+      } else {
+        setCloseError("No se pudo autorizar el cierre. Revisa tu conexión; si persiste, verifica que eres la dueña de la tienda.");
+      }
+    } finally {
+      setAuthorizing(false);
+    }
+  }
+
+  if (!activeStore) return null;
   // Actor display: the owner reads as «la dueña» (platform users are not in
   // the store's state); any other actor keeps its UID (auditable).
   const ownerName = existingClose?.authorizedByUid === activeStore.ownerUid ? "la dueña" : existingClose?.authorizedByUid ?? "";
@@ -623,16 +661,16 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   const reconciliationView = reconcileCollections({
     registered: close.collectionsByMedium,
     observed: {
-      ...(observedCash != null ? { cashCents: Math.round(observedCash * 100) } : {}),
-      ...(observedTransfer != null ? { transferCents: Math.round(observedTransfer * 100) } : {}),
+      ...(observedCash != null ? { cashCents: moneyToCents(observedCash) } : {}),
+      ...(observedTransfer != null ? { transferCents: moneyToCents(observedTransfer) } : {}),
     },
     personalCardCharges: personalCharges,
     priorDistributionTransfers: priorTransfers,
-    distributions,
+    distributions: distributions.filter((doc_) => doc_.storeId === activeStoreId),
   });
 
   async function saveReconciliation() {
-    if (!activeStore || !isOwner) return;
+    if (!activeStore || !isOwner || sourcesIssue) return;
     setSavingRecon(true);
     setReconSaveError(null);
     const cash = parseAmount(observedCashText) ?? null;
@@ -643,7 +681,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         storeId: activeStore.id,
         period: periodKey,
         ...(cash !== null || transfer !== null
-          ? { observed: { ...(cash !== null ? { cashCents: Math.round(cash * 100) } : {}), ...(transfer !== null ? { transferCents: Math.round(transfer * 100) } : {}) } }
+          ? { observed: { ...(cash !== null ? { cashCents: moneyToCents(cash) } : {}), ...(transfer !== null ? { transferCents: moneyToCents(transfer) } : {}) } }
           : {}),
         ...(personalCharges.length > 0 ? { personalCardCharges: personalCharges } : {}),
         ...(priorTransfers.length > 0 ? { priorDistributionTransfers: priorTransfers } : {}),
@@ -653,7 +691,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         updatedAt: new Date().toISOString(),
       });
       setReconciliation(saved);
-      setReconLoadedId(`${activeStore.id}__${periodKey}`);
+      setReconLoadedId(request);
     } catch (error) {
       setReconSaveError(error instanceof Error ? error.message : "No se pudo guardar la conciliación.");
     } finally {
@@ -701,7 +739,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         </Card>
 
         {/* The 5-row formula — aligned, tabular, subtotals as separators. */}
-        {!loading && close.salesCents === 0 && close.expensesCents === 0 && close.collectionsCents === 0 ? (
+        {!loading && !paymentsFailed && close.salesCents === 0 && close.expensesCents === 0 && close.collectionsCents === 0 ? (
           <Card>
             <p className="text-sm text-on-surface-soft">Todavía no hay entregas verificadas en este periodo.</p>
           </Card>
@@ -712,7 +750,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
               <p className="text-xs text-on-surface-soft mt-1">Todavía no hay entregas verificadas en este periodo.</p>
             )}
             <div className="mt-2">
-              <FormulaRow label="Ventas de productos entregados" cents={loading ? null : close.salesCents} onOpen={() => setDetail("sales")} />
+              <FormulaRow label={close.settlement ? "Ventas de pedidos liquidados y puntos" : "Ventas de productos entregados"} cents={loading ? null : close.salesCents} onOpen={() => setDetail("sales")} />
               {close.salesByChannel.map((channel) =>
                 channel.channel === "puntos_fisicos" && channel.totalCents > 0 ? (
                   <FormulaRow key={channel.channel} label={`· ${channel.label}`} cents={loading ? null : channel.totalCents} onOpen={() => setDetail("sales")} />
@@ -734,11 +772,34 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           </Card>
         )}
 
+        {close.settlement && !loading && (
+          <Card>
+            <FormulaRow label="Anticipos en pedidos por liquidar" cents={close.settlement.advanceCents} />
+            <FormulaRow label="Cuentas por cobrar acreditadas" cents={close.settlement.receivablesCents} />
+            {close.settlement.refundExposureCents > 0 && (
+              <FormulaRow label="Cobros de cancelaciones por conciliar" cents={close.settlement.refundExposureCents} />
+            )}
+            {close.settlement.equipmentCents > 0 && (
+              <FormulaRow label="Equipo incluido en gastos" cents={close.settlement.equipmentCents} />
+            )}
+            {close.settlement.packagingPurchasesCents > 0 && (
+              <FormulaRow label="Compras de empaque incluidas en gastos" cents={close.settlement.packagingPurchasesCents} />
+            )}
+            {close.settlement.pendingExpensesCents > 0 && (
+              <FormulaRow label="Gastos pendientes de acreditar" cents={close.settlement.pendingExpensesCents} />
+            )}
+          </Card>
+        )}
+
+        {close.settlement?.reconciliationNotes?.map((item) => (
+          <p key={item.reference} className="text-sm text-on-surface-soft">{item.reason}</p>
+        ))}
+
         {/* Collections: a DIFFERENT flow — money received in the period, never
             an extra profit line inside the formula. */}
         <Card>
           <div className="flex items-baseline justify-between gap-3">
-            <Button variant="ghost" onClick={() => setDetail("collections")} className="px-0! py-0! min-h-0! text-left text-sm! font-semibold! text-ink hover:underline!">
+            <Button variant="ghost" disabled={loading || paymentsFailed} onClick={() => setDetail("collections")} className="px-0! py-0! min-h-0! text-left text-sm! font-semibold! text-ink hover:underline!">
               Dinero recibido durante {MONTH_NAMES[month.month - 1]}
             </Button>
             <span className="text-xs rounded-full border border-edge px-2 py-0.5 text-on-surface-soft">Por fecha de cobro</span>
@@ -752,7 +813,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           </p>
           {/* #456: groups reconcile the origin of the money; the sales≠collections
               gap is a DATES difference, never an invented profit or loss. */}
-          {close.collectionGroups.length > 0 && (
+          {!loading && !paymentsFailed && close.collectionGroups.length > 0 && (
             <div className="mt-3">
               {close.collectionGroups.map((group) => (
                 <div key={group.group} className="flex items-baseline justify-between gap-3 text-sm border-b border-rule/60 py-1">
@@ -773,8 +834,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         {/* #631: guided collections reconciliation — registered vs observed per
             medium. A difference STAYS a difference; personal card charges and
             prior-distribution transfers annotate without inventing moves. */}
-        {!loading && (
-          <Card>
+        <Card>
             <h3 className="text-sm font-semibold text-ink">Conciliación de cobros</h3>
             <p className="text-xs text-on-surface-soft mt-0.5">
               Contrasta lo registrado con lo que observaste en tu estado de cuenta o arqueo, por medio. Una diferencia queda pendiente: no se clasifica sola.
@@ -785,7 +845,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                 <div key={row.medium} className="flex flex-wrap items-end justify-between gap-2 border-b border-rule/60 pb-2 last:border-0">
                   <div>
                     <p className="text-sm text-ink">{row.label}</p>
-                    <p className="text-xs text-on-surface-soft">Registrado: <span className="tnum">{formatMoneyExact(row.registeredCents / 100)}</span></p>
+                    <p className="text-xs text-on-surface-soft">Registrado: <span className="tnum">{loading || paymentsFailed ? "—" : formatMoneyExact(row.registeredCents / 100)}</span></p>
                   </div>
                   <div className="flex items-end gap-2">
                     {isOwner ? (
@@ -804,8 +864,8 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                       </p>
                     )}
                     <span className="pb-2 text-xs">
-                      {row.status === "cuadra" && <Badge tone="success">{row.attributedCents > 0 ? `cuadra · ${signedMoney(row.attributedCents)} de repartos previos` : "cuadra"}</Badge>}
-                      {row.status === "diferencia_pendiente" && <Badge tone="warning">diferencia {signedMoney(row.differenceCents ?? 0)}{row.attributedCents > 0 ? ` · ${signedMoney(row.attributedCents)} de repartos previos` : ""}</Badge>}
+                      {!loading && !paymentsFailed && row.status === "cuadra" && <Badge tone="success">{row.attributedCents > 0 ? `cuadra · ${signedMoney(row.attributedCents)} de repartos previos` : "cuadra"}</Badge>}
+                      {!loading && !paymentsFailed && row.status === "diferencia_pendiente" && <Badge tone="warning">diferencia {signedMoney(row.differenceCents ?? 0)}{row.attributedCents > 0 ? ` · ${signedMoney(row.attributedCents)} de repartos previos` : ""}</Badge>}
                       {row.status === "sin_cotejar" && <Badge>sin cotejar</Badge>}
                     </span>
                   </div>
@@ -859,7 +919,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                 <Button
                   size="sm"
                   variant="secondary"
-                  disabled={savingRecon || reconLoadedId !== `${activeStoreId}__${periodKey}`}
+                  disabled={savingRecon || !!sourcesIssue || reconLoadedId !== request}
                   onClick={saveReconciliation}
                 >
                   {savingRecon ? "Guardando…" : "Guardar conciliación"}
@@ -876,15 +936,19 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
               </div>
             )}
           </Card>
-        )}
 
+
+        {sources && sourcesIssue && !paymentsFailed && (
+          <Card><p role="alert">{sourcesIssue}</p><Button onClick={() => setRetry((attempt) => attempt + 1)}>Reintentar fuentes</Button></Card>
+        )}
         {paymentsFailed && (
           <Card className="bg-terracotta-soft/60! ring-terracotta/20">
             <p className="text-sm font-semibold text-terracotta">No se pudieron cargar los cobros.</p>
             <p className="text-xs text-on-surface-soft">
               Ventas y gastos no dependen de ellos; los cobros de este mes quedan como no disponibles.
-              Revisa tu conexión y vuelve a entrar.
+              Revisa tu conexión e inténtalo de nuevo.
             </p>
+            <Button onClick={() => setRetry((attempt) => attempt + 1)}>Reintentar fuentes</Button>
           </Card>
         )}
 
@@ -991,7 +1055,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                 <p className="text-xs text-on-surface-soft">
                   Periodo íntegro y verificado. Cerrar fija una versión del periodo; no autoriza ni realiza un reparto.
                 </p>
-                <Button className="mt-2" onClick={() => setConfirmClose(true)}>Cerrar {close.monthLabel}</Button>
+                <Button className="mt-2" onClick={() => setReviewed(readyReview)}>Cerrar {close.monthLabel}</Button>
               </div>
             ) : (
               <p className="text-xs text-on-surface-soft mt-1">
@@ -1007,38 +1071,13 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         <Dialog
           open={confirmClose}
           title={`Confirmar cierre de ${close.monthLabel}`}
-          onClose={() => setConfirmClose(false)}
+          onClose={() => setReviewed(null)}
           footer={
             <div className="flex justify-end gap-2">
-              <Button variant="secondary" onClick={() => setConfirmClose(false)}>Cancelar</Button>
+              <Button variant="secondary" onClick={() => setReviewed(null)}>Cancelar</Button>
               <Button
-                disabled={authorizing}
-                onClick={() => {
-                  setAuthorizing(true);
-                  setCloseError(null);
-                  const snapshot = buildCloseSnapshot({
-                    storeId: activeStore.id,
-                    close,
-                    uid: draftOwnerId,
-                    now: new Date().toISOString(),
-                    version: nextCloseVersion(existingClose?.version),
-                  });
-                  authorizeMonthlyClose(snapshot, state.pointOperations)
-                    .then(() => {
-                      setConfirmClose(false);
-                      return loadLatestClose(activeStore.id, periodKey);
-                    })
-                    .then((latest) => setExistingClose(latest))
-                    .catch((error: unknown) => {
-                      if (error instanceof Error && error.name === "PointCloseConflict") {
-                        setConfirmClose(false);
-                        setCloseError(error.message);
-                      } else {
-                        setCloseError("No se pudo autorizar el cierre. Revisa tu conexión; si persiste, verifica que eres la dueña de la tienda.");
-                      }
-                    })
-                    .finally(() => setAuthorizing(false));
-                }}
+                disabled={authorizing || !confirmClose}
+                onClick={() => void confirmAuthorization()}
               >
                 {authorizing ? "Autorizando…" : "Confirmar cierre"}
               </Button>
@@ -1065,12 +1104,15 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       </div>
 
       {/* #456 drilldowns — the same-task detail for every figure. */}
-      <FigureDetailSheet
+      <Sheet
         open={detail === "sales"} onClose={() => setDetail(null)}
         title={`¿De dónde salen estas ${formatMoneyExact(close.salesCents / 100)}?`}
-        concept="Ventas de productos entregados" period={monthName}
-        rows={close.details.sales}
-      />
+      >
+        <SalesBreakdown
+          rows={close.details.sales}
+          subtitle={`${close.settlement ? "Ventas de pedidos liquidados y puntos" : "Ventas de productos entregados"} · ${monthName} · hora Centro de México`}
+        />
+      </Sheet>
       <FigureDetailSheet
         open={detail === "costs"} onClose={() => setDetail(null)}
         title={`¿De dónde salen estos ${formatMoneyExact(close.costCents / 100)}?`}
@@ -1101,7 +1143,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       <QueueSheet open={queue === "costo"} onClose={() => setQueue(null)} title="Productos sin costo" queue={queues.sinCosto} />
 
       <FigureDetailSheet
-        open={detail === "collections"} onClose={() => setDetail(null)}
+        open={detail === "collections" && !loading && !paymentsFailed} onClose={() => setDetail(null)}
         title={paymentsFailed ? "Cobros no disponibles" : `¿De dónde salen estos ${formatMoneyExact(close.collectionsCents / 100)}?`}
         concept="Dinero recibido durante el mes" period={monthName}
         rows={close.details.collections}
