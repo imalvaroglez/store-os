@@ -381,13 +381,16 @@ export function ProfitDistributionScreen() {
           )}
           {liquidity ? (
             <div className="mt-3 border-t border-rule pt-2 space-y-1">
-              <p className="text-xs font-semibold text-ink">Liquidez y obligaciones (mismas cifras que Inicio)</p>
+              <p className="text-xs font-semibold text-ink">Disponibilidad para reparto</p>
+              <p className="text-xs text-on-surface-soft">
+                La reserva de tarjeta toma el mayor entre cargos registrados y el importe de negocio confirmado en el estado de cuenta; resta los pagos registrados.
+              </p>
               <div className="flex items-baseline justify-between text-xs">
                 <span className="text-on-surface-soft">Caja registrada</span>
                 <span className="tnum">{money(liquidity.registeredCashCents)}</span>
               </div>
               <div className="flex items-baseline justify-between text-xs">
-                <span className="text-on-surface-soft">Obligación de tarjeta pendiente</span>
+                <span className="text-on-surface-soft">Obligación pendiente por ciclos de tarjeta</span>
                 <span className="tnum">{money(liquidity.pendingCardObligationCents)}</span>
               </div>
               <div className="flex items-baseline justify-between text-xs">

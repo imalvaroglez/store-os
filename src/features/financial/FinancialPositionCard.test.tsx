@@ -53,6 +53,14 @@ beforeEach(() => {
 });
 
 describe("FinancialPositionCard (#632 — ciclos de tarjeta y disponibilidad)", () => {
+  it("identifica que el adeudo de Inicio proviene de cargos registrados", async () => {
+    mocks.purchases = [purchase({ totalConfirmed: 600, paymentMethod: "credit_card" })];
+    render(<ToastProvider><FinancialPositionCard /></ToastProvider>);
+
+    expect(await screen.findByText("Adeudo de tarjeta registrado")).toBeTruthy();
+    expect(screen.getByText("$600.00")).toBeTruthy();
+  });
+
   it("compra a tarjeta con pago parcial: el ciclo muestra negocio, pagado y pendiente; la sugerencia de reparto se restringe", async () => {
     mocks.payments = [{ id: "pay1", orderId: "o1", storeId: "s1", date: "2026-11-10", method: "cash", kind: "payment", amount: 2000, amountCents: 200000, createdAt: "", createdBy: "u" }];
     mocks.purchases = [purchase({ date: "2026-11-03", totalConfirmed: 1000, paymentMethod: "credit_card" })];

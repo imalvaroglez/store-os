@@ -204,7 +204,7 @@ export function FinancialPositionCard() {
             <StatRow label="Caja registrada" tone={position.registeredCashCents < 0 ? "danger" : "default"}>
               <Money exact amount={position.registeredCashCents / 100} />
             </StatRow>
-            <StatRow label="Adeudo tarjeta" tone={position.cardDebtCents > 0 ? "danger" : "default"}>
+            <StatRow label="Adeudo de tarjeta registrado" tone={position.cardDebtCents > 0 ? "danger" : "default"}>
               <Money exact amount={position.cardDebtCents / 100} />
             </StatRow>
             <StatRow label="Adeudo con tercero" tone={position.thirdPartyDebtCents > 0 ? "danger" : "default"}>

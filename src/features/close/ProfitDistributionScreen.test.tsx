@@ -48,6 +48,24 @@ beforeEach(() => {
 });
 
 describe("ProfitDistributionScreen (#459 reparto real)", () => {
+  it("distingue el adeudo registrado de la reserva por ciclo que puede usar un estado confirmado", async () => {
+    mocks.state.purchases = [{
+      id: "card-purchase", storeId: "s1", date: "2026-11-10", totalConfirmed: 600,
+      paymentMethod: "credit_card", lines: [], createdAt: "", updatedAt: "",
+    }] as never[];
+    mocks.loadCloseReconciliations.mockResolvedValue([{
+      id: "s1__2026-11", storeId: "s1", period: "2026-11",
+      cardStatement: { businessCents: 76000 },
+    }] as never[]);
+
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+
+    expect(await screen.findByText("$760.00")).toBeTruthy();
+    expect(await screen.findByText("Obligación pendiente por ciclos de tarjeta")).toBeTruthy();
+    expect(screen.getByText(/la reserva de tarjeta toma el mayor entre cargos registrados y el importe de negocio confirmado en el estado de cuenta; resta los pagos registrados/i)).toBeTruthy();
+    expect(screen.queryByText(/mismas cifras que Inicio/i)).toBeNull();
+  });
+
   it("requiere un cierre oficial: sin snapshot cerrado lo explica y no ofrece autorizar", async () => {
     mocks.loadClosesForStore.mockResolvedValue([]);
     render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
