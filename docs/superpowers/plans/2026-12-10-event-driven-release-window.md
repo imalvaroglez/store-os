@@ -4,7 +4,7 @@
 
 **Goal:** Add a post-CI event fallback so an eligible main candidate can publish without relying only on GitHub's delayed cron, while retaining one release per CDMX day and existing release gates.
 
-**Architecture:** `release-window.yml` keeps its schedule and manual path and adds a tightly filtered `workflow_run` path for successful CI pushes to `main`. It verifies the event SHA is still the main tip, runs only after 07:30 CDMX, skips if that day already published, and reuses the successful same-SHA CI through a separately verified ordinary-release input. The existing production deploy, version guard, rules parity, post-deploy verification, and tags remain authoritative.
+**Architecture:** `release-window.yml` keeps its schedule and manual path and adds a tightly filtered `workflow_run` path for successful CI pushes to `main`. It verifies the event SHA is still the main tip, runs after the planned 06:00 CDMX preparation cutoff, skips if that day already published, and reuses the successful same-SHA CI through a separately verified ordinary-release input. The existing production deploy, version guard, rules parity, post-deploy verification, and tags remain authoritative.
 
 **Tech Stack:** GitHub Actions, GitHub CLI, Node.js 22, Vitest.
 
@@ -35,7 +35,7 @@
 - Create: `scripts/release-window-trigger.mjs`
 - Test: `src/lib/releaseWindowDispatch.test.ts`
 
-- [x] Add failing tests for valid post-07:30 main push, wrong event/branch/conclusion, stale SHA, before cutoff, and same-day tag.
+- [x] Add failing tests for a 06:43 successful main push before the 07:30 cron, wrong event/branch/conclusion, stale SHA, before-06:00 cutoff, and same-day tag.
 - [x] Run the focused Vitest file and confirm each missing policy behavior fails.
 - [x] Implement a small pure decision helper that emits eligibility, frozen SHA, and a skip reason.
 - [x] Run the focused file and confirm all policy cases pass.
@@ -58,7 +58,7 @@
 - Modify: `scripts/release-window-dispatch.mjs`
 - Test: `src/lib/releaseWindowDispatch.test.ts`
 
-- [x] Add failing workflow-contract tests for `workflow_run` filters, trusted checkout, cutoff, reuse, concurrency, and daily tag ordering.
+- [x] Add failing workflow-contract tests for `workflow_run` filters, trusted checkout, 06:00 preparation cutoff, reuse, concurrency, and daily tag ordering.
 - [x] Add the `workflow_run` trigger, candidate eligibility step, and a `release-window/YYYY-MM-DD` idempotency tag written only after production version verification.
 - [x] Preserve scheduled/manual behavior and the existing full-CI fallback when no reusable successful run exists.
 - [x] Run focused tests and validate the workflow YAML.

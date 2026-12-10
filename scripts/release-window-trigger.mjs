@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 
 const SHA_RE = /^[0-9a-f]{40}$/;
-const DAILY_CUTOFF_MINUTES = 7 * 60 + 30;
+// Start event-triggered releases once the planned pre-window CI preparation
+// cutoff has passed. The scheduled 07:30 run remains a fallback.
+const DAILY_CUTOFF_MINUTES = 6 * 60;
 
 export function evaluateReleaseWindowTrigger(input) {
   const eventName = input?.eventName;
@@ -28,7 +30,7 @@ export function evaluateReleaseWindowTrigger(input) {
     return { eligible: false, frozenSha: mainSha, reuseCi: false, reason: "source-sha-is-stale-or-invalid" };
   }
   if (!Number.isInteger(localMinutes) || localMinutes < DAILY_CUTOFF_MINUTES || localMinutes >= 24 * 60) {
-    return { eligible: false, frozenSha: workflowSha, reuseCi: false, reason: "before-daily-cutoff-or-invalid-time" };
+    return { eligible: false, frozenSha: workflowSha, reuseCi: false, reason: "before-release-cutoff-or-invalid-time" };
   }
   return { eligible: true, frozenSha: workflowSha, reuseCi: true, reason: "eligible" };
 }

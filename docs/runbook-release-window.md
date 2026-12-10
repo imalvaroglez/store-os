@@ -16,7 +16,7 @@ producto ni relaja los existentes.
   deploy + verificación). Objetivo: verificado ~08:00, al arranque de Fer.
 - El scheduler y los eventos de GitHub no ofrecen SLA de inicio o conclusión.
   Si el cron se retrasa, el fallback puede iniciar al terminar CI de `main`
-  después de las 07:30 CDMX. Si no hay un evento de CI elegible, queda el
+  después de las 06:00 CDMX. Si no hay un evento de CI elegible, queda el
   despacho manual; ninguna vía salta pruebas.
 
 ## Entradas y selección del candidato
@@ -26,8 +26,8 @@ producto ni relaja los existentes.
   únicamente `event=push`, rama `main` y conclusión exitosa. No descarga
   artefactos ni ejecuta el código del payload: hace checkout del workflow en
   la rama predeterminada y compara el SHA del evento con la punta actual de
-  `origin/main`. El corte es 07:30 CDMX; una corrida previa al corte no se
-  publica por esta vía.
+  `origin/main`. El corte de preparación es 06:00 CDMX; una corrida previa
+  al corte no se publica por esta vía.
 - **`workflow_dispatch`:** respaldo manual ya existente; `dry_run=true`
   evalúa guards sin despachar ni escribir tags.
 - **Máximo una publicación verificada por día CDMX:** después de que el
@@ -82,7 +82,7 @@ contra lo servido + tag `release/last`.
 | Síntoma | Acción |
 |---|---|
 | Gate del run en rojo (suite/deploy) | La ventana se detiene sola (fail-closed). Revisar el run; si es un flake conocido (ver #291), `gh run rerun <id> --failed` y luego **despacho manual** (abajo). Si es real: corregir en rama+PR; la historia queda Por liberar para la siguiente ventana. |
-| El cron no arrancó / corrió tarde | El primer CI exitoso elegible de `main` después de las 07:30 activa el fallback. Si no hubo tal evento o también se retrasó, usar **despacho manual**: Actions → `release-window` → Run workflow (sin `dry_run`). Conserva los mismos guards y gates. |
+| El cron no arrancó / corrió tarde | CI exitoso elegible de `main` después de las 06:00 activa la ventana por evento. Si no hubo tal evento o también se retrasó, usar **despacho manual**: Actions → `release-window` → Run workflow (sin `dry_run`). Conserva los mismos guards y gates. |
 | Ventana anterior aún corriendo | `concurrency` encola la nueva; no hay acción. |
 | «main se movió tras el congelamiento» | El orquestador canceló el run y NO liberó nada. Reintentar con despacho manual en cuanto main esté quieto (segundos). |
 | Ya existe `release-window/AAAA-MM-DD` | La publicación verificada de ese día está registrada; las entradas siguientes son no-op. No borrar el tag para repetir una publicación ordinaria. |

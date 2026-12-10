@@ -322,7 +322,7 @@ describe("#565 estructura de release-window.yml (gates sin cambios)", () => {
 });
 
 describe("#317 fallback por evento conserva la ventana diaria", () => {
-  it("acepta solo el primer CI push verde de main, en la punta vigente y después de 07:30 CDMX", () => {
+  it("acepta solo el primer CI push verde de main, en la punta vigente y después del corte de preparación", () => {
     expect(evaluateWindowTrigger()).toEqual({
       status: 0,
       result: { eligible: true, frozenSha: FROZEN_SHA, reuseCi: true, reason: "eligible" },
@@ -344,9 +344,15 @@ describe("#317 fallback por evento conserva la ventana diaria", () => {
     expect(result.eligible).toBe(false);
   });
 
-  it("rechaza SHA obsoleto, ejecución previa a 07:30 y segunda publicación del día", () => {
+  it("acepta CI verde de main a las 06:43 antes del cron y bloquea ejecuciones previas a 06:00, SHA obsoleto o segunda publicación", () => {
     expect(evaluateWindowTrigger({ WORKFLOW_SHA: "f".repeat(40) }).result.eligible).toBe(false);
-    expect(evaluateWindowTrigger({ LOCAL_MINUTES: "449" }).result.eligible).toBe(false);
+    expect(evaluateWindowTrigger({ LOCAL_MINUTES: "403" }).result).toEqual({
+      eligible: true,
+      frozenSha: FROZEN_SHA,
+      reuseCi: true,
+      reason: "eligible",
+    });
+    expect(evaluateWindowTrigger({ LOCAL_MINUTES: "359" }).result.eligible).toBe(false);
     expect(evaluateWindowTrigger({ RELEASE_TODAY: "true" }).result.eligible).toBe(false);
   });
 

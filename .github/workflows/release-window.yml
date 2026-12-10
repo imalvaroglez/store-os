@@ -11,8 +11,8 @@ name: release-window
 #             0-15 min); el timeout de 75 min lo absorbe (run completo
 #             medido: 18-25 min). El scheduler SOLO INICIA a esa hora —
 #             no garantiza el minuto exacto de conclusión.
-#   workflow_run  fallback cuando CI termina verde en main después del corte;
-#             acepta solo push/main/SHA actual, y máximo un release por día.
+#   workflow_run  fallback cuando CI termina verde en main desde el corte de
+#             preparación (06:00 CDMX); solo push/main/SHA actual y un release/día.
 #   workflow_dispatch  respaldo manual (dry_run valida guards sin despachar).
 #
 # CONGELAMIENTO (revisión #318 B3): se despacha por la RAMA main — nunca por
