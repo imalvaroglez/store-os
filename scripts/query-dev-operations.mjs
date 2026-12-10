@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
+import { isUtcCalendarDate } from "./query-date.mjs";
 
 const options = Object.fromEntries(process.argv.slice(2).map((arg) => {
   const match = /^--(store|from|to|operator|operation-id|code)=(.+)$/.exec(arg);
@@ -8,7 +9,7 @@ const options = Object.fromEntries(process.argv.slice(2).map((arg) => {
 }));
 for (const key of ["store", "from", "to"]) if (!options[key]) throw new Error(`Falta --${key}`);
 if (!/^[A-Za-z0-9_-]{1,128}$/.test(options.store)) throw new Error("Tienda inválida.");
-for (const key of ["from", "to"]) if (!/^\d{4}-\d{2}-\d{2}$/.test(options[key]) || Number.isNaN(Date.parse(`${options[key]}T00:00:00Z`))) throw new Error(`Fecha inválida en --${key}; usa AAAA-MM-DD UTC.`);
+for (const key of ["from", "to"]) if (!isUtcCalendarDate(options[key])) throw new Error(`Fecha inválida en --${key}; usa AAAA-MM-DD UTC.`);
 if (options.from > options.to) throw new Error("--from debe ser anterior o igual a --to.");
 if (options.operator && !/^[a-f0-9]{24}$/.test(options.operator)) throw new Error("Identificador seudónimo de operadora inválido.");
 if (options["operation-id"] && !/^op_[a-f0-9]{16,32}$/.test(options["operation-id"])) throw new Error("operation-id inválido.");

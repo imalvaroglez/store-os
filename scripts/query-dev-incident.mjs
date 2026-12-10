@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
+import { isUtcCalendarDate } from "./query-date.mjs";
 
 const options = Object.fromEntries(process.argv.slice(2).map((arg) => {
   const match = /^--(store|from|to|code|operation-id)=(.+)$/.exec(arg);
@@ -11,7 +12,7 @@ for (const key of ["store", "from", "to", "code"]) {
 }
 if (!/^[A-Za-z0-9_-]{1,128}$/.test(options.store)) throw new Error("Tienda inválida.");
 for (const key of ["from", "to"]) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(options[key]) || Number.isNaN(Date.parse(`${options[key]}T00:00:00Z`))) {
+  if (!isUtcCalendarDate(options[key])) {
     throw new Error(`Fecha inválida en --${key}; usa AAAA-MM-DD UTC.`);
   }
 }
