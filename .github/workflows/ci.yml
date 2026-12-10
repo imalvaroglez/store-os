@@ -2,7 +2,7 @@ name: CI
 
 # CI/CD pipeline. Vercel Git auto-deploy is disabled; deploys run only after
 # build-test and rules-and-e2e pass.
-#   - PR / branch push → validation with dev credentials and Firebase emulators.
+#   - PR / push to main → validation with dev credentials and Firebase emulators.
 #   - Push to main with runtime changes → dev functions (verified) → dev rules + Vercel Preview.
 #   - Governance/tooling-only changes → PR/branch validation, without a main-push deploy.
 #   - Manual main run with release_production=true → release guard →
@@ -13,9 +13,10 @@ name: CI
 # jobs below can use the Production environment.
 on:
   pull_request:
+  merge_group:
   push:
     # A push to main validates and publishes only to the dev Preview target.
-    branches: ['**']
+    branches: [main]
   workflow_dispatch:
     inputs:
       release_production:
@@ -55,6 +56,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           BEFORE_SHA: ${{ github.event.before }}
         run: |
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
@@ -64,6 +66,8 @@ jobs:
           fi
           if [ "$EVENT_NAME" = "pull_request" ]; then
             BASE_SHA="$PR_BASE_SHA"
+          elif [ "$EVENT_NAME" = "merge_group" ]; then
+            BASE_SHA="$MERGE_GROUP_BASE_SHA"
           elif [ "$REF_NAME" = "main" ]; then
             BASE_SHA="$BEFORE_SHA"
           else
@@ -225,12 +229,41 @@ jobs:
           VITE_FIREBASE_EMULATOR: "true"
         run: npm run e2e:refresh
 
+  # A stable, always-run check prevents GitHub from treating a skipped or
+  # missing mandatory test job as approval. On merge_group, these results
+  # belong to GitHub's exact synthetic merge commit for the queued composition.
+  ci-required:
+    if: always()
+    needs: [env-select, build-test, rules-and-e2e, release-ci-verify]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Require mandatory CI gates and publish exact-SHA evidence
+        env:
+          CI_EVENT: ${{ github.event_name }}
+          CI_SHA: ${{ github.sha }}
+          CI_RUN_ID: ${{ github.run_id }}
+          CI_ENV_SELECT: ${{ needs.env-select.result }}
+          CI_APP_CHANGED: ${{ needs.env-select.outputs.app-changed }}
+          CI_BUILD_TEST: ${{ needs.build-test.result }}
+          CI_RULES_AND_E2E: ${{ needs.rules-and-e2e.result }}
+          CI_RELEASE_CI_VERIFY: ${{ needs.release-ci-verify.result }}
+          CI_RELEASE_PRODUCTION: ${{ inputs.release_production }}
+          CI_SEV1_REUSE: ${{ inputs.sev1_reuse_ci }}
+          CI_RELEASE_REUSE: ${{ inputs.release_reuse_ci }}
+        run: node scripts/ci-required-gates.mjs "$GITHUB_STEP_SUMMARY"
+
   # ───────────────────────────── deploy ──────────────────────────────
   # Main pushes publish a Preview backed by store-os-dev. Production is only
   # reachable by dispatching this workflow on main with release_production=true.
   # The test jobs above always use Preview credentials.
   deploy:
-    needs: [env-select, build-test, rules-and-e2e, deploy-rules, release-ci-verify]
+    needs: [env-select, build-test, rules-and-e2e, deploy-rules, release-ci-verify, ci-required]
     # #227: always() lets the gate itself decide — normal path requires both
     # suites green; a reuse path requires release-ci-verify's proof AND both
     # suites actually skipped. deploy-rules must have succeeded in either path.
@@ -238,6 +271,7 @@ jobs:
       always() &&
       github.ref_name == 'main' &&
       needs.env-select.outputs.deploy-changed == 'true' &&
+      needs.ci-required.result == 'success' &&
       (github.event_name == 'push' ||
       (github.event_name == 'workflow_dispatch' && inputs.release_production == true)) &&
       needs.deploy-rules.result == 'success' &&
