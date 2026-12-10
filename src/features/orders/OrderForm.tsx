@@ -21,7 +21,7 @@ import { defaultTier, tiersForStore } from "../../lib/pricing";
 import { combinationSku, isVariantProduct, variantHasSizes, variantStock } from "../../lib/variants";
 import { lineNeedsSize, lineSoldWithoutSize } from "../../lib/inventory";
 import { variantEffectivePrice } from "../../lib/variantPrice";
-import { formatMoney, parseAmount, sanitizeDecimalInput, sanitizeIntegerInput } from "../../lib/money";
+import { formatMoney, moneyToCents, parseAmount, sanitizeDecimalInput, sanitizeIntegerInput } from "../../lib/money";
 import { effectiveOrderStatus, orderItems, orderReference, orderTotals, paymentStatusForOrder, tierWarning } from "../../lib/orders";
 import { attributeProjectedShortageToLines, orderWillHoldPieces, stockDimensionKey } from "../../lib/inventory";
 import { formatOrderUnitPrice, orderAmountCents } from "../../lib/orderMoney";
@@ -1390,8 +1390,8 @@ export function OrderForm({
           storeId={order.storeId}
           customerId={customerId ?? undefined}
           currentOrderId={restoredDraft?.orderId ?? order.id}
-          currentPendingCents={totals ? Math.round(totals.balance * 100) : 0}
-          currentCreditCents={totals ? Math.round(totals.availableCredit * 100) : 0}
+          currentPendingCents={totals ? moneyToCents(totals.balance) : 0}
+          currentCreditCents={totals ? moneyToCents(totals.availableCredit) : 0}
           pendingSync
           onVisitOrder={(orderId) => navigate(`/pedidos/${orderId}`)}
         />

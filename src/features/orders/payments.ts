@@ -7,6 +7,8 @@
 // records loaded. All numeric coercion flows through parseAmount and the
 // exact-cents helpers; NaN never enters the state.
 import type { Order, OrderPayment, OrderPaymentMethod } from "../../types";
+import { moneyToCents } from "../../lib/money";
+
 import { parseAmount } from "../../lib/money";
 import { todayIso } from "../../lib/dates";
 import { docReceivedCents, incidentsRefundCommittedCents, incidentsSaleAdjustmentCents, orderAmountCents } from "../../lib/orderMoney";
@@ -99,7 +101,7 @@ function normalizeAmount(amountText: string): number {
   // Compare in PESOS after canonical rounding: an absolute epsilon on the
   // cents product drifts with magnitude and rejected VALID two-decimal
   // amounts ≥ $131,072.02 (review H1 — 0 false positives swept to $10M).
-  if (Math.abs(amount - Math.round(amount * 100) / 100) > 1e-9) {
+  if (moneyToCents(amount) / 100 !== amount) {
     throw new Error("Captura el monto en pesos con centavos (máximo dos decimales).");
   }
   return amount;

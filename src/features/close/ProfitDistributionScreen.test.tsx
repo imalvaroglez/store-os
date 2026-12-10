@@ -16,12 +16,14 @@ const mocks = vi.hoisted(() => ({
   loadClosesForStore: vi.fn(),
   loadProfitDistributions: vi.fn(),
   authorizeProfitDistribution: vi.fn(),
+  ProfitDistributionHistoryUnavailableError: class extends Error {},
 }));
 vi.mock("../../app/StoreProvider", () => ({ useStore: () => ({ ...mocks, stateStatus: "ready" }) }));
 vi.mock("../../app/firebase/firestoreData", () => ({
   loadClosesForStore: mocks.loadClosesForStore,
   loadProfitDistributions: mocks.loadProfitDistributions,
   authorizeProfitDistribution: mocks.authorizeProfitDistribution,
+  ProfitDistributionHistoryUnavailableError: mocks.ProfitDistributionHistoryUnavailableError,
 }));
 
 const closeDoc = (period: string, resultCents: number, version = 1) => ({
@@ -50,9 +52,22 @@ describe("ProfitDistributionScreen (#459 reparto real)", () => {
     render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
     await waitFor(() => expect(screen.getByText(/Cerrado · v1/i)).toBeTruthy());
     expect(screen.getAllByText(/\$3,000\.00/).length).toBeGreaterThanOrEqual(1); // utilidad del snapshot (resumen y hint)
-    expect(screen.getByText(/Máximo por resultados pendiente/i)).toBeTruthy();
+    await waitFor(() => expect(screen.getByText(/Máximo por resultados pendiente/i)).toBeTruthy());
     // Liquidez desconocida: nunca caja disponible afirmada.
     expect(screen.getByText(/Liquidez y obligaciones: no confirmadas/i)).toBeTruthy();
+  });
+
+  it("does not show a missing sealed result as zero or enable authorization", async () => {
+    mocks.loadClosesForStore.mockResolvedValue([{
+      ...closeDoc("2026-11", 300000),
+      totals: { salesCents: 0, costCents: 0, expensesCents: 0, collectionsCents: 0 },
+    }]);
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+    await waitFor(() => expect(screen.getByText(/Cerrado · v1/i)).toBeTruthy());
+    expect(screen.getAllByText("No disponible").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/falta el resultado del periodo/i)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/Importe a autorizar/i), { target: { value: "100" } });
+    expect(screen.getByRole("button", { name: /Revisar y autorizar/i })).toBeDisabled();
   });
 
   it("la dueña autoriza $400 sobre $3,000 → $200/$120/$80 y $2,600 remanente; con confirmación explícita", async () => {
@@ -82,6 +97,65 @@ describe("ProfitDistributionScreen (#459 reparto real)", () => {
     fireEvent.change(screen.getByLabelText(/Importe a autorizar/i), { target: { value: "100" } });
     fireEvent.click(screen.getByRole("button", { name: /Revisar y autorizar/i }));
     fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+    expect(mocks.authorizeProfitDistribution).not.toHaveBeenCalled();
+  });
+
+  it("si falla la lectura del historial, conserva el estado desconocido y bloquea iniciar el reparto; permite reintentar", async () => {
+    mocks.loadProfitDistributions.mockRejectedValueOnce(new Error("offline"));
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+    expect(await screen.findByText(/no se pudo consultar el historial de repartos/i)).toBeTruthy();
+    const amount = screen.getByLabelText(/Importe a autorizar/i);
+    fireEvent.change(amount, { target: { value: "100" } });
+    expect(screen.getByRole("button", { name: /Revisar y autorizar/i })).toBeDisabled();
+    expect(screen.queryByText(/Máximo por resultados pendiente/i)).toBeNull();
+    expect(mocks.authorizeProfitDistribution).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Reintentar consulta/i }));
+    await waitFor(() => expect(screen.getByRole("button", { name: /Revisar y autorizar/i })).toBeEnabled());
+    expect(mocks.loadProfitDistributions).toHaveBeenCalledTimes(2);
+  });
+
+  it("al cambiar de periodo no presenta el historial anterior si la nueva consulta falla", async () => {
+    mocks.loadClosesForStore.mockResolvedValue([closeDoc("2026-10", 120000), closeDoc("2026-11", 300000)]);
+    mocks.loadProfitDistributions
+      .mockResolvedValueOnce([{
+        id: "nov-dist", storeId: "s1", period: "2026-11", closeId: "s1__2026-11__v1",
+        authorizedAmountCents: 40000, split: { ferCents: 20000, oliviaCents: 12000, investorCents: 8000 },
+        status: "authorized", authorizedByUid: "u_owner", authorizedAt: "2026-12-02T00:00:00.000Z",
+        createdBy: "u_owner", createdAt: "2026-12-02T00:00:00.000Z",
+      }])
+      .mockRejectedValueOnce(new Error("offline"));
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+    await waitFor(() => expect(screen.getByText(/Historial del periodo/i)).toBeTruthy());
+    fireEvent.change(screen.getByLabelText(/Periodo cerrado/i), { target: { value: "2026-10" } });
+    expect(await screen.findByText(/No se pudo consultar el historial de repartos/i)).toBeTruthy();
+    expect(screen.queryByText(/Historial del periodo/i)).toBeNull();
+    expect(screen.getByRole("button", { name: /Revisar y autorizar/i })).toBeDisabled();
+  });
+
+  it("si falla la relectura previa a persistir, cierra la revisión y vuelve a bloquear", async () => {
+    mocks.authorizeProfitDistribution.mockRejectedValueOnce(new mocks.ProfitDistributionHistoryUnavailableError("offline"));
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+    await waitFor(() => expect(screen.getByText(/Máximo por resultados pendiente/i)).toBeTruthy());
+    fireEvent.change(screen.getByLabelText(/Importe a autorizar/i), { target: { value: "100" } });
+    fireEvent.click(screen.getByRole("button", { name: /Revisar y autorizar/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Autorizar" }));
+    expect(await screen.findByText(/No se pudo consultar el historial de repartos/i)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Autorizar" })).toBeNull();
+    expect(screen.getByRole("button", { name: /Revisar y autorizar/i })).toBeDisabled();
+  });
+
+  it("descarta una revisión abierta cuando falla la consulta del periodo seleccionado", async () => {
+    mocks.loadClosesForStore.mockResolvedValue([closeDoc("2026-10", 120000), closeDoc("2026-11", 300000)]);
+    mocks.loadProfitDistributions.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error("offline"));
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+    await waitFor(() => expect(screen.getByText(/Máximo por resultados pendiente/i)).toBeTruthy());
+    fireEvent.change(screen.getByLabelText(/Importe a autorizar/i), { target: { value: "100" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: /Revisar y autorizar/i })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: /Revisar y autorizar/i }));
+    expect(screen.getByText(/Autorizar reparto/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/Periodo cerrado/i), { target: { value: "2026-10" } });
+    expect(await screen.findByText(/No se pudo consultar el historial de repartos/i)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Autorizar" })).toBeNull();
     expect(mocks.authorizeProfitDistribution).not.toHaveBeenCalled();
   });
 

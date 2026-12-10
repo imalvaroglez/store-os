@@ -1,3 +1,5 @@
+import { moneyToCents } from "../lib/money";
+
 // Store OS data model. Verbatim from the product brief.
 // Code/types in English; UI labels in Spanish (Mexico).
 
@@ -1189,7 +1191,7 @@ export function purchaseConfirmedTotal(p: Pick<Purchase, "totalConfirmed" | "tic
 export function purchaseSourcingExpenseTotal(p: Pick<Purchase, "sourcingExpenses">): number {
   const cents = (p.sourcingExpenses ?? []).reduce((sum, expense) => {
     if (!Number.isFinite(expense.amount) || expense.amount <= 0) return sum;
-    return sum + Math.round(expense.amount * 100);
+    return sum + moneyToCents(expense.amount);
   }, 0);
   return cents / 100;
 }
@@ -1198,7 +1200,7 @@ export function purchaseSourcingExpenseTotal(p: Pick<Purchase, "sourcingExpenses
 export function purchaseAdjustmentTotal(p: Pick<Purchase, "saleCostAdjustments">): number {
   const cents = (p.saleCostAdjustments ?? []).reduce((sum, entry) => {
     if (!Number.isFinite(entry.amount) || entry.amount <= 0) return sum;
-    return sum + Math.round(entry.amount * 100);
+    return sum + moneyToCents(entry.amount);
   }, 0);
   return cents / 100;
 }

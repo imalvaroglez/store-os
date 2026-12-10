@@ -14,7 +14,7 @@ import { todayIso } from "../../lib/dates";
 import { isValidInheritedDepositDate, paymentOperationErrorMessage, todayIsoMexicoCity } from "./payments";
 import { creditFieldCents, effectiveOrderStatus, orderReference } from "../../lib/orders";
 import { uid } from "../../lib/ids";
-import { formatMoneyExact, parseAmount, sanitizeMoneyInput } from "../../lib/money";
+import { formatMoneyExact, moneyToCents, parseAmount, sanitizeMoneyInput } from "../../lib/money";
 import { navigate } from "../../lib/router";
 import { incidentsRefundCommittedCents, incidentsRefundExecutedCents } from "../../lib/orderMoney";
 import type { Order, OrderPayment } from "../../types";
@@ -196,7 +196,7 @@ export function OrderPaymentsSheet({
     // missing registers the same money twice and mints saldo a favor — the
     // dialog must close that case by itself, not guide into it.
     if (summary.inheritedPendingCents > 0) {
-      const collectCents = Math.round((Number(sanitizeMoneyInput(amountText)) || 0) * 100);
+      const collectCents = moneyToCents(Number(sanitizeMoneyInput(amountText)) || 0);
       // summary.receivedCents ALREADY includes the pending anticipo when it
       // is unmaterialized (payments.ts) — subtracting it again would double-
       // count and let the very duplication this gate exists to stop.
@@ -258,7 +258,7 @@ export function OrderPaymentsSheet({
     // card-overpay confirmation (#279 B2).
     if (adjustDirection === "subtract") {
       const amount = parseAmount(adjustAmountText);
-      const centsNow = amount == null ? null : Math.round(amount * 100);
+      const centsNow = amount == null ? null : moneyToCents(amount);
       if (adjustArmed == null) {
         // #474 (QA menor): the first tap explains WHY it does not arm —
         // no silent dead button while the capture is incomplete.
@@ -357,7 +357,7 @@ export function OrderPaymentsSheet({
             <p className="text-sm">
               Total del pedido: <Money exact amount={summary.totalCents / 100} />
               {" "}· Saldo a favor aplicado: <Money exact amount={summary.creditAppliedCents / 100} />
-              {!cancelled && <>{" "}· Pendiente por pagar: <Money exact amount={Math.max(0, summary.balanceCents) / 100} /></>}
+              {!cancelled && !converted && <>{" "}· Pendiente por pagar: <Money exact amount={Math.max(0, summary.balanceCents) / 100} /></>}
             </p>
             {(order.creditLedger ?? []).filter((entry) => entry.kind === "application").length > 0 && (
               <ul className="text-xs text-on-surface-soft space-y-0.5">
