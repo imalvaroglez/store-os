@@ -70,6 +70,11 @@ describe("synthetic incident diagnostics", () => {
     expect(sanitizeDiagnosticEvent({ ...event, sequence: 2, eventId: "synthetic-783-2" })).toBeNull();
   });
 
+  it("fails closed for invalid scenario and build metadata", () => {
+    expect(() => createScenarioTimeline("786" as "783", build)).toThrow(/escenario/i);
+    expect(() => createScenarioTimeline("783", { version: "1.0", sha: "not-a-sha" })).toThrow(/compilación/i);
+  });
+
   it("exports a bounded sanitized JSON envelope with no store or actor identity", () => {
     const events = createScenarioTimeline("783", build);
     const json = serializeDiagnosticExport(events);
@@ -94,5 +99,15 @@ describe("synthetic incident diagnostics", () => {
     const events = createScenarioTimeline("783", build);
     expect(() => serializeDiagnosticExport([events[1], events[0]])).toThrow(/secuencia/i);
     expect(() => serializeDiagnosticExport([{ ...events[0], step: "purchase_line_linked" }])).toThrow(/no permitida/i);
+  });
+
+  it("keeps the largest valid combined export under the 12 KB bound", () => {
+    const largestBuild = { version: "v".repeat(24), sha: "a".repeat(40) };
+    const events = [
+      ...createScenarioTimeline("783", largestBuild),
+      ...createScenarioTimeline("785", largestBuild),
+    ];
+    const json = serializeDiagnosticExport(events);
+    expect(new TextEncoder().encode(json).byteLength).toBeLessThanOrEqual(12_000);
   });
 });
