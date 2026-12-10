@@ -177,6 +177,10 @@ jobs:
           sudo apt-get update && sudo apt-get install -y age trash-cli
           npm run test:backup:emulator
       - name: Firestore rules tests (emulator)
+        env:
+          # Enable diagnostic callables only inside the local emulator test
+          # process; deployed Development and application defaults remain off.
+          STORE_OS_DIAGNOSTICS_ENABLED: "true"
         run: npm run test:rules
       - name: E2E (Playwright)
         env:
