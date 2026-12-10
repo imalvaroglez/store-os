@@ -83,8 +83,12 @@ export const authorizeProfitDistribution = onCall(
       if (!currentClose || currentClose.id !== closeId) {
         throw new HttpsError("failed-precondition", "El cierre cambió. Vuelve a revisar el periodo.");
       }
-      const losses = latest.filter((candidate) => candidate.period < period)
-        .reduce((sum, candidate) => sum + Math.max(0, -(candidate.totals?.operatingResultCents ?? 0)), 0);
+      const priorCloses = latest.filter((candidate) => candidate.period < period);
+      if (priorCloses.some((candidate) => !Number.isSafeInteger(candidate.totals?.operatingResultCents))) {
+        throw new HttpsError("failed-precondition", "El resultado de un cierre previo no se puede verificar.");
+      }
+      const losses = priorCloses
+        .reduce((sum, candidate) => sum + Math.max(0, -candidate.totals.operatingResultCents), 0);
       const result = currentClose.totals?.operatingResultCents;
       if (!Number.isSafeInteger(result) || !Number.isSafeInteger(losses)) {
         throw new HttpsError("failed-precondition", "El resultado del cierre no se puede verificar.");

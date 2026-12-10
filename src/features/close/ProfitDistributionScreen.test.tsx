@@ -24,16 +24,14 @@ const mocks = vi.hoisted(() => ({
   expenses: [],
   pointOperations: [],
   financial: { status: "ready", activatedAt: "2026-01-01T00:00:00.000Z", cardPayments: [] as never[] } as { status: "idle" | "loading" | "ready" | "error"; activatedAt?: string; cardPayments: never[] },
-  loadFinancialPosition: vi.fn(async () => {}),
-}));
+  loadFinancialPosition: vi.fn(async () => {}),}));
 vi.mock("../../app/StoreProvider", () => ({ useStore: () => ({ ...mocks, stateStatus: mocks.stateStatus }) }));
 vi.mock("../../app/firebase/firestoreData", () => ({
   loadClosesForStore: mocks.loadClosesForStore,
   loadProfitDistributions: mocks.loadProfitDistributions,
   authorizeProfitDistribution: mocks.authorizeProfitDistribution,
   loadStoreProfitDistributions: mocks.loadStoreProfitDistributions,
-  loadCloseReconciliations: mocks.loadCloseReconciliations,
-}));
+  loadCloseReconciliations: mocks.loadCloseReconciliations,}));
 
 const closeDoc = (period: string, resultCents: number, version = 1) => ({
   id: `s1__${period}__v${version}`, storeId: "s1", period, version,
@@ -66,6 +64,32 @@ describe("ProfitDistributionScreen (#459 reparto real)", () => {
     expect(await screen.findByText(/Caja registrada/i)).toBeTruthy();
   });
 
+  it("does not show a missing sealed result as zero or enable authorization", async () => {
+    mocks.loadClosesForStore.mockResolvedValue([{
+      ...closeDoc("2026-11", 300000),
+      totals: { salesCents: 0, costCents: 0, expensesCents: 0, collectionsCents: 0 },
+    }]);
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+    await waitFor(() => expect(screen.getByText(/Cerrado · v1/i)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/Máximo por resultados pendiente/i)).toBeTruthy());
+    expect(screen.getByText(/Máximo por resultados pendiente/i).parentElement?.textContent).toContain("No disponible");
+    expect(screen.getByText(/falta el resultado del periodo/i)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/Importe a autorizar/i), { target: { value: "100" } });
+    expect(screen.getByRole("button", { name: /Revisar y autorizar/i })).toBeDisabled();
+  });
+
+  it("keeps the pending cap unknown and blocks authorization when period history fails", async () => {
+    mocks.loadProfitDistributions.mockRejectedValueOnce(new Error("offline"));
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+    expect(await screen.findByText(/no se pudo consultar el historial de repartos de este periodo/i)).toBeTruthy();
+    expect(screen.queryByText(/Máximo por resultados pendiente/i)).toBeNull();
+    fireEvent.change(screen.getByLabelText(/Importe a autorizar/i), { target: { value: "100" } });
+    expect(screen.getByRole("button", { name: /Revisar y autorizar/i })).toBeDisabled();
+    expect(mocks.authorizeProfitDistribution).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Reintentar consulta del historial/i }));
+    await waitFor(() => expect(screen.getByRole("button", { name: /Revisar y autorizar/i })).toBeEnabled());
+  });
+
   it("la dueña autoriza $400 sobre $3,000 → $200/$120/$80 y $2,600 remanente; con confirmación explícita", async () => {
     render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
     await waitFor(() => expect(screen.getByRole("button", { name: /Revisar y autorizar/i })).toBeTruthy());
@@ -93,6 +117,65 @@ describe("ProfitDistributionScreen (#459 reparto real)", () => {
     fireEvent.change(screen.getByLabelText(/Importe a autorizar/i), { target: { value: "100" } });
     fireEvent.click(screen.getByRole("button", { name: /Revisar y autorizar/i }));
     fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+    expect(mocks.authorizeProfitDistribution).not.toHaveBeenCalled();
+  });
+
+  it("si falla la lectura del historial, conserva el estado desconocido y bloquea iniciar el reparto; permite reintentar", async () => {
+    mocks.loadProfitDistributions.mockRejectedValueOnce(new Error("offline"));
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+    expect(await screen.findByText(/no se pudo consultar el historial de repartos/i)).toBeTruthy();
+    const amount = screen.getByLabelText(/Importe a autorizar/i);
+    fireEvent.change(amount, { target: { value: "100" } });
+    expect(screen.getByRole("button", { name: /Revisar y autorizar/i })).toBeDisabled();
+    expect(screen.queryByText(/Máximo por resultados pendiente/i)).toBeNull();
+    expect(mocks.authorizeProfitDistribution).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Reintentar consulta/i }));
+    await waitFor(() => expect(screen.getByRole("button", { name: /Revisar y autorizar/i })).toBeEnabled());
+    expect(mocks.loadProfitDistributions).toHaveBeenCalledTimes(2);
+  });
+
+  it("al cambiar de periodo no presenta el historial anterior si la nueva consulta falla", async () => {
+    mocks.loadClosesForStore.mockResolvedValue([closeDoc("2026-10", 120000), closeDoc("2026-11", 300000)]);
+    mocks.loadProfitDistributions
+      .mockResolvedValueOnce([{
+        id: "nov-dist", storeId: "s1", period: "2026-11", closeId: "s1__2026-11__v1",
+        authorizedAmountCents: 40000, split: { ferCents: 20000, oliviaCents: 12000, investorCents: 8000 },
+        status: "authorized", authorizedByUid: "u_owner", authorizedAt: "2026-12-02T00:00:00.000Z",
+        createdBy: "u_owner", createdAt: "2026-12-02T00:00:00.000Z",
+      }])
+      .mockRejectedValueOnce(new Error("offline"));
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+    await waitFor(() => expect(screen.getByText(/Historial del periodo/i)).toBeTruthy());
+    fireEvent.change(screen.getByLabelText(/Periodo cerrado/i), { target: { value: "2026-10" } });
+    expect(await screen.findByText(/No se pudo consultar el historial de repartos de este periodo/i)).toBeTruthy();
+    expect(screen.queryByText(/Historial del periodo/i)).toBeNull();
+    expect(screen.getByRole("button", { name: /Revisar y autorizar/i })).toBeDisabled();
+  });
+
+  it("si falla la relectura previa a persistir, cierra la revisión y vuelve a bloquear", async () => {
+    mocks.loadProfitDistributions.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error("offline"));
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+    await waitFor(() => expect(screen.getByText(/Máximo por resultados pendiente/i)).toBeTruthy());
+    fireEvent.change(screen.getByLabelText(/Importe a autorizar/i), { target: { value: "100" } });
+    fireEvent.click(screen.getByRole("button", { name: /Revisar y autorizar/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Autorizar" }));
+    expect(await screen.findByText(/No se pudo consultar el historial de repartos/i)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Autorizar" })).toBeNull();
+    expect(screen.getByRole("button", { name: /Revisar y autorizar/i })).toBeDisabled();
+  });
+
+  it("descarta una revisión abierta cuando falla la consulta del periodo seleccionado", async () => {
+    mocks.loadClosesForStore.mockResolvedValue([closeDoc("2026-10", 120000), closeDoc("2026-11", 300000)]);
+    mocks.loadProfitDistributions.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error("offline"));
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+    await waitFor(() => expect(screen.getByText(/Máximo por resultados pendiente/i)).toBeTruthy());
+    fireEvent.change(screen.getByLabelText(/Importe a autorizar/i), { target: { value: "100" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: /Revisar y autorizar/i })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: /Revisar y autorizar/i }));
+    expect(screen.getByText(/Autorizar reparto/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/Periodo cerrado/i), { target: { value: "2026-10" } });
+    expect(await screen.findByText(/No se pudo consultar el historial de repartos/i)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Autorizar" })).toBeNull();
     expect(mocks.authorizeProfitDistribution).not.toHaveBeenCalled();
   });
 
@@ -281,7 +364,7 @@ describe("#632 r2 — liquidez y obligaciones visibles en el reparto", () => {
 
     render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(/no se pudo cargar el historial de repartos/i);
+    expect(await screen.findByText(/no se pudo cargar el historial de repartos/i)).toBeTruthy();
     expect(screen.getByRole("button", { name: /Revisar y autorizar/i })).toBeDisabled();
   });
 

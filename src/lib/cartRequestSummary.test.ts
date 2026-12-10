@@ -45,7 +45,7 @@ describe("public cart estimate and Iconic progress", () => {
     expect(result.activeTier.id).toBe(qualifies ? "iconic" : "regular");
     expect(result.estimatedSubtotal).toBe(qualifies ? amount : 2000);
     expect(result.lineBreakdown[0].subtotal).toBe(result.estimatedSubtotal);
-    expect(result.identityAmountRemaining).toBeCloseTo(qualifies ? 0 : 0.01, 6);
+    expect(result.identityAmountRemaining).toBe(qualifies ? 0 : 0.01);
   });
 
   it("uses only Iconic for the estimate and lines after reaching its minimum", () => {

@@ -72,4 +72,27 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#632 autorización de rep
     });
     expect(totalAuthorized).toBeLessThanOrEqual(30000);
   });
+
+  it("rechaza autorizar cuando un cierre previo carece de resultado y no crea el reparto", async () => {
+    const uid = getAuth(app).currentUser!.uid;
+    await env.withSecurityRulesDisabled(async (context) => {
+      const adminDb = context.firestore();
+      await setDoc(doc(adminDb, "adminStores/unknown-history-store"), { ownerUid: uid, memberUids: [uid] });
+      await setDoc(doc(adminDb, "closes/unknown-history-store__2026-10__v1"), {
+        id: "unknown-history-store__2026-10__v1", storeId: "unknown-history-store", period: "2026-10", version: 1,
+        state: "closed", totals: {},
+      });
+      await setDoc(doc(adminDb, "closes/unknown-history-store__2026-11__v1"), {
+        id: "unknown-history-store__2026-11__v1", storeId: "unknown-history-store", period: "2026-11", version: 1,
+        state: "closed", totals: { operatingResultCents: 30000 },
+      });
+    });
+    const input = {
+      storeId: "unknown-history-store", period: "2026-11", closeId: "unknown-history-store__2026-11__v1", intentId: "unknown-history",
+      authorizedAmountCents: 10000, split: { ferCents: 5000, oliviaCents: 3000, investorCents: 2000 },
+    };
+    await expect(call(input)).rejects.toMatchObject({ code: "functions/failed-precondition" });
+    const saved = await getDoc(doc(db, "profitDistributions/unknown-history-store__2026-11__unknown-history"));
+    expect(saved.exists()).toBe(false);
+  });
 });

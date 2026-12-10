@@ -127,7 +127,7 @@ export function IncidentSheet({ order, open, onClose, onEditOrder }: { order: Or
       title={`Incidencia del pedido #${orderReference(order.id)} · ${order.customerName || customer?.name || "Sin cliente"}`}
     >
       <div className="space-y-4">
-        {incidents.length === 0 && (
+        {incidents.length === 0 && !order.convertedToPointId && (
           <p className="text-sm text-on-surface-soft">
             Registra el problema apenas lo reporte la clienta: pieza, cantidad y motivo. Después acuerdas la solución y,
             cuando ocurra, confirmas la recepción de la pieza dañada junto con la entrega.
@@ -139,6 +139,7 @@ export function IncidentSheet({ order, open, onClose, onEditOrder }: { order: Or
             key={incident.id}
             order={order}
             incident={incident}
+            readOnly={!!order.convertedToPointId}
             products={products}
             agreeing={agreeingId === incident.id}
             confirming={confirmingId === incident.id}
@@ -152,6 +153,9 @@ export function IncidentSheet({ order, open, onClose, onEditOrder }: { order: Or
           />
         ))}
 
+        {/* #563: a converted order's incidents are consultable history —
+            new ones would move stock/money that now lives in the point. */}
+        {!order.convertedToPointId && (
         <Card className="space-y-3 p-3!">
           <h3 className="font-semibold text-ink">Registrar problema</h3>
           <SelectField
@@ -174,6 +178,17 @@ export function IncidentSheet({ order, open, onClose, onEditOrder }: { order: Or
             {opening ? "Registrando…" : "Registrar problema"}
           </Button>
         </Card>
+        )}
+        {/* #563 r2 (dictamen UX de Testing): con el pedido convertido la hoja
+            es consulta — debe DECIRLO y orientar el siguiente paso, también
+            cuando ya hay incidencias registradas (no sólo cuando está vacía). */}
+        {order.convertedToPointId && (
+          <p className="text-sm text-on-surface-soft">
+            Este pedido ya es historial: se convirtió en surtido de un punto de venta. Lo que ves aquí es
+            consulta; la mercancía, su dinero y las soluciones nuevas se administran en Puntos de venta,
+            con el corte del punto.
+          </p>
+        )}
       </div>
     </Sheet>
   );
@@ -182,6 +197,7 @@ export function IncidentSheet({ order, open, onClose, onEditOrder }: { order: Or
 function IncidentCard({
   order,
   incident,
+  readOnly = false,
   products,
   agreeing,
   confirming,
@@ -195,6 +211,8 @@ function IncidentCard({
 }: {
   order: Order;
   incident: OrderIncident;
+  /** #563: on a converted order the card is consultation-only. */
+  readOnly?: boolean;
   products: { id: string; name: string; sku?: string; quantityOnHand?: number; cost?: number; price?: number; prices?: Record<string, number>; variants?: ProductVariant[] }[];
   agreeing: boolean;
   confirming: boolean;
@@ -469,7 +487,7 @@ function IncidentCard({
         </p>
       )}
 
-      {stuckReason && !reagree && dialog === "none" && !info.closedNoChange && !closedNoChangeLocally && (
+      {!readOnly && stuckReason && !reagree && dialog === "none" && !info.closedNoChange && !closedNoChangeLocally && (
         <div className="space-y-2 rounded-xl bg-danger/5 p-3 ring-1 ring-danger/20">
           <p className="text-sm" role="alert">
             {stuckReason}. No se puede confirmar esta solución tal como quedó acordada.
@@ -479,7 +497,7 @@ function IncidentCard({
           </Button>
         </div>
       )}
-      {(!info.resolution || reagree) && !info.closedNoChange && (
+      {!readOnly && (!info.resolution || reagree) && !info.closedNoChange && (
         <div className="space-y-3 border-t border-edge pt-3">
           <SelectField
             label="Solución acordada con la clienta"
@@ -653,7 +671,7 @@ function IncidentCard({
         </div>
       )}
 
-      {info.resolution && !info.confirmed && !stuckReason && !info.closedNoChange && (
+      {!readOnly && info.resolution && !info.confirmed && !stuckReason && !info.closedNoChange && (
         <div className="space-y-2 border-t border-edge pt-3">
           <Button full variant="secondary" disabled={confirming} onClick={() => setDialog("confirm")}>
             Confirmar recepción de la pieza + entrega
@@ -664,7 +682,7 @@ function IncidentCard({
         </div>
       )}
 
-      {info.confirmed && pendingRestitution > 0 && storedConfirmEvent && (
+      {!readOnly && info.confirmed && pendingRestitution > 0 && storedConfirmEvent && (
         <div className="space-y-2 border-t border-edge pt-3 rounded-xl bg-terracotta-soft/60 ring-1 ring-terracotta/20 p-3">
           <p className="text-sm text-terracotta">
             Quedan <Money exact amount={pendingRestitution / 100} /> por devolver al saldo a favor de la clienta. El
@@ -676,7 +694,7 @@ function IncidentCard({
         </div>
       )}
 
-      {info.confirmed && (info.pieceLocation === "quarantined" || info.pieceLocation === "repaired_held") && (
+      {!readOnly && info.confirmed && (info.pieceLocation === "quarantined" || info.pieceLocation === "repaired_held") && (
         <div className="flex flex-wrap gap-2 border-t border-edge pt-3">
           <Button size="sm" variant="secondary" onClick={() => void later("repaired")}>Reparado</Button>
           <Button size="sm" variant="secondary" onClick={() => void later("provider_replacement")}>Proveedor entregó reemplazo</Button>
@@ -684,12 +702,12 @@ function IncidentCard({
           <Button size="sm" variant="ghost" onClick={() => void later("returned_to_sale")}>Volver a venta</Button>
         </div>
       )}
-      {info.confirmed && incident.resolution?.kind === "refund" && refundStillPending && (
+      {!readOnly && info.confirmed && incident.resolution?.kind === "refund" && refundStillPending && (
         <div className="border-t border-edge pt-3">
           <Button size="sm" variant="secondary" onClick={() => void later("refund_executed")}>Devolví el dinero</Button>
         </div>
       )}
-      {info.confirmed && !compensationDone && (
+      {!readOnly && info.confirmed && !compensationDone && (
         <div className="border-t border-edge pt-3">
           <TextField
             label="Compensación recibida del proveedor (opcional)"
@@ -710,7 +728,7 @@ function IncidentCard({
         </div>
       )}
 
-      {!info.confirmed && !info.closedNoChange && (
+      {!readOnly && !info.confirmed && !info.closedNoChange && (
         <div className="border-t border-edge pt-3">
           <Button size="sm" variant="ghost" disabled={closing} onClick={() => setDialog("no_change")}>
             Cerrar sin cambio

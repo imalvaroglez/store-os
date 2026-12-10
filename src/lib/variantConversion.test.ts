@@ -297,7 +297,7 @@ describe("#461 conversión — revisión de código 23-nov", () => {
     expect(preview.rows[0]).toMatchObject({ combinationAfter: 3, combinationTotalAfter: 5, combinationCostAfter: 430 });
     const talla7 = applyConversion(withTalla7(), [o1], map, now).main.variants![0].sizes!.find((s) => s.id === "s7")!;
     expect(talla7.quantityOnHand).toBe(5);
-    expect(talla7.cost).toBeCloseTo(430, 6); // antes: 400, el costo del origen se descartaba en silencio
+    expect(talla7.cost).toBe(430); // antes: 400, el costo del origen se descartaba en silencio
   });
 
   it("si el origen no trae costo, la talla conserva el suyo; si la talla no lo tenía, toma el del origen", () => {

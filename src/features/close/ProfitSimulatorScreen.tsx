@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Button, Card, Screen, ScreenHeader, TextField } from "../../design-system";
-import { parseAmount } from "../../lib/money";
+import { moneyToCents, parseAmount } from "../../lib/money";
 import { proposeDistribution } from "../../lib/profitDistribution";
 
 // #459 — SIMULADOR de reparto: explorar montos hipotéticos con el motor
@@ -10,7 +10,7 @@ import { proposeDistribution } from "../../lib/profitDistribution";
 
 const cents = (text: string): number => {
   const parsed = parseAmount(text);
-  return parsed == null ? 0 : Math.round(parsed * 100);
+  return parsed == null ? 0 : moneyToCents(parsed);
 };
 
 export function ProfitSimulatorScreen() {

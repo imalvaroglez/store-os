@@ -30,7 +30,7 @@ import { pendingQueues, type Queue } from "../../lib/closeQueues";
 import { buildCloseSnapshot, CloseSourcesConflict, closeStatus, collectionsSourcesFingerprint, nextCloseVersion } from "../../lib/closeAuthorization";
 import { Dialog } from "../../design-system/Dialog";
 import { useStore } from "../../app/StoreProvider";
-import { formatMoneyExact } from "../../lib/money";
+import { formatMoneyExact, moneyToCents } from "../../lib/money";
 import { signedAmountCents } from "../orders/payments";
 import { readableReference, SalesBreakdown } from "./SalesBreakdown";
 
@@ -282,7 +282,7 @@ function PersonalChargeForm({ onAdd }: { onAdd: (charge: PersonalCardCharge) => 
           onAdd({
             id: `pc_${uid()}`,
             date,
-            amountCents: Math.round(amount * 100),
+            amountCents: moneyToCents(amount),
             motive: motive.trim(),
             confirmedBy: "owner",
             confirmedAt: new Date().toISOString(),
@@ -325,7 +325,7 @@ function PriorTransferForm({ onAdd }: { onAdd: (transfer: PriorDistributionTrans
           onAdd({
             id: `tr_${uid()}`,
             date,
-            amountCents: Math.round(amount * 100),
+            amountCents: moneyToCents(amount),
             medium: "transfer",
             ...(distributionId.trim() ? { distributionId: distributionId.trim() } : {}),
             confirmedBy: "owner",
@@ -689,8 +689,8 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   const reconciliationView = reconcileCollections({
     registered: close.collectionsByMedium,
     observed: {
-      ...(observedCash != null ? { cashCents: Math.round(observedCash * 100) } : {}),
-      ...(observedTransfer != null ? { transferCents: Math.round(observedTransfer * 100) } : {}),
+      ...(observedCash != null ? { cashCents: moneyToCents(observedCash) } : {}),
+      ...(observedTransfer != null ? { transferCents: moneyToCents(observedTransfer) } : {}),
     },
     personalCardCharges: personalCharges,
     priorDistributionTransfers: priorTransfers,
@@ -735,7 +735,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         storeId: activeStore.id,
         period: periodKey,
         ...(cash !== null || transfer !== null
-          ? { observed: { ...(cash !== null ? { cashCents: Math.round(cash * 100) } : {}), ...(transfer !== null ? { transferCents: Math.round(transfer * 100) } : {}) } }
+          ? { observed: { ...(cash !== null ? { cashCents: moneyToCents(cash) } : {}), ...(transfer !== null ? { transferCents: moneyToCents(transfer) } : {}) } }
           : {}),
         ...(personalCharges.length > 0 ? { personalCardCharges: personalCharges } : {}),
         ...(priorTransfers.length > 0 ? { priorDistributionTransfers: priorTransfers } : {}),

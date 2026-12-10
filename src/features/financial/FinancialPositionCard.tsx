@@ -7,7 +7,7 @@ import { loadCloseReconciliations, loadStoreProfitDistributions } from "../../ap
 import { pendingDistributionCents, type ProfitDistributionDoc } from "../../lib/profitDistribution";
 import type { CloseReconciliationDoc } from "../../lib/collectionReconciliation";
 import { todayIso } from "../../lib/dates";
-import { parseAmount } from "../../lib/money";
+import { moneyToCents, parseAmount } from "../../lib/money";
 import { formatMoneyExact } from "../../lib/money";
 
 // #279 frente 1: the from-activation position on Inicio — three registered
@@ -137,7 +137,7 @@ export function FinancialPositionCard() {
   const canAssessOverpay = position !== null && liquidityReady;
   const draftAmountCents = (() => {
     const amount = parseAmount(amountText);
-    return amount !== undefined ? Math.round(amount * 100) : 0;
+    return amount !== undefined ? moneyToCents(amount) : 0;
   })();
   const overpayCents = canAssessOverpay && draftAmountCents > 0 ? draftAmountCents - cardDebtCents : 0;
   const isOverpay = overpayCents > 0;

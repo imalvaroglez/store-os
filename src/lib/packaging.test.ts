@@ -119,7 +119,7 @@ describe("suggestOrderPackaging (#253)", () => {
       packaging,
     });
     // 4 bolsas × $0.50 + rosa $3 + moño $0.43 + paleta $2 = $7.43
-    expect(s.estimatedCostTotal).toBeCloseTo(7.43, 10);
+    expect(s.estimatedCostTotal).toBe(7.43);
     expect(line(s, "m_bolsa")?.supplyExpenseId).toBe("exp_bolsas");
     expect(line(s, "m_paleta")?.supplyExpenseId).toBeUndefined();
   });

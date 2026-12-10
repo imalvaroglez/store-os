@@ -4,6 +4,7 @@
 // are PROPOSALS: nothing applies without Fer's explicit action, and the band a
 // piece belongs to is decided by its ACQUISITION cost alone — a packaging
 // cent never jumps bands.
+import { moneyToCents } from "./money";
 import type { PackagingMaterial, PriceRounding, PricingRule, StorePackaging, Product, TierPackaging } from "../types";
 import { parseAmount } from "./money";
 
@@ -94,7 +95,7 @@ export function validateBands(bands: Array<{ min: number; max?: number; price: n
  * silently truncate it, and applyRound with "none" keeps cents into product
  * prices. Canonical pesos comparison, same contract as Cobros/Compras/Reparto. */
 export function hasSubCentFraction(value: number): boolean {
-  return Number.isFinite(value) && Math.abs(value - Math.round(value * 100) / 100) > 1e-9;
+  return Number.isFinite(value) && moneyToCents(value) / 100 !== value;
 }
 
 /** True when a RAW money capture breaks the contract: text that does not

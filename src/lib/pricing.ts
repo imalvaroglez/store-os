@@ -1,4 +1,5 @@
 import type { PriceTierDef, Store } from "../types";
+import { moneyToCents } from "./money";
 
 // Scalable pricing helpers. Tiers are store-defined; ids are stable forever.
 
@@ -249,9 +250,9 @@ export function cartRequestSummary(tiers: PriceTierDef[], lines: CartQtyLine[]):
   // Compare cents at the tier's OWN prices, not Regular/Girly. This remains
   // an estimate: it does not grant a customer's benefit or persist eligibility.
   const identityQualifies = identityTier != null && identitySubtotal != null
-    && Math.round(identitySubtotal * 100) >= Math.round(identityTier.minAmount! * 100);
+    && moneyToCents(identitySubtotal) >= moneyToCents(identityTier.minAmount!);
   const identityAmountRemaining = identityTier && identitySubtotal != null
-    ? Math.max(0, Math.round(identityTier.minAmount! * 100) - Math.round(identitySubtotal * 100)) / 100
+    ? Math.max(0, moneyToCents(identityTier.minAmount!) - moneyToCents(identitySubtotal)) / 100
     : undefined;
   let activeTier = identityQualifies && identityTier
     && (!habitual || !tierQualifies(habitual, lines) || identityTier.order > habitual.order)
@@ -323,14 +324,14 @@ export function tierSubtotalRows(tiers: PriceTierDef[], lines: CartQtyLine[]): T
     // never needs prices to prove qualification.
     const qualifies = tier.minAmount != null
       ? subtotal != null
-        && Math.round(subtotal * 100) >= Math.round(tier.minAmount * 100)
+        && moneyToCents(subtotal) >= moneyToCents(tier.minAmount)
         && (tier.minPieces == null || totalQuantity >= tier.minPieces)
       : tierQualifies(tier, lines);
     const piecesRemaining = tier.minPieces != null
       ? Math.max(0, tier.minPieces - totalQuantity)
       : undefined;
     const amountRemaining = tier.minAmount != null && subtotal != null
-      ? Math.max(0, Math.round(tier.minAmount * 100) - Math.round(subtotal * 100)) / 100
+      ? Math.max(0, moneyToCents(tier.minAmount) - moneyToCents(subtotal)) / 100
       : undefined;
     return { tier, subtotal, qualifies, piecesRemaining, amountRemaining };
   });

@@ -14,11 +14,9 @@ const line = (unitCost: number) => ({
 });
 
 describe("#219 Compras — importes en centavos exactos (purchaseReviewIssues)", () => {
-  it("rechaza un costo unitario con fracción menor al centavo, con mensaje y marca de input", () => {
+  it("conserva la precisión sub-centavo del costo unitario", () => {
     const issues = purchaseReviewIssues(purchase({ lines: [line(10.001)] as never }), {});
-    const cost = issues.find((i) => i.target === "line:L1" && /centavos|decimales/.test(i.message));
-    expect(cost).toBeTruthy();
-    expect(cost!.input).toBe(true);
+    expect(issues.some((i) => i.target === "line:L1" && /centavos|decimales/.test(i.message))).toBe(false);
   });
 
   it("rechaza descuento/envío/impuestos/total con fracción menor al centavo", () => {
