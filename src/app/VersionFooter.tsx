@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Button, Sheet } from "../design-system";
+import { navigate } from "../design-system/navItems";
 import { LATEST_RELEASE, RELEASES } from "../releases/notes";
 
 // Build identity (vite define). "dev" outside a production build (vitest, npm
@@ -33,6 +34,11 @@ export function VersionFooter() {
       >
         {BUILD_SHA}
       </span>
+      {import.meta.env.DEV && (
+        <Button variant="ghost" size="sm" className="px-2! text-xs" onClick={() => navigate("/diagnostico-incidentes")}>
+          Diagnóstico dev
+        </Button>
+      )}
       <Sheet open={open} onClose={() => setOpen(false)} title="Notas de versión">
         <div className="space-y-5">
           {RELEASES.map((release, i) => (

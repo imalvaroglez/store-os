@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStore } from "./StoreProvider";
 import { useAuth } from "./firebase/AuthProvider";
 import { useRoute } from "./router";
@@ -40,6 +40,11 @@ import { ProfitDistributionScreen } from "../features/close/ProfitDistributionSc
 import { ProfitSimulatorScreen } from "../features/close/ProfitSimulatorScreen";
 import { StoreSettingsScreen } from "../features/stores/StoreSettingsScreen";
 import { PlatformUsersScreen } from "../features/users/PlatformUsersScreen";
+import { isDevDiagnosticsRoute } from "./diagnostics/diagnosticRoute";
+
+const DevIncidentDiagnostics = import.meta.env.DEV
+  ? lazy(() => import("../features/diagnostics/IncidentDiagnosticsScreen").then((module) => ({ default: module.IncidentDiagnosticsScreen })))
+  : null;
 
 const TAB_FOR_PATH: Record<string, Tab> = {
   "": "inicio",
@@ -58,6 +63,7 @@ export function AppShell() {
   const [cmdOpen, setCmdOpen] = useState(false);
 
   const seg = route.name === "admin" ? route.params.tab ?? "" : "";
+  const showIncidentDiagnostics = isDevDiagnosticsRoute(import.meta.env.DEV, window.location.pathname);
   const sub = route.name === "admin" ? route.params.sub ?? "" : "";
   const pointId = route.name === "admin" ? route.params.pointId ?? null : null;
   // #668: the read-only order consultation route carries the order id.
@@ -69,6 +75,8 @@ export function AppShell() {
   let tab: Tab;
   if (storeSettingsRoute) {
     tab = "tienda";
+  } else if (seg === "diagnostico-incidentes") {
+    tab = "productos";
   } else if (seg === "productos") {
     tab = sub === "categorias" ? "productos_categorias" : sub === "compras" ? "productos_compras" : sub === "gastos" ? "productos_gastos" : sub === "empaques" ? "productos_empaques" : sub === "reglas" ? "productos_reglas" : sub === "estrategia" ? "productos_estrategia" : sub === "cierre" ? "productos_cierre" : sub === "reparto" ? "productos_reparto" : sub === "simulador" ? "productos_simulador" : sub === "simulador-contribucion" ? "productos_simulador_contribucion" : sub === "diagnostico" ? "productos_diagnostico" : sub === "ranking" ? "productos_ranking" : "productos";
   } else if (seg === "ventas" && sub === "puntos") {
@@ -154,7 +162,9 @@ export function AppShell() {
   let screen;
   switch (tab) {
     case "productos":
-      screen = <CatalogScreen />;
+      screen = showIncidentDiagnostics && DevIncidentDiagnostics
+        ? <Suspense fallback={<div className="p-4" role="status">Cargando diagnóstico…</div>}><DevIncidentDiagnostics /></Suspense>
+        : <CatalogScreen />;
       break;
     case "productos_categorias":
       screen = <CategoriesScreen />;

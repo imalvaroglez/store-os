@@ -10,11 +10,11 @@ export function resolveBuildSha(env: NodeJS.ProcessEnv = process.env): string {
   // STORE_OS_BUILD_SHA overrides the git SHA so the refresh e2e can fabricate
   // two distinct "deploys" (A/B) from one working tree without fake commits.
   let sha = env.STORE_OS_BUILD_SHA?.trim() || "";
-  if (!sha && env.NODE_ENV === "production") {
+  if (!sha) {
     try {
       sha = execSync("git rev-parse --short HEAD").toString().trim();
     } catch {
-      sha = "unknown";
+      if (env.NODE_ENV === "production") sha = "unknown";
     }
   }
   return sha || "dev";
