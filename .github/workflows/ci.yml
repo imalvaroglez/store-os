@@ -177,11 +177,13 @@ jobs:
           sudo apt-get update && sudo apt-get install -y age trash-cli
           npm run test:backup:emulator
       - name: Firestore rules tests (emulator)
-        env:
-          # Enable diagnostic callables only inside the local emulator test
-          # process; deployed Development and application defaults remain off.
-          STORE_OS_DIAGNOSTICS_ENABLED: "true"
-        run: npm run test:rules
+        run: |
+          # Firebase Functions Emulator reads defineBoolean parameters from
+          # .env.<projectId>; a step environment variable alone is not enough.
+          # Keep this test-only value out of the checkout after the step.
+          printf 'STORE_OS_DIAGNOSTICS_ENABLED=true\n' > functions/.env.store-os-dev
+          trap 'rm -f functions/.env.store-os-dev' EXIT
+          npm run test:rules
       - name: E2E (Playwright)
         env:
           # `npm run preview` runs check-env in its pre-hook. The app bundle
