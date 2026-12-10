@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { ProductForm } from "./ProductForm";
@@ -62,9 +62,17 @@ beforeEach(() => {
   mocks.cloud = false;
   mocks.upsertProduct.mockReset().mockResolvedValue(undefined);
 });
+afterEach(() => vi.unstubAllEnvs());
+
+function enableDiagnosticCapture() {
+  vi.stubEnv("DEV", true);
+  vi.stubEnv("VITE_FIREBASE_PROJECT_ID", "store-os-dev");
+  vi.stubEnv("VITE_STORE_OS_DIAGNOSTICS_ENABLED", "true");
+}
 
 describe("ProductForm #124 — editor de colores", () => {
   it("records the real product editor opening with its operation context", async () => {
+    enableDiagnosticCapture();
     const report = vi.spyOn(diagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
     render(<ProductForm product={{ ...design, status: "draft" }} onDone={() => {}} />);
     await waitFor(() => expect(report).toHaveBeenCalled());
@@ -75,6 +83,7 @@ describe("ProductForm #124 — editor de colores", () => {
   });
 
   it("records a specific frontend publication rejection without form text", async () => {
+    enableDiagnosticCapture();
     const report = vi.spyOn(diagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
     render(<ProductForm product={{ ...design, status: "published", sku: "" }} onDone={() => {}} />);
     fireEvent.click(screen.getByRole("button", { name: "Guardar producto" }));
@@ -87,6 +96,7 @@ describe("ProductForm #124 — editor de colores", () => {
   });
 
   it("numbers save retries within the product operation", async () => {
+    enableDiagnosticCapture();
     const report = vi.spyOn(diagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
     mocks.upsertProduct.mockRejectedValueOnce(new Error("temporary failure")).mockResolvedValueOnce(undefined);
     render(<ProductForm product={{ ...design, status: "draft" }} onDone={() => {}} />);

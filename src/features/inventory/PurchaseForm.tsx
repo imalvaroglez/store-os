@@ -34,7 +34,7 @@ import {
 import { suggestedProductFor } from "../../lib/supplierLinks";
 import { openPurchasePdf } from "../../app/firebase/purchaseDocument";
 import { StalePurchaseError } from "../../app/firebase/firestoreData";
-import { createIncidentContext, createOperationalTracker, reportOperationalEvents, safeIncidentErrorCode, type IncidentContext, type OperationalEvent, type OperationalEventType } from "../../app/firebase/incidentDiagnostics";
+import { createIncidentContext, createOperationalTracker, isDevelopmentIncidentCaptureEnabled, reportOperationalEvents, safeIncidentErrorCode, type IncidentContext, type OperationalEvent, type OperationalEventType } from "../../app/firebase/incidentDiagnostics";
 import {
   effectivePurchaseStatus,
   isSaleExpense,
@@ -90,6 +90,7 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
   const defaultMethod = lastPaymentMethodUsed({ purchases: state.purchases, expenses: state.expenses });
   const toast = useToast();
   const diagnostics = useRef<{ purchase: IncidentContext; receiving: IncidentContext; tracker: ReturnType<typeof createOperationalTracker> } | null>(null);
+  const operationalCaptureEnabled = isDevelopmentIncidentCaptureEnabled(import.meta.env.DEV, import.meta.env.VITE_FIREBASE_PROJECT_ID, import.meta.env.VITE_STORE_OS_DIAGNOSTICS_ENABLED === "true");
   if (!diagnostics.current) {
     const tracker = createOperationalTracker();
     diagnostics.current = {
@@ -100,6 +101,7 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
   }
   const operationalQueues = useRef(new Map<string, { context: IncidentContext; events: OperationalEvent[] }>());
   function flushOperational(context: IncidentContext) {
+    if (!operationalCaptureEnabled) return;
     const entry = operationalQueues.current.get(context.operationId);
     if (!entry) return;
     const events = entry.events.splice(0, 25);
@@ -107,6 +109,7 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
     if (events.length) void reportOperationalEvents(context, diagnostics.current!.tracker.sessionId, events);
   }
   function recordOperational(context: IncidentContext, type: OperationalEventType, fields: Omit<OperationalEvent, "type" | "sequence" | "elapsedMs"> = {}) {
+    if (!operationalCaptureEnabled) return;
     const current = diagnostics.current!;
     const entry = operationalQueues.current.get(context.operationId) ?? { context, events: [] };
     entry.events.push(current.tracker.event(type, fields));

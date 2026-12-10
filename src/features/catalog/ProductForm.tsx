@@ -24,7 +24,7 @@ import { slugify, uniqueProductSlug, suggestSkuBase, uniqueProductSku } from "..
 import { uid } from "../../lib/ids";
 import { StaleProductError } from "../../lib/productMerge";
 import { activeCategoriesForStore } from "../../lib/selectors";
-import { createIncidentContext, createOperationalTracker, reportOperationalEvents, safeIncidentErrorCode, type IncidentContext, type OperationalEvent, type OperationalEventType } from "../../app/firebase/incidentDiagnostics";
+import { createIncidentContext, createOperationalTracker, isDevelopmentIncidentCaptureEnabled, reportOperationalEvents, safeIncidentErrorCode, type IncidentContext, type OperationalEvent, type OperationalEventType } from "../../app/firebase/incidentDiagnostics";
 import {
   MAX_PRODUCT_CATEGORIES,
   MAX_PRODUCT_IMAGES,
@@ -68,17 +68,20 @@ export function ProductForm({
   const { state, upsertProduct, activeStore, cloud } = useStore();
   const diagnostics = useRef<{ context: IncidentContext; tracker: ReturnType<typeof createOperationalTracker> } | null>(null);
   const saveAttempts = useRef(0);
+  const operationalCaptureEnabled = isDevelopmentIncidentCaptureEnabled(import.meta.env.DEV, import.meta.env.VITE_FIREBASE_PROJECT_ID, import.meta.env.VITE_STORE_OS_DIAGNOSTICS_ENABLED === "true");
   if (!diagnostics.current) {
     const tracker = createOperationalTracker();
     diagnostics.current = { context: createIncidentContext("product", product.storeId, tracker.sessionId), tracker };
   }
   const operationalQueue = useRef<OperationalEvent[]>([]);
   function flushOperational() {
+    if (!operationalCaptureEnabled) return;
     const current = diagnostics.current!;
     const events = operationalQueue.current.splice(0, 25);
     if (events.length) void reportOperationalEvents(current.context, current.tracker.sessionId, events);
   }
   const recordOperational = (type: OperationalEventType, fields: Parameters<ReturnType<typeof createOperationalTracker>["event"]>[1] = {}) => {
+    if (!operationalCaptureEnabled) return;
     const current = diagnostics.current!;
     operationalQueue.current.push(current.tracker.event(type, fields));
     if (["editor_create_opened", "editor_edit_opened", "validation_rejected", "save_succeeded", "save_rejected", "draft_saved", "draft_save_failed"].includes(type) || operationalQueue.current.length >= 8) flushOperational();

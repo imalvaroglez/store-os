@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../design-system";
 import type { Purchase } from "../../types";
 import { PurchaseForm } from "./PurchaseForm";
@@ -50,6 +50,13 @@ function open(value = purchase()) {
 }
 
 beforeEach(() => { createDraftProductsForPurchase.mockClear().mockResolvedValue(undefined); upsertPurchase.mockClear(); upsertProduct.mockReset().mockResolvedValue(undefined); receivePurchase.mockReset().mockResolvedValue("received"); adjustReceivedPurchase.mockReset().mockResolvedValue(undefined); openPurchasePdf.mockReset().mockResolvedValue("blob:original"); });
+afterEach(() => vi.unstubAllEnvs());
+
+function enableDiagnosticCapture() {
+  vi.stubEnv("DEV", true);
+  vi.stubEnv("VITE_FIREBASE_PROJECT_ID", "store-os-dev");
+  vi.stubEnv("VITE_STORE_OS_DIAGNOSTICS_ENABLED", "true");
+}
 
 it("starts a manual purchase without offering PDF import", () => {
   open({ ...purchase(), lines: [], subtotal: 0, totalConfirmed: 0 });
@@ -59,6 +66,7 @@ it("starts a manual purchase without offering PDF import", () => {
 });
 
 it("records the real purchase editor opening with an operation id and session", async () => {
+  enableDiagnosticCapture();
   const report = vi.spyOn(diagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
   open();
   await waitFor(() => expect(report).toHaveBeenCalled());
@@ -110,6 +118,7 @@ describe("sale expenses and post-reception adjustments (FER-02)", () => {
   });
 
   it("adds a sale expense after receiving and keeps the received evidence intact", async () => {
+    enableDiagnosticCapture();
     const report = vi.spyOn(diagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
     const value = receivedPurchase();
     adjustReceivedPurchase.mockResolvedValueOnce({
@@ -209,6 +218,7 @@ describe("purchase amount entry", () => {
     expect(upsertPurchase.mock.calls[0][0].tickets[0]).toMatchObject({ discount: 0.5, shipping: 0.5, tax: 0.5, totalConfirmed: 0.5 });
   });
   it("lets the operator clear and type 70 pieces without restoring an unwanted leading one", async () => {
+    enableDiagnosticCapture();
     const report = vi.spyOn(diagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
     open();
     const quantity = screen.getByLabelText("Cantidad", { exact: true }) as HTMLInputElement;
@@ -232,6 +242,7 @@ describe("purchase amount entry", () => {
     expect(screen.getByText("Revisa los importes y las cantidades que estás escribiendo.")).toBeVisible();
   });
   it("explains a Firebase receipt failure in Spanish and keeps the purchase open", async () => {
+    enableDiagnosticCapture();
     const report = vi.spyOn(diagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
     receivePurchase.mockRejectedValueOnce(Object.assign(new Error("Missing or insufficient permissions"), { code: "permission-denied" }));
     const value = purchase();

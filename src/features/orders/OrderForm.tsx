@@ -32,7 +32,7 @@ import { CreditCoverageError, CreditCustomerChangeError, DeliveryWithBalanceErro
 import { IncidentEvidenceError, incidentClosedNoChange } from "./incidents";
 import { DeliveryEvidenceError, deliveredByDimension, deliveryEvidenceError, pendingDeliveries } from "../../lib/deliveries";
 import { orderDraftKey, loadOrderDraft, saveOrderDraft, clearOrderDraft, type OrderDraftSnapshot } from "./orderDraft";
-import { createIncidentContext, reportOperationalEvents, safeIncidentErrorCode, type OperationalEvent } from "../../app/firebase/incidentDiagnostics";
+import { createIncidentContext, isDevelopmentIncidentCaptureEnabled, reportOperationalEvents, safeIncidentErrorCode, type OperationalEvent } from "../../app/firebase/incidentDiagnostics";
 import { groupOrderLines } from "./orderGrouping";
 import { ORDER_STATUS_LABELS } from "./orderStatus";
 import {
@@ -136,6 +136,7 @@ export function OrderForm({
 }) {
   const { state, activeStore, upsertOrder, draftOwnerId } = useStore();
   const toast = useToast();
+  const operationalCaptureEnabled = isDevelopmentIncidentCaptureEnabled(import.meta.env.DEV, import.meta.env.VITE_FIREBASE_PROJECT_ID, import.meta.env.VITE_STORE_OS_DIAGNOSTICS_ENABLED === "true");
   const operationalSession = useRef(`ses_${crypto.randomUUID().replace(/-/g, "")}`);
   const operationalContext = useRef(createIncidentContext("order", order.storeId, operationalSession.current));
   const operationalStartedAt = useRef(performance.now());
@@ -145,11 +146,13 @@ export function OrderForm({
   const operationalQueue = useRef<OperationalEvent[]>([]);
   const openTraceRecorded = useRef(false);
   const recordOperational = (event: Omit<OperationalEvent, "sequence" | "elapsedMs">) => {
+    if (!operationalCaptureEnabled) return;
     const validation = event.type === "order_validation_rejected";
     operationalQueue.current.push({ ...event, ...(validation ? { stage: "validation" as const, errorCode: `validation.order.${event.reason ?? "invalid_fields"}` } : {}), sequence: ++operationalSequence.current, elapsedMs: Math.max(0, Math.round(performance.now() - operationalStartedAt.current)) });
     if (operationalQueue.current.length >= 8) void flushOperational();
   };
   const flushOperational = async () => {
+    if (!operationalCaptureEnabled) return;
     const events = operationalQueue.current.splice(0, 25);
     await reportOperationalEvents(operationalContext.current, operationalSession.current, events);
   };
