@@ -17,7 +17,7 @@ import {
   useToast,
 } from "../../design-system";
 import { tiersForStore } from "../../lib/pricing";
-import { formatMoneyExact, parseAmount, sanitizeMoneyInput } from "../../lib/money";
+import { formatMoneyExact, moneyToCents, parseAmount, sanitizeMoneyInput } from "../../lib/money";
 import { uid } from "../../lib/ids";
 import { supplyAvailableQuantity } from "../../lib/expenses";
 import { supplyEstimateCents } from "../../lib/packaging";
@@ -269,7 +269,7 @@ export function PackagingScreen() {
                 const estimateCents = supply ? supplyEstimateCents(supply) : null;
                 const estimatedFromSupply = estimateCents !== null
                   && material.estimatedCost !== undefined
-                  && Math.round(material.estimatedCost * 100) === estimateCents;
+                  && moneyToCents(material.estimatedCost) === estimateCents;
                 return (
                   <li key={material.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-edge bg-surface px-3 py-2">
                     <div className="min-w-0">
@@ -494,12 +494,12 @@ function SupplySetupDialog({
     const previousSupply = supplies.find((supply) => supply.id === targetMaterial.supplyExpenseId);
     const previousEstimate = previousSupply ? supplyEstimateCents(previousSupply) : null;
     const wasDerived = previousEstimate !== null
-      && Math.round(targetMaterial.estimatedCost * 100) === previousEstimate;
+      && moneyToCents(targetMaterial.estimatedCost) === previousEstimate;
     if (!wasDerived) proposedEstimatedCost = targetMaterial.estimatedCost;
   }
   const estimatedFromSelectedSupply = estimateCents !== null
     && proposedEstimatedCost !== undefined
-    && Math.round(proposedEstimatedCost * 100) === estimateCents;
+    && moneyToCents(proposedEstimatedCost) === estimateCents;
 
   const hasSelectedUsage = Object.values(selectedUsage).some(Boolean);
   const changesSupplyLink = !!targetMaterial && !!selectedSupply && targetMaterial.supplyExpenseId !== selectedSupply.id;

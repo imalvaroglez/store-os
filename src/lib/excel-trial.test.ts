@@ -107,7 +107,7 @@ describe("parseSheet", () => {
     expect(sheet.cells.get("A1")!.value).toBe("Aretes de Luna");
     expect(sheet.cells.get("C1")!.value).toBe(4);
     expect(sheet.cells.get("E1")!.formula).toBe("D1/C1+F1");
-    expect(sheet.cells.get("E1")!.value).toBeCloseTo(9.3);
+    expect(sheet.cells.get("E1")!.value).toBe(9.3);
     expect(sheet.cells.get("E2")!.type).toBe("e");
     expect(sheet.cells.get("F1")!.value).toBeNull();
     expect(sheet.merges).toEqual(["A3:B3"]);
@@ -246,7 +246,7 @@ describe("detectSalesIssues", () => {
     const v1 = issues.find((i) => i.id === "V1");
     expect(v1?.refs).toContain("K28");
     // Cached 30 vs actual 60 (K12 + K13 + K23) → gap of 30.
-    expect(v1 && (v1 as unknown as { gap: number }).gap).toBeCloseTo(30);
+    expect(v1 && (v1 as unknown as { gap: number }).gap).toBe(30);
   });
   it("groups dates by month (V2)", () => {
     const months = issues.find((i) => i.id === "V2")?.months;

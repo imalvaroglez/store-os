@@ -22,6 +22,7 @@ FIRESTORE_FILES=(
   src/app/firebase/protoCreditRules.emulator.test.ts
   src/app/firebase/republishStockSignals.emulator.test.ts
   src/app/firebase/financialRules.emulator.test.ts
+  src/app/firebase/financialLifecycle.emulator.test.ts
   src/app/firebase/closeAdjustments.emulator.test.ts
   src/app/firebase/paymentDateConfirmations.emulator.test.ts
   src/app/firebase/staleWrites.emulator.test.ts
@@ -33,6 +34,7 @@ FIRESTORE_FILES=(
   src/app/firebase/priceEvents.emulator.test.ts
   src/app/firebase/profitDistribution.emulator.test.ts
   src/app/firebase/installmentsMarkerRules.emulator.test.ts
+  src/app/firebase/convertedOrderLocks.emulator.test.ts
 )
 # #380: the saldo-a-favor suites drive the TRUSTED applyCredit/releaseCredit
 # callables (rules deny every client write to the credit fields), so they need

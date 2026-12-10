@@ -1,6 +1,20 @@
 import { test as base, expect, type Page } from "@playwright/test";
 import { orderReference } from "../src/lib/orders";
-import { adminToken, FIRESTORE_REST, PROJECT, toFields, loginAsFirstAdmin, gotoSantiHome, switchToStore, openCatalog, gotoClean, writeEmulatorDoc, writeEmulatorDocAsOwner } from "./helpers";
+import {
+  adminToken,
+  FIRESTORE_REST,
+  PROJECT,
+  toFields,
+  ensureStoreActive,
+  gotoClean,
+  gotoSantiHome,
+  loginAsFirstAdmin,
+  openCatalog,
+  seedOliviaPublicProjection,
+  switchToStore,
+  writeEmulatorDoc,
+  writeEmulatorDocAsOwner,
+} from "./helpers";
 
 // Real end-to-end smoke against the Firebase Emulator. Firebase Auth persists to
 // indexedDB, which Playwright's storageState does NOT capture — so the session
@@ -31,6 +45,11 @@ test.afterAll(async () => {
 
 test("store owner edits Olivia's storefront in place and the public projection survives reload", async ({ sharedPage: page }) => {
   const body = `Mensaje WYSIWYG ${Date.now()}`;
+  await gotoClean(page);
+  await ensureStoreActive(page, "Olivia");
+  // Admin fixtures contain private records only; seed the two public docs this
+  // route reads so it does not depend on unrelated migration side effects.
+  await seedOliviaPublicProjection();
   await gotoClean(page, "/catalogo/olivia/editar");
   await page.getByRole("button", { name: "Editar sitio" }).click();
   // #386 family: the editor renders asynchronously after "Editar sitio"; under
@@ -106,7 +125,7 @@ test("#664 el toast no tapa la acción de preparar del pedido en Inicio", async 
   await page.getByRole("menuitem", { name: "Pedidos", exact: true }).or(page.getByRole("button", { name: "Pedidos", exact: true })).click();
   await expect(page.getByRole("heading", { name: "Pedidos", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Cobros", exact: true }).first().click();
-  const paymentsSheet = page.getByRole("dialog", { name: "Cobros del pedido" });
+  const paymentsSheet = page.getByRole("dialog", { name: /^Cobros del pedido #/ });
   await expect(paymentsSheet).toBeVisible();
   await expect(paymentsSheet.getByLabel("Monto").first()).toBeVisible();
   const hostBox = await page.locator("[data-toast-host='true']").boundingBox();
@@ -121,7 +140,7 @@ test("#664 el toast no tapa la acción de preparar del pedido en Inicio", async 
   if (await activeToasts.count()) {
     await expect(activeToasts.last()).toBeVisible();
     await expect.poll(() => host.evaluate((node) => {
-      const sheet = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Cobros del pedido"]');
+      const sheet = document.querySelector<HTMLElement>('[role="dialog"][aria-label^="Cobros del pedido #"]');
       if (!sheet) return false;
       const boxes = (root: Element, selector: string) => [...root.querySelectorAll<HTMLElement>(selector)]
         .filter((element) => element.getClientRects().length > 0)
@@ -335,6 +354,14 @@ test("order editor uses styled pickers and strict numeric fields", async ({ shar
 
 test("inline customer creation keeps the order draft", async ({ sharedPage: page }) => {
   await gotoSantiHome(page);
+  // Earlier editor smoke tests intentionally leave an unsaved local draft.
+  // This scenario starts a fresh capture so the editor does not restore that
+  // prior customer/line state over the new inline-customer selection.
+  await page.evaluate(() => {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith("store_os_order_draft_v3::")) localStorage.removeItem(key);
+    }
+  });
   await page.goto("/pedidos/nuevo", { waitUntil: "domcontentloaded" });
   await page.waitForTimeout(500);
   await page.getByLabel("Producto").first().fill("Tenis Jordan 1 Retro");
@@ -344,6 +371,7 @@ test("inline customer creation keeps the order draft", async ({ sharedPage: page
   const name = `Cliente inline ${Date.now()}`;
   await page.getByLabel("Nombre", { exact: true }).fill(name);
   await page.getByRole("button", { name: "Guardar cliente" }).click();
+  await expect(page.getByRole("heading", { name: "Nuevo cliente" })).toHaveCount(0, { timeout: 20000 });
   await expect(page.getByRole("combobox", { name: "Cliente", exact: true })).toHaveValue(name);
   await expect(page.getByLabel("Cantidad").first()).toHaveValue("2");
   await expect(page.getByLabel("Producto").first()).toHaveValue("Tenis Jordan 1 Retro");
@@ -686,9 +714,11 @@ test("copy the saved order detail", async ({ sharedPage: page }) => {
 test("recorded payments survive reload and an adjustment updates card and history", async ({ sharedPage: page }) => {
   await gotoSantiHome(page);
   await gotoClean(page, "/pedidos"); // #454: hoja dentro del área Ventas — ruta estable
-  const card = page.getByRole("heading", { name: /^#SANTI1 ·/ }).locator("../../..");
+  const cardHeading = page.getByRole("heading", { name: /^#SANTI1 ·/ });
+  const cardIdentity = (await cardHeading.innerText()).trim();
+  const card = cardHeading.locator("../../..");
   await card.getByRole("button", { name: "Cobros", exact: true }).click();
-  const sheet = page.getByRole("dialog", { name: "Cobros del pedido" });
+  const sheet = page.getByRole("dialog", { name: `Cobros del pedido ${cardIdentity}` });
   await expect(sheet.getByRole("button", { name: "Registrar cobro", exact: true })).toBeEnabled();
   await expect(sheet.getByText("$1,000.00", { exact: true }).first()).toBeVisible();
   // PO 2026-11-03: the pending inherited deposit demands its (estimated)
@@ -732,7 +762,7 @@ test("canonical money in the order editor survives a notes save and reload (#225
   await gotoClean(page, "/pedidos"); // #454: hoja dentro del área Ventas — ruta estable
   const card = page.getByRole("heading", { name: /^#TOR225 ·/ }).locator("../../..");
   await card.getByRole("button", { name: "Cobros", exact: true }).click();
-  const sheet = page.getByRole("dialog", { name: "Cobros del pedido" });
+  const sheet = page.getByRole("dialog", { name: /^Cobros del pedido #/ });
   await sheet.getByLabel("Monto", { exact: true }).fill("590");
   await sheet.getByRole("button", { name: "Registrar cobro", exact: true }).click();
   await expect(sheet.getByText("$590.00", { exact: true }).first()).toBeVisible();
@@ -837,6 +867,65 @@ test("choose the exact color when adding a line to an existing order (#394)", as
   await gotoClean(page, `/pedidos/${orderId}`);
   await expect(page.getByRole("combobox", { name: /^Color\b/ })).toHaveValue("silver");
   await expect(page.getByLabel("Producto", { exact: true }).first()).toHaveValue(baseProduct.name);
+});
+
+test("catalog filters search 300 synthetic products by key without horizontal overflow", async ({ sharedPage: page }) => {
+  await gotoSantiHome(page);
+  await switchToStore(page, "Joyería");
+  await openCatalog(page);
+
+  const auth = await adminToken("admin@store.os", "password123");
+  const writes = Array.from({ length: 300 }, (_, index) => {
+    const suffix = String(index).padStart(3, "0");
+    return {
+      update: {
+        name: `projects/${PROJECT}/databases/(default)/documents/products/filter_volume_${suffix}`,
+        fields: toFields({
+          id: `filter_volume_${suffix}`,
+          storeId: "store_joyeria",
+          name: `Muestra de filtro ${suffix}`,
+          sku: `FILTRO-${suffix}`,
+          category: "jewelry",
+          status: "draft",
+          isPublic: false,
+          prices: { retail: 100 + index },
+          quantityOnHand: index % 5,
+          createdAt: "2026-12-02T12:00:00.000Z",
+          updatedAt: "2026-12-02T12:00:00.000Z",
+        }),
+      },
+    };
+  });
+  const seeded = await fetch(`${FIRESTORE_REST}:commit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth.token}` },
+    body: JSON.stringify({ writes }),
+  });
+  expect(seeded.ok).toBe(true);
+  await expect(page.getByRole("heading", { name: /^Muestra de filtro/ })).toHaveCount(300, { timeout: 20000 });
+
+  await page.getByRole("searchbox", { name: "Buscar productos" }).fill("filtro-299");
+  await expect(page.getByRole("heading", { name: "Muestra de filtro 299", exact: true })).toBeVisible();
+  // Regression (PO, producción 1.30.0): a REAL Space press used to vanish
+  // from the controlled value, turning «Muestra de» into «Muestrade».
+  // pressSequentially sends actual key events — the same fingers Fer uses.
+  const searchBox = page.getByRole("searchbox", { name: "Buscar productos" });
+  await searchBox.click();
+  await searchBox.fill("");
+  // Subcadena real del nombre (con espacio): «de filtro 042» ⊂ «Muestra de filtro 042».
+  await searchBox.pressSequentially("de filtro 042");
+  await expect(searchBox).toHaveValue("de filtro 042");
+  await expect(page.getByRole("heading", { name: "Muestra de filtro 042", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /^Muestra de filtro/ })).toHaveCount(1);
+  await page.getByRole("button", { name: "Limpiar filtros" }).click();
+  await expect(page.getByRole("heading", { name: /^Muestra de filtro/ })).toHaveCount(300, { timeout: 20000 });
+  await page.getByRole("combobox", { name: "Disponible" }).selectOption("positive");
+  await expect(page.getByRole("heading", { name: "Muestra de filtro 299", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Limpiar filtros" }).click();
+  await expect(page.getByRole("heading", { name: /^Muestra de filtro/ })).toHaveCount(300, { timeout: 20000 });
+
+  const widths = await page.evaluate(() => ({ viewport: window.innerWidth, document: document.documentElement.scrollWidth }));
+  expect(widths.document).toBeLessThanOrEqual(widths.viewport);
 });
 
 test("an order line requires a configured size from its selected color (#695)", async ({ sharedPage: page }, testInfo) => {

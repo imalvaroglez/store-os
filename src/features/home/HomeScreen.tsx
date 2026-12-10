@@ -15,6 +15,7 @@ import { ordersForStore, productsToRestock, customersForStore } from "../../lib/
 import { monthRanking, currentMonth } from "../../lib/resellerRanking";
 import { stockAlertLevel, stockAlertText } from "../../lib/inventory";
 import { orderProfitBreakdown } from "../../lib/saleProfit";
+import { moneyToCents } from "../../lib/money";
 import { effectiveOrderStatus, orderCountsTowardToPay, orderItems, orderReference, orderTotals } from "../../lib/orders";
 import { setReturnOrigin } from "../../lib/returnOrigin";
 import { StaleOrderError } from "../../app/firebase/firestoreData";
@@ -67,9 +68,13 @@ export function HomeScreen() {
   // its own — it confirms first, naming the order and the exact step. The
   // dialog is shared with the Pedidos list (QA verdict: one contract).
   const [prepareOrderId, setPrepareOrderId] = useState<string | null>(null);
+  const [confirmedConvertedPointIds, setConfirmedConvertedPointIds] = useState<Record<string, string>>({});
   if (!activeStore) return null;
   const isTiered = activeStore.type === "inventory_tiered";
-  const orders = storeOrders;
+  const orders = ordersForStore(state.orders, activeStore.id).map((order) => {
+    const pointId = confirmedConvertedPointIds[order.id];
+    return pointId && !order.convertedToPointId ? { ...order, convertedToPointId: pointId } : order;
+  });
   const paymentsOrder = paymentsOrderId ? orders.find((o) => o.id === paymentsOrderId) ?? null : null;
   // Inicio keeps every actionable unpaid order visible, including asked/quoted
   // orders. Completed and cancelled orders belong in the dedicated list only.
@@ -184,7 +189,7 @@ export function HomeScreen() {
     const o = orders.find((x) => x.id === orderId);
     if (!o) return;
     const { balance } = orderTotals(o);
-    setExpressPrefillCents(balance > 0 ? Math.round(balance * 100) : null);
+    setExpressPrefillCents(balance > 0 ? moneyToCents(balance) : null);
     setPaymentsOrderId(o.id);
   }
 
@@ -449,7 +454,14 @@ export function HomeScreen() {
       })()}
       {/* #539: the confirmation names the order and the exact step; on confirm
           the CURRENT state decides (shared with the Pedidos list). */}
-      <PrepareOrderDialog order={prepareOrder} onClose={() => setPrepareOrderId(null)} />
+      <PrepareOrderDialog
+        order={prepareOrder}
+        onClose={() => setPrepareOrderId(null)}
+        onConverted={(pointId) => {
+          if (prepareOrderId) setConfirmedConvertedPointIds((current) => ({ ...current, [prepareOrderId]: pointId }));
+          setPrepareOrderId(null);
+        }}
+      />
 
     {paymentsOrder && (
       <OrderPaymentsSheet
@@ -457,6 +469,9 @@ export function HomeScreen() {
         open
         onClose={() => { setPaymentsOrderId(null); setExpressPrefillCents(null); }}
         prefillAmountCents={expressPrefillCents}
+        onConverted={(pointId) => {
+          if (paymentsOrderId) setConfirmedConvertedPointIds((current) => ({ ...current, [paymentsOrderId]: pointId }));
+        }}
       />
     )}
     </>

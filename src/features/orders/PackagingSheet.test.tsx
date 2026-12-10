@@ -7,6 +7,7 @@ import { render, screen, fireEvent } from "@testing-library/react";
 import { PackagingSheet } from "./PackagingSheet";
 import { ToastProvider } from "../../design-system";
 import { fixtureState } from "../../lib/testFixtures";
+import { orderReference } from "../../lib/orders";
 import type { LooseExpense, Order } from "../../types";
 
 const mocks = vi.hoisted(() => ({
@@ -86,6 +87,12 @@ beforeEach(() => {
 });
 
 describe("PackagingSheet (#253)", () => {
+  it("identifica el pedido y a la clienta en el título", () => {
+    const order = { ...iconicOrder(1), customerName: "Ana QA" };
+    render(<ToastProvider><PackagingSheet order={order} onClose={() => {}} /></ToastProvider>);
+    expect(screen.getByRole("heading", { name: `Empaques del pedido #${orderReference(order.id)} · Ana QA` })).toBeTruthy();
+  });
+
   it("muestra el promedio redondeado del suministro sin cambiar el consumo", () => {
     state.expenses.push({
       ...supplyExpense("exp_bolsas", 600, "Bolsas"),

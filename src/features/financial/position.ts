@@ -6,6 +6,7 @@
 // tarjeta reduce caja y adeudo y NUNCA duplica un gasto (el costo de la
 // compra vive en el inventario, no aquí).
 import type { CardPayment, LooseExpense, OrderPayment, Purchase, PurchasePaymentMethod, PointOperation } from "../../types";
+import { moneyToCents } from "../../lib/money";
 
 export const PURCHASE_PAYMENT_METHOD_LABEL: Record<PurchasePaymentMethod, string> = {
   credit_card: "Tarjeta de crédito",
@@ -49,7 +50,7 @@ export type FinancialPosition = {
 /** Decimal pesos → exact cents (never NaN). */
 export function centsOf(pesos: number | undefined): number {
   if (pesos === undefined || !Number.isFinite(pesos)) return 0;
-  return Math.round(pesos * 100);
+  return moneyToCents(pesos);
 }
 
 function onOrAfter(date: string | undefined, activatedAt: string): boolean {
