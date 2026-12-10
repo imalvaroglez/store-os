@@ -50,6 +50,7 @@ CALLABLE_FILES=(
   src/app/firebase/pointStock.emulator.test.ts
   src/app/firebase/pointExhibitors.emulator.test.ts
   src/app/firebase/incidentsNoChange.emulator.test.ts
+  src/app/firebase/incidentDiagnostics.emulator.test.ts
   src/app/firebase/platformVerifiedEmail.emulator.test.ts
 )
 # Storage suites (#176): the emulator loads each file's rules explicitly, so

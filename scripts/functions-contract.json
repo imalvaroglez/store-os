@@ -1,6 +1,9 @@
 {
   "schemaVersion": 1,
-  "projects": ["store-os-dev", "store-os-f7cf8"],
+  "projects": [
+    "store-os-dev",
+    "store-os-f7cf8"
+  ],
   "runtime": "nodejs22",
   "generation": "GEN_2",
   "region": "us-east1",
@@ -52,6 +55,10 @@
     "withdrawPointExhibitors",
     "managePointOperationIntent"
   ],
+  "developmentCallables": [
+    "recordDevelopmentIncident",
+    "recordDevelopmentOperationalEvents"
+  ],
   "retainedFunctions": [
     {
       "name": "importPurchasePdf",
@@ -74,5 +81,14 @@
       "field": "runtimeIdentity",
       "reason": "The runtime service account is scoped to its Firebase project; cross-project identities are compared by redacted fingerprint and may differ."
     }
-  ]
+  ],
+  "developmentOptions": {
+    "region": "us-east1",
+    "maxInstances": 1,
+    "concurrency": 1,
+    "retry": false,
+    "memory": "256MiB",
+    "timeoutSeconds": 30,
+    "minInstances": 0
+  }
 }

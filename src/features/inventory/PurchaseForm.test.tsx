@@ -6,6 +6,7 @@ import { ToastProvider } from "../../design-system";
 import type { Purchase } from "../../types";
 import { PurchaseForm } from "./PurchaseForm";
 import { StalePurchaseError } from "../../app/firebase/firestoreData";
+import * as diagnostics from "../../app/firebase/incidentDiagnostics";
 
 const { upsertPurchase, upsertProduct, receivePurchase, adjustReceivedPurchase, classifyPurchasePayment, openPurchasePdf, activeStore, state, createDraftProductsForPurchase } = vi.hoisted(() => ({
   upsertPurchase: vi.fn().mockResolvedValue(undefined),
@@ -57,6 +58,17 @@ it("starts a manual purchase without offering PDF import", () => {
   expect(screen.queryByText(/importa su PDF/)).not.toBeInTheDocument();
 });
 
+it("records the real purchase editor opening with an operation id and session", async () => {
+  const report = vi.spyOn(diagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
+  open();
+  await waitFor(() => expect(report).toHaveBeenCalled());
+  expect(report.mock.calls[0][0]).toMatchObject({ operation: "purchase", storeId: "olivia" });
+  expect(report.mock.calls[0][1]).toMatch(/^ses_[a-f0-9]{32}$/);
+  expect(report.mock.calls[0][0].sessionId).toBe(report.mock.calls[0][1]);
+  expect(report.mock.calls[0][2][0]).toMatchObject({ type: "editor_create_opened" });
+  report.mockRestore();
+});
+
 it("opens the document for a purchase stored before ticket-level references", async () => {
   const path = "purchases/olivia/original.pdf";
   const view = vi.spyOn(window, "open").mockReturnValue(null);
@@ -98,6 +110,7 @@ describe("sale expenses and post-reception adjustments (FER-02)", () => {
   });
 
   it("adds a sale expense after receiving and keeps the received evidence intact", async () => {
+    const report = vi.spyOn(diagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
     const value = receivedPurchase();
     adjustReceivedPurchase.mockResolvedValueOnce({
       ...value,
@@ -114,12 +127,16 @@ describe("sale expenses and post-reception adjustments (FER-02)", () => {
     expect(purchaseArg.id).toBe("purchase");
     expect(expenseArg).toMatchObject({ category: "customer_delivery", amount: 25 });
     expect(expenseArg.id).toBeTruthy();
+    const diagnosticContext = adjustReceivedPurchase.mock.calls[0][2];
+    expect(diagnosticContext.operation).toBe("receiving");
+    expect(report.mock.calls.some((call) => call[0].operationId === diagnosticContext.operationId && call[2].some((event) => event.type === "save_succeeded"))).toBe(true);
     // The append-only entry is visible with its exact allocation.
     expect(screen.getByText(/Entrega a clienta/)).toBeVisible();
     expect(screen.getAllByText("$25.00").length).toBeGreaterThan(0);
     expect(screen.getByText(/repartido entre 4 piezas/)).toBeVisible();
     // The original inventory snapshot stays untouched.
     expect(screen.getByText("Costo completo de las piezas").parentElement).toHaveTextContent("$65.80");
+    report.mockRestore();
   });
 
   it("rejects a late expense without a positive amount", async () => {
@@ -192,6 +209,7 @@ describe("purchase amount entry", () => {
     expect(upsertPurchase.mock.calls[0][0].tickets[0]).toMatchObject({ discount: 0.5, shipping: 0.5, tax: 0.5, totalConfirmed: 0.5 });
   });
   it("lets the operator clear and type 70 pieces without restoring an unwanted leading one", async () => {
+    const report = vi.spyOn(diagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
     open();
     const quantity = screen.getByLabelText("Cantidad", { exact: true }) as HTMLInputElement;
     fireEvent.change(quantity, { target: { value: "" } });
@@ -201,6 +219,10 @@ describe("purchase amount entry", () => {
     fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
     await waitFor(() => expect(upsertPurchase).toHaveBeenCalledOnce());
     expect(upsertPurchase.mock.calls[0][0].lines[0].quantity).toBe(70);
+    await waitFor(() => expect(report.mock.calls.some((call) => call[2].some((event) => event.type === "draft_saved"))).toBe(true));
+    const saveContext = report.mock.calls.find((call) => call[2].some((event) => event.type === "draft_saved")!)![0];
+    expect(upsertPurchase.mock.calls[0][3].operationId).toBe(saveContext.operationId);
+    report.mockRestore();
   });
   it("does not save an invalid visible amount as a silent zero", () => {
     open();
@@ -210,6 +232,7 @@ describe("purchase amount entry", () => {
     expect(screen.getByText("Revisa los importes y las cantidades que estás escribiendo.")).toBeVisible();
   });
   it("explains a Firebase receipt failure in Spanish and keeps the purchase open", async () => {
+    const report = vi.spyOn(diagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
     receivePurchase.mockRejectedValueOnce(Object.assign(new Error("Missing or insufficient permissions"), { code: "permission-denied" }));
     const value = purchase();
     value.lines[0].productId = "ring";
@@ -218,6 +241,13 @@ describe("purchase amount entry", () => {
     await waitFor(() => expect(screen.getByText("No se pudo recibir la mercancía. Intenta de nuevo.")).toBeVisible());
     expect(screen.queryByText("Missing or insufficient permissions")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Costo unitario")).toHaveValue("16.45");
+    await waitFor(() => expect(report.mock.calls.some((call) => call[2].some((event) => event.type === "receive_rejected"))).toBe(true));
+    const received = report.mock.calls.find((call) => call[2].some((event) => event.type === "receive_rejected")!)!;
+    expect(received[0].operation).toBe("receiving");
+    expect(received[0].sessionId).toBe(received[1]);
+    expect(received[2].find((event) => event.type === "receive_rejected")).toMatchObject({ stage: "persistence", errorCode: "firestore/permission-denied", attempt: 1 });
+    expect(JSON.stringify(received[2])).not.toMatch(/permission denied|Missing or insufficient permissions/i);
+    report.mockRestore();
   });
 
   it("does not move an edited cost to another line when the preceding row is removed", () => {

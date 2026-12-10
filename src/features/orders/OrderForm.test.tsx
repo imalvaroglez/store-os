@@ -80,6 +80,20 @@ describe("foto del producto en la línea", () => {
   });
 });
 
+describe("restricción de productos archivados", () => {
+  it("rechaza la selección antes de guardar y conserva la restricción", async () => {
+    state.products.push({ ...state.products[0], id: "prod_archived_test", name: "Arracadas Basic medianas", status: "archived" } as unknown as typeof state.products[number]);
+    const order = { id: "archived-order", storeId: "store_olivia", customerId: "customer_1", items: [], deposit: 0, orderStatus: "asked" as const, paymentStatus: "unpaid" as const, schemaVersion: 2, createdAt: "", updatedAt: "" };
+    const rendered = render(<ToastProvider><OrderForm order={order} isNew onDone={() => {}} /></ToastProvider>);
+    fireEvent.change(screen.getByLabelText("Producto"), { target: { value: "Arracadas Basic medianas" } });
+    expect(await screen.findByText("No se puede agregar un producto archivado a un pedido.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Producto")).toHaveValue("");
+    expect(mockUpsertOrder).not.toHaveBeenCalled();
+    rendered.unmount();
+    state.products.pop();
+  });
+});
+
 describe("resumen fijo móvil del pedido (#662)", () => {
   let orderNumber = 0;
   const order = (items: Order["items"]): Order => ({

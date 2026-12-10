@@ -8,7 +8,7 @@ export function collectEmittedEndpointIssues(functions, contract) {
   if (!functions || typeof functions !== "object" || !Array.isArray(contract?.callables)) {
     return [{ code: "invalid-input", name: "", message: "No se recibió el manifiesto de funciones emitido." }];
   }
-  const expectedNames = new Set(contract.callables);
+  const expectedNames = new Set([...contract.callables, ...(contract.developmentCallables || [])]);
   const actualNames = Object.keys(functions);
   for (const name of expectedNames) {
     if (!Object.hasOwn(functions, name)) issues.push({ code: "missing-emitted-endpoint", name });
@@ -17,13 +17,19 @@ export function collectEmittedEndpointIssues(functions, contract) {
     if (!expectedNames.has(name)) issues.push({ code: "unexpected-emitted-endpoint", name });
   }
 
-  const expected = {
+  const expectedFor = (name) => {
+    const sourceOptions = (contract.developmentCallables || []).includes(name)
+      ? contract.developmentOptions
+      : contract.sourceOptions;
+    return {
     platform: contract.generation === "GEN_2" ? "gcfv2" : undefined,
     region: [contract.region],
-    availableMemoryMb: memoryMiB(contract.sourceOptions.memory),
-    timeoutSeconds: contract.sourceOptions.timeoutSeconds,
-    minInstances: contract.sourceOptions.minInstances,
-    maxInstances: contract.sourceOptions.maxInstances,
+    availableMemoryMb: memoryMiB(sourceOptions.memory),
+    timeoutSeconds: sourceOptions.timeoutSeconds,
+    minInstances: sourceOptions.minInstances,
+    maxInstances: sourceOptions.maxInstances,
+    concurrency: sourceOptions.concurrency ?? null,
+  };
   };
   for (const name of expectedNames) {
     const endpoint = functions[name]?.__endpoint;
@@ -34,7 +40,7 @@ export function collectEmittedEndpointIssues(functions, contract) {
     if (!endpoint.callableTrigger || typeof endpoint.callableTrigger !== "object") {
       issues.push({ code: "not-callable-endpoint", name });
     }
-    for (const [field, value] of Object.entries(expected)) {
+    for (const [field, value] of Object.entries(expectedFor(name))) {
       if (value === undefined || JSON.stringify(endpoint[field]) !== JSON.stringify(value)) {
         issues.push({ code: "emitted-option-mismatch", name, field });
       }

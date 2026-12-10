@@ -43,6 +43,19 @@ function probeList(): string[] {
   return probe[1].trim().split(/\s+/);
 }
 
+function developmentOnlyList(kind: "deploy" | "probe"): string[] {
+  const ci = read(".github/workflows/ci.yml");
+  const guarded = kind === "deploy"
+    ? /if \[ "\$P" = "store-os-dev" \]; then\s+firebase deploy --only ([A-Za-z0-9_,:]+)[\s\S]*?--project store-os-dev/
+    : /if \[ "\$P" = "store-os-dev" \]; then\s+for fn in ([A-Za-z0-9_ ]+); do/;
+  const match = ci.match(guarded);
+  return match ? (kind === "deploy" ? match[1].split(",").map((name) => name.replace(/^functions:/, "")) : match[1].trim().split(/\s+/)) : [];
+}
+
+function developmentCallables(): string[] {
+  return JSON.parse(read("scripts/functions-contract.json")).developmentCallables ?? [];
+}
+
 describe("#626: callables exportados ↔ publicación ↔ sondeo en CI", () => {
   it("excludes the retained legacy OCR resource from export, deploy and probe", () => {
     expect([...exportedCallables(), ...deployList(), ...probeList()]).not.toContain("importPurchasePdf");
@@ -50,23 +63,30 @@ describe("#626: callables exportados ↔ publicación ↔ sondeo en CI", () => {
 
   it("todo callable exportado está en la lista de publicación de deploy-functions", () => {
     const exported = exportedCallables();
-    const published = new Set(deployList());
-    const missing = [...exported].filter((name) => !published.has(name));
+    const published = new Set([...deployList(), ...developmentOnlyList("deploy")]);
+    const developmentOnly = new Set(developmentCallables());
+    const missing = [...exported].filter((name) => !developmentOnly.has(name) && !published.has(name));
     expect(missing, `Exportados sin publicar: ${missing.join(", ")}. Agrégalos a 'firebase deploy --only functions:' en .github/workflows/ci.yml (#626).`).toEqual([]);
   });
 
   it("la lista de publicación no nombra callables inexistentes", () => {
     const exported = exportedCallables();
-    const ghost = deployList().filter((name) => !exported.has(name));
+    const ghost = [...deployList(), ...developmentOnlyList("deploy")].filter((name) => !exported.has(name));
     expect(ghost, `Publicados sin export: ${ghost.join(", ")}. Corrige la lista en ci.yml (#626).`).toEqual([]);
   });
 
   it("cada callable publicado está en el bucle de verificación, y el bucle no nombra nada más", () => {
-    const published = new Set(deployList());
-    const probed = new Set(probeList());
+    const published = new Set([...deployList(), ...developmentOnlyList("deploy")]);
+    const probed = new Set([...probeList(), ...developmentOnlyList("probe")]);
     const unprobed = [...published].filter((name) => !probed.has(name));
     const unknown = [...probed].filter((name) => !published.has(name));
     expect(unprobed, `Publicados sin sondeo: ${unprobed.join(", ")}. Agrégalos al 'for fn in …' de verificación (#626).`).toEqual([]);
     expect(unknown, `Sondeados sin publicar: ${unknown.join(", ")} (#626).`).toEqual([]);
+  });
+
+  it("mantiene los callables diagnósticos fuera del despliegue rutinario y del sondeo de producción", () => {
+    expect(developmentOnlyList("deploy")).toEqual([]);
+    expect(developmentOnlyList("probe")).toEqual([]);
+    for (const name of developmentCallables()) expect([...deployList(), ...probeList()]).not.toContain(name);
   });
 });

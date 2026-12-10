@@ -150,6 +150,7 @@ import {
   stripUndefined,
 } from "./firebase/firestoreData";
 import { deleteProductImage, deletePurchasePdf } from "./firebase/storage";
+import { createIncidentContext, reportIncidentFailure, type IncidentContext } from "./firebase/incidentDiagnostics";
 
 // Actions: every mutation flows through here. The active store scopes normal UI
 // work; membership and super_admin access are enforced by Firebase rules.
@@ -462,7 +463,7 @@ type StoreContextValue = {
   /** Republish a store's public catalog projection (backfill / repair). */
   republishCatalog: (storeId: string) => Promise<void>;
   setActiveStore: (storeId: string | null) => void;
-  upsertProduct: (product: Product, baseline?: Product) => Promise<Product>;
+  upsertProduct: (product: Product, baseline?: Product, diagnosticContext?: IncidentContext) => Promise<Product>;
   /** #461: assisted conversion — moves each origin's shelf onto its exact
    * color×talla combination in the main design and retires the origins from
    * sale (archived + fusion note + public links withdrawn). */
@@ -476,7 +477,7 @@ type StoreContextValue = {
   deleteCategory: (categoryId: string) => Promise<void>;
   upsertSupplier: (supplier: Supplier) => Promise<void>;
   deleteSupplier: (supplierId: string) => Promise<void>;
-  upsertPurchase: (purchase: Purchase, expectedRevision?: number | null, baseline?: Purchase) => Promise<Purchase>;
+  upsertPurchase: (purchase: Purchase, expectedRevision?: number | null, baseline?: Purchase, diagnosticContext?: IncidentContext) => Promise<Purchase>;
   /** #279 QA (MAYOR-3): classify (or reclassify) a received purchase's
    * payment method — the only edit received evidence allows besides
    * saleCostAdjustments (rules-enforced). */
@@ -486,19 +487,19 @@ type StoreContextValue = {
    * in one atomic cloud commit.
    * One reducer action reflects the whole batch locally.
    */
-  createDraftProductsForPurchase: (products: Product[], purchase: Purchase) => Promise<void>;
+  createDraftProductsForPurchase: (products: Product[], purchase: Purchase, diagnosticContext?: IncidentContext) => Promise<void>;
   /** The ONLY operation that moves inventory. Idempotent; throws "received" softly. */
-  receivePurchase: (purchase: Purchase) => Promise<"received" | "already">;
+  receivePurchase: (purchase: Purchase, diagnosticContext?: IncidentContext) => Promise<"received" | "already">;
   /**
    * Append ONE post-reception expense to a received journey purchase
    * (FER-02): cloud-only, append-only evidence; never touches inventory.
    * Returns the canonical updated purchase.
    */
-  adjustReceivedPurchase: (purchase: Purchase, expense: PurchaseExpense) => Promise<Purchase>;
+  adjustReceivedPurchase: (purchase: Purchase, expense: PurchaseExpense, diagnosticContext?: IncidentContext) => Promise<Purchase>;
   deletePurchase: (purchaseId: string) => void;
   upsertCustomer: (customer: Customer) => Promise<void>;
   deleteCustomer: (customerId: string) => Promise<void>;
-  upsertOrder: (order: Order, options?: { expectedRevision?: number | null; mutationId?: string; confirmDeliveredWithBalance?: boolean; depositCorrectionNote?: string }) => Promise<Order>;
+  upsertOrder: (order: Order, options?: { expectedRevision?: number | null; mutationId?: string; confirmDeliveredWithBalance?: boolean; depositCorrectionNote?: string; diagnosticContext?: IncidentContext }) => Promise<Order>;
   deleteOrder: (orderId: string, expectedRevision: number) => Promise<void>;
   /** #203 after-sales incidents (ficha linked to the order). */
   openIncident: (order: Order, incident: Omit<OrderIncident, "events">) => Promise<void>;
@@ -1342,19 +1343,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       dispatch({ type: "SET_ACTIVE_STORE", storeId: storeId ?? "" });
       setLoadAttempt((attempt) => attempt + 1);
     },
-    upsertProduct: async (product, baseline) => {
+    upsertProduct: async (product, baseline, diagnosticContext) => {
       requireAuthenticatedUser();
+      const incident = diagnosticContext ?? createIncidentContext("product", product.storeId);
       // #373: persist FIRST against the fresh doc (untouched stock/cost carry
       // concurrent receptions; intentional edits land as deltas) — the local
       // dispatch follows the SAVED truth, never a phantom.
       // #335 (merge): the price-change events ride the SAME transaction —
       // the trail never diverges from the price.
-      const saved = await saveProductPreservingConcurrentTx(
-        baseline ?? state.products.find((p) => p.id === product.id),
-        product,
-        user ?? undefined,
-        product.updatedAt
-      );
+      let saved: Product;
+      try {
+        saved = await saveProductPreservingConcurrentTx(
+          baseline ?? state.products.find((p) => p.id === product.id),
+          product,
+          user ?? undefined,
+          product.updatedAt
+        );
+      } catch (error) {
+        if (!diagnosticContext) void reportIncidentFailure(incident, "persistence", error);
+        throw error;
+      }
       dispatch({ type: state.products.some((p) => p.id === product.id) ? "UPDATE_PRODUCT" : "ADD_PRODUCT", product: saved });
       {
         const store = state.stores.find((s) => s.id === product.storeId);
@@ -1483,20 +1491,33 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       dispatch({ type: "UPDATE_PURCHASE", purchase: built });
       return built;
     },
-    upsertPurchase: async (purchase, expectedRevision, baseline) => {
+    upsertPurchase: async (purchase, expectedRevision, baseline, diagnosticContext) => {
       requireAuthenticatedUser();
+      const incident = diagnosticContext ?? createIncidentContext("purchase", purchase.storeId);
       // #373: persist-first with the revision contract — a save from a stale
       // clone is REJECTED (the caller surfaces it) instead of silently winning,
       // and the local dispatch follows the SAVED truth.
-      const saved = await savePurchaseTx(purchase, expectedRevision ?? purchase.revision ?? null, baseline);
+      let saved: Purchase;
+      try {
+        saved = await savePurchaseTx(purchase, expectedRevision ?? purchase.revision ?? null, baseline);
+      } catch (error) {
+        if (!diagnosticContext) void reportIncidentFailure(incident, "persistence", error);
+        throw error;
+      }
       dispatch({ type: state.purchases.some((p) => p.id === purchase.id) ? "UPDATE_PURCHASE" : "ADD_PURCHASE", purchase: saved });
       return saved;
     },
-    createDraftProductsForPurchase: async (products, purchase) => {
+    createDraftProductsForPurchase: async (products, purchase, diagnosticContext) => {
       requireAuthenticatedUser();
+      const incident = diagnosticContext ?? createIncidentContext("purchase", purchase.storeId);
       // One writeBatch: products + purchase in the same commit; an error
       // leaves everything untouched and re-throws (no local dispatch yet).
-      await createDraftProductsForPurchaseTx(products, purchase);
+      try {
+        await createDraftProductsForPurchaseTx(products, purchase);
+      } catch (error) {
+        if (!diagnosticContext) void reportIncidentFailure(incident, "persistence", error);
+        throw error;
+      }
       dispatch({ type: "BULK_CREATE_FOR_PURCHASE", products, purchase });
     },
     deletePurchase: (purchaseId) => {
@@ -1517,8 +1538,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    receivePurchase: async (purchase) => {
+    receivePurchase: async (purchase, diagnosticContext) => {
       requireAuthenticatedUser();
+      const incident = diagnosticContext ?? createIncidentContext("receiving", purchase.storeId);
       // Both guards BEFORE any effect: legacy (status undefined) already
       // applied stock when it was saved, and receivedAt marks a prior receive.
       if (effectivePurchaseStatus(purchase) === "received" || purchase.receivedAt != null) {
@@ -1531,6 +1553,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         result = await receivePurchaseTx(purchase.id);
       } catch (e) {
         if (e instanceof PurchaseAlreadyReceived) return "already";
+        if (!diagnosticContext) void reportIncidentFailure(incident, "persistence", e);
         throw e;
       }
       // Reconcile in-memory state only after the transaction commits, from
@@ -1573,15 +1596,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       return "received";
     },
-    adjustReceivedPurchase: async (purchase, expense) => {
+    adjustReceivedPurchase: async (purchase, expense, diagnosticContext) => {
       if (!cloud || !user) {
         throw new Error("Inicia sesión y conecta Firebase para guardar el gasto.");
       }
       // The transaction is the single authority: it re-reads the canonical
       // purchase and enforces received + latest_purchase before appending.
-      const updated = await appendPurchaseExpenseTx(purchase.id, expense);
-      dispatch({ type: "UPDATE_PURCHASE", purchase: updated });
-      return updated;
+      try {
+        const updated = await appendPurchaseExpenseTx(purchase.id, expense);
+        dispatch({ type: "UPDATE_PURCHASE", purchase: updated });
+        return updated;
+      } catch (error) {
+        if (!diagnosticContext) void reportIncidentFailure(createIncidentContext("receiving", purchase.storeId), "persistence", error);
+        throw error;
+      }
     },
     upsertCustomer: async (customer) => {
       await persistEntity("customers", customer);
@@ -1664,16 +1692,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // substitute the shell's revision, turning a recoverable already-saved
       // create into a misleading cross-device conflict.
       const callerRevision = options && "expectedRevision" in options ? options.expectedRevision : undefined;
-      const result = await saveOrderWithStockTx(
-        currentUser,
-        nextOrder,
-        callerRevision !== undefined ? callerRevision : prev ? (order.revision ?? 0) : null,
-        options?.mutationId ?? uid("mutation"),
-        {
-          confirmDeliveredWithBalance: options?.confirmDeliveredWithBalance,
-          ...(options?.depositCorrectionNote ? { depositCorrectionNote: options.depositCorrectionNote } : {}),
-        }
-      );
+      const incident = options?.diagnosticContext ?? createIncidentContext("order", order.storeId);
+      let result: Awaited<ReturnType<typeof saveOrderWithStockTx>>;
+      try {
+        result = await saveOrderWithStockTx(
+          currentUser,
+          nextOrder,
+          callerRevision !== undefined ? callerRevision : prev ? (order.revision ?? 0) : null,
+          options?.mutationId ?? uid("mutation"),
+          {
+            confirmDeliveredWithBalance: options?.confirmDeliveredWithBalance,
+            ...(options?.depositCorrectionNote ? { depositCorrectionNote: options.depositCorrectionNote } : {}),
+          }
+        );
+      } catch (error) {
+        if (!options?.diagnosticContext) void reportIncidentFailure(incident, "persistence", error);
+        throw error;
+      }
       const reservedProducts: Product[] = [];
       for (const update of result.stock) {
         const product = state.products.find((p) => p.id === update.productId);
