@@ -13,7 +13,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const REPO_ROOT = join(import.meta.dirname, "..", "..");
 const SCRIPT = join(REPO_ROOT, "scripts", "release-window-dispatch.mjs");
+const POLICY_SCRIPT = join(REPO_ROOT, "scripts", "release-window-trigger.mjs");
 const WORKFLOW = readFileSync(join(REPO_ROOT, ".github", "workflows", "release-window.yml"), "utf8");
+const CI_WORKFLOW = readFileSync(join(REPO_ROOT, ".github", "workflows", "ci.yml"), "utf8");
 
 const FROZEN_SHA = "0bcb2651628af8f779821fdcaa27f4f6265d06a0";
 const OLD_FAILED_RUN = "45892399080"; // the previous failed run of the SAME SHA (incident)
@@ -51,6 +53,7 @@ if (hit) {
   if (hit.err !== undefined) process.stderr.write(hit.err);
   process.exit(hit.exit ?? 0);
 }
+
 process.stderr.write("mock gh: no scripted answer for " + key + "\\n");
 process.exit(3);
 `,
@@ -87,6 +90,25 @@ process.exit(3);
   };
 }
 
+function evaluateWindowTrigger(env: Record<string, string> = {}) {
+  const result = spawnSync("node", [POLICY_SCRIPT, "--evaluate"], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      EVENT_NAME: "workflow_run",
+      WORKFLOW_EVENT: "push",
+      WORKFLOW_BRANCH: "main",
+      WORKFLOW_CONCLUSION: "success",
+      WORKFLOW_SHA: FROZEN_SHA,
+      MAIN_SHA: FROZEN_SHA,
+      LOCAL_MINUTES: "450",
+      RELEASE_TODAY: "false",
+      ...env,
+    },
+  });
+  return { status: result.status, result: result.stdout ? JSON.parse(result.stdout) : null };
+}
+
 /** The watched run id — the exact question of the incident. */
 function watchedRun(calls: string[][]): string | null {
   const watch = calls.find((args) => args[0] === "run" && args[1] === "watch");
@@ -98,6 +120,7 @@ function canceledRuns(calls: string[][]): string[] {
 }
 
 const DISPATCH_KEY = "workflow run ci.yml --ref main -f release_production=true";
+const REUSE_DISPATCH_KEY = `${DISPATCH_KEY} -f release_reuse_ci=true`;
 const viewKey = (id: string) => `run view ${id} --json databaseId,headSha,status`;
 const watchKey = (id: string) => `run watch ${id} --exit-status --interval 30`;
 
@@ -117,6 +140,27 @@ afterAll(() => {
 });
 
 describe("#565 despacho de la ventana — contrato por ID exacto (gh simulado)", () => {
+  it("solicita reuso de CI solo cuando el orquestador lo verificó", () => {
+    const reused = runScript(
+      {
+        [REUSE_DISPATCH_KEY]: dispatchPrints(NEW_RUN),
+        [viewKey(NEW_RUN)]: viewRun(NEW_RUN, "completed"),
+        [watchKey(NEW_RUN)]: { exit: 0 },
+      },
+      { RELEASE_REUSE_CI: "true" }
+    );
+    expect(reused.status).toBe(0);
+    expect(reused.calls[0]).toEqual(["workflow", "run", "ci.yml", "--ref", "main", "-f", "release_production=true", "-f", "release_reuse_ci=true"]);
+
+    const full = runScript({
+      [DISPATCH_KEY]: dispatchPrints(NEW_RUN),
+      [viewKey(NEW_RUN)]: viewRun(NEW_RUN, "completed"),
+      [watchKey(NEW_RUN)]: { exit: 0 },
+    });
+    expect(full.status).toBe(0);
+    expect(full.calls[0]).toEqual(["workflow", "run", "ci.yml", "--ref", "main", "-f", "release_production=true"]);
+  });
+
   it("incidente: se vigila el run devuelto por ESTE despacho, no el fallido anterior", () => {
     // `workflow run` prints the NEW run's URL; a `run list` one second later
     // would still return ONLY the previous failed run of the same frozen SHA
@@ -261,7 +305,7 @@ describe("#565 estructura de release-window.yml (gates sin cambios)", () => {
   it("el release guard, la verificación de versión y el orden de tags siguen vigentes", () => {
     expect(WORKFLOW).toContain("check-release.cjs --probe-url https://store-os-alpha.vercel.app");
     const verifyIdx = WORKFLOW.indexOf("Verificar producción sirve la versión del candidato");
-    const tagsIdx = WORKFLOW.indexOf("Trazabilidad — tag release/<version> y release/last");
+    const tagsIdx = WORKFLOW.indexOf("Tag diario idempotente y trazabilidad");
     expect(verifyIdx).toBeGreaterThan(-1);
     expect(tagsIdx).toBeGreaterThan(verifyIdx); // verify BEFORE tagging
     expect(WORKFLOW).toContain('git tag -f "release/$VERSION" "$SHA"');
@@ -274,5 +318,67 @@ describe("#565 estructura de release-window.yml (gates sin cambios)", () => {
     expect(dryRunIf![0]).toContain("inputs.dry_run == true");
     expect(WORKFLOW).toContain("group: release-window");
     expect(WORKFLOW).toContain("cancel-in-progress: false");
+  });
+});
+
+describe("#317 fallback por evento conserva la ventana diaria", () => {
+  it("acepta solo el primer CI push verde de main, en la punta vigente y después de 07:30 CDMX", () => {
+    expect(evaluateWindowTrigger()).toEqual({
+      status: 0,
+      result: { eligible: true, frozenSha: FROZEN_SHA, reuseCi: true, reason: "eligible" },
+    });
+  });
+
+  it.each([
+    ["pull_request", "push", "main", "success"],
+    ["workflow_run", "pull_request", "main", "success"],
+    ["workflow_run", "push", "feature/unsafe", "success"],
+    ["workflow_run", "push", "main", "failure"],
+  ])("rechaza origen/evento no permitido: %s %s %s %s", (eventName, sourceEvent, branch, conclusion) => {
+    const { result } = evaluateWindowTrigger({
+      EVENT_NAME: eventName,
+      WORKFLOW_EVENT: sourceEvent,
+      WORKFLOW_BRANCH: branch,
+      WORKFLOW_CONCLUSION: conclusion,
+    });
+    expect(result.eligible).toBe(false);
+  });
+
+  it("rechaza SHA obsoleto, ejecución previa a 07:30 y segunda publicación del día", () => {
+    expect(evaluateWindowTrigger({ WORKFLOW_SHA: "f".repeat(40) }).result.eligible).toBe(false);
+    expect(evaluateWindowTrigger({ LOCAL_MINUTES: "449" }).result.eligible).toBe(false);
+    expect(evaluateWindowTrigger({ RELEASE_TODAY: "true" }).result.eligible).toBe(false);
+  });
+
+  it("mantiene el schedule y despacho manual como respaldo sin marcar reuso de CI por evento", () => {
+    for (const eventName of ["schedule", "workflow_dispatch"]) {
+      expect(evaluateWindowTrigger({ EVENT_NAME: eventName }).result).toMatchObject({
+        eligible: true,
+        frozenSha: FROZEN_SHA,
+        reuseCi: false,
+      });
+    }
+  });
+
+  it("la CI ordinaria solo omite suites tras verificar el mismo SHA; Sev-1 conserva su input", () => {
+    expect(CI_WORKFLOW).toContain("release_reuse_ci:");
+    expect(CI_WORKFLOW).toContain("release-ci-verify:");
+    expect(CI_WORKFLOW).toContain("inputs.release_reuse_ci == true");
+    expect(CI_WORKFLOW).toContain("inputs.sev1_reuse_ci == true");
+    expect(CI_WORKFLOW).toContain("check-sev1-ci-reuse.cjs --repo");
+    expect(CI_WORKFLOW).toContain("needs.release-ci-verify.outputs.reused == 'true'");
+  });
+
+  it("el workflow escucha solo CI completado y registra el límite diario después de verificar producción", () => {
+    expect(WORKFLOW).toContain('workflow_run:');
+    expect(WORKFLOW).toContain('workflows: ["CI"]');
+    expect(WORKFLOW).toContain("types: [completed]");
+    expect(WORKFLOW).toContain("github.event.workflow_run.event == 'push'");
+    expect(WORKFLOW).toContain("github.event.workflow_run.head_branch == 'main'");
+    expect(WORKFLOW).toContain("node scripts/release-window-trigger.mjs --evaluate");
+    expect(WORKFLOW).toContain('release-window/$LOCAL_DATE');
+    const verifyIdx = WORKFLOW.indexOf("Verificar producción sirve la versión del candidato");
+    const dailyTagIdx = WORKFLOW.indexOf("Tag diario idempotente y trazabilidad");
+    expect(dailyTagIdx).toBeGreaterThan(verifyIdx);
   });
 });

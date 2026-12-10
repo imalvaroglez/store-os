@@ -28,6 +28,11 @@ on:
         required: false
         default: false
         type: boolean
+      release_reuse_ci:
+        description: "Reusar CI exitoso del SHA exacto para la ventana diaria (verificación estricta)"
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   # Tests always use Preview credentials, which point to store-os-dev.
@@ -94,9 +99,9 @@ jobs:
 
   build-test:
     needs: env-select
-    # #227: skipped ONLY in the Sev-1 path, after sev1-verify proves this exact
-    # commit already passed the suite on a push to main.
-    if: needs.env-select.outputs.app-changed == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.release_production == true && inputs.sev1_reuse_ci == true && github.ref_name == 'main')
+    # Skip only after release-ci-verify proves this exact SHA passed both suites
+    # on a push to main (ordinary window reuse or the Sev-1 path).
+    if: needs.env-select.outputs.app-changed == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.release_production == true && github.ref_name == 'main' && (inputs.sev1_reuse_ci == true || inputs.release_reuse_ci == true))
     runs-on: ubuntu-latest
     environment: ${{ needs.env-select.outputs.env-name }}
     steps:
@@ -129,8 +134,8 @@ jobs:
 
   rules-and-e2e:
     needs: env-select
-    # #227: same Sev-1 skip condition as build-test.
-    if: needs.env-select.outputs.app-changed == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.release_production == true && inputs.sev1_reuse_ci == true && github.ref_name == 'main')
+    # The same verified same-SHA reuse condition as build-test.
+    if: needs.env-select.outputs.app-changed == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.release_production == true && github.ref_name == 'main' && (inputs.sev1_reuse_ci == true || inputs.release_reuse_ci == true))
     runs-on: ubuntu-latest
     environment: ${{ needs.env-select.outputs.env-name }}
     steps:
@@ -225,10 +230,10 @@ jobs:
   # reachable by dispatching this workflow on main with release_production=true.
   # The test jobs above always use Preview credentials.
   deploy:
-    needs: [env-select, build-test, rules-and-e2e, deploy-rules, sev1-verify]
+    needs: [env-select, build-test, rules-and-e2e, deploy-rules, release-ci-verify]
     # #227: always() lets the gate itself decide — normal path requires both
-    # suites green; the Sev-1 path requires sev1-verify's proof AND both suites
-    # actually skipped. deploy-rules must have succeeded in either path.
+    # suites green; a reuse path requires release-ci-verify's proof AND both
+    # suites actually skipped. deploy-rules must have succeeded in either path.
     if: >-
       always() &&
       github.ref_name == 'main' &&
@@ -237,7 +242,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' && inputs.release_production == true)) &&
       needs.deploy-rules.result == 'success' &&
       ((needs.build-test.result == 'success' && needs.rules-and-e2e.result == 'success') ||
-      (needs.sev1-verify.result == 'success' && needs.sev1-verify.outputs.reused == 'true' &&
+      (needs.release-ci-verify.result == 'success' && needs.release-ci-verify.outputs.reused == 'true' &&
       needs.build-test.result == 'skipped' && needs.rules-and-e2e.result == 'skipped'))
     runs-on: ubuntu-latest
     environment: ${{ github.event_name == 'workflow_dispatch' && inputs.release_production && 'Production' || 'Preview' }}
@@ -338,19 +343,16 @@ jobs:
           echo "Deployed to: $URL"
           echo "url=$URL" >> "$GITHUB_OUTPUT"
 
-  # ───────────────────── sev1-verify (#227) ─────────────────────
-  # Sev-1 containment path: with release_production + sev1_reuse_ci the suites
-  # are skipped ONLY after this job PROVES the exact dispatched commit already
-  # passed them on a push to main (job-level, not run-level: a documentary-only
-  # push yields a green run WITHOUT the suite jobs and must not qualify).
-  # Fails closed: no proof → this job fails → no deploy of any kind. The
-  # normal path (push / plain release dispatch) still runs every gate.
-  sev1-verify:
+  # ───────────────────── release-ci-verify (#227, #317) ───────────────
+  # For the daily window and the separate Sev-1 path, skip the suites ONLY
+  # after proving this exact commit already passed on a push to main.
+  # Documentary-only pushes without the suite jobs never qualify. Fails closed.
+  release-ci-verify:
     needs: env-select
     if: >-
       github.event_name == 'workflow_dispatch' &&
       inputs.release_production == true &&
-      inputs.sev1_reuse_ci == true &&
+      (inputs.sev1_reuse_ci == true || inputs.release_reuse_ci == true) &&
       github.ref_name == 'main'
     runs-on: ubuntu-latest
     permissions:
@@ -380,10 +382,9 @@ jobs:
   # lives HERE now, ahead of the first production mutation of the release
   # (it previously sat inside deploy-rules; functions deploy first).
   deploy-functions:
-    needs: [env-select, build-test, rules-and-e2e, sev1-verify]
-    # #227: same always()-gate shape as deploy-rules so a skipped-in-Sev-1
-    # suite never blocks the release the verifier approved (in that path the
-    # functions of this exact SHA already deployed with its push to main).
+    needs: [env-select, build-test, rules-and-e2e, release-ci-verify]
+    # A skipped suite is accepted only when release-ci-verify approved reuse;
+    # the exact SHA's functions already deployed with its push to main.
     if: >-
       always() &&
       github.ref_name == 'main' &&
@@ -391,7 +392,7 @@ jobs:
       (github.event_name == 'push' ||
       (github.event_name == 'workflow_dispatch' && inputs.release_production == true)) &&
       ((needs.build-test.result == 'success' && needs.rules-and-e2e.result == 'success') ||
-      (needs.sev1-verify.result == 'success' && needs.sev1-verify.outputs.reused == 'true' &&
+      (needs.release-ci-verify.result == 'success' && needs.release-ci-verify.outputs.reused == 'true' &&
       needs.build-test.result == 'skipped' && needs.rules-and-e2e.result == 'skipped'))
     runs-on: ubuntu-latest
     environment: ${{ github.event_name == 'workflow_dispatch' && inputs.release_production && 'Production' || 'Preview' }}
@@ -493,9 +494,8 @@ jobs:
   # deployment: main pushes update only dev; an explicitly approved manual
   # production release updates only production. Each target gets a parity pass.
   deploy-rules:
-    needs: [env-select, build-test, rules-and-e2e, sev1-verify, deploy-functions]
-    # #227: same gate shape as deploy (always() + explicit branch results) so a
-    # skipped-in-Sev-1 suite never blocks the release the verifier approved.
+    needs: [env-select, build-test, rules-and-e2e, release-ci-verify, deploy-functions]
+    # Same fail-closed gate shape as deploy; suite reuse requires verification.
     # #380: deploy-functions must have PUBLISHED and VERIFIED the callables —
     # hardening rules without them would strand every credit write.
     if: >-
@@ -506,7 +506,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' && inputs.release_production == true)) &&
       needs.deploy-functions.result == 'success' &&
       ((needs.build-test.result == 'success' && needs.rules-and-e2e.result == 'success') ||
-      (needs.sev1-verify.result == 'success' && needs.sev1-verify.outputs.reused == 'true' &&
+      (needs.release-ci-verify.result == 'success' && needs.release-ci-verify.outputs.reused == 'true' &&
       needs.build-test.result == 'skipped' && needs.rules-and-e2e.result == 'skipped'))
     runs-on: ubuntu-latest
     environment: ${{ github.event_name == 'workflow_dispatch' && inputs.release_production && 'Production' || 'Preview' }}

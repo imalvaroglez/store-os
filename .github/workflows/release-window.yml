@@ -1,11 +1,9 @@
 name: release-window
 
-# #317 — Ventana diaria de liberación (PO, 10-nov-2026). Un ORQUESTADOR
-# programado que aprieta el botón QUE YA EXISTÍA: despacha ci.yml sobre main
-# con release_production=true. No abre ningún gate nuevo: el dispatch corre
-# las suites completas, deploy-rules con paridad, el release guard
-# (check-release.cjs contra lo que producción SIRVE) y el deploy de Vercel
-# production exactamente como el despacho manual.
+# #317 — ventana diaria con tres formas de inicio: cron, fallback al terminar
+# CI de main y despacho manual. El fallback reutiliza las suites solo si el
+# verificador acredita build-test + rules-and-e2e exitosos en el mismo SHA;
+# el dispatch conserva release guard, paridad y despliegue de producción.
 #
 #   schedule  13:30 UTC = 07:30 America/Mexico_City (UTC-6 fijo, sin DST;
 #             calendario del guardián diario de liberación, PO 2026-11-16).
@@ -13,8 +11,9 @@ name: release-window
 #             0-15 min); el timeout de 75 min lo absorbe (run completo
 #             medido: 18-25 min). El scheduler SOLO INICIA a esa hora —
 #             no garantiza el minuto exacto de conclusión.
-#   workflow_dispatch  respaldo manual de la ventana (dry_run para validar
-#             guards sin despachar nada).
+#   workflow_run  fallback cuando CI termina verde en main después del corte;
+#             acepta solo push/main/SHA actual, y máximo un release por día.
+#   workflow_dispatch  respaldo manual (dry_run valida guards sin despachar).
 #
 # CONGELAMIENTO (revisión #318 B3): se despacha por la RAMA main — nunca por
 # SHA — porque los jobs deploy de ci.yml exigen github.ref_name == 'main'
@@ -30,6 +29,10 @@ name: release-window
 on:
   schedule:
     - cron: "30 13 * * *"
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       dry_run:
@@ -51,6 +54,11 @@ permissions:
 
 jobs:
   window:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
@@ -60,15 +68,41 @@ jobs:
 
       - name: Congelar candidato y decidir si hay algo que liberar
         id: candidate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          WORKFLOW_EVENT: ${{ github.event.workflow_run.event }}
+          WORKFLOW_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WORKFLOW_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          WORKFLOW_SHA: ${{ github.event.workflow_run.head_sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          # CONGELAMIENTO: este SHA es EL candidato; los guards se evalúan
-          # SOBRE ÉL (checkout explícito) y el run despachado debe coincidir.
-          SHA="$(git rev-parse origin/main)"
-          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
-          git checkout -q "$SHA"
+          MAIN_SHA="$(git rev-parse origin/main)"
+          LOCAL_DATE="$(TZ=America/Mexico_City date '+%F')"
+          LOCAL_HOUR="$(TZ=America/Mexico_City date '+%H')"
+          LOCAL_MINUTE="$(TZ=America/Mexico_City date '+%M')"
+          LOCAL_MINUTES=$((10#$LOCAL_HOUR * 60 + 10#$LOCAL_MINUTE))
+          RELEASE_TODAY=false
+          if git rev-parse -q --verify "refs/tags/release-window/$LOCAL_DATE" >/dev/null; then
+            RELEASE_TODAY=true
+          fi
+          export MAIN_SHA LOCAL_DATE LOCAL_MINUTES RELEASE_TODAY
+          POLICY="$(node scripts/release-window-trigger.mjs --evaluate)"
+          ELIGIBLE="$(node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0,"utf8")).eligible))' <<<"$POLICY")"
+          SHA="$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0,"utf8")).frozenSha)' <<<"$POLICY")"
+          REUSE_HINT="$(node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0,"utf8")).reuseCi))' <<<"$POLICY")"
+          REASON="$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0,"utf8")).reason)' <<<"$POLICY")"
           echo "### Ventana de liberación — $(TZ=America/Mexico_City date '+%F %R CDMX')" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$ELIGIBLE" != "true" ]; then
+            echo "skip_reason=$REASON" >> "$GITHUB_OUTPUT"
+            echo "- Resultado: **SIN LIBERAR** — $REASON." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+          echo "local_date=$LOCAL_DATE" >> "$GITHUB_OUTPUT"
+          git checkout -q "$SHA"
           echo "- Candidato congelado: \`$SHA\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Origen: \`${{ github.event_name }}\`; reuso CI sugerido: \`$REUSE_HINT\`." >> "$GITHUB_STEP_SUMMARY"
 
           # GUARD DE CONTENIDO: ¿hay cambios aptos desde el último release?
           # docs/* y *.md NO cuentan (merges documentales jamás producen
@@ -107,12 +141,25 @@ jobs:
           fi
           echo "- Versión del candidato: **$VERSION** (guard de versión/notas ✔)" >> "$GITHUB_STEP_SUMMARY"
 
+          # Reuse is a hint only until the same-SHA verifier proves the exact
+          # successful main push and both required suite jobs. Any uncertainty
+          # falls back to a fresh full CI dispatch; it never skips the gate.
+          REUSE_CI=false
+          if node scripts/check-sev1-ci-reuse.cjs --repo "$GITHUB_REPOSITORY" --sha "$SHA"; then
+            REUSE_CI=true
+            echo "- Suites: CI existente aprobado y verificable para este SHA; se reutilizará." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- Suites: no hay evidencia reutilizable; el dispatch ejecutará CI completo." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "reuse_ci=$REUSE_CI" >> "$GITHUB_OUTPUT"
+
       - name: Despachar el release (ci.yml sobre main, SHA verificado)
         id: dispatch
         if: steps.candidate.outputs.skip_reason == '' && inputs.dry_run != true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FROZEN_SHA: ${{ steps.candidate.outputs.sha }}
+          RELEASE_REUSE_CI: ${{ steps.candidate.outputs.reuse_ci }}
         # #565: la correlación despacho→corrida vive en el script testeable
         # (scripts/release-window-dispatch.mjs, suite src/lib/releaseWindowDispatch.test.ts
         # contra gh simulado). Contrato: seguir el ID exacto de la URL que
@@ -156,17 +203,20 @@ jobs:
           echo "### ✘ Producción NO sirve $EXPECTED (sirve '${SERVED:-?}')." >> "$GITHUB_STEP_SUMMARY"
           exit 1
 
-      - name: Trazabilidad — tag release/<version> y release/last
+      - name: Tag diario idempotente y trazabilidad — versión + último SHA
         if: steps.candidate.outputs.skip_reason == '' && inputs.dry_run != true
         env:
           SHA: ${{ steps.candidate.outputs.sha }}
           VERSION: ${{ steps.candidate.outputs.version }}
+          LOCAL_DATE: ${{ steps.candidate.outputs.local_date }}
         run: |
           set -euo pipefail
           git tag -f "release/$VERSION" "$SHA"
           git tag -f release/last "$SHA"
+          git tag "release-window/$LOCAL_DATE" "$SHA"
           git push -f origin "release/$VERSION" release/last
-          echo "- Tags: \`release/$VERSION\` y \`release/last\` → $SHA" >> "$GITHUB_STEP_SUMMARY"
+          git push origin "release-window/$LOCAL_DATE"
+          echo "- Tags: \`release/$VERSION\`, \`release/last\` y \`release-window/$LOCAL_DATE\` → $SHA" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Dry-run — plan sin ejecución
         if: inputs.dry_run == true
