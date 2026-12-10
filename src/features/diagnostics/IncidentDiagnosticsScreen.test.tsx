@@ -61,4 +61,17 @@ describe("IncidentDiagnosticsScreen", () => {
     render(<IncidentDiagnosticsScreen />);
     expect(screen.getByRole("button", { name: "Exportar JSON sanitizado" })).toBeDisabled();
   });
+
+  it("reports an export failure without crashing or exposing evidence", () => {
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      value: vi.fn(() => { throw new Error("synthetic browser failure"); }),
+    });
+
+    render(<IncidentDiagnosticsScreen />);
+    fireEvent.click(screen.getByRole("button", { name: "Generar secuencia sintética" }));
+    fireEvent.click(screen.getByRole("button", { name: "Exportar JSON sanitizado" }));
+
+    expect(screen.getByRole("status").textContent).toMatch(/no se pudo exportar/i);
+  });
 });

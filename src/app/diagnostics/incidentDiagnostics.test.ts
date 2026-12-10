@@ -64,6 +64,12 @@ describe("synthetic incident diagnostics", () => {
     expect(sanitizeDiagnosticEvent({ ...event, step: "order_draft_saved" })).toBeNull();
   });
 
+  it("rejects forged event identity and mixed scenario sequences", () => {
+    const event = createScenarioTimeline("783", build)[0];
+    expect(sanitizeDiagnosticEvent({ ...event, eventId: "synthetic-785-1", scenarioId: "synthetic-785" })).toBeNull();
+    expect(sanitizeDiagnosticEvent({ ...event, sequence: 2, eventId: "synthetic-783-2" })).toBeNull();
+  });
+
   it("exports a bounded sanitized JSON envelope with no store or actor identity", () => {
     const events = createScenarioTimeline("783", build);
     const json = serializeDiagnosticExport(events);
@@ -82,5 +88,11 @@ describe("synthetic incident diagnostics", () => {
       eventId: `synthetic-783-${i + 1}`,
       sequence: i + 1,
     })))).toThrow(/límite/i);
+  });
+
+  it("rejects events exported out of sequence and corrupted evidence", () => {
+    const events = createScenarioTimeline("783", build);
+    expect(() => serializeDiagnosticExport([events[1], events[0]])).toThrow(/secuencia/i);
+    expect(() => serializeDiagnosticExport([{ ...events[0], step: "purchase_line_linked" }])).toThrow(/no permitida/i);
   });
 });
