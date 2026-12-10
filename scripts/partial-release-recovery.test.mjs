@@ -1,0 +1,27 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { classifyRecovery } from "./partial-release-recovery.mjs";
+
+const scenarios = JSON.parse(await readFile(new URL("./fixtures/partial-release-recovery.json", import.meta.url), "utf8"));
+
+for (const scenario of scenarios) {
+  test(`${scenario.id}: ${scenario.title}`, () => {
+    const result = classifyRecovery(scenario.evidence);
+    assert.equal(result.path, scenario.expectedPath);
+    assert.equal(result.mutationAllowed, false);
+    assert.ok(result.reasons.length > 0);
+  });
+}
+
+test("does not select a rollback from reversibility alone when compatibility evidence is unknown", () => {
+  const scenario = structuredClone(scenarios.find(({ id }) => id === "rollback-eligible"));
+  scenario.evidence.compatibility.status = "unknown";
+  assert.equal(classifyRecovery(scenario.evidence).path, "hold-compatibility-unknown");
+});
+
+test("holds when component evidence is missing", () => {
+  const scenario = structuredClone(scenarios.find(({ id }) => id === "after-functions"));
+  delete scenario.evidence.components.functions;
+  assert.equal(classifyRecovery(scenario.evidence).path, "hold-inventory-incomplete");
+});
