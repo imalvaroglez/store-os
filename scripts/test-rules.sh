@@ -49,11 +49,15 @@ if grep -q '^functions[[:space:]]' "$manifest_list" && [ ! -d "$repo_root/functi
   npm --prefix "$repo_root/functions" ci --silent
 fi
 
-while IFS=$'\t' read -r runner file; do
+while IFS=$'\t' read -r runner file <&3; do
   [ -n "$runner" ] || continue
   run_suite "$runner" "$file"
-done < "$manifest_list"
+done 3< "$manifest_list"
 
 trap - ERR
-printf 'RULES SUITES COMPLETE: %s/%s mandatory suites executed successfully.\n' \
-  "$executed" "$(wc -l < "$manifest_list" | tr -d ' ')"
+expected="$(wc -l < "$manifest_list" | tr -d ' ')"
+if [ "$executed" -ne "$expected" ]; then
+  printf 'RULES SUITE COUNT MISMATCH: %s/%s mandatory suites executed.\n' "$executed" "$expected" >&2
+  exit 1
+fi
+printf 'RULES SUITES COMPLETE: %s/%s mandatory suites executed successfully.\n' "$executed" "$expected"
