@@ -28,6 +28,16 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#629 fechas de cobro conf
     createdAt: serverTimestamp(), createdBy: "owner-uid", ...overrides,
   });
 
+  it("allows same-store operators to read a missing confirmation before first write", async () => {
+    const owner = env.authenticatedContext("owner-uid").firestore();
+    const id = "olivia__order-undated__pay-undated__r1";
+    expect((await getDoc(doc(owner, `paymentDateConfirmations/${id}`))).exists()).toBe(false);
+
+    const member = env.authenticatedContext("member-uid").firestore();
+    expect((await getDoc(doc(member, `paymentDateConfirmations/${id}`))).exists()).toBe(false);
+    await expect(getDoc(doc(member, "paymentDateConfirmations/other-store__order__payment__r1"))).rejects.toThrow();
+  });
+
   it("permite a la dueña agregar evidencia de fecha y solo lectura a miembros", async () => {
     const owner = env.authenticatedContext("owner-uid").firestore();
     const ref = doc(owner, "paymentDateConfirmations/olivia__order-undated__pay-undated__r1");

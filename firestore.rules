@@ -299,7 +299,12 @@ service cloud.firestore {
     // #629: an owner may add append-only evidence for the real date of an
     // existing undated receipt. It cannot change money, method, or the receipt.
     match /paymentDateConfirmations/{id} {
-      allow get, list: if canOperateStore(resource.data.storeId);
+      // The client transaction reads its deterministic target before the
+      // first confirmation exists. Scope that missing-doc read to the store
+      // prefix in the id; existing documents remain scoped by stored storeId.
+      allow get: if (resource == null && canOperateStore(id.split('__')[0]))
+        || canOperateStore(resource.data.storeId);
+      allow list: if canOperateStore(resource.data.storeId);
       allow create: if isOwner(request.resource.data.storeId)
         && request.resource.data.keys().hasOnly([
           'id', 'storeId', 'kind', 'orderId', 'paymentId', 'amountCents', 'method',
