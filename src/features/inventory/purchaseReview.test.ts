@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { purchaseReviewIssues } from "./purchaseReview";
-import type { Purchase } from "../../types";
+import type { Product, Purchase } from "../../types";
 
 const now = "2026-01-01T00:00:00.000Z";
 const purchase = (over: Partial<Purchase> = {}): Purchase => ({
@@ -38,5 +38,28 @@ describe("#219 Compras — importes en centavos exactos (purchaseReviewIssues)",
   it("un costo exacto en centavos no produce el issue nuevo", () => {
     const issues = purchaseReviewIssues(purchase({ lines: [line(10.5)] as never }), {});
     expect(issues.some((i) => i.target === "line:L1" && /centavos|decimales/.test(i.message))).toBe(false);
+  });
+});
+
+describe("#785 selección de variante para recibir", () => {
+  const variantProduct = {
+    id: "prod1", storeId: "s1", name: "Anillo Sol", variants: [
+      { id: "gold", color: "Dorado", createdAt: now, updatedAt: now, sizes: [
+        { id: "size7", size: "7", createdAt: now, updatedAt: now },
+      ] },
+    ],
+  } as Product;
+
+  it("marca el color o la talla ausente de una línea vinculada", () => {
+    const colorMissing = purchaseReviewIssues(purchase({ lines: [line(10) as never] }), {}, [variantProduct]);
+    expect(colorMissing.some((issue) => issue.target === "variant:L1")).toBe(true);
+
+    const sizeMissing = purchaseReviewIssues(purchase({ lines: [{ ...line(10), variantId: "gold" } as never] }), {}, [variantProduct]);
+    expect(sizeMissing.some((issue) => issue.target === "size:L1")).toBe(true);
+  });
+
+  it("no marca como pendiente una combinación existente", () => {
+    const issues = purchaseReviewIssues(purchase({ lines: [{ ...line(10), variantId: "gold", variantSizeId: "size7" } as never] }), {}, [variantProduct]);
+    expect(issues.some((issue) => issue.target === "variant:L1" || issue.target === "size:L1")).toBe(false);
   });
 });

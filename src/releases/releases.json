@@ -1,5 +1,13 @@
 [
   {
+    "version": "1.32.1",
+    "date": "2026.12.09",
+    "title": "Recepción de compras por color y talla",
+    "notes": [
+      "En una compra vinculada a productos por color o talla, la selección vacía queda visible y permite completar la variante exacta antes de recibir la mercancía."
+    ]
+  },
+  {
     "version": "1.32.0",
     "date": "2026.12.09",
     "title": "Dinero protegido al centavo y pedidos convertidos que quedan en historial",
