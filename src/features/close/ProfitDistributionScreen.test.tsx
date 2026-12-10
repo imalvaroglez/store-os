@@ -59,7 +59,7 @@ describe("ProfitDistributionScreen (#459 reparto real)", () => {
     render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
     await waitFor(() => expect(screen.getByText(/Cerrado · v1/i)).toBeTruthy());
     expect(screen.getAllByText(/\$3,000\.00/).length).toBeGreaterThanOrEqual(1); // utilidad del snapshot (resumen y hint)
-    expect(screen.getByText(/Máximo por resultados pendiente/i)).toBeTruthy();
+    expect(await screen.findByText(/Máximo por resultados pendiente/i)).toBeTruthy();
     // Las lecturas válidas vacías confirman cero; no representan evidencia desconocida.
     expect(await screen.findByText(/Caja registrada/i)).toBeTruthy();
   });
