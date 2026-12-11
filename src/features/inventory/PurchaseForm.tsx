@@ -657,7 +657,7 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
               {!locked && <IconButton variant="ghost" aria-label="Quitar línea" disabled={editDisabled} onClick={() => removeLine(idx)}>✕</IconButton>}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <TextField aria-label="Producto" label="Producto del ticket" value={line.name} disabled={editDisabled}
+              <TextField aria-label="Producto del ticket" label="Producto del ticket" value={line.name} disabled={editDisabled}
                 onChange={(e) => updateLine(idx, { name: e.target.value, matchStatus: e.target.value ? line.matchStatus : "unmatched" })} />
               <div id={`link:${line.lineId}`} className="min-w-0 scroll-mt-48">
                 {(() => {
@@ -796,7 +796,7 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
               <TextField id={`quantity:${line.lineId}`} aria-label="Cantidad" label="Cantidad" inputMode="numeric"
                 value={amountDrafts[`quantity:${line.lineId}`] ?? line.quantity.toString()} disabled={editDisabled}
                 error={fieldError(`quantity:${line.lineId}`)} onChange={(e) => setQuantity(idx, e.target.value)} />
-              <TextField id={`line:${line.lineId}`} aria-label="Costo unitario" label="Costo por pieza" inputMode="decimal"
+              <TextField id={`line:${line.lineId}`} aria-label="Costo por pieza" label="Costo por pieza" inputMode="decimal"
                 value={amountDrafts[`line:${line.lineId}`] ?? (line.unitCost ?? 0).toString()} disabled={editDisabled}
                 error={fieldError(`line:${line.lineId}`)} onChange={(e) => setUnitCost(idx, e.target.value)} />
               <div className="col-span-2 sm:col-span-1 sm:text-right text-sm"><p className="text-xs text-ink-soft">Total de la línea</p><p className="font-semibold py-2">{formatMoneyExact(line.quantity * (line.unitCost ?? 0))}</p></div>
