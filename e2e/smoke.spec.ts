@@ -638,15 +638,11 @@ test("customer price level applies to new order lines", async ({ sharedPage: pag
   await expect(page.getByText(name)).toBeVisible();
   await gotoClean(page, "/pedidos"); // #454: la hoja vive dentro del área Ventas — los flujos navegan por ruta
   await page.getByRole("button", { name: "+ Nuevo" }).click();
-  // Select the freshly created customer EXPLICITLY from the dropdown instead of
-  // relying on the exact-name auto-bind: the customer list arrives via cloud
-  // sync, and racing the sync made this test flaky when run after other tests.
-  // Clear the restored draft's customer query so the FULL customer list shows
-  // (the dropdown filters by the current text), then pick the freshly created
-  // customer by partial match — the option's accessible name carries the
-  // customer's phone as detail. The auto-waited click also absorbs any delay
-  // of the cloud sync delivering the new customer.
-  await page.getByLabel("Cliente").fill("");
+  // Search for the freshly created customer explicitly. An empty query only
+  // renders the first 50 customers, so it can hide this new record in a store
+  // with a larger customer list. Typing its name filters the complete options
+  // collection while still waiting for the cloud snapshot to arrive.
+  await page.getByLabel("Cliente").fill(name);
   await page.getByRole("option", { name: new RegExp(name) }).click();
   // A restored draft of another customer turns this first switch into the
   // confirmation dialog; applying the new customer's prices is the point.
