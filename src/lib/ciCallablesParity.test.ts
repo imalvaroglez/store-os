@@ -1,10 +1,10 @@
 // #626 — repository guard: every callable exported by
 // functions/src/index.mjs must be in ci.yml's deploy-functions list, and
 // that list must match the "Verify the trusted callables" probe loop one to
-// one. `correctPointCut` shipped unlisted once (#623): the callable existed
-// in code and CI stayed green while nothing published or probed it. This
-// test reads the real files, so adding an export without touching ci.yml
-// fails here, not in production.
+// one. The postdeploy loop derives its entries from functions-contract.json,
+// while publication remains explicit to avoid accidental deletions. This
+// test reads the real files, so adding an export without updating either
+// contract fails here, not in production.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -38,9 +38,13 @@ function deployList(): string[] {
 
 function probeList(): string[] {
   const ci = read(".github/workflows/ci.yml");
-  const probe = ci.match(/for fn in ([^;]+); do/);
-  if (!probe) throw new Error("No se encontró el bucle 'for fn in …' de verificación de callables en ci.yml.");
-  return probe[1].trim().split(/\s+/);
+  if (!/CALLABLES=.*scripts\/functions-contract\.json.*\.callables\.join/.test(ci)
+    || !/for fn in \$CALLABLES; do/.test(ci)) {
+    throw new Error("El probe postdeploy debe recorrer los callables del contrato en ci.yml.");
+  }
+  const contract = JSON.parse(read("scripts/functions-contract.json")) as { callables?: string[] };
+  if (!Array.isArray(contract.callables)) throw new Error("El contrato no declara el inventario de callables.");
+  return contract.callables;
 }
 
 describe("#626: callables exportados ↔ publicación ↔ sondeo en CI", () => {
