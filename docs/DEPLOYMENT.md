@@ -65,7 +65,7 @@ back to manual capture if OCR returns an error. Existing rules and historical
 references also let the older client continue opening original documents.
 
 **Sev-1 exception:** a declared incident may add `sev1_reuse_ci=true` to skip
-the suites ONLY when `sev1-verify` proves this exact commit (tip of `main`)
+the suites ONLY when `release-ci-verify` proves this exact commit (tip of `main`)
 already passed `build-test` and `rules-and-e2e` on its push; it fails closed
 and keeps every other gate (version+notes release guard, rules parity,
 environment checks). See `docs/runbook-sev1-hotfix.md`.
