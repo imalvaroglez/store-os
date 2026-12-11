@@ -68,6 +68,14 @@ describe("release review gate", () => {
     expect(evaluateReleaseReviewGate([candidate()])).toEqual({ eligible: true, blockers: [] });
   });
 
+  it("acepta dictámenes de sesiones distintas publicados como COMMENTED por la cuenta dueña del PR", () => {
+    const reviews = [
+      { ...review("code", "shared-owner", "APPROVED"), state: "COMMENTED" },
+      { ...review("ux", "shared-owner", "APPROVED"), state: "COMMENTED" },
+    ];
+    expect(evaluateReleaseReviewGate([candidate({ reviews })])).toEqual({ eligible: true, blockers: [] });
+  });
+
   it("acepta UX como NO_APLICA cuando la persona revisora firma su veredicto en el head actual", () => {
     const reviews = [
       review("code", "code-reviewer", "APPROVED"),

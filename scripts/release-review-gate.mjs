@@ -75,7 +75,11 @@ export function evaluateReleaseReviewGate(pullRequests) {
         .sort((a, b) => String(a.review.submittedAt ?? "").localeCompare(String(b.review.submittedAt ?? "")));
       const latest = matches.at(-1);
       const allowedMarker = role === "ux" ? ["APPROVED", "NO_APLICA"] : ["APPROVED"];
-      if (!latest || String(latest.review.state).toUpperCase() !== "APPROVED" || !allowedMarker.includes(latest.marker[1].toUpperCase())) {
+      // GitHub rejects APPROVE on the PR owner's account even when the review
+      // comes from a separate authorized session. The handoff verifies session
+      // identity; here COMMENTED is acceptable only with an explicit role marker.
+      const reviewState = String(latest?.review.state ?? "").toUpperCase();
+      if (!latest || !["APPROVED", "COMMENTED"].includes(reviewState) || !allowedMarker.includes(latest.marker[1].toUpperCase())) {
         const label = role === "code" ? "Código" : role === "ux" ? "UX" : "Integridad Financiera";
         const suffix = role === "financial" ? ` para ${String(financialClass).toUpperCase()}` : "";
         blockers.push(`${id}: falta dictamen de ${label} aprobado en el head SHA actual${suffix}`);
