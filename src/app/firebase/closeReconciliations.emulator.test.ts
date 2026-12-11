@@ -4,7 +4,7 @@ import { doc, getDoc, setDoc, updateDoc, deleteDoc } from "firebase/firestore";
 import { readFileSync } from "node:fs";
 
 // #631: the period's collections reconciliation is store-scoped money
-// evidence — members READ and prepare it (with updatedBy == self),
+// evidence — members READ, only the OWNER writes (with updatedBy == self),
 // the doc id must match, deletes are always denied (supersede by saving).
 
 let env: RulesTestEnvironment;
@@ -57,12 +57,11 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#631 conciliación de cob
     await expect(setDoc(doc(owner, "closeReconciliations/otro"), { ...DOC, id: "otro-id" })).rejects.toThrow();
   });
 
-  it("un miembro coteja; la escritura oficial del cierre sigue restringida", async () => {
+  it("un miembro NO dueño lee pero no escribe; un usuario ajeno no lee", async () => {
     const member = env.authenticatedContext("member-uid").firestore();
     expect((await getDoc(doc(member, "closeReconciliations/olivia__2026-11"))).exists()).toBe(true);
-    await setDoc(doc(member, "closeReconciliations/olivia__2026-12"), { ...DOC, period: "2026-12", id: "olivia__2026-12", updatedBy: "member-uid" });
-    await updateDoc(doc(member, "closeReconciliations/olivia__2026-11"), { revision: 5, updatedBy: "member-uid" });
-    await expect(setDoc(doc(member, "closes/olivia__2026-12__v1"), { storeId: "olivia", period: "2026-12" })).rejects.toThrow();
+    await expect(setDoc(doc(member, "closeReconciliations/olivia__2026-12"), { ...DOC, period: "2026-12", id: "olivia__2026-12" })).rejects.toThrow();
+    await expect(updateDoc(doc(member, "closeReconciliations/olivia__2026-11"), { revision: 5 })).rejects.toThrow();
     const foreign = env.authenticatedContext("foreign-uid").firestore();
     await expect(getDoc(doc(foreign, "closeReconciliations/olivia__2026-11"))).rejects.toThrow();
   });

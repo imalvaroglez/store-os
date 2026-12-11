@@ -61,20 +61,14 @@ export function pendingQueues(inputs: QueueInputs): {
 
   const pedidos: QueueRow[] = coverage.deliveredWithoutDate.filter((entry) => inStore(entry.orderId)).map((entry) => {
     const order = byId.get(entry.orderId);
-    // #629 (PO 30-nov): the promised date is an ESTIMATED reference — labeled
-    // as such, never presented as the verified effective date (which stays
-    // unknown until real evidence lands).
-    const concept = typeof order?.promisedDate === "string" && order.promisedDate
-      ? `Entregado legado · fecha efectiva desconocida · referencia estimada: fecha prometida ${order.promisedDate}`
-      : "Entregado legado · fecha efectiva desconocida · sin referencia estimada";
     return {
       orderId: entry.orderId,
       reference: entry.reference,
       customerName: nameOf(customers, order?.customerId),
-      concept,
+      concept: "Entregado legado · fecha efectiva desconocida",
       status: "pendiente" as const,
       affectsMonth: "desconocido" as const,
-      linkPath: `/pedidos/${entry.orderId}/ver`,
+      linkPath: `/pedidos/${entry.orderId}`,
     };
   });
 
@@ -90,7 +84,7 @@ export function pendingQueues(inputs: QueueInputs): {
     status: "pendiente" as const,
     affectsMonth: "desconocido" as const,
     // #457 r2: DEEP link — never force re-searching a folio the row shows.
-    linkPath: `/pedidos/${entry.orderId}/ver`,
+    linkPath: `/pedidos/${entry.orderId}`,
   }));
 
   const costos: QueueRow[] = coverage.linesWithoutCost.filter((entry) => inStore(entry.orderId)).map((entry) => ({
