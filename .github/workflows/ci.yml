@@ -167,8 +167,18 @@ jobs:
           key: firestore-emulator-${{ runner.os }}
       - name: Install Playwright browsers
         run: npx playwright install --with-deps chromium
-      - name: Install PDF text extractor
-        run: sudo apt-get update && sudo apt-get install -y poppler-utils
+      - name: Install E2E and backup utilities
+        run: |
+          # The runner's optional Microsoft apt feed can return 403 and make
+          # apt-get update fail even though all required packages come from
+          # Ubuntu. Disable only that unrelated feed for this ephemeral job.
+          for source in /etc/apt/sources.list.d/*; do
+            if [ -f "$source" ] && grep -q 'packages.microsoft.com' "$source"; then
+              sudo mv "$source" "$source.store-os-disabled"
+            fi
+          done
+          sudo apt-get update
+          sudo apt-get install -y age trash-cli poppler-utils
       - name: Build (emulator-only E2E)
         run: npm run build
         env:
@@ -182,9 +192,7 @@ jobs:
           VITE_FIREBASE_APP_ID: emulator-only
           VITE_FIREBASE_EMULATOR: "true"
       - name: Backup roundtrip (local emulators only)
-        run: |
-          sudo apt-get update && sudo apt-get install -y age trash-cli
-          npm run test:backup:emulator
+        run: npm run test:backup:emulator
       - name: Firestore rules tests (emulator)
         run: npm run test:rules
       - name: E2E with Firebase Emulator
