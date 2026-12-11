@@ -430,6 +430,32 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
     expect((await getDoc(doc(holder.db, "pointOperations/corte_cut-future-entry"))).exists()).toBe(false);
   });
 
+  it("#614: rechaza las piezas posteriores a la fecha sin consumo parcial ni baja del total actual", async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "products/p-date"), { id: "p-date", storeId: "pt-store", name: "Pieza con fecha", variants: [], quantityOnHand: 0 });
+      await setDoc(doc(fs, "pointEntries/pe-date-eligible"), {
+        id: "pe-date-eligible", storeId: "pt-store", pointId: PT, productId: "p-date", productName: "Pieza con fecha",
+        entryDate: "2026-11-01", quantity: 2, consumedQty: 0, markedPriceCents: 10000, unitCostCents: 5000,
+        createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "pointEntries/pe-date-future"), {
+        id: "pe-date-future", storeId: "pt-store", pointId: PT, productId: "p-date", productName: "Pieza con fecha",
+        entryDate: "2027-01-05", quantity: 5, consumedQty: 0, markedPriceCents: 10000, unitCostCents: 5000,
+        createdAt: NOW, updatedAt: NOW,
+      });
+    });
+
+    await expect(callCutLegacy(operator.app, "registerPointCut", {
+      storeId: "pt-store", pointId: PT, intentId: "cut-614-short-date", effectiveDate: "2026-12-31",
+      commissionRate: 0.2, lines: [{ productId: "p-date", markedPriceCents: 10000, soldQty: 4 }],
+    })).rejects.toThrow(/faltan 2/i);
+
+    expect((await getDoc(doc(holder.db, "pointOperations/corte_cut-614-short-date"))).exists()).toBe(false);
+    expect((await getDoc(doc(holder.db, "pointEntries/pe-date-eligible"))).data()!.consumedQty).toBe(0);
+    expect((await getDoc(doc(holder.db, "pointEntries/pe-date-future"))).data()!.consumedQty).toBe(0);
+  });
+
   it("M1: reintentar el MISMO cobro tras sellarse su mes responde idempotente, no rechazo", async () => {
     await env.withSecurityRulesDisabled(async (ctx) => {
       await setDoc(doc(ctx.firestore(), "pointEntries/pe-m1-oct"), {
