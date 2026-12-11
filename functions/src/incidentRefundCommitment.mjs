@@ -351,7 +351,14 @@ export const ensureOrderIncidentCommitmentSnapshot = onCall(
  * after a partial failure only releases the missing remainder.
  */
 export const releaseIncidentCreditReservation = onCall(
-  CALLABLE_OPTIONS,
+  {
+    region: "us-east1",
+    maxInstances: 3,
+    retry: false,
+    memory: "256MiB",
+    timeoutSeconds: 30,
+    minInstances: 0,
+  },
   async (req) => {
     if (!req.auth?.uid) throw new HttpsError("unauthenticated", "Inicia sesión.");
     const platformAdmin = isPlatformAdmin(req.auth);

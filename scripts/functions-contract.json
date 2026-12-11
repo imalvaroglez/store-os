@@ -42,6 +42,7 @@
     "refundCancelledOrder",
     "applyOrderIncidentFinancialEvent",
     "ensureOrderIncidentCommitmentSnapshot",
+    "releaseIncidentCreditReservation",
     "convertOrderToFirstSurtido",
     "savePointIdentity",
     "stockPointFromWarehouse",
