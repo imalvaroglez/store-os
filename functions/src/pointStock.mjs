@@ -11,7 +11,8 @@
 // addresses that color's «sin talla» shelf (never the per-talla sum).
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { getFirestore, FieldValue } from "firebase-admin/firestore";
-import { stockTooLarge, withdrawTooLarge } from "./firestoreBudget.mjs";
+import { firestoreCommitFootprintBytes, stockCorrectionFootprintTooLarge, stockCorrectionTooLarge, stockTooLarge, withdrawTooLarge } from "./firestoreBudget.mjs";
+import { assertOpenPeriod, bumpPointCloseRevision, sealedPeriods } from "./pointCut.mjs";
 import { markPointOperationIntentRefused } from "./pointOperationIntents.mjs";
 
 // Mirrors firestore.rules isAllowlistedSuperAdmin (see applyCredit.mjs).
@@ -21,6 +22,9 @@ const PLATFORM_ADMIN_EMAILS = new Set([
 ]);
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_PRICE_CORRECTION_OPERATIONS = 200;
+const MAX_STOCK_CORRECTION_ENTRIES = 200;
+const MAX_CLOSED_PERIODS_TO_REVIEW = 240;
 const NO_WRITE_CODES = new Set(["failed-precondition", "invalid-argument", "permission-denied", "not-found", "unauthenticated", "aborted"]);
 
 async function requireOperator(tx, db, storeId, auth) {
@@ -44,6 +48,11 @@ function isRealDate(text) {
   const [y, m, d] = text.split("-").map(Number);
   const date = new Date(Date.UTC(y, m - 1, d));
   return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d;
+}
+
+function isDocumentId(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= 128 &&
+    value.trim() === value && !value.includes("/");
 }
 
 function isoNow() {
@@ -593,4 +602,222 @@ export const withdrawFromPoint = onCall(
       throw error;
     }
   }
+);
+
+/** Corrects an unconsumed warehouse-to-point receipt without rewriting its
+ * original operation or historical unit cost. Every delta is atomic and
+ * idempotent under its correction intent. */
+export function createCorrectPointStockingHandler({
+  getDatabase = getFirestore,
+  runTransaction = (database, updateFunction) => database.runTransaction(updateFunction),
+} = {}) {
+  return async (req) => {
+    const { storeId, pointId, originalOperationId, intentId, motive } = req.data ?? {};
+    const changes = Array.isArray(req.data?.changes) ? req.data.changes : [];
+    if (![storeId, pointId, originalOperationId, intentId].every(isDocumentId)) {
+      throw new HttpsError("invalid-argument", "Falta identificar la tienda, el punto, el surtido y la intención.");
+    }
+    if (typeof motive !== "string" || !motive.trim() || motive.trim().length > 500) {
+      throw new HttpsError("invalid-argument", "Explica el motivo de la corrección (máximo 500 caracteres).");
+    }
+    if (changes.length > MAX_STOCK_CORRECTION_ENTRIES) {
+      throw new HttpsError("resource-exhausted", "La solicitud excede el máximo de 200 entradas por corrección.");
+    }
+    const validId = (value) => typeof value === "string" && value.length > 0 && value.length <= 128;
+    const validOptionalId = (value) => value == null || validId(value);
+    if (!changes.length || changes.some((c) => !c || !isDocumentId(c.entryId) ||
+      !Number.isSafeInteger(c.expected?.quantity) || c.expected.quantity <= 0 ||
+      !Number.isSafeInteger(c.after?.quantity) || c.after.quantity <= 0 ||
+      !Number.isSafeInteger(c.expected?.markedPriceCents) || c.expected.markedPriceCents <= 0 ||
+      !Number.isSafeInteger(c.after?.markedPriceCents) || c.after.markedPriceCents <= 0 ||
+      !validOptionalId(c.expected.variantId) || !validOptionalId(c.expected.variantSizeId) ||
+      !validOptionalId(c.after.variantId) || !validOptionalId(c.after.variantSizeId) ||
+      (c.expected.variantSizeId != null && c.expected.variantId == null) ||
+      (c.after.variantSizeId != null && c.after.variantId == null))) {
+      throw new HttpsError("invalid-argument", "Revisa las cantidades, dimensiones y precios confirmados.");
+    }
+    if (new Set(changes.map((c) => c.entryId)).size !== changes.length) {
+      throw new HttpsError("invalid-argument", "Cada entrega debe aparecer una sola vez.");
+    }
+    const normalized = changes.map((c) => ({
+      entryId: c.entryId,
+      expected: { quantity: c.expected.quantity, variantId: c.expected.variantId ?? null,
+        variantSizeId: c.expected.variantSizeId ?? null, markedPriceCents: c.expected.markedPriceCents },
+      after: { quantity: c.after.quantity, variantId: c.after.variantId ?? null,
+        variantSizeId: c.after.variantSizeId ?? null, markedPriceCents: c.after.markedPriceCents },
+    }));
+    if (!normalized.some(({ expected, after }) => expected.quantity !== after.quantity ||
+      expected.variantId !== after.variantId || expected.variantSizeId !== after.variantSizeId ||
+      expected.markedPriceCents !== after.markedPriceCents)) {
+      throw new HttpsError("invalid-argument", "La corrección no cambia ninguna cantidad, variante ni precio.");
+    }
+    const payload = JSON.stringify({ originalOperationId, motive: motive.trim(), changes: normalized });
+    if (Buffer.byteLength(payload, "utf8") > 256 * 1024) {
+      throw new HttpsError("resource-exhausted", "La evidencia excede el tamaño permitido para una corrección atómica.");
+    }
+    const correctionId = `corr_surtido_${intentId}`;
+    const db = getDatabase();
+    return runTransaction(db, async (tx) => {
+      await requireOperator(tx, db, storeId, req.auth);
+      const correctionRef = db.collection("pointOperations").doc(correctionId);
+      const saved = await tx.get(correctionRef);
+      if (saved.exists) {
+        if (saved.get("storeId") !== storeId || saved.get("pointId") !== pointId || saved.get("intentPayload") !== payload) {
+          throw new HttpsError("already-exists", "Esta intención ya corresponde a otra corrección.");
+        }
+        return { corrected: false, alreadyApplied: true, operationId: correctionId };
+      }
+      await readPoint(tx, db, storeId, pointId);
+      const originalRef = db.collection("pointOperations").doc(originalOperationId);
+      const original = await tx.get(originalRef);
+      if (!original.exists || original.get("kind") !== "surtido" || original.get("storeId") !== storeId || original.get("pointId") !== pointId) {
+        throw new HttpsError("failed-precondition", "El surtido original no corresponde a este punto y tienda.");
+      }
+      const effectiveDate = original.get("physicalDate");
+      if (!isRealDate(effectiveDate)) throw new HttpsError("failed-precondition", "La fecha efectiva original requiere revisión.");
+      const sealed = await sealedPeriods(tx, db, storeId, MAX_CLOSED_PERIODS_TO_REVIEW);
+      assertOpenPeriod(sealed, effectiveDate, "El periodo del surtido está cerrado; requiere una revisión trazable.");
+
+      const entrySnaps = [];
+      const productSnaps = new Map();
+      let hasPriceChange = false;
+      for (const change of normalized) {
+        const ref = db.collection("pointEntries").doc(change.entryId);
+        const snap = await tx.get(ref);
+        if (!snap.exists || snap.get("storeId") !== storeId || snap.get("pointId") !== pointId ||
+          snap.get("originOperationId") !== originalOperationId || snap.get("originOrderId") ||
+          (snap.get("consumedQty") ?? 0) !== 0) {
+          throw new HttpsError("failed-precondition", "Solo se corrigen entregas originales sin consumo; revisa su historial.");
+        }
+        const current = { quantity: snap.get("quantity"), variantId: snap.get("variantId") ?? null,
+          variantSizeId: snap.get("variantSizeId") ?? null, markedPriceCents: snap.get("markedPriceCents") };
+        if (JSON.stringify(current) !== JSON.stringify(change.expected)) {
+          throw new HttpsError("aborted", "La entrega cambió desde que se abrió la corrección. Actualiza y vuelve a revisar.");
+        }
+        const productId = snap.get("productId");
+        if (!productId) throw new HttpsError("failed-precondition", "La entrega no conserva un producto identificable.");
+        if (!productSnaps.has(productId)) {
+          const product = await tx.get(db.collection("products").doc(productId));
+          if (!product.exists || product.get("storeId") !== storeId) throw new HttpsError("failed-precondition", "El producto original ya no está disponible en el catálogo.");
+          productSnaps.set(productId, product);
+        }
+        const productData = productSnaps.get(productId).data();
+        shelfOf(productData, change.expected.variantId ?? undefined, change.expected.variantSizeId ?? undefined);
+        shelfOf(productData, change.after.variantId ?? undefined, change.after.variantSizeId ?? undefined);
+        hasPriceChange ||= change.expected.markedPriceCents !== change.after.markedPriceCents;
+        entrySnaps.push({ snap, productId, change });
+      }
+      if (hasPriceChange) {
+        const operations = await tx.get(db.collection("pointOperations")
+          .where("pointId", "==", pointId).limit(MAX_PRICE_CORRECTION_OPERATIONS + 1));
+        if (operations.size > MAX_PRICE_CORRECTION_OPERATIONS) {
+          throw new HttpsError("resource-exhausted", "El historial del punto excede el límite de revisión segura; solicita una revisión del historial antes de cambiar el precio.");
+        }
+        const ids = new Set(normalized.map((c) => c.entryId));
+        const allocated = operations.docs.some((op) => [
+          ...(op.get("saleAllocations") ?? []), ...(op.get("writeOffAllocations") ?? []), ...(op.get("entryAllocations") ?? []),
+        ].some((group) => (group.allocations ?? [group]).some((a) => ids.has(a.entryId))));
+        if (allocated) throw new HttpsError("failed-precondition", "El precio ya participó en un movimiento del punto y no puede corregirse aquí.");
+      }
+      if (stockCorrectionTooLarge(productSnaps.size, entrySnaps.length)) {
+        throw new HttpsError("invalid-argument", "La corrección excede el límite de una operación atómica.");
+      }
+
+      // Aggregate exact warehouse deltas by product and stock dimension.
+      const deltas = new Map();
+      const addDelta = (productId, variantId, sizeId, amount) => {
+        const key = dimensionKey(variantId, sizeId);
+        const item = deltas.get(productId) ?? new Map();
+        item.set(key, (item.get(key) ?? 0) + amount);
+        deltas.set(productId, item);
+      };
+      for (const { productId, change } of entrySnaps) {
+        const { expected: before, after } = change;
+        if (dimensionKey(before.variantId, before.variantSizeId) === dimensionKey(after.variantId, after.variantSizeId)) {
+          addDelta(productId, before.variantId, before.variantSizeId, before.quantity - after.quantity);
+        } else {
+          addDelta(productId, before.variantId, before.variantSizeId, before.quantity);
+          addDelta(productId, after.variantId, after.variantSizeId, -after.quantity);
+          const source = shelfOf(productSnaps.get(productId).data(), before.variantId || undefined, before.variantSizeId || undefined);
+          const destination = shelfOf(productSnaps.get(productId).data(), after.variantId || undefined, after.variantSizeId || undefined);
+          const historicalCost = entrySnaps.find((row) => row.snap.id === change.entryId)?.snap.get("unitCostCents");
+          if (historicalCost == null || source.unitCost == null || destination.unitCost == null ||
+            Math.round(source.unitCost * 100) !== historicalCost || Math.round(destination.unitCost * 100) !== historicalCost) {
+            throw new HttpsError("failed-precondition", "El cambio de variante no conserva el costo histórico verificable de ambos estantes.");
+          }
+        }
+      }
+      const at = isoNow();
+      const warehouseDeltas = [];
+      const productUpdates = [];
+      for (const [productId, byDimension] of deltas) {
+        const snap = productSnaps.get(productId);
+        const data = snap.data();
+        let nextData = { ...data };
+        for (const [key, delta] of byDimension) {
+          if (!delta) continue;
+          const [variantId, sizeId] = key.split("|");
+          const shelf = shelfOf(data, variantId || undefined, sizeId || undefined);
+          const nextQty = shelf.available + delta;
+          if (nextQty < 0) throw new HttpsError("failed-precondition", "El almacén no tiene piezas suficientes para aplicar la corrección.");
+          if (shelf.kind === "size") {
+            nextData.variants = nextData.variants.map((v) => v.id !== variantId ? v : {
+              ...v, sizes: v.sizes.map((s) => s.id === sizeId ? { ...s, quantityOnHand: nextQty, updatedAt: at } : s), updatedAt: at,
+            });
+          } else if (shelf.kind === "variant") {
+            nextData.variants = nextData.variants.map((v) => v.id === variantId ? { ...v, quantityOnHand: nextQty, updatedAt: at } : v);
+          } else {
+            nextData.quantityOnHand = nextQty;
+          }
+          warehouseDeltas.push({ productId, variantId: variantId || null, variantSizeId: sizeId || null, delta });
+        }
+        productUpdates.push({ ref: snap.ref, beforeData: data, data: { ...nextData, updatedAt: at } });
+      }
+      const entryUpdates = entrySnaps.map(({ snap, change }) => {
+        const beforeData = snap.data();
+        const afterData = { ...beforeData, quantity: change.after.quantity,
+          markedPriceCents: change.after.markedPriceCents, updatedAt: at };
+        if (change.after.variantId) afterData.variantId = change.after.variantId;
+        else delete afterData.variantId;
+        if (change.after.variantSizeId) afterData.variantSizeId = change.after.variantSizeId;
+        else delete afterData.variantSizeId;
+        return {
+        ref: snap.ref,
+        beforeData,
+        afterData,
+        data: { quantity: change.after.quantity, markedPriceCents: change.after.markedPriceCents,
+          ...(change.after.variantId ? { variantId: change.after.variantId } : { variantId: FieldValue.delete() }),
+          ...(change.after.variantSizeId ? { variantSizeId: change.after.variantSizeId } : { variantSizeId: FieldValue.delete() }), updatedAt: at },
+        };
+      });
+      const by = req.auth.uid;
+      const correctionData = { id: correctionId, storeId, pointId, kind: "correccion_surtido", originalOperationId,
+        intentionId: intentId, effectiveDate, motive: motive.trim(), changes: entrySnaps.map(({ snap, change }) => ({
+          entryId: snap.id, before: { quantity: change.expected.quantity, variantId: change.expected.variantId,
+            variantSizeId: change.expected.variantSizeId, markedPriceCents: change.expected.markedPriceCents,
+            unitCostCents: snap.get("unitCostCents") ?? null }, after: change.after,
+        })), warehouseDeltas, intentPayload: payload, confirmedBy: by, confirmedAt: at, registeredAt: at };
+      const revisionRef = db.collection("adminStores").doc(storeId).collection("pointCloseRevisions").doc(effectiveDate.slice(0, 7));
+      const estimatedTransactionBytes = firestoreCommitFootprintBytes(db, [
+        ...productUpdates.map(({ ref, beforeData, data }) => ({ kind: "update", ref, beforeData, data })),
+        ...entryUpdates.map(({ ref, beforeData, afterData, data }) => ({ kind: "update", ref, beforeData, afterData, data })),
+        { kind: "create", ref: correctionRef, data: correctionData },
+        { kind: "merge", ref: revisionRef, beforeData: { revision: 0 }, afterData: { revision: 1 }, data: { revision: FieldValue.increment(1) } },
+      ]);
+      if (stockCorrectionFootprintTooLarge(estimatedTransactionBytes)) {
+        throw new HttpsError("resource-exhausted", "El tamaño de los cambios excede el límite seguro de una transacción.");
+      }
+
+      for (const { ref, data } of productUpdates) tx.update(ref, data);
+      for (const { ref, data } of entryUpdates) tx.update(ref, data);
+      tx.create(correctionRef, correctionData);
+      bumpPointCloseRevision(tx, db, storeId, effectiveDate);
+      return { corrected: true, alreadyApplied: false, operationId: correctionId };
+    });
+  };
+}
+
+export const correctPointStocking = onCall(
+  { region: "us-east1", maxInstances: 3, retry: false, memory: "256MiB", timeoutSeconds: 30, minInstances: 0 },
+  createCorrectPointStockingHandler(),
 );

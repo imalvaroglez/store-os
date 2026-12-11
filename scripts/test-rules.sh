@@ -27,6 +27,10 @@ run_suite() {
       firebase emulators:exec --project store-os-dev --config "$repo_root/firebase.emulator.json" --only auth,firestore,functions \
         "npx vitest run --no-file-parallelism $file"
       ;;
+    functions-node)
+      firebase emulators:exec --project store-os-dev --config "$repo_root/firebase.emulator.json" --only firestore \
+        "node --test $file"
+      ;;
     storage)
       firebase emulators:exec --project store-os-dev --config "$repo_root/firebase.emulator.json" --only storage \
         "npx vitest run --no-file-parallelism $file"

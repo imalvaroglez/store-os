@@ -47,6 +47,7 @@
     "authorizeProfitDistribution",
     "stockPointFromWarehouse",
     "withdrawFromPoint",
+    "correctPointStocking",
     "registerPointCut",
     "registerPointCutPayment",
     "annulPointCut",

@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 export const repositoryRoot = resolve(scriptDirectory, "..");
 const manifestPath = join(scriptDirectory, "rules-test-manifest.json");
-const allowedRunners = new Set(["firestore", "functions", "storage"]);
+const allowedRunners = new Set(["firestore", "functions", "functions-node", "storage"]);
 
 export function validateRulesTestManifest(manifest, discoveredFiles) {
   const errors = [];
@@ -17,10 +17,12 @@ export function validateRulesTestManifest(manifest, discoveredFiles) {
   const suites = manifest.suites;
   const counts = new Map();
   for (const suite of suites) {
+    const validPath = suite?.runner === "functions-node"
+      ? typeof suite.file === "string" && /^functions\/src\/[A-Za-z0-9_.-]+\.emulator\.test\.mjs$/.test(suite.file)
+      : typeof suite?.file === "string" && /^src\/app\/firebase\/[A-Za-z0-9_.-]+\.test\.ts$/.test(suite.file);
     if (
       !suite ||
-      typeof suite.file !== "string" ||
-      !/^src\/app\/firebase\/[A-Za-z0-9_.-]+\.test\.ts$/.test(suite.file) ||
+      !validPath ||
       suite.file.includes("..")
     ) {
       errors.push(`invalid suite file path: ${String(suite?.file)}`);
@@ -49,21 +51,19 @@ export async function discoverRulesTestFiles(root = repositoryRoot) {
   const absoluteRoot = root instanceof URL ? fileURLToPath(root) : resolve(root);
   const sourceDirectory = join(absoluteRoot, "src/app/firebase");
   const files = [];
-  async function visit(directory) {
+  async function visit(directory, accept) {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       const absolutePath = join(directory, entry.name);
-      if (entry.isDirectory()) await visit(absolutePath);
-      else if (
-        entry.isFile() &&
-        (entry.name.endsWith(".emulator.test.ts") ||
-          entry.name === "firestore.rules.test.ts" ||
-          /^storage\.rules(?:\.[^.]+)?\.test\.ts$/.test(entry.name))
-      ) {
+      if (entry.isDirectory()) await visit(absolutePath, accept);
+      else if (entry.isFile() && accept(entry.name)) {
         files.push(relative(absoluteRoot, absolutePath));
       }
     }
   }
-  await visit(sourceDirectory);
+  await visit(sourceDirectory, (name) => name.endsWith(".emulator.test.ts") ||
+    name === "firestore.rules.test.ts" || /^storage\.rules(?:\.[^.]+)?\.test\.ts$/.test(name));
+  const functionsSourceDirectory = join(absoluteRoot, "functions/src");
+  await visit(functionsSourceDirectory, (name) => name.endsWith(".emulator.test.mjs"));
   return files.sort();
 }
 
