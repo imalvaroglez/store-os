@@ -19,6 +19,31 @@ export function isNonProductReleasePull(files) {
   });
 }
 
+export function linkedIssueNumbers(body) {
+  const issues = [];
+  for (const line of String(body ?? "").matchAll(/\bRefs\s+([^\r\n]+)/gi)) {
+    for (const number of line[1].matchAll(/#(\d+)\b/g)) issues.push(Number(number[1]));
+  }
+  return [...new Set(issues)];
+}
+
+export function financialClassForPullData(pull, issueMap) {
+  const pullClasses = (pull.labels ?? []).map((label) => String(label.name ?? label)).filter((name) => /^fin:F[0-3]$/i.test(name));
+  const issueNumbers = linkedIssueNumbers(pull.body);
+  if (pullClasses.length !== 1 || issueNumbers.length === 0) return null;
+  const classes = [];
+  for (const issueNumber of issueNumbers) {
+    const issue = issueMap.get(issueNumber);
+    if (!issue) return null;
+    const issueClasses = (issue.labels ?? []).map((label) => String(label.name ?? label)).filter((name) => /^fin:F[0-3]$/i.test(name));
+    if (issueClasses.length !== 1) return null;
+    classes.push(issueClasses[0].slice(4).toUpperCase());
+  }
+  const highest = classes.reduce((current, next) => FINANCIAL_RANK[next] > FINANCIAL_RANK[current] ? next : current);
+  const pullClass = pullClasses[0].slice(4).toUpperCase();
+  return pullClass === highest ? highest : null;
+}
+
 export function evaluateReleaseReviewGate(pullRequests) {
   const blockers = [];
   for (const pull of pullRequests) {
@@ -73,8 +98,13 @@ function fail(message) {
 }
 
 async function githubJson(url) {
+  const token = process.env.GITHUB_TOKEN;
   const response = await fetch(url, {
-    headers: { accept: "application/vnd.github+json", "user-agent": "store-os-release-review-gate" },
+    headers: {
+      accept: "application/vnd.github+json",
+      "user-agent": "store-os-release-review-gate",
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+    },
   });
   if (!response.ok) fail(`GitHub API ${response.status} al leer evidencia pública; no se despacha.`);
   return response.json();
@@ -90,69 +120,82 @@ async function pullReviews(repository, number) {
   }
 }
 
-function mergePullNumbers(range) {
-  const output = execFileSync("git", ["log", "--first-parent", "--merges", "--format=%s", range], { encoding: "utf8" });
-  const subjects = output.split("\n").filter(Boolean);
-  const numbers = [];
-  for (const subject of subjects) {
-    const match = subject.match(/^Merge pull request #(\d+)\b/);
-    if (!match) fail(`no se pudo asociar el merge a una PR: ${subject}`);
-    numbers.push(Number(match[1]));
+function mergedPulls(range) {
+  const output = execFileSync("git", ["log", "--first-parent", "--merges", "--format=%H%x09%P%x09%s", range], { encoding: "utf8" });
+  const entries = [];
+  for (const line of output.split("\n").filter(Boolean)) {
+    const [mergeSha, parentText, subject] = line.split("\t");
+    const match = subject?.match(/^Merge pull request #(\d+)\b/);
+    const parents = parentText?.split(" ") ?? [];
+    if (!match || parents.length !== 2) fail(`no se pudo asociar el merge a una PR/head SHA: ${line}`);
+    entries.push({ number: Number(match[1]), mergeSha, headSha: parents[1] });
   }
-  return [...new Set(numbers)];
+  const directCommits = execFileSync("git", ["log", "--first-parent", "--no-merges", "--format=%H %s", range], { encoding: "utf8" }).trim();
+  if (directCommits) fail("el lote contiene commits de main sin un merge de PR verificable.");
+  return [...new Map(entries.map((entry) => [entry.number, entry])).values()];
 }
 
-function linkedIssueNumbers(body) {
-  return [...new Set([...String(body ?? "").matchAll(/\bRefs\s+#(\d+)\b/gi)].map((match) => Number(match[1])))];
+function filesChangedByMerge(mergeSha) {
+  const output = execFileSync("git", ["diff", "--name-only", `${mergeSha}^1`, mergeSha], { encoding: "utf8" });
+  return output.split("\n").filter(Boolean);
 }
 
-async function financialClassForPull(repository, pull) {
-  const classes = [];
-  for (const label of pull.labels ?? []) {
-    const match = String(label.name ?? label).match(/^fin:(F[0-3])$/i);
-    if (match) classes.push(match[1].toUpperCase());
+async function issueSnapshot(repository, pullEntries) {
+  const issueMap = new Map();
+  let required = new Set(pullEntries.map((entry) => entry.number));
+  for (let page = 1; page <= 10; page += 1) {
+    const items = await githubJson(`https://api.github.com/repos/${repository}/issues?state=all&per_page=100&sort=updated&direction=desc&page=${page}`);
+    if (!Array.isArray(items)) fail("la respuesta del índice de issues/PRs es inválida.");
+    for (const item of items) issueMap.set(item.number, item);
+    for (const entry of pullEntries) {
+      const pull = issueMap.get(entry.number);
+      if (pull?.pull_request) for (const number of linkedIssueNumbers(pull.body)) required.add(number);
+    }
+    if ([...required].every((number) => issueMap.has(number))) return issueMap;
+    if (items.length < 100) break;
   }
-  const issues = linkedIssueNumbers(pull.body);
-  if (issues.length === 0) return null;
-  for (const issueNumber of issues) {
-    const issue = await githubJson(`https://api.github.com/repos/${repository}/issues/${issueNumber}`);
-    const issueClasses = (issue.labels ?? []).map((label) => label.name).filter((name) => /^fin:F[0-3]$/i.test(name));
-    if (issueClasses.length !== 1) return null;
-    classes.push(issueClasses[0].slice(4).toUpperCase());
-  }
-  return classes.length ? classes.reduce((highest, current) => FINANCIAL_RANK[current] > FINANCIAL_RANK[highest] ? current : highest) : null;
+  const missing = [...required].filter((number) => !issueMap.has(number));
+  fail(`el índice público no contiene referencias necesarias: ${missing.map((n) => `#${n}`).join(", ") || "faltan PRs fusionadas"}.`);
 }
 
 async function main() {
   const repository = process.env.GITHUB_REPOSITORY ?? "imalvaroglez/store-os";
   const range = process.env.RELEASE_REVIEW_RANGE ?? "release/last..HEAD";
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) fail("GITHUB_REPOSITORY inválido.");
-  let numbers;
+  let pulls;
   try {
-    numbers = mergePullNumbers(range);
+    pulls = mergedPulls(range);
   } catch (error) {
     fail(`no se pudo leer el historial del candidato: ${error.message}`);
   }
-  if (numbers.length === 0) {
+  if (pulls.length === 0) {
     process.stdout.write("RELEASE REVIEW GATE: PASS — sin PRs nuevos en el lote.\n");
     return;
   }
 
-  const pullRequests = [];
-  for (const number of numbers) {
-    const pull = await githubJson(`https://api.github.com/repos/${repository}/pulls/${number}`);
-    const files = await githubJson(`https://api.github.com/repos/${repository}/pulls/${number}/files?per_page=100`);
-    if (!Array.isArray(files)) fail(`PR #${number}: respuesta de archivos inválida.`);
+  const productPulls = [];
+  for (const pull of pulls) {
+    const files = filesChangedByMerge(pull.mergeSha);
     if (isNonProductReleasePull(files)) {
-      process.stdout.write(`PR #${number}: omitida del lote por contener solo documentación o metadatos de versión.\n`);
+      process.stdout.write(`PR #${pull.number}: omitida del lote por contener solo documentación o metadatos de versión.\n`);
       continue;
     }
-    const reviews = await pullReviews(repository, number);
-    pullRequests.push({
-      number,
-      author: pull.user?.login,
-      headSha: pull.head?.sha,
-      financialClass: await financialClassForPull(repository, pull),
+    productPulls.push(pull);
+  }
+  if (productPulls.length === 0) {
+    process.stdout.write("RELEASE REVIEW GATE: PASS — solo documentación o metadatos de versión.\n");
+    return;
+  }
+
+  const issueMap = await issueSnapshot(repository, productPulls);
+  for (const mergedPull of productPulls) {
+    const pull = issueMap.get(mergedPull.number);
+    if (!pull?.pull_request) fail(`PR #${mergedPull.number}: no aparece como PR fusionada en GitHub.`);
+    const reviews = await pullReviews(repository, mergedPull.number);
+    const result = evaluateReleaseReviewGate([{
+      number: mergedPull.number,
+      headSha: mergedPull.headSha,
+      financialClass: financialClassForPullData(pull, issueMap),
       reviews: reviews.map((review) => ({
         author: review.user?.login,
         reviewId: review.id,
@@ -161,12 +204,11 @@ async function main() {
         body: review.body,
         submittedAt: review.submitted_at,
       })),
-    });
+    }]);
+    if (!result.eligible) fail(result.blockers.join("; "));
   }
 
-  const result = evaluateReleaseReviewGate(pullRequests);
-  if (!result.eligible) fail(result.blockers.join("; "));
-  process.stdout.write(`RELEASE REVIEW GATE: PASS — ${numbers.length} PR(s), evidencia vigente sobre cada head SHA.\n`);
+  process.stdout.write(`RELEASE REVIEW GATE: PASS — ${productPulls.length} PR(s), evidencia vigente sobre cada head SHA.\n`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

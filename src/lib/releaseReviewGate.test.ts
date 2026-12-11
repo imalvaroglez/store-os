@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { evaluateReleaseReviewGate, isNonProductReleasePull, type ReleasePullRequest } from "../../scripts/release-review-gate.mjs";
+import { evaluateReleaseReviewGate, financialClassForPullData, isNonProductReleasePull, linkedIssueNumbers, type ReleasePullRequest } from "../../scripts/release-review-gate.mjs";
 
 const headSha = "a".repeat(40);
 let nextReviewId = 1;
@@ -39,6 +39,21 @@ describe("release review gate", () => {
     expect(isNonProductReleasePull(["package.json", "src/releases/releases.json"])).toBe(true);
     expect(isNonProductReleasePull(["src/app/firebase/firestoreData.ts", "LOOPS.md"])).toBe(false);
     expect(isNonProductReleasePull([])).toBe(false);
+  });
+
+  it("lee todas las historias citadas en la línea Refs", () => {
+    expect(linkedIssueNumbers("Refs #752, #793, #191\ntexto #55 no vinculado")).toEqual([752, 793, 191]);
+  });
+
+  it("valida la clase de la PR contra todas sus historias y toma la exposición mayor", () => {
+    const pull = { body: "Refs #752, #629", labels: [{ name: "fin:F3" }] };
+    const issues = new Map([
+      [752, { labels: [{ name: "fin:F1" }] }],
+      [629, { labels: [{ name: "fin:F3" }] }],
+    ]);
+    expect(financialClassForPullData(pull, issues)).toBe("F3");
+    expect(financialClassForPullData({ ...pull, labels: [{ name: "fin:F1" }] }, issues)).toBeNull();
+    expect(financialClassForPullData(pull, new Map([[752, issues.get(752)!]]))).toBeNull();
   });
 
   it("mantiene el gate de dictámenes antes del despacho de producción", () => {

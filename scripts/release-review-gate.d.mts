@@ -21,3 +21,10 @@ export function evaluateReleaseReviewGate(pullRequests: ReleasePullRequest[]): {
 };
 
 export function isNonProductReleasePull(files: Array<string | { filename?: string }>): boolean;
+
+export function linkedIssueNumbers(body: string): number[];
+
+export function financialClassForPullData(
+  pull: { labels?: Array<string | { name?: string }>; body?: string },
+  issueMap: Map<number, { labels?: Array<string | { name?: string }> }>,
+): string | null;

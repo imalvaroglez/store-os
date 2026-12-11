@@ -51,6 +51,8 @@ concurrency:
 permissions:
   contents: write
   actions: write
+  issues: read
+  pull-requests: read
 
 jobs:
   window:
@@ -158,6 +160,7 @@ jobs:
         env:
           GITHUB_REPOSITORY: ${{ github.repository }}
           RELEASE_REVIEW_RANGE: release/last..${{ steps.candidate.outputs.sha }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/release-review-gate.mjs
 
       - name: Despachar el release (ci.yml sobre main, SHA verificado)
