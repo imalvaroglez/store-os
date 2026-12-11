@@ -7,17 +7,20 @@ const headSha = "a".repeat(40);
 let nextReviewId = 1;
 
 function review(
-  role: "code" | "ux" | "financial",
+  role: "code" | "ux" | "financial" | "release",
   author: string,
   state: "APPROVED" | "CHANGES_REQUESTED",
   commitId = headSha,
+  sessionId: string | null = `00000000-0000-4000-8000-${String(nextReviewId).padStart(12, "0")}`,
 ) {
+  const reviewId = nextReviewId++;
   return {
-    reviewId: nextReviewId++,
+    reviewId,
     author,
     state,
     commitId,
-    body: `Store-OS-${role === "financial" ? "Financial" : role.toUpperCase()}: ${state === "APPROVED" ? "APPROVED" : "REJECTED"}`,
+    body: `Store-OS-${role === "financial" ? "Financial" : role.toUpperCase()}: ${state === "APPROVED" ? "APPROVED" : "REJECTED"}\n${sessionId ? `Store-OS-Session: ${sessionId}` : ""}`,
+    sessionId,
     submittedAt: "2026-12-11T12:00:00Z",
   };
 }
@@ -28,7 +31,8 @@ function candidate(overrides: Partial<ReleasePullRequest> = {}): ReleasePullRequ
     author: "developer",
     headSha,
     financialClass: "F1",
-    reviews: [review("code", "code-reviewer", "APPROVED"), review("ux", "ux-reviewer", "APPROVED")],
+    developmentSessionId: "00000000-0000-4000-8000-999999999999",
+    reviews: [review("code", "code-reviewer", "APPROVED"), review("ux", "ux-reviewer", "APPROVED"), review("release", "release-reviewer", "APPROVED")],
     ...overrides,
   };
 }
@@ -72,6 +76,7 @@ describe("release review gate", () => {
     const reviews = [
       { ...review("code", "shared-owner", "APPROVED"), state: "COMMENTED" },
       { ...review("ux", "shared-owner", "APPROVED"), state: "COMMENTED" },
+      review("release", "shared-owner", "APPROVED"),
     ];
     expect(evaluateReleaseReviewGate([candidate({ reviews })])).toEqual({ eligible: true, blockers: [] });
   });
@@ -79,7 +84,8 @@ describe("release review gate", () => {
   it("acepta UX como NO_APLICA cuando la persona revisora firma su veredicto en el head actual", () => {
     const reviews = [
       review("code", "code-reviewer", "APPROVED"),
-      { ...review("ux", "ux-reviewer", "APPROVED"), body: "Store-OS-UX: NO_APLICA\nJustificación: workflow sin interfaz de operador." },
+      { ...review("ux", "ux-reviewer", "APPROVED"), body: "Store-OS-UX: NO_APLICA\nJustificación: workflow sin interfaz de operador.\nStore-OS-Session: 00000000-0000-4000-8000-000000000042" },
+      review("release", "release-reviewer", "APPROVED"),
     ];
     expect(evaluateReleaseReviewGate([candidate({ financialClass: "F0", reviews })])).toEqual({ eligible: true, blockers: [] });
   });
@@ -131,9 +137,38 @@ describe("release review gate", () => {
       review("code", "shared-github-account", "APPROVED"),
       review("ux", "shared-github-account", "APPROVED"),
       review("financial", "shared-github-account", "APPROVED"),
+      review("release", "shared-github-account", "APPROVED"),
     ];
     const result = evaluateReleaseReviewGate([candidate({ financialClass: "F3", reviews })]);
     expect(result).toEqual({ eligible: true, blockers: [] });
+  });
+
+  it("rechaza roles y revisiones que señalan la misma sesión aunque usen reviews separadas", () => {
+    const sameSession = "00000000-0000-4000-8000-000000000123";
+    const reviews = [
+      review("code", "shared-github-account", "APPROVED", headSha, sameSession),
+      review("ux", "shared-github-account", "APPROVED", headSha, sameSession),
+      review("financial", "shared-github-account", "APPROVED", headSha, sameSession),
+      review("release", "shared-github-account", "APPROVED", headSha, sameSession),
+    ];
+    const result = evaluateReleaseReviewGate([candidate({ financialClass: "F3", developmentSessionId: sameSession, reviews })]);
+    expect(result.eligible).toBe(false);
+    expect(result.blockers).toContain("PR #900: la sesión de Development debe ser distinta de todas las sesiones revisoras");
+    expect(result.blockers).toContain("PR #900: Code, UX, Integridad Financiera y Release requieren sesiones distintas");
+  });
+
+  it("falla cerrado si faltan los IDs de la fuente de sesiones", () => {
+    const reviews = [
+      review("code", "shared-github-account", "APPROVED", headSha, null),
+      review("ux", "shared-github-account", "APPROVED", headSha, null),
+      review("release", "shared-github-account", "APPROVED", headSha, null),
+    ];
+    const result = evaluateReleaseReviewGate([candidate({ developmentSessionId: null, reviews })]);
+    expect(result.eligible).toBe(false);
+    expect(result.blockers).toContain("PR #900: falta sesión de Development verificable en el handoff");
+    expect(result.blockers).toContain("PR #900: falta sesión verificable en el dictamen code");
+    expect(result.blockers).toContain("PR #900: falta sesión verificable en el dictamen ux");
+    expect(result.blockers).toContain("PR #900: falta sesión verificable en el dictamen release");
   });
 
   it("no permite cubrir varios roles con una sola review", () => {
@@ -149,6 +184,7 @@ describe("release review gate", () => {
       review("code", "code-reviewer", "APPROVED"),
       review("ux", "ux-reviewer", "APPROVED"),
       review("financial", "financial-reviewer", "APPROVED"),
+      review("release", "release-reviewer", "APPROVED"),
     ];
     expect(evaluateReleaseReviewGate([candidate({ financialClass: "F3", reviews })])).toEqual({ eligible: true, blockers: [] });
   });

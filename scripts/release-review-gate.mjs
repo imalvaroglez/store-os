@@ -8,7 +8,11 @@ const ROLE_MARKERS = Object.freeze({
   code: /(?:^|\n)\s*Store-OS-Code:\s*(APPROVED|REJECTED)\s*(?:\n|$)/i,
   ux: /(?:^|\n)\s*Store-OS-UX:\s*(APPROVED|NO_APLICA|REJECTED)\s*(?:\n|$)/i,
   financial: /(?:^|\n)\s*Store-OS-Financial:\s*(APPROVED|REJECTED)\s*(?:\n|$)/i,
+  release: /(?:^|\n)\s*Store-OS-Release:\s*(APPROVED|REJECTED)\s*(?:\n|$)/i,
 });
+const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const REVIEW_SESSION_MARKER = /(?:^|\n)\s*Store-OS-Session:\s*([0-9a-f-]{36})\s*(?:\n|$)/i;
+const DEVELOPMENT_SESSION_MARKER = /(?:^|\n)\s*Store-OS-Development-Session:\s*([0-9a-f-]{36})\s*(?:\n|$)/i;
 const FINANCIAL_RANK = Object.freeze({ F0: 0, F1: 1, F2: 2, F3: 3 });
 const RELEASE_METADATA_FILES = new Set(["package.json", "package-lock.json", "src/releases/releases.json"]);
 
@@ -25,6 +29,12 @@ export function linkedIssueNumbers(body) {
     for (const number of line[1].matchAll(/#(\d+)\b/g)) issues.push(Number(number[1]));
   }
   return [...new Set(issues)];
+}
+
+function sessionIdFromBody(body, marker) {
+  const match = String(body ?? "").match(marker);
+  const sessionId = match?.[1]?.toLowerCase() ?? null;
+  return sessionId && SESSION_ID_RE.test(sessionId) ? sessionId : null;
 }
 
 export function financialClassForPullData(pull, issueMap) {
@@ -50,6 +60,10 @@ export function evaluateReleaseReviewGate(pullRequests) {
     const id = `PR #${pull.number}`;
     const headSha = String(pull.headSha ?? "").toLowerCase();
     const financialClass = pull.financialClass;
+    const developmentSessionId = String(pull.developmentSessionId ?? "").toLowerCase();
+    if (!SESSION_ID_RE.test(developmentSessionId)) {
+      blockers.push(`${id}: falta sesión de Development verificable en el handoff`);
+    }
     if (!/^f[0-3]$/i.test(String(financialClass ?? ""))) {
       blockers.push(`${id}: falta clasificación fin:F0–F3`);
     }
@@ -66,7 +80,8 @@ export function evaluateReleaseReviewGate(pullRequests) {
     }
 
     const assigned = {};
-    for (const role of ["code", "ux", "financial"]) {
+    const assignedSessions = {};
+    for (const role of ["code", "ux", "financial", "release"]) {
       if (role === "financial" && !["F2", "F3"].includes(String(financialClass).toUpperCase())) continue;
       const matches = (pull.reviews ?? [])
         .filter((review) => String(review.commitId ?? "").toLowerCase() === headSha)
@@ -80,13 +95,25 @@ export function evaluateReleaseReviewGate(pullRequests) {
       // identity; here COMMENTED is acceptable only with an explicit role marker.
       const reviewState = String(latest?.review.state ?? "").toUpperCase();
       if (!latest || !["APPROVED", "COMMENTED"].includes(reviewState) || !allowedMarker.includes(latest.marker[1].toUpperCase())) {
-        const label = role === "code" ? "Código" : role === "ux" ? "UX" : "Integridad Financiera";
+        const label = role === "code" ? "Código" : role === "ux" ? "UX" : role === "financial" ? "Integridad Financiera" : "Release";
         const suffix = role === "financial" ? ` para ${String(financialClass).toUpperCase()}` : "";
         blockers.push(`${id}: falta dictamen de ${label} aprobado en el head SHA actual${suffix}`);
         continue;
       }
+      const sessionId = latest.review.sessionId;
+      if (!SESSION_ID_RE.test(String(sessionId ?? ""))) {
+        blockers.push(`${id}: falta sesión verificable en el dictamen ${role}`);
+        continue;
+      }
       assigned[role] = latest.review.reviewId;
+      assignedSessions[role] = sessionId.toLowerCase();
       if (assigned[role] === null || assigned[role] === undefined) blockers.push(`${id}: falta ID verificable de la review ${role}`);
+    }
+    if (SESSION_ID_RE.test(developmentSessionId) && Object.values(assignedSessions).includes(developmentSessionId)) {
+      blockers.push(`${id}: la sesión de Development debe ser distinta de todas las sesiones revisoras`);
+    }
+    if (new Set(Object.values(assignedSessions)).size !== Object.values(assignedSessions).length) {
+      blockers.push(`${id}: Code, UX, Integridad Financiera y Release requieren sesiones distintas`);
     }
     const reviewIds = Object.values(assigned);
     if (new Set(reviewIds).size !== reviewIds.length) {
@@ -200,6 +227,7 @@ async function main() {
       number: mergedPull.number,
       headSha: mergedPull.headSha,
       financialClass: financialClassForPullData(pull, issueMap),
+      developmentSessionId: sessionIdFromBody(pull.body, DEVELOPMENT_SESSION_MARKER),
       reviews: reviews.map((review) => ({
         author: review.user?.login,
         reviewId: review.id,
@@ -207,6 +235,7 @@ async function main() {
         commitId: review.commit_id,
         body: review.body,
         submittedAt: review.submitted_at,
+        sessionId: sessionIdFromBody(review.body, REVIEW_SESSION_MARKER),
       })),
     }]);
     if (!result.eligible) fail(result.blockers.join("; "));

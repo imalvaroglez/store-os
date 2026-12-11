@@ -62,14 +62,18 @@ producto ni relaja los existentes.
 4. **Dictámenes del lote**: `scripts/release-review-gate.mjs` recorre las PRs
    fusionadas desde `release/last`, asocia cada una con su historia y consulta
    las reviews públicas de GitHub. Exige clasificación `fin:F0`–`fin:F3`,
-   Code y UX en reviews separadas sobre el head SHA actual y, para F2/F3,
-   Integridad Financiera en una tercera review. Testing/Release verifica la
-   independencia de sesiones en el handoff vigente; GitHub puede mostrar la
-   misma cuenta para sesiones distintas y el gate no infiere esa identidad. Una
-   solicitud de cambios, SHA anterior, error de API, referencia sin asociar o
-   dictamen faltante detiene la ventana antes del dispatch. Los marcadores se
-   registran en una review de GitHub según la plantilla del PR; no se requiere
-   secreto, proyecto ni servicio adicional.
+   Code, UX y Release en reviews separadas sobre el head SHA actual y, para
+   F2/F3, Integridad Financiera en otra review. La descripción del PR identifica
+   la sesión de Development y cada review incluye el UUID del thread que la
+   origina. El gate exige UUIDs presentes y distintos, pero no autentica por sí
+   mismo que pertenezcan a esos threads. Antes de firmar
+   `Store-OS-Release: APPROVED`, la sesión Release contrasta cada UUID con el
+   registro de threads y handoffs de Codex para confirmar roles, independencia
+   y SHA. GitHub puede mostrar la misma cuenta para sesiones distintas. Si el
+   registro de Codex no está disponible o no confirma la separación, Release
+   no firma y el gate falla cerrado. Una solicitud de cambios, SHA anterior,
+   error de API, referencia sin asociar o dictamen faltante detiene la ventana
+   antes del dispatch. No se requiere secreto, proyecto ni servicio adicional.
 5. **Despacho congelado**: `gh workflow run ci.yml --ref main -f
    release_production=true`. Si el verificador aprobó las suites exactas se
    añade `release_reuse_ci=true`; de lo contrario, el run las ejecuta. El

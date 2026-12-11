@@ -33,12 +33,18 @@ Obligatoria si el cambio puede afectar dinero o su trazabilidad, directamente o 
 
 ### Dictámenes independientes de revisión
 
-Los revisores registran su veredicto en una review de GitHub sobre el head SHA exacto del PR. Usa una review separada por rol; para UX se permite `NO_APLICA` con justificación en el cuerpo. No copies estas líneas en la descripción del PR: deben formar parte de la review del revisor.
+Development registra en el handoff el ID del thread de Codex que implementó el cambio. Cada revisor registra su veredicto y el ID de su thread de Codex en una review de GitHub separada, sobre el head SHA exacto. Code, UX y Release usan sesiones distintas entre sí y de Development; para UX se permite `NO_APLICA` con justificación en el cuerpo. Para F2/F3, Testing registra Integridad Financiera en otra sesión distinta. No copies estos marcadores en el cuerpo del PR: pertenecen a la review de cada rol, excepto el marcador de Development.
 
 ```text
+# En el cuerpo del PR, junto al handoff:
+Store-OS-Development-Session: <UUID del thread de Codex>
+
+# En cada review, con el marcador de rol correspondiente:
 Store-OS-Code: APPROVED
 Store-OS-UX: APPROVED
 Store-OS-Financial: APPROVED
+Store-OS-Release: APPROVED
+Store-OS-Session: <UUID del thread de Codex de esta review>
 ```
 
-Las cuentas de GitHub de distintas sesiones pueden coincidir. Testing y Release verifican la independencia de las sesiones mediante el handoff vigente; el control automático exige una review separada por rol, pero no infiere identidad de sesión a partir del usuario de GitHub. Para `fin:F2`/`fin:F3`, Integridad Financiera requiere una review adicional de Testing en el head SHA actual. La ventana de release comprueba cada review; falta, rechazo, clasificación ausente o SHA distinto detiene el despacho.
+La ventana valida UUIDs presentes y distintos, además de reviews separadas, marcadores y SHA actual. El ID no autentica por sí solo el thread: la sesión Release abre el registro de threads/handoffs de Codex y confirma que cada UUID corresponde al rol y SHA indicados antes de firmar `Store-OS-Release: APPROVED`. Sin esa fuente externa, Release no firma y el dispatch queda bloqueado. GitHub puede mostrar la misma cuenta para sesiones distintas.

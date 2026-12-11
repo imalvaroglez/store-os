@@ -5,6 +5,7 @@ export interface ReleaseReview {
   commitId: string;
   body: string;
   submittedAt: string;
+  sessionId?: string | null;
 }
 
 export interface ReleasePullRequest {
@@ -12,6 +13,7 @@ export interface ReleasePullRequest {
   author: string;
   headSha: string;
   financialClass: string | null;
+  developmentSessionId?: string | null;
   reviews: ReleaseReview[];
 }
 
