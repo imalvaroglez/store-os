@@ -43,6 +43,7 @@
     "savePointIdentity",
     "stockPointFromWarehouse",
     "withdrawFromPoint",
+    "correctPointStocking",
     "registerPointCut",
     "registerPointCutPayment",
     "annulPointCut",

@@ -36,6 +36,7 @@ import { migrateCatalog } from "../lib/catalog";
 import { uid } from "../lib/ids";
 import { nowIso, todayIso } from "../lib/dates";
 import { reservationDeltasForOrderChange } from "../lib/inventory";
+import { stockCorrectionResultNeedsRepublish } from "../lib/pointOfSale";
 import { receivedProductsFromStockUpdates } from "../lib/purchases";
 import { ruleChangeEvent } from "../lib/priceDiagnostics";
 import type {
@@ -48,6 +49,8 @@ import type {
   AnnulPointCutResult,
   CorrectPointCutParams,
   CorrectPointCutResult,
+  CorrectPointStockingParams,
+  CorrectPointStockingResult,
 } from "./firebase/pointFunctions";
 import {
   savePointIdentityTrusted,
@@ -57,6 +60,7 @@ import {
   registerPointCutPaymentTrusted,
   annulPointCutTrusted,
   correctPointCutTrusted,
+  correctPointStockingTrusted,
   stockPointTrusted,
   withdrawFromPointTrusted,
   deliverExhibitorsTrusted,
@@ -538,6 +542,8 @@ type StoreContextValue = {
   /** #583: correct the latest unpaid corte's capture in one atomic
    * replacement (motive required; date/commission stay the original's). */
   correctPointCut: (params: CorrectPointCutParams) => Promise<CorrectPointCutResult>;
+  /** #671: correct an eligible unconsumed entry from a confirmed surtido. */
+  correctPointStocking: (params: CorrectPointStockingParams) => Promise<CorrectPointStockingResult>;
   /** #524: move available warehouse pieces to the point (label price
    * confirmed by the operator); republishes public availability after. */
   stockPoint: (params: { storeId: string; pointId: string; physicalDate: string; intentId: string; lines: StockPointLine[] }) => Promise<StockPointResult>;
@@ -1988,6 +1994,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     correctPointCut: async (params) => {
       requireAuthenticatedUser();
       return correctPointCutTrusted(params);
+    },
+    correctPointStocking: async (params) => {
+      requireAuthenticatedUser();
+      const result = await correctPointStockingTrusted(params);
+      const store = state.stores.find((candidate) => candidate.id === params.storeId);
+      if (store && stockCorrectionResultNeedsRepublish(result)) {
+        const changed = [...new Set(params.changes.flatMap((change) => {
+          const entry = state.pointEntries.find((candidate) => candidate.id === change.entryId);
+          return entry?.productId ? [entry.productId] : [];
+        }))];
+        persistInBackground("actualizar la disponibilidad pública", () =>
+          republishStockSignals(store, state.products, state.categories, changed)
+        );
+      }
+      return result;
     },
     stockPoint: async (params) => {
       requireAuthenticatedUser();

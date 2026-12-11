@@ -39,13 +39,15 @@ test("rules runner invokes every manifest suite exactly once", async () => {
     const output = `${result.stdout}\n${result.stderr}`;
     const manifest = JSON.parse(await readFile("scripts/rules-test-manifest.json", "utf8"));
     const calls = (await readFile(logPath, "utf8")).trim().split("\n");
-    const started = [...output.matchAll(/^RUN REQUIRED RULES SUITE \[(firestore|functions|storage)\] (.+)$/gm)];
+    const started = [...output.matchAll(/^RUN REQUIRED RULES SUITE \[(firestore|functions|functions-node|storage)\] (.+)$/gm)];
 
     assert.equal(result.status, 0, output);
     assert.equal(calls.length, manifest.suites.length);
     assert.equal(started.length, manifest.suites.length);
     assert.deepEqual(started.map((match) => match[2]).sort(), manifest.suites.map((suite) => suite.file).sort());
     assert.equal(new Set(started.map((match) => match[2])).size, manifest.suites.length);
+    const capacityCall = calls.find((line) => line.includes("pointStock.capacity.emulator.test.mjs"));
+    assert.match(capacityCall ?? "", /--only firestore .*node --test functions\/src\/pointStock\.capacity\.emulator\.test\.mjs/);
     assert.match(output, new RegExp(`RULES SUITES COMPLETE: ${manifest.suites.length}/${manifest.suites.length} mandatory suites executed successfully\\.`));
   } finally {
     await rm(directory, { recursive: true, force: true });

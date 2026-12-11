@@ -9,6 +9,7 @@ import {
   planCorte,
   pointSummaries,
   pointValuation,
+  stockCorrectionResultNeedsRepublish,
   stockTooLarge,
   withdrawTooLarge,
 } from "./pointOfSale";
@@ -874,6 +875,12 @@ describe("corteUndoImpediments (#583): elegibilidad de anular o corregir", () =>
 });
 
 describe("#605 (H2): presupuesto de escrituras por transacción", () => {
+  it("reintenta la proyección pública cuando el callable confirma que la corrección ya se aplicó", () => {
+    expect(stockCorrectionResultNeedsRepublish({ corrected: true })).toBe(true);
+    expect(stockCorrectionResultNeedsRepublish({ corrected: false, alreadyApplied: true })).toBe(true);
+    expect(stockCorrectionResultNeedsRepublish({ corrected: false, alreadyApplied: false })).toBe(false);
+  });
+
   const NOW = "2026-12-01T12:00:00.000Z";
   const lots = (count: number) =>
     Array.from({ length: count }, (_, i) => ({

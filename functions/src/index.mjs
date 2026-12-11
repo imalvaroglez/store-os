@@ -4,7 +4,7 @@ export { convertOrderToFirstSurtido } from "./convertOrderToPoint.mjs";
 export { registerPointCut, registerPointCutPayment, annulPointCut, correctPointCut } from "./pointCut.mjs";
 export { managePointOperationIntent } from "./pointOperationIntents.mjs";
 export { savePointIdentity } from "./pointIdentity.mjs";
-export { stockPointFromWarehouse, withdrawFromPoint } from "./pointStock.mjs";
+export { stockPointFromWarehouse, withdrawFromPoint, correctPointStocking } from "./pointStock.mjs";
 export { deliverPointExhibitors, confirmPointExhibitorCost, withdrawPointExhibitors } from "./pointExhibitors.mjs";
 
 // Initialize the default Admin app once (the emulator may re-evaluate this

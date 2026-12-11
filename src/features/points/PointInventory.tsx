@@ -28,6 +28,9 @@ import {
   type PointSelection,
 } from "./pointInventoryModel";
 import type { PointEntry, PointOperation } from "../../types";
+import type { Product } from "../../types";
+import type { CorrectPointStockingParams, CorrectPointStockingResult } from "../../app/firebase/pointFunctions";
+import { PointStockCorrectionDialog } from "./PointStockCorrectionDialog";
 
 type ViewFilter = "existencia" | "vendidas" | "todo";
 type SortOrder = "nombre" | "nombre-desc" | "cantidad" | "cantidad-desc" |
@@ -124,6 +127,8 @@ export function PointInventory({
   pendingAttempt,
   clearSignal = 0,
   busy = false,
+  products = [],
+  onCorrectStocking,
 }: {
   /** The point's entries, already scoped by the parent (no queries here). */
   entries: PointEntry[];
@@ -157,6 +162,10 @@ export function PointInventory({
   clearSignal?: number;
   /** True while the parent awaits its callable: actions wait with it. */
   busy?: boolean;
+  /** Current store catalog used only to preview eligible correction destinations. */
+  products?: Product[];
+  /** Parent owns the trusted correction callable and public projection refresh. */
+  onCorrectStocking?: (params: CorrectPointStockingParams) => Promise<CorrectPointStockingResult>;
 }) {
   const [query, setQuery] = useState("");
   const [onlyChanged, setOnlyChanged] = useState(false);
@@ -172,6 +181,7 @@ export function PointInventory({
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   // Said when another session took the pieces of a selected row.
   const [droppedNotice, setDroppedNotice] = useState<string | null>(null);
+  const [correctionEntry, setCorrectionEntry] = useState<PointEntry | null>(null);
   const sectionRef = useRef<HTMLElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   // Ran-out prices already brought into view: each one, once.
@@ -665,10 +675,19 @@ export function PointInventory({
           <div className="space-y-1">
             <p className="text-xs font-semibold text-on-surface">Entregas (la más antigua se va primero)</p>
             {row.lots.map((lot) => (
-              <p key={lot.entryId} className="text-xs text-on-surface-soft">
-                {formatDate(lot.entryDate)} · {lot.left} de {lot.quantity} pzas · {formatMoneyPlain(centsToPesos(lot.markedPriceCents))} ·{" "}
-                {lot.unitCostCents !== undefined ? `costo ${formatMoneyPlain(centsToPesos(lot.unitCostCents))}` : "costo pendiente"}
-              </p>
+              <div key={lot.entryId} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-on-surface-soft">
+                <span>
+                  {formatDate(lot.entryDate)} · {lot.left} de {lot.quantity} pzas · {formatMoneyPlain(centsToPesos(lot.markedPriceCents))} ·{" "}
+                  {lot.unitCostCents !== undefined ? `costo ${formatMoneyPlain(centsToPesos(lot.unitCostCents))}` : "costo pendiente"}
+                </span>
+                {(() => {
+                  const entry = entries.find((candidate) => candidate.id === lot.entryId);
+                  const product = products.find((candidate) => candidate.id === entry?.productId);
+                  return entry && product && onCorrectStocking && entry.originOperationId && !entry.originOrderId && entry.consumedQty === 0
+                    ? <Button size="sm" variant="ghost" onClick={() => setCorrectionEntry(entry)}>Corregir surtido</Button>
+                    : null;
+                })()}
+              </div>
             ))}
           </div>
         ) : (
@@ -963,6 +982,14 @@ export function PointInventory({
           <div className={FLOW_BAR}>{pendingAttempt}</div>
           <div aria-hidden="true" className={BAR_SPACER} />
         </>
+      ) : null}
+      {correctionEntry && onCorrectStocking ? (
+        <PointStockCorrectionDialog
+          entry={correctionEntry}
+          product={products.find((candidate) => candidate.id === correctionEntry.productId)!}
+          onConfirm={onCorrectStocking}
+          onClose={() => setCorrectionEntry(null)}
+        />
       ) : null}
     </section>
   );

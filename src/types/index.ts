@@ -605,6 +605,8 @@ export type PointEntry = {
   markedPriceCents: number;
   /** Known unit cost, cents; absent = pending cost valuation. */
   unitCostCents?: number;
+  /** Original confirmed warehouse-to-point movement, when this entry came from a regular surtido. */
+  originOperationId?: string;
   /** Set when the entry came from "Usar como surtido inicial" (converted order). */
   originOrderId?: string;
   createdAt: string;

@@ -295,6 +295,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     withdrawFromPoint,
     annulPointCut,
     correctPointCut,
+    correctPointStocking,
     deliverPointExhibitors,
     confirmExhibitorCost: confirmExhibitorCostCall,
     withdrawPointExhibitors,
@@ -1021,20 +1022,38 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     return JSON.stringify(livePlan.errors) !== JSON.stringify(cutPlan.errors) || key(livePlan.saleAllocations) !== key(cutPlan.saleAllocations) ||
       key(livePlan.writeOffAllocations) !== key(cutPlan.writeOffAllocations);
   }, [cutOpen, cutPlan, cutAttempt?.snapshot, pointEntries, cutLines, selection?.writeOffs, summaryRate?.decimal, cutDate]);
-  const withdrawal = useMemo(() => (withdrawing ? selection?.dimensions ?? [] : []).map((dimension) => {
+  const withdrawal = useMemo(() => {
+    const dimensions = withdrawing ? selection?.dimensions ?? [] : [];
+    if (dimensions.length === 0) return [];
     const withdrawalEntries = withdrawAttempt?.snapshot ? confirmEntries : pointEntries;
-    const entries = withdrawalEntries.filter((entry) =>
-      entry.productId === dimension.productId && entry.variantId === dimension.variantId && entry.variantSizeId === dimension.variantSizeId);
-    const { allocations, shortUnits } = consumeFromEntries(entries, dimension.quantity);
-    const available = entries.reduce((sum, entry) => sum + entry.quantity - entry.consumedQty, 0);
-    const product = state.products.find((item) => item.id === dimension.productId && item.storeId === storeId);
-    const warehouse = dimension.variantId
-      ? dimension.variantSizeId
-        ? product?.variants?.find((variant) => variant.id === dimension.variantId)?.sizes?.find((size) => size.id === dimension.variantSizeId)?.quantityOnHand
-        : product?.variants?.find((variant) => variant.id === dimension.variantId)?.quantityOnHand
-      : product?.quantityOnHand;
-    return { dimension, entries, allocations, shortUnits, available, warehouse };
-  }), [withdrawing, selection, confirmEntries, withdrawAttempt?.snapshot, pointEntries, state.products, storeId]);
+    // Index exact dimensions once, preserving each bucket's original FIFO order.
+    // Nested maps preserve the distinction between an absent variant and any ID.
+    const entriesByDimension = new Map<string, Map<string | undefined, Map<string | undefined, PointEntry[]>>>();
+    for (const entry of withdrawalEntries) {
+      let byVariant = entriesByDimension.get(entry.productId);
+      if (!byVariant) entriesByDimension.set(entry.productId, byVariant = new Map());
+      let bySize = byVariant.get(entry.variantId);
+      if (!bySize) byVariant.set(entry.variantId, bySize = new Map());
+      let bucket = bySize.get(entry.variantSizeId);
+      if (!bucket) bySize.set(entry.variantSizeId, bucket = []);
+      bucket.push(entry);
+    }
+    const productsById = new Map(state.products
+      .filter((item) => item.storeId === storeId)
+      .map((item) => [item.id, item]));
+    return dimensions.map((dimension) => {
+      const entries = entriesByDimension.get(dimension.productId)?.get(dimension.variantId)?.get(dimension.variantSizeId) ?? [];
+      const { allocations, shortUnits } = consumeFromEntries(entries, dimension.quantity);
+      const available = entries.reduce((sum, entry) => sum + entry.quantity - entry.consumedQty, 0);
+      const product = productsById.get(dimension.productId);
+      const warehouse = dimension.variantId
+        ? dimension.variantSizeId
+          ? product?.variants?.find((variant) => variant.id === dimension.variantId)?.sizes?.find((size) => size.id === dimension.variantSizeId)?.quantityOnHand
+          : product?.variants?.find((variant) => variant.id === dimension.variantId)?.quantityOnHand
+        : product?.quantityOnHand;
+      return { dimension, entries, allocations, shortUnits, available, warehouse };
+    });
+  }, [withdrawing, selection, confirmEntries, withdrawAttempt?.snapshot, pointEntries, state.products, storeId]);
   // #605 (H2): the retiro is ONE Firestore transaction — one write per
   // distinct product doc, one per consumed entry, the operation doc. What
   // the engine would abort mid-flight is refused here, in Spanish, with the
@@ -1851,6 +1870,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                       key={openPoint.id}
                       entries={pointEntries}
                       operations={pointOperations}
+                      products={state.products.filter((product) => product.storeId === storeId)}
+                      onCorrectStocking={async (params) => {
+                        const result = await correctPointStocking(params);
+                        toast.success(result.alreadyApplied ? "La corrección ya estaba aplicada." : "Surtido corregido.");
+                        return result;
+                      }}
                       clearSignal={selectionClearSignal}
                       pendingAttempt={pendingAttemptNotices()}
                       busy={busy || cutOpen || withdrawing || recoveryBlocksOperations}

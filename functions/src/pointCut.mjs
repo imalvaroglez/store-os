@@ -193,12 +193,17 @@ async function validateCutProducts(tx, db, storeId, lines, writeOffs) {
  */
 // #524 QA dictamen (mayor): the store's AUTHORIZED monthly closes — read
 // INSIDE each transaction so a close that lands mid-flight is honored.
-async function sealedPeriods(tx, db, storeId) {
-  const snap = await tx.get(db.collection("closes").where("storeId", "==", storeId));
+export async function sealedPeriods(tx, db, storeId, maxPeriods = undefined) {
+  let query = db.collection("closes").where("storeId", "==", storeId);
+  if (Number.isSafeInteger(maxPeriods) && maxPeriods >= 0) query = query.limit(maxPeriods + 1);
+  const snap = await tx.get(query);
+  if (Number.isSafeInteger(maxPeriods) && maxPeriods >= 0 && snap.size > maxPeriods) {
+    throw new HttpsError("resource-exhausted", "El historial de cierres excede el límite de revisión segura.");
+  }
   return new Set(snap.docs.map((doc) => (doc.get("period") ?? doc.get("month"))).filter(Boolean));
 }
 
-function assertOpenPeriod(sealed, isoDate, message) {
+export function assertOpenPeriod(sealed, isoDate, message) {
   const period = String(isoDate ?? "").slice(0, 7);
   if (!isRealDate(isoDate)) throw new HttpsError("failed-precondition", "La fecha efectiva de este movimiento requiere revisión.");
   if (sealed.has(period)) {
@@ -206,7 +211,7 @@ function assertOpenPeriod(sealed, isoDate, message) {
   }
 }
 
-function bumpPointCloseRevision(tx, db, storeId, date) {
+export function bumpPointCloseRevision(tx, db, storeId, date) {
   const period = date.slice(0, 7);
   const ref = db.collection("adminStores").doc(storeId).collection("pointCloseRevisions").doc(period);
   tx.set(ref, { revision: FieldValue.increment(1) }, { merge: true });

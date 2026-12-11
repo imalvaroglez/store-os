@@ -234,6 +234,32 @@ export async function stockPointTrusted(params: {
   return res.data;
 }
 
+export type CorrectPointStockingChange = {
+  entryId: string;
+  expected: { quantity: number; variantId?: string | null; variantSizeId?: string | null; markedPriceCents: number };
+  after: { quantity: number; variantId?: string | null; variantSizeId?: string | null; markedPriceCents: number };
+};
+
+export type CorrectPointStockingParams = {
+  storeId: string;
+  pointId: string;
+  originalOperationId: string;
+  intentId: string;
+  motive: string;
+  changes: CorrectPointStockingChange[];
+};
+
+export type CorrectPointStockingResult = {
+  corrected: boolean;
+  alreadyApplied?: boolean;
+  operationId?: string;
+};
+
+export async function correctPointStockingTrusted(params: CorrectPointStockingParams): Promise<CorrectPointStockingResult> {
+  const call = httpsCallable<CorrectPointStockingParams, CorrectPointStockingResult>(functionsInstance(), "correctPointStocking");
+  return (await call(params)).data;
+}
+
 export interface WithdrawLine {
   productId: string;
   variantId?: string;

@@ -498,6 +498,7 @@ export const CUT_FIXED_WRITES = 4;
 export const WITHDRAW_FIXED_WRITES = 1;
 /** A surtido updates distinct warehouse products, creates point entries and records one operation. */
 export const STOCK_FIXED_WRITES = 1;
+export const STOCK_CORRECTION_FIXED_WRITES = 2;
 
 /** #605 (H2): can this retiro commit in ONE transaction? `distinctProducts`
  * are the product docs its lines restore; `touchedEntries` the entry docs
@@ -509,6 +510,16 @@ export function withdrawTooLarge(distinctProducts: number, touchedEntries: numbe
 /** Can this surtido commit in ONE transaction? */
 export function stockTooLarge(distinctProducts: number, newEntries: number): boolean {
   return distinctProducts + newEntries + STOCK_FIXED_WRITES > MAX_TRANSACTION_WRITES;
+}
+
+export function stockCorrectionTooLarge(distinctProducts: number, changedEntries: number): boolean {
+  return distinctProducts + changedEntries + STOCK_CORRECTION_FIXED_WRITES > MAX_TRANSACTION_WRITES;
+}
+
+/** A lost response may leave the stock corrected while its public projection
+ * still needs retrying; an idempotent replay must therefore republish too. */
+export function stockCorrectionResultNeedsRepublish(result: { corrected?: boolean; alreadyApplied?: boolean }): boolean {
+  return result.corrected === true || result.alreadyApplied === true;
 }
 
 /**

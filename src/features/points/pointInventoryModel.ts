@@ -10,6 +10,56 @@ import { formatMoneyPlain } from "../../lib/money";
 /** Cents → pesos (display only; exact cents never round away). */
 export const centsToPesos = (cents: number): number => cents / 100;
 
+export type StockCorrectionAfter = {
+  quantity: number;
+  variantId?: string;
+  variantSizeId?: string;
+  markedPriceCents: number;
+};
+
+export type StockCorrectionPreview = {
+  unitsBefore: number;
+  unitsAfter: number;
+  unitDelta: number;
+  markedPriceBeforeCents: number;
+  markedPriceAfterCents: number;
+  historicalUnitCostCents: number | null;
+  valuationBeforeCents: number | null;
+  valuationAfterCents: number | null;
+  valuationDeltaCents: number | null;
+  variantBefore: string;
+  variantAfter: string;
+};
+
+/** Exact #671 preview. A missing historical cost remains unknown; the
+ * current product cost is intentionally not an input to this calculation. */
+export function stockCorrectionPreview(entry: PointEntry, after: StockCorrectionAfter): StockCorrectionPreview {
+  const cost = Number.isSafeInteger(entry.unitCostCents) && entry.unitCostCents! >= 0 ? entry.unitCostCents! : null;
+  const beforeValue = cost === null ? null : cost * entry.quantity;
+  const afterValue = cost === null ? null : cost * after.quantity;
+  const safeBefore = beforeValue !== null && Number.isSafeInteger(beforeValue) ? beforeValue : null;
+  const safeAfter = afterValue !== null && Number.isSafeInteger(afterValue) ? afterValue : null;
+  const beforeVariant = entry.variantId
+    ? `${entry.variantId}${entry.variantSizeId ? ` · ${entry.variantSizeId}` : ""}`
+    : "Sin variante";
+  const afterVariant = after.variantId
+    ? `${after.variantId}${after.variantSizeId ? ` · ${after.variantSizeId}` : ""}`
+    : "Sin variante";
+  return {
+    unitsBefore: entry.quantity,
+    unitsAfter: after.quantity,
+    unitDelta: after.quantity - entry.quantity,
+    markedPriceBeforeCents: entry.markedPriceCents,
+    markedPriceAfterCents: after.markedPriceCents,
+    historicalUnitCostCents: cost,
+    valuationBeforeCents: safeBefore,
+    valuationAfterCents: safeAfter,
+    valuationDeltaCents: safeBefore === null || safeAfter === null ? null : safeAfter - safeBefore,
+    variantBefore: beforeVariant,
+    variantAfter: afterVariant,
+  };
+}
+
 /** One delivery lot inside a consolidated row (FIFO: oldest first). */
 export type InventoryLot = {
   entryId: string;

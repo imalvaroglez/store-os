@@ -7,8 +7,10 @@ import {
   CUT_FIXED_WRITES,
   MAX_TRANSACTION_WRITES,
   STOCK_FIXED_WRITES,
+  STOCK_CORRECTION_FIXED_WRITES,
   WITHDRAW_FIXED_WRITES,
   stockTooLarge,
+  stockCorrectionTooLarge,
   withdrawTooLarge,
 } from "./pointOfSale";
 import {
@@ -17,8 +19,10 @@ import {
   MAX_TRANSACTION_WRITES as MAX_PORT,
   CUT_FIXED_WRITES as CUT_PORT,
   STOCK_FIXED_WRITES as STOCK_PORT,
+  STOCK_CORRECTION_FIXED_WRITES as STOCK_CORRECTION_PORT,
   WITHDRAW_FIXED_WRITES as WITHDRAW_PORT,
   stockTooLarge as stockTooLargePort,
+  stockCorrectionTooLarge as stockCorrectionTooLargePort,
   withdrawTooLarge as withdrawTooLargePort,
 } from "../../functions/src/firestoreBudget.mjs";
 
@@ -27,6 +31,7 @@ describe("firestoreBudget TS ↔ mjs lockstep (#605 H2)", () => {
     expect(MAX_PORT).toBe(MAX_TRANSACTION_WRITES);
     expect(CUT_PORT).toBe(CUT_FIXED_WRITES);
     expect(STOCK_PORT).toBe(STOCK_FIXED_WRITES);
+    expect(STOCK_CORRECTION_PORT).toBe(STOCK_CORRECTION_FIXED_WRITES);
     expect(WITHDRAW_PORT).toBe(WITHDRAW_FIXED_WRITES);
   });
 
@@ -45,6 +50,11 @@ describe("firestoreBudget TS ↔ mjs lockstep (#605 H2)", () => {
   it.each([[249, 250], [250, 250], [1, 498], [1, 499]])(
     "stockTooLarge(%i productos, %i entregas) coincide",
     (products, entries) => expect(stockTooLargePort(products, entries)).toBe(stockTooLarge(products, entries))
+  );
+
+  it.each([[0, 0], [1, 497], [250, 248], [250, 249], [498, 0]])(
+    "stockCorrectionTooLarge(%i productos, %i entregas) coincide",
+    (products, entries) => expect(stockCorrectionTooLargePort(products, entries)).toBe(stockCorrectionTooLarge(products, entries))
   );
 
   it("las cargas fijas de anulación y corrección también viajan juntas", () => {

@@ -4,9 +4,9 @@
 // Retirar returns sellable pieces to their exact variant (FIFO over entries).
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
-import { connectFirestoreEmulator, doc, getDoc, setDoc, type Firestore } from "firebase/firestore";
+import { connectFirestoreEmulator, doc, getDoc, setDoc, writeBatch, type Firestore } from "firebase/firestore";
 import { initializeFirestore } from "firebase/firestore";
-import { initializeApp, type FirebaseApp } from "firebase/app";
+import { deleteApp, initializeApp, type FirebaseApp } from "firebase/app";
 import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from "firebase/auth";
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
 import { readFileSync } from "node:fs";
@@ -957,5 +957,610 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#617 la repetición de un
       expect(consumed).toBe(1);
       expect(product.get("quantityOnHand")).toBe(5); // 6 − 2 surtidas + 1 devuelta
     });
+  });
+});
+
+describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#671 corrige surtidos confirmados con evidencia enlazada", () => {
+  let env4: RulesTestEnvironment;
+  let operator: { app: FirebaseApp; uid: string };
+  let otherOperator: { app: FirebaseApp; uid: string };
+  const pointId = "pt-store__corr671";
+  const productId = "p-671-reduce";
+  const entryId = "pe-671-reduce";
+  const originalOperationId = "surt_671-reduce";
+
+  beforeAll(async () => {
+    env4 = await initializeTestEnvironment({
+      projectId: "store-os-dev",
+      firestore: { rules: readFileSync("firestore.rules", "utf8") },
+    });
+    operator = await emulatedClientApp(`corr671-op-${Date.now()}`);
+    otherOperator = await emulatedClientApp(`corr671-other-${Date.now()}`);
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "adminStores/pt-store"), {
+        ownerUid: "tx-user", memberUids: [operator.uid],
+      });
+      await setDoc(doc(fs, `points/${pointId}`), {
+        id: pointId, storeId: "pt-store", name: "Punto 671", active: true,
+      });
+      await setDoc(doc(fs, `products/${productId}`), {
+        id: productId, storeId: "pt-store", name: "Perfume 671", quantityOnHand: 5, cost: 4,
+      });
+      await setDoc(doc(fs, `pointEntries/${entryId}`), {
+        id: entryId, storeId: "pt-store", pointId, productId, productName: "Perfume 671",
+        entryDate: "2026-11-22", quantity: 3, consumedQty: 0,
+        markedPriceCents: 95000, unitCostCents: 40000,
+        originOperationId: originalOperationId, createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, `pointOperations/${originalOperationId}`), {
+        id: originalOperationId, storeId: "pt-store", pointId, kind: "surtido",
+        physicalDate: "2026-11-22", lines: [{ productId, qty: 3 }],
+        entryCount: 1, units: 3, confirmedBy: operator.uid, confirmedAt: NOW,
+      });
+    });
+  });
+
+  afterAll(async () => {
+    await env4?.cleanup();
+  });
+
+  it("aísla la corrección entre tiendas aunque se suplante el storeId", async () => {
+    const otherPointId = "pt-other__corr671";
+    const otherProductId = "p-other-671";
+    const otherEntryId = "pe-other-671";
+    const otherOperationId = "surt-other-671";
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "adminStores/other-store"), { ownerUid: "other-owner", memberUids: [otherOperator.uid] });
+      await setDoc(doc(fs, `points/${otherPointId}`), { id: otherPointId, storeId: "other-store", active: true });
+      await setDoc(doc(fs, `products/${otherProductId}`), { id: otherProductId, storeId: "other-store", quantityOnHand: 5, cost: 4 });
+      await setDoc(doc(fs, `pointEntries/${otherEntryId}`), {
+        id: otherEntryId, storeId: "other-store", pointId: otherPointId, productId: otherProductId,
+        entryDate: "2026-11-22", quantity: 3, consumedQty: 0, markedPriceCents: 95000,
+        unitCostCents: 40000, originOperationId: otherOperationId,
+      });
+      await setDoc(doc(fs, `pointOperations/${otherOperationId}`), {
+        id: otherOperationId, storeId: "other-store", pointId: otherPointId,
+        kind: "surtido", physicalDate: "2026-11-22", lines: [{ productId: otherProductId, qty: 3 }],
+      });
+    });
+    const change = { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 };
+    await expect(callStock(operator.app, "correctPointStocking", {
+      storeId: "other-store", pointId: otherPointId, originalOperationId: otherOperationId,
+      intentId: "671-cross-store-a", motive: "Intento desde tienda A.",
+      changes: [{ entryId: otherEntryId,
+        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 }, after: change }],
+    })).rejects.toMatchObject({ code: "functions/permission-denied" });
+    await expect(callStock(otherOperator.app, "correctPointStocking", {
+      storeId: "pt-store", pointId, originalOperationId, intentId: "671-cross-store-b",
+      motive: "Intento desde tienda B.",
+      changes: [{ entryId,
+        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 }, after: change }],
+    })).rejects.toMatchObject({ code: "functions/permission-denied" });
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const reader = ctx.firestore();
+      expect((await getDoc(doc(reader, `pointEntries/${entryId}`))).get("quantity")).toBe(3);
+      expect((await getDoc(doc(reader, `pointEntries/${otherEntryId}`))).get("quantity")).toBe(3);
+      expect((await getDoc(doc(reader, "pointOperations/corr_surtido_671-cross-store-a"))).exists()).toBe(false);
+      expect((await getDoc(doc(reader, "pointOperations/corr_surtido_671-cross-store-b"))).exists()).toBe(false);
+    });
+  });
+
+  it("rechaza una corrección sin sesión sin escribir evidencia ni alterar existencias", async () => {
+    const anonymousApp = initializeApp(
+      { projectId: "store-os-dev", apiKey: "demo-api-key", authDomain: "store-os-dev.firebaseapp.com" },
+      `corr671-anon-${Date.now()}`,
+    );
+    try {
+      await expect(callStock(anonymousApp, "correctPointStocking", {
+        storeId: "pt-store", pointId, originalOperationId, intentId: "671-unauthenticated",
+        motive: "Intento sin sesión autenticada.",
+        changes: [{ entryId,
+          expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+          after: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 } }],
+      })).rejects.toMatchObject({ code: "functions/unauthenticated" });
+      await env4.withSecurityRulesDisabled(async (ctx) => {
+        const fs = ctx.firestore();
+        expect((await getDoc(doc(fs, `products/${productId}`))).get("quantityOnHand")).toBe(5);
+        expect((await getDoc(doc(fs, `pointEntries/${entryId}`))).get("quantity")).toBe(3);
+        expect((await getDoc(doc(fs, "pointOperations/corr_surtido_671-unauthenticated"))).exists()).toBe(false);
+        expect((await getDoc(doc(fs, "adminStores/pt-store/pointCloseRevisions/2026-11"))).exists()).toBe(false);
+      });
+    } finally {
+      await deleteApp(anonymousApp);
+    }
+  });
+
+  it("rechaza una talla sin variante antes de crear una corrección", async () => {
+    await expect(callStock(operator.app, "correctPointStocking", {
+      storeId: "pt-store", pointId, originalOperationId, intentId: "671-orphan-size",
+      motive: "La talla no tiene variante identificada.",
+      changes: [{
+        entryId,
+        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+        after: { quantity: 2, variantId: null, variantSizeId: "size-6", markedPriceCents: 95000 },
+      }],
+    })).rejects.toMatchObject({ code: "functions/invalid-argument" });
+
+    const reader = env4.authenticatedContext(operator.uid).firestore();
+    expect((await getDoc(doc(reader, `products/${productId}`))).get("quantityOnHand")).toBe(5);
+    expect((await getDoc(doc(reader, `pointEntries/${entryId}`))).get("quantity")).toBe(3);
+    expect((await getDoc(doc(reader, "pointOperations/corr_surtido_671-orphan-size"))).exists()).toBe(false);
+  });
+
+  it("rechaza cambiar el precio si la variante original ya no existe", async () => {
+    const staleStoreId = "store-stale-dimension-671";
+    const stalePointId = "pt-stale-dimension-671";
+    const staleProductId = "p-stale-dimension-671";
+    const staleEntryId = "pe-stale-dimension-671";
+    const staleOperationId = "surt-stale-dimension-671";
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, `adminStores/${staleStoreId}`), { ownerUid: "stale-owner", memberUids: [operator.uid] });
+      await setDoc(doc(fs, `points/${stalePointId}`), { id: stalePointId, storeId: staleStoreId, active: true });
+      await setDoc(doc(fs, `products/${staleProductId}`), {
+        id: staleProductId, storeId: staleStoreId, name: "Diseño con talla retirada", quantityOnHand: 0,
+        variants: [{ id: "color-a", color: "Azul", sizes: [{ id: "size-l", size: "L", quantityOnHand: 4, cost: 4 }] }],
+      });
+      await setDoc(doc(fs, `pointEntries/${staleEntryId}`), {
+        id: staleEntryId, storeId: staleStoreId, pointId: stalePointId, productId: staleProductId,
+        entryDate: "2026-11-22", quantity: 2, consumedQty: 0, variantId: "color-a", variantSizeId: "size-m",
+        markedPriceCents: 95000, unitCostCents: 40000, originOperationId: staleOperationId,
+      });
+      await setDoc(doc(fs, `pointOperations/${staleOperationId}`), {
+        id: staleOperationId, storeId: staleStoreId, pointId: stalePointId, kind: "surtido",
+        physicalDate: "2026-11-22", lines: [{ productId: staleProductId, variantId: "color-a", variantSizeId: "size-m", qty: 2 }],
+      });
+    });
+
+    await expect(callStock(operator.app, "correctPointStocking", {
+      storeId: staleStoreId, pointId: stalePointId, originalOperationId: staleOperationId,
+      intentId: "671-stale-dimension-price", motive: "Actualizar el precio de etiqueta.",
+      changes: [{ entryId: staleEntryId,
+        expected: { quantity: 2, variantId: "color-a", variantSizeId: "size-m", markedPriceCents: 95000 },
+        after: { quantity: 2, variantId: "color-a", variantSizeId: "size-m", markedPriceCents: 99000 } }],
+    })).rejects.toMatchObject({ code: "functions/failed-precondition" });
+
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      expect((await getDoc(doc(fs, `pointEntries/${staleEntryId}`))).get("markedPriceCents")).toBe(95000);
+      expect((await getDoc(doc(fs, `products/${staleProductId}`))).get("variants")[0].sizes).toEqual([
+        { id: "size-l", size: "L", quantityOnHand: 4, cost: 4 },
+      ]);
+      expect((await getDoc(doc(fs, `pointOperations/corr_surtido_671-stale-dimension-price`))).exists()).toBe(false);
+      expect((await getDoc(doc(fs, `adminStores/${staleStoreId}/pointCloseRevisions/2026-11`))).exists()).toBe(false);
+    });
+  });
+
+  it("rechaza la corrección sin cambios sin escribir ni incrementar la revisión", async () => {
+    await expect(callStock(operator.app, "correctPointStocking", {
+      storeId: "pt-store", pointId, originalOperationId, intentId: "671-noop",
+      motive: "Revisé la entrega.",
+      changes: [{
+        entryId,
+        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+        after: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+      }],
+    })).rejects.toMatchObject({ code: "functions/invalid-argument" });
+
+    const reader = env4.authenticatedContext(operator.uid).firestore();
+    expect((await getDoc(doc(reader, `products/${productId}`))).get("quantityOnHand")).toBe(5);
+    expect((await getDoc(doc(reader, `pointEntries/${entryId}`))).get("quantity")).toBe(3);
+    expect((await getDoc(doc(reader, "pointOperations/corr_surtido_671-noop"))).exists()).toBe(false);
+    expect((await getDoc(doc(reader, "adminStores/pt-store/pointCloseRevisions/2026-11"))).exists()).toBe(false);
+  });
+
+  it("rechaza una solicitud de más de 200 entradas antes de buscar documentos", async () => {
+    const changes = Array.from({ length: 201 }, (_, index) => ({
+      entryId: `pe-671-over-limit-${index}`,
+      expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+      after: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+    }));
+    await expect(callStock(operator.app, "correctPointStocking", {
+      storeId: "pt-store", pointId, originalOperationId, intentId: "671-too-many-entries",
+      motive: "Solicitud sintética que excede el límite de recursos.", changes,
+    })).rejects.toMatchObject({ code: "functions/resource-exhausted" });
+    const reader = env4.authenticatedContext(operator.uid).firestore();
+    expect((await getDoc(doc(reader, "pointOperations/corr_surtido_671-too-many-entries"))).exists()).toBe(false);
+  });
+
+  it("falla cerrado antes de corregir si hay más de 240 cierres que revisar", async () => {
+    const closeStoreId = "close-volume-671";
+    const closePointId = "pt-close-volume-671";
+    const closeProductId = "p-close-volume-671";
+    const closeEntryId = "pe-close-volume-671";
+    const closeOperationId = "surt-close-volume-671";
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, `adminStores/${closeStoreId}`), { ownerUid: "close-owner", memberUids: [operator.uid] });
+      await setDoc(doc(fs, `points/${closePointId}`), { id: closePointId, storeId: closeStoreId, active: true });
+      await setDoc(doc(fs, `products/${closeProductId}`), { id: closeProductId, storeId: closeStoreId, quantityOnHand: 5, cost: 4 });
+      await setDoc(doc(fs, `pointEntries/${closeEntryId}`), {
+        id: closeEntryId, storeId: closeStoreId, pointId: closePointId, productId: closeProductId,
+        entryDate: "2026-11-22", quantity: 3, consumedQty: 0, markedPriceCents: 95000,
+        unitCostCents: 40000, originOperationId: closeOperationId,
+      });
+      await setDoc(doc(fs, `pointOperations/${closeOperationId}`), {
+        id: closeOperationId, storeId: closeStoreId, pointId: closePointId,
+        kind: "surtido", physicalDate: "2026-11-22", lines: [{ productId: closeProductId, qty: 3 }],
+      });
+      for (let index = 0; index < 241; index++) {
+        await setDoc(doc(fs, `closes/close-volume-671-${index}`), {
+          id: `close-volume-671-${index}`, storeId: closeStoreId, period: `20${String(index).padStart(2, "0")}-01`,
+        });
+      }
+    });
+    await expect(callStock(operator.app, "correctPointStocking", {
+      storeId: closeStoreId, pointId: closePointId, originalOperationId: closeOperationId,
+      intentId: "671-close-history-limit", motive: "Prueba sintética del límite de lecturas.",
+      changes: [{ entryId: closeEntryId,
+        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+        after: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 } }],
+    })).rejects.toMatchObject({ code: "functions/resource-exhausted" });
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      expect((await getDoc(doc(fs, `products/${closeProductId}`))).get("quantityOnHand")).toBe(5);
+      expect((await getDoc(doc(fs, `pointEntries/${closeEntryId}`))).get("quantity")).toBe(3);
+      expect((await getDoc(doc(fs, "pointOperations/corr_surtido_671-close-history-limit"))).exists()).toBe(false);
+    });
+  });
+
+  it("rechaza identificadores que exceden el tamaño admitido antes de leer inventario", async () => {
+    await expect(callStock(operator.app, "correctPointStocking", {
+      storeId: "pt-store", pointId, originalOperationId, intentId: "671-long-id",
+      motive: "Prueba de límite de identificador.",
+      changes: [{ entryId: `pe-${"x".repeat(130)}`,
+        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+        after: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 } }],
+    })).rejects.toMatchObject({ code: "functions/invalid-argument" });
+    const reader = env4.authenticatedContext(operator.uid).firestore();
+    expect((await getDoc(doc(reader, "pointOperations/corr_surtido_671-long-id"))).exists()).toBe(false);
+  });
+
+  it.each([
+    { scenario: "mes cerrado", date: "2026-11-22", closed: true },
+    { scenario: "fecha efectiva desconocida", date: undefined, closed: false },
+  ])("rechaza la corrección con $scenario sin alterar existencias", async ({ scenario, date, closed }) => {
+    const scenarioId = scenario.startsWith("mes") ? "closed" : "unknown-date";
+    const scenarioStoreId = `period-${scenarioId}-671`;
+    const scenarioPointId = `pt-${scenarioId}-671`;
+    const scenarioProductId = `p-${scenarioId}-671`;
+    const scenarioEntryId = `pe-${scenarioId}-671`;
+    const scenarioOperationId = `surt-${scenarioId}-671`;
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, `adminStores/${scenarioStoreId}`), { ownerUid: "period-owner", memberUids: [operator.uid] });
+      await setDoc(doc(fs, `points/${scenarioPointId}`), { id: scenarioPointId, storeId: scenarioStoreId, active: true });
+      await setDoc(doc(fs, `products/${scenarioProductId}`), { id: scenarioProductId, storeId: scenarioStoreId, quantityOnHand: 5, cost: 4 });
+      await setDoc(doc(fs, `pointEntries/${scenarioEntryId}`), {
+        id: scenarioEntryId, storeId: scenarioStoreId, pointId: scenarioPointId, productId: scenarioProductId,
+        entryDate: "2026-11-22", quantity: 3, consumedQty: 0, markedPriceCents: 95000,
+        unitCostCents: 40000, originOperationId: scenarioOperationId,
+      });
+      await setDoc(doc(fs, `pointOperations/${scenarioOperationId}`), {
+        id: scenarioOperationId, storeId: scenarioStoreId, pointId: scenarioPointId, kind: "surtido",
+        ...(date ? { physicalDate: date } : {}), lines: [{ productId: scenarioProductId, qty: 3 }],
+      });
+      if (closed) await setDoc(doc(fs, "closes/closed-671"), { storeId: scenarioStoreId, period: "2026-11", authorized: true });
+    });
+    await expect(callStock(operator.app, "correctPointStocking", {
+      storeId: scenarioStoreId, pointId: scenarioPointId, originalOperationId: scenarioOperationId,
+      intentId: `671-${scenarioId}`, motive: `Prueba de rechazo: ${scenario}.`,
+      changes: [{ entryId: scenarioEntryId,
+        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+        after: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 } }],
+    })).rejects.toMatchObject({ code: "functions/failed-precondition" });
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      expect((await getDoc(doc(fs, `products/${scenarioProductId}`))).get("quantityOnHand")).toBe(5);
+      expect((await getDoc(doc(fs, `pointEntries/${scenarioEntryId}`))).get("quantity")).toBe(3);
+      expect((await getDoc(doc(fs, `pointOperations/corr_surtido_671-${scenarioId}`))).exists()).toBe(false);
+      expect((await getDoc(doc(fs, `adminStores/${scenarioStoreId}/pointCloseRevisions/2026-11`))).exists()).toBe(false);
+    });
+  });
+
+  it.each([{ consumedQty: 1, label: "parcial" }, { consumedQty: 2, label: "total" }])(
+    "rechaza una entrada $labelmente consumida sin corregir su remanente", async ({ consumedQty, label }) => {
+      const consumedEntryId = `pe-671-consumed-${label}`;
+      await env4.withSecurityRulesDisabled(async (ctx) => {
+        const fs = ctx.firestore();
+        await setDoc(doc(fs, `pointEntries/${consumedEntryId}`), {
+          id: consumedEntryId, storeId: "pt-store", pointId, productId, productName: "Perfume 671",
+          entryDate: "2026-11-22", quantity: 2, consumedQty, markedPriceCents: 95000,
+          unitCostCents: 40000, originOperationId: originalOperationId, createdAt: NOW, updatedAt: NOW,
+        });
+      });
+      const reader = env4.authenticatedContext(operator.uid).firestore();
+      await expect(callStock(operator.app, "correctPointStocking", {
+        storeId: "pt-store", pointId, originalOperationId, intentId: `671-consumed-${label}`,
+        motive: "Intento de corregir entrada consumida.",
+        changes: [{ entryId: consumedEntryId,
+          expected: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+          after: { quantity: 1, variantId: null, variantSizeId: null, markedPriceCents: 95000 } }],
+      })).rejects.toMatchObject({ code: "functions/failed-precondition" });
+      expect((await getDoc(doc(reader, `pointEntries/${consumedEntryId}`))).data()).toMatchObject({ quantity: 2, consumedQty });
+      expect((await getDoc(doc(reader, `pointOperations/corr_surtido_671-consumed-${label}`))).exists()).toBe(false);
+    },
+  );
+
+  it("limita la revisión del historial antes de corregir un precio y falla cerrado", async () => {
+    const ids = Array.from({ length: 201 }, (_, index) => `corr671-history-${index}`);
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const writer = ctx.firestore();
+      const batch = writeBatch(writer);
+      ids.forEach((id) => batch.set(doc(writer, `pointOperations/${id}`), {
+        id, pointId, storeId: "pt-store", kind: "retiro", lines: [],
+      }));
+      await batch.commit();
+    });
+    try {
+      await expect(callStock(operator.app, "correctPointStocking", {
+        storeId: "pt-store", pointId, originalOperationId, intentId: "671-history-cap",
+        motive: "Corregir precio antes de usar la entrada.",
+        changes: [{ entryId, expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+          after: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 96000 } }],
+      })).rejects.toMatchObject({ code: "functions/resource-exhausted" });
+      const reader = env4.authenticatedContext(operator.uid).firestore();
+      expect((await getDoc(doc(reader, `pointEntries/${entryId}`))).get("markedPriceCents")).toBe(95000);
+      expect((await getDoc(doc(reader, "pointOperations/corr_surtido_671-history-cap"))).exists()).toBe(false);
+    } finally {
+      await env4.withSecurityRulesDisabled(async (ctx) => {
+        const writer = ctx.firestore();
+        const batch = writeBatch(writer);
+        ids.forEach((id) => batch.delete(doc(writer, `pointOperations/${id}`)));
+        await batch.commit();
+      });
+    }
+  });
+
+  it("bloquea el cambio de precio si un movimiento posterior ya asignó la entrada", async () => {
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "pointOperations/venta-671-asignada"), {
+        id: "venta-671-asignada", pointId, storeId: "pt-store", kind: "corte",
+        saleAllocations: [{ allocations: [{ entryId, quantity: 1 }] }],
+      });
+    });
+    await expect(callStock(operator.app, "correctPointStocking", {
+      storeId: "pt-store", pointId, originalOperationId, intentId: "671-price-assigned",
+      motive: "El precio se capturó incorrecto antes de asignarse.",
+      changes: [{ entryId,
+        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+        after: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 96000 } }],
+    })).rejects.toMatchObject({ code: "functions/failed-precondition" });
+    const reader = env4.authenticatedContext(operator.uid).firestore();
+    expect((await getDoc(doc(reader, `pointEntries/${entryId}`))).get("markedPriceCents")).toBe(95000);
+    expect((await getDoc(doc(reader, "pointOperations/corr_surtido_671-price-assigned"))).exists()).toBe(false);
+  });
+
+  it("dos correcciones concurrentes sobre la misma entrada producen un único delta", async () => {
+    const raceStoreId = "race-store-671";
+    const racePointId = "pt-671-race";
+    const raceProductId = "p-671-race";
+    const raceEntryId = "pe-671-race";
+    const raceOperationId = "surt-671-race";
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, `adminStores/${raceStoreId}`), { ownerUid: "race-owner", memberUids: [operator.uid] });
+      await setDoc(doc(fs, `points/${racePointId}`), { id: racePointId, storeId: raceStoreId, active: true });
+      await setDoc(doc(fs, `products/${raceProductId}`), {
+        id: raceProductId, storeId: raceStoreId, name: "Race 671", quantityOnHand: 5, cost: 4,
+      });
+      await setDoc(doc(fs, `pointEntries/${raceEntryId}`), {
+        id: raceEntryId, storeId: raceStoreId, pointId: racePointId, productId: raceProductId,
+        entryDate: "2026-11-22", quantity: 3, consumedQty: 0,
+        markedPriceCents: 95000, unitCostCents: 40000, originOperationId: raceOperationId,
+      });
+      await setDoc(doc(fs, `pointOperations/${raceOperationId}`), {
+        id: raceOperationId, storeId: raceStoreId, pointId: racePointId, kind: "surtido",
+        physicalDate: "2026-11-22", lines: [{ productId: raceProductId, qty: 3 }],
+      });
+    });
+    const correction = (intentId: string) => callStock(operator.app, "correctPointStocking", {
+      storeId: raceStoreId, pointId: racePointId, originalOperationId: raceOperationId, intentId,
+      motive: "Se registró una pieza de más.",
+      changes: [{ entryId: raceEntryId,
+        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+        after: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 } }],
+    });
+    const results = await Promise.allSettled([correction("671-race-a"), correction("671-race-b")]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      expect((await getDoc(doc(fs, `products/${raceProductId}`))).get("quantityOnHand")).toBe(6);
+      expect((await getDoc(doc(fs, `pointEntries/${raceEntryId}`))).get("quantity")).toBe(2);
+      const a = await getDoc(doc(fs, "pointOperations/corr_surtido_671-race-a"));
+      const b = await getDoc(doc(fs, "pointOperations/corr_surtido_671-race-b"));
+      expect(Number(a.exists()) + Number(b.exists())).toBe(1);
+      expect((await getDoc(doc(fs, `adminStores/${raceStoreId}/pointCloseRevisions/2026-11`))).get("revision")).toBe(1);
+    });
+  });
+
+  it("rechaza una transacción cuyo tamaño serializado supera 8 MiB antes del commit", async () => {
+    const largeStoreId = "large-store-671";
+    const largePointId = "pt-large-671";
+    const largeOperationId = "surt-large-671";
+    const productIds = Array.from({ length: 9 }, (_, index) => `p-large-${index}-671`);
+    const entryIds = productIds.map((_, index) => `pe-large-${index}-671`);
+    const largeValue = "x".repeat(950_000);
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, `adminStores/${largeStoreId}`), { ownerUid: "large-owner", memberUids: [operator.uid] });
+      await setDoc(doc(fs, `points/${largePointId}`), { id: largePointId, storeId: largeStoreId, active: true });
+      for (let i = 0; i < productIds.length; i++) {
+        await setDoc(doc(fs, `products/${productIds[i]}`), {
+          id: productIds[i], storeId: largeStoreId, name: `Large ${i}`, quantityOnHand: 5, cost: 4, payloadProbe: largeValue,
+        });
+        await setDoc(doc(fs, `pointEntries/${entryIds[i]}`), {
+          id: entryIds[i], storeId: largeStoreId, pointId: largePointId, productId: productIds[i],
+          entryDate: "2026-11-22", quantity: 3, consumedQty: 0, markedPriceCents: 95000,
+          unitCostCents: 40000, originOperationId: largeOperationId,
+        });
+      }
+      await setDoc(doc(fs, `pointOperations/${largeOperationId}`), {
+        id: largeOperationId, storeId: largeStoreId, pointId: largePointId, kind: "surtido",
+        physicalDate: "2026-11-22", lines: productIds.map((productId) => ({ productId, qty: 3 })),
+      });
+    });
+    const changes = entryIds.map((entryId) => ({
+      entryId,
+      expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+      after: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+    }));
+    await expect(callStock(operator.app, "correctPointStocking", {
+      storeId: largeStoreId, pointId: largePointId, originalOperationId: largeOperationId,
+      intentId: "671-large-payload", motive: "Prueba sintética de límite transaccional.", changes,
+    })).rejects.toMatchObject({ code: "functions/resource-exhausted" });
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      expect((await getDoc(doc(fs, `products/${productIds[0]}`))).get("quantityOnHand")).toBe(5);
+      expect((await getDoc(doc(fs, `pointEntries/${entryIds[0]}`))).get("quantity")).toBe(3);
+      expect((await getDoc(doc(fs, "pointOperations/corr_surtido_671-large-payload"))).exists()).toBe(false);
+    });
+  });
+
+  it("bloquea un costo distinto y cambia talla conservando el inventario por dimensión", async () => {
+    const variantStoreId = "variant-store-671";
+    const variantPointId = "pt-variant-671";
+    const variantProductId = "p-variant-671";
+    const variantEntryId = "pe-variant-671";
+    const variantOperationId = "surt-variant-671";
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, `adminStores/${variantStoreId}`), { ownerUid: "variant-owner", memberUids: [operator.uid] });
+      await setDoc(doc(fs, `points/${variantPointId}`), { id: variantPointId, storeId: variantStoreId, active: true });
+      await setDoc(doc(fs, `products/${variantProductId}`), {
+        id: variantProductId, storeId: variantStoreId, name: "Variant 671",
+        variants: [
+          { id: "v-source", color: "Origen", cost: 400, sizes: [{ id: "size-s", size: "S", cost: 400, quantityOnHand: 0 }] },
+          { id: "v-dest", color: "Destino", cost: 400, sizes: [{ id: "size-s", size: "S", cost: 400, quantityOnHand: 2 }] },
+          { id: "v-other", color: "Otro", cost: 400, sizes: [{ id: "size-s", size: "S", cost: 400, quantityOnHand: 4 }] },
+        ],
+      });
+      await setDoc(doc(fs, `pointEntries/${variantEntryId}`), {
+        id: variantEntryId, storeId: variantStoreId, pointId: variantPointId, productId: variantProductId,
+        entryDate: "2026-11-22", quantity: 3, consumedQty: 0,
+        variantId: "v-source", variantSizeId: "size-s", markedPriceCents: 95000,
+        unitCostCents: 40000, originOperationId: variantOperationId,
+      });
+      await setDoc(doc(fs, `pointOperations/${variantOperationId}`), {
+        id: variantOperationId, storeId: variantStoreId, pointId: variantPointId,
+        kind: "surtido", physicalDate: "2026-11-22", lines: [{ productId: variantProductId, qty: 3 }],
+      });
+      await setDoc(doc(fs, "pointEntries/pe-variant-other-671"), {
+        id: "pe-variant-other-671", storeId: variantStoreId, pointId: variantPointId, productId: variantProductId,
+        entryDate: "2026-11-23", quantity: 2, consumedQty: 1,
+        variantId: "v-other", variantSizeId: "size-s", markedPriceCents: 95000, unitCostCents: 40000,
+        originOperationId: "surt-variant-other-671",
+      });
+      await setDoc(doc(fs, "pointOperations/corte-variant-other-671"), {
+        id: "corte-variant-other-671", storeId: variantStoreId, pointId: variantPointId, kind: "corte",
+        saleAllocations: [{ allocations: [{ entryId: "pe-variant-other-671", quantity: 1 }] }],
+      });
+    });
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), `products/${variantProductId}`), {
+        id: variantProductId, storeId: variantStoreId, name: "Variant 671",
+        variants: [
+          { id: "v-source", color: "Origen", cost: 400, sizes: [{ id: "size-s", size: "S", cost: 400, quantityOnHand: 0 }] },
+          { id: "v-dest", color: "Destino", cost: 400, sizes: [{ id: "size-s", size: "S", cost: 400.01, quantityOnHand: 2 }] },
+          { id: "v-other", color: "Otro", cost: 400, sizes: [{ id: "size-s", size: "S", cost: 400, quantityOnHand: 4 }] },
+        ],
+      });
+    });
+    await expect(callStock(operator.app, "correctPointStocking", {
+      storeId: variantStoreId, pointId: variantPointId, originalOperationId: variantOperationId,
+      intentId: "671-variant-cost-mismatch", motive: "El costo actual no conserva el histórico.",
+      changes: [{ entryId: variantEntryId,
+        expected: { quantity: 3, variantId: "v-source", variantSizeId: "size-s", markedPriceCents: 95000 },
+        after: { quantity: 2, variantId: "v-dest", variantSizeId: "size-s", markedPriceCents: 95000 } }],
+    })).rejects.toMatchObject({ code: "functions/failed-precondition" });
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      expect((await getDoc(doc(fs, `pointEntries/${variantEntryId}`))).get("quantity")).toBe(3);
+      expect((await getDoc(doc(fs, `products/${variantProductId}`))).get("variants")[1].sizes[0].quantityOnHand).toBe(2);
+      expect((await getDoc(doc(fs, "pointOperations/corr_surtido_671-variant-cost-mismatch"))).exists()).toBe(false);
+      await setDoc(doc(fs, `products/${variantProductId}`), {
+        id: variantProductId, storeId: variantStoreId, name: "Variant 671",
+        variants: [
+          { id: "v-source", color: "Origen", cost: 400, sizes: [{ id: "size-s", size: "S", cost: 400, quantityOnHand: 0 }] },
+          { id: "v-dest", color: "Destino", cost: 400, sizes: [{ id: "size-s", size: "S", cost: 400, quantityOnHand: 2 }] },
+          { id: "v-other", color: "Otro", cost: 400, sizes: [{ id: "size-s", size: "S", cost: 400, quantityOnHand: 4 }] },
+        ],
+      });
+    });
+    await expect(callStock(operator.app, "correctPointStocking", {
+      storeId: variantStoreId, pointId: variantPointId, originalOperationId: variantOperationId,
+      intentId: "671-variant-move", motive: "La talla se capturó en el estante equivocado.",
+      changes: [{ entryId: variantEntryId,
+        expected: { quantity: 3, variantId: "v-source", variantSizeId: "size-s", markedPriceCents: 95000 },
+        after: { quantity: 2, variantId: "v-dest", variantSizeId: "size-s", markedPriceCents: 95000 } }],
+    })).resolves.toMatchObject({ data: { corrected: true, alreadyApplied: false } });
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      const product = (await getDoc(doc(fs, `products/${variantProductId}`))).data()!;
+      expect(product.variants[0].sizes[0].quantityOnHand).toBe(3);
+      expect(product.variants[1].sizes[0].quantityOnHand).toBe(0);
+      expect(product.variants[2].sizes[0].quantityOnHand).toBe(4);
+      const entry = (await getDoc(doc(fs, `pointEntries/${variantEntryId}`))).data()!;
+      expect(entry).toMatchObject({ quantity: 2, variantId: "v-dest", variantSizeId: "size-s", unitCostCents: 40000 });
+      expect((await getDoc(doc(fs, "pointEntries/pe-variant-other-671"))).data()).toMatchObject({ quantity: 2, consumedQty: 1, variantId: "v-other" });
+      expect((await getDoc(doc(fs, "pointOperations/corte-variant-other-671"))).data()).toMatchObject({
+        saleAllocations: [{ allocations: [{ entryId: "pe-variant-other-671", quantity: 1 }] }],
+      });
+      const correction = (await getDoc(doc(fs, "pointOperations/corr_surtido_671-variant-move"))).data()!;
+      expect(correction.warehouseDeltas).toEqual([
+        { productId: variantProductId, variantId: "v-source", variantSizeId: "size-s", delta: 3 },
+        { productId: variantProductId, variantId: "v-dest", variantSizeId: "size-s", delta: -2 },
+      ]);
+      // Independent per-dimension totals: source 0+3 = 3+0; destination 2+0 = 0+2.
+      expect(0 + 3).toBe(product.variants[0].sizes[0].quantityOnHand + 0);
+      expect(2 + 0).toBe(product.variants[1].sizes[0].quantityOnHand + entry.quantity);
+    });
+  });
+
+  it("reduce una entrada y devuelve exactamente las piezas al mismo estante sin perder costo ni evidencia original", async () => {
+    const result = await callStock(operator.app, "correctPointStocking", {
+      storeId: "pt-store", pointId, originalOperationId, intentId: "671-reduce-1",
+      motive: "Se confirmó una pieza adicional por error.",
+      changes: [{
+        entryId,
+        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+        after: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+      }],
+    });
+
+    expect(result.data).toMatchObject({ corrected: true, alreadyApplied: false });
+    const reader = env4.authenticatedContext(operator.uid).firestore();
+    expect((await getDoc(doc(reader, `products/${productId}`))).get("quantityOnHand")).toBe(6);
+    const entry = (await getDoc(doc(reader, `pointEntries/${entryId}`))).data()!;
+    expect(entry).toMatchObject({ quantity: 2, consumedQty: 0, unitCostCents: 40000, originOperationId: originalOperationId });
+    expect((await getDoc(doc(reader, `pointOperations/${originalOperationId}`))).data()).toMatchObject({
+      kind: "surtido", physicalDate: "2026-11-22", units: 3,
+    });
+    const correction = (await getDoc(doc(reader, "pointOperations/corr_surtido_671-reduce-1"))).data()!;
+    expect(correction).toMatchObject({
+      kind: "correccion_surtido", originalOperationId, pointId, effectiveDate: "2026-11-22",
+      motive: "Se confirmó una pieza adicional por error.", confirmedBy: operator.uid,
+      changes: [{ entryId, before: { quantity: 3 }, after: { quantity: 2 } }],
+    });
+    expect(typeof correction.registeredAt).toBe("string");
+    expect((await getDoc(doc(reader, "adminStores/pt-store/pointCloseRevisions/2026-11"))).get("revision")).toBe(1);
+    await expect(callStock(operator.app, "correctPointStocking", {
+      storeId: "pt-store", pointId, originalOperationId, intentId: "671-reduce-1",
+      motive: "Se confirmó una pieza adicional por error.",
+      changes: [{ entryId, expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+        after: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 } }],
+    })).resolves.toMatchObject({ data: { corrected: false, alreadyApplied: true } });
+    await expect(callStock(operator.app, "correctPointStocking", {
+      storeId: "pt-store", pointId, originalOperationId, intentId: "671-reduce-1",
+      motive: "Contenido distinto con el mismo identificador.",
+      changes: [{ entryId, expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+        after: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 } }],
+    })).rejects.toMatchObject({ code: "functions/already-exists" });
+    expect((await getDoc(doc(reader, `products/${productId}`))).get("quantityOnHand")).toBe(6);
+    // Independent oracle: warehouse 6 + point 2 = original total 5 + 3 = 8.
+    expect(6 + entry.quantity).toBe(8);
   });
 });
