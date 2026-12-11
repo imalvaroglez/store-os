@@ -1,8 +1,7 @@
-import { useState } from "react";
 import { Button, EmptyState, Screen, ScreenHeader } from "../../design-system";
 import { useStore } from "../../app/StoreProvider";
 import { navigate } from "../../lib/router";
-import { setReturnOrigin, takeReturnOrigin } from "../../lib/returnOrigin";
+import { setReturnOrigin } from "../../lib/returnOrigin";
 import { OrderCard } from "./OrderCard";
 import { orderReference } from "../../lib/orders";
 
@@ -13,7 +12,6 @@ import { orderReference } from "../../lib/orders";
 // (so the round trip Inicio → consulta → editor returns whence it came).
 export function OrderViewScreen({ orderId }: { orderId: string }) {
   const { state, activeStore } = useStore();
-  const [returnPath] = useState(() => takeReturnOrigin(orderId));
   if (!activeStore) return null;
   const order = state.orders.find((item) => item.id === orderId && item.storeId === activeStore.id);
 
@@ -28,7 +26,7 @@ export function OrderViewScreen({ orderId }: { orderId: string }) {
 
   function editOrder() {
     // The editor's back returns to THIS consultation, not the orders list.
-    setReturnOrigin(orderId, returnPath ?? `/pedidos/${orderId}/ver`);
+    setReturnOrigin(orderId, `/pedidos/${orderId}/ver`);
     navigate(`/pedidos/${orderId}`);
   }
 
@@ -39,9 +37,7 @@ export function OrderViewScreen({ orderId }: { orderId: string }) {
         subtitle="Consulta — tocar para revisar, sin editar"
         action={(
           <div className="flex flex-wrap items-center justify-end gap-2">
-            <Button variant="ghost" onClick={() => navigate(returnPath ?? "/")}>
-              {returnPath === "/productos/cierre" ? "← Cierre mensual" : "← Inicio"}
-            </Button>
+            <Button variant="ghost" onClick={() => navigate("/")}>← Inicio</Button>
             <Button onClick={editOrder}>Editar pedido</Button>
           </div>
         )}

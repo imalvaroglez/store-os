@@ -171,10 +171,6 @@ export function OrderPaymentsSheet({
   }
 
   async function submitPayment() {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
-      toast.error("Confirma la fecha de recepción del cobro.");
-      return;
-    }
     if (summary.inheritedPendingCents > 0 && !/^\d{4}-\d{2}-\d{2}$/.test(inheritedDate)) {
       toast.error("Captura la fecha del anticipo previo (estímala si no la recuerdas).");
       return;
@@ -537,15 +533,12 @@ export function OrderPaymentsSheet({
                   ]}
                 />
               </div>
-              <div>
-                <TextField
-                  label="Fecha de recepción"
-                  type="date"
-                  value={date}
-                  onChange={(e) => setDate(e.target.value)}
-                />
-                <p className="mt-1 text-xs text-on-surface-soft/70">Confirma el día en que recibiste el dinero.</p>
-              </div>
+              <TextField
+                label="Fecha de recepción"
+                type="date"
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+              />
               <TextField
                 label="Nota (opcional)"
                 value={note}
