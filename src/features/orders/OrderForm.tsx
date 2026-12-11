@@ -967,7 +967,7 @@ export function OrderForm({
       const cleared = clearOrderDraft(draftKey);
       recordOperational({ type: "order_save_succeeded", attempt: operationalAttempts.current, durationMs: Math.max(0, Math.round(performance.now() - (saveStartedAt.current ?? performance.now()))) });
       saveStartedAt.current = null;
-      await flushOperational();
+      void flushOperational();
       setDepositCorrectionNote("");
       pendingDepositNoteRef.current = null;
       toast.success("Pedido guardado");
