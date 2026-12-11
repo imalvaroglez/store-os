@@ -7,7 +7,26 @@ const PROJECT = process.env.PREFLIGHT_PROJECT || "";
 const SHA = process.env.PREFLIGHT_SHA || "";
 const OUTPUT = process.env.GITHUB_STEP_SUMMARY || "/dev/stdout";
 const CONTRACT = JSON.parse(readFileSync(new URL("./functions-contract.json", import.meta.url), "utf8"));
-const SOURCE = readFileSync(new URL("../functions/src/index.mjs", import.meta.url), "utf8");
+const ENTRY_SOURCE = readFileSync(new URL("../functions/src/index.mjs", import.meta.url), "utf8");
+
+function sourceCallableNames() {
+  const declarations = [...ENTRY_SOURCE.matchAll(/^export\s*\{([^}]+)\}\s*from\s*["']([^"']+)["'];?\s*$/gm)];
+  const names = [];
+  for (const [, exportList, module] of declarations) {
+    const moduleSource = readFileSync(new URL(`../functions/src/${module}`, import.meta.url), "utf8");
+    for (const item of exportList.split(",")) {
+      const parts = item.trim().split(/\s+as\s+/);
+      if (parts.length > 2 || !parts.every((part) => /^[A-Za-z][A-Za-z0-9_]*$/.test(part))) throw new Error("candidate-export-syntax-unsupported");
+      const name = parts.at(-1);
+      const declaration = new RegExp(`^export\\s+const\\s+${parts[0]}\\s*=\\s*onCall\\(`, "m");
+      if (!declaration.test(moduleSource)) throw new Error(`candidate-callable-source-mismatch:${name}`);
+      names.push(name);
+    }
+  }
+  const sorted = [...names].sort();
+  if (JSON.stringify(sorted) !== JSON.stringify([...CONTRACT.callables].sort())) throw new Error("candidate-callable-contract-mismatch");
+  return sorted;
+}
 
 function run(command) {
   const output = execFileSync(command[0], command.slice(1), {
@@ -20,8 +39,10 @@ function run(command) {
 function readJson(command) { return JSON.parse(run(command)); }
 
 function main() {
+  const checkoutSha = run(["git", "rev-parse", "HEAD"]).trim();
+  if (SHA !== checkoutSha) throw new Error("candidate-sha-does-not-match-checkout");
   const { evidence, result, runtimeCount } = collectPreflightEvidence({
-    project: PROJECT, sha: SHA, contract: CONTRACT, source: SOURCE,
+    project: PROJECT, sha: SHA, contract: CONTRACT, sourceCallables: sourceCallableNames(),
     read: (args) => {
       const command = ["gcloud", ...args];
       if (args[0] === "services") return run(command);
@@ -32,7 +53,7 @@ function main() {
     `## Preflight de funciones (${PROJECT})`,
     `- SHA candidato: \`${SHA}\``,
     `- Inventario, APIs, runtime, región e IAM: ${result.ok ? "verificados" : "revisar fallos"}`,
-    `- Identidades de ejecución verificadas: ${runtimeCount}; los valores no se imprimen.`,
+    `- Configuración de runtime verificada para ${runtimeCount} callable(s); los valores no se imprimen.`,
     "- Probe callable predeploy: pendiente después del deploy; no se invocan callables en este job.",
     "- Funciones nuevas: el probe postdeploy existente corre antes de deploy-rules.",
     result.ok ? "- Resultado: **APROBADO**" : `- Resultado: **BLOQUEADO** (${result.failures.join(", ")})`,

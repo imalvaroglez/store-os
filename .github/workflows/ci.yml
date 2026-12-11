@@ -427,11 +427,33 @@ jobs:
       functions-before: ${{ steps.before.outputs.snapshot }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Release guard — versión incrementada y con notas (solo producción)
         run: node scripts/check-release.cjs --probe-url https://store-os-alpha.vercel.app
         # (guard moved from deploy-rules: functions are now the FIRST
         # production mutation of a release, so the choke point moved with it)
         if: github.event_name == 'workflow_dispatch' && inputs.release_production == true
+      - name: Authenticate Google metadata reads (production only)
+        if: github.event_name == 'workflow_dispatch' && inputs.release_production == true
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_PROD_SERVICE_ACCOUNT_JSON }}
+          project_id: store-os-f7cf8
+          create_credentials_file: true
+          export_environment_variables: true
+      - name: Install gcloud for production preflight
+        if: github.event_name == 'workflow_dispatch' && inputs.release_production == true
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: store-os-f7cf8
+      - name: Production callable preflight (read-only, fail-closed)
+        if: github.event_name == 'workflow_dispatch' && inputs.release_production == true
+        env:
+          PREFLIGHT_PROJECT: store-os-f7cf8
+          PREFLIGHT_SHA: ${{ github.sha }}
+        run: node scripts/run-production-preflight.mjs
       - name: Install Firebase CLI
         run: npm i -g firebase-tools@15.37.0
       - name: Snapshot active function bundle hashes before changes
@@ -492,7 +514,8 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.release_production }}" = "true" ]; then
             P=store-os-f7cf8
           fi
-          for fn in applyCredit releaseCredit convertOrderToFirstSurtido savePointIdentity stockPointFromWarehouse withdrawFromPoint registerPointCut registerPointCutPayment annulPointCut correctPointCut deliverPointExhibitors confirmPointExhibitorCost withdrawPointExhibitors managePointOperationIntent; do
+          CALLABLES="$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("scripts/functions-contract.json", "utf8")).callables.join(" "))')"
+          for fn in $CALLABLES; do
             URL="https://us-east1-${P}.cloudfunctions.net/${fn}"
             CODE="$(curl -sS --max-time 20 -o /tmp/fn-body -w '%{http_code}' -X POST "$URL" \
               -H 'Content-Type: application/json' -d '{}')"

@@ -1,6 +1,13 @@
 {
   "schemaVersion": 1,
   "projects": ["store-os-dev", "store-os-f7cf8"],
+  "preflightRequiredApis": [
+    "cloudfunctions.googleapis.com",
+    "run.googleapis.com",
+    "cloudbuild.googleapis.com",
+    "artifactregistry.googleapis.com",
+    "serviceusage.googleapis.com"
+  ],
   "runtime": "nodejs22",
   "generation": "GEN_2",
   "region": "us-east1",

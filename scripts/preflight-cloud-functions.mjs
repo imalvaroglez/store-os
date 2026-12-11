@@ -1,12 +1,10 @@
 import { classifyPreflight } from "./preflight-cloud-functions-core.mjs";
 
-const REQUIRED_APIS = ["cloudfunctions.googleapis.com", "run.googleapis.com", "serviceusage.googleapis.com"];
-
-export function collectPreflightEvidence({ project, sha, contract, source, read }) {
+export function collectPreflightEvidence({ project, sha, contract, source, sourceCallables, read }) {
   if (project !== "store-os-dev" && project !== "store-os-f7cf8") throw new Error("target-project-not-allowed");
   if (!/^[0-9a-f]{40}$/i.test(sha)) throw new Error("candidate-sha-invalid");
   if (typeof read !== "function") throw new Error("metadata-reader-required");
-  const callables = [...source.matchAll(/^export const ([A-Za-z][A-Za-z0-9_]*)\s*=\s*onCall\(/gm)].map((match) => match[1]).sort();
+  const callables = (sourceCallables || [...source.matchAll(/^export const ([A-Za-z][A-Za-z0-9_]*)\s*=\s*onCall\(/gm)].map((match) => match[1])).sort();
   if (callables.length === 0 || JSON.stringify(callables) !== JSON.stringify([...contract.callables].sort())) {
     throw new Error("candidate-callable-contract-mismatch");
   }
@@ -82,7 +80,7 @@ export function collectPreflightEvidence({ project, sha, contract, source, read 
     postDeployProbe: { status: "pending-after-deploy" },
   };
   const result = classifyPreflight(evidence, {
-    project, sha, callables, inventoryCallables: activeCallables, requiredApis: REQUIRED_APIS,
+    project, sha, callables, inventoryCallables: activeCallables, requiredApis: contract.preflightRequiredApis,
     region: contract.effectiveOptions.region, generation: contract.generation, runtime: contract.runtime,
     retained: retained,
     environmentExceptions: exceptions, retiring,

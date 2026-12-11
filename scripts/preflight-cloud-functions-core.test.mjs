@@ -6,7 +6,7 @@ import { classifyPostDeployProbe, classifyPreflight } from "./preflight-cloud-fu
 
 const expected = {
   project: "store-os-f7cf8", sha: "a".repeat(40), callables: ["savePointIdentity"],
-  requiredApis: ["cloudfunctions.googleapis.com", "run.googleapis.com", "serviceusage.googleapis.com"],
+  requiredApis: ["cloudfunctions.googleapis.com", "run.googleapis.com", "cloudbuild.googleapis.com", "artifactregistry.googleapis.com", "serviceusage.googleapis.com"],
   region: "us-east1", generation: "GEN_2", runtime: "nodejs22", retained: ["importPurchasePdf"],
   environmentExceptions: [], retiring: [],
 };
@@ -96,6 +96,19 @@ test("postdeploy workflow probe rejects infrastructure 403 before deploying rule
   assert.match(workflow, /403\)[\s\S]*?HTTP 403 de infraestructura/);
   assert.doesNotMatch(workflow, /400\|401\|403/);
   assert.doesNotMatch(workflow, /production-preflight:/);
+  assert.match(workflow, /CALLABLES=.*functions-contract\.json/);
+  assert.match(workflow, /for fn in \$CALLABLES/);
+  const deployFunctions = workflow.split("  deploy-functions:\n")[1].split("\n  # ")[0];
+  const preflightPosition = deployFunctions.indexOf("Production callable preflight (read-only, fail-closed)");
+  const publishPosition = deployFunctions.indexOf("firebase deploy --only functions:");
+  assert.ok(preflightPosition >= 0 && publishPosition > preflightPosition, "production preflight must precede the first function mutation in the same job");
+  assert.match(deployFunctions, /PREFLIGHT_SHA: \$\{\{ github\.sha \}\}/);
+  assert.match(deployFunctions, /uses: google-github-actions\/auth@v2[\s\S]*?credentials_json: \$\{\{ secrets\.FIREBASE_PROD_SERVICE_ACCOUNT_JSON \}\}/);
+  const preflightStep = deployFunctions.split("- name: Production callable preflight (read-only, fail-closed)")[1].split("\n      - name:")[0];
+  assert.match(preflightStep, /run: node scripts\/run-production-preflight\.mjs/);
+  assert.doesNotMatch(preflightStep, /continue-on-error: true/);
+  assert.match(workflow, /deploy-rules:[\s\S]*?needs: \[env-select, build-test, rules-and-e2e, release-ci-verify, deploy-functions\]/);
+  assert.match(workflow, /deploy:[\s\S]*?needs: \[env-select, build-test, rules-and-e2e, deploy-rules, release-ci-verify, ci-required\]/);
 });
 
 test("metadata collector accepts complete synthetic read-only evidence", () => {
@@ -113,6 +126,7 @@ test("metadata collector accepts complete synthetic read-only evidence", () => {
   };
   const contract = {
     ...expected, generation: "GEN_2", runtime: "nodejs22",
+    preflightRequiredApis: expected.requiredApis,
     effectiveOptions: { ...expected.effectiveOptions, region: "us-east1", maxInstances: 3 },
     callableInvoker: { role: "roles/run.invoker", member: "allUsers" },
     retainedFunctions: [{ name: "importPurchasePdf" }],
@@ -126,6 +140,7 @@ test("metadata collector blocks missing API and divergent invoker policy", () =>
   const source = `export const savePointIdentity = onCall(() => {});`;
   const contract = {
     project: expected.project, sha: expected.sha, callables: ["savePointIdentity"],
+    preflightRequiredApis: expected.requiredApis,
     requiredApis: expected.requiredApis, generation: "GEN_2", runtime: "nodejs22",
     effectiveOptions: { region: "us-east1", maxInstances: 3 },
     callableInvoker: { role: "roles/run.invoker", member: "allUsers" },
@@ -150,6 +165,7 @@ test("metadata collector distinguishes new candidate callables from deployed cal
   const contract = {
     project: expected.project, sha: expected.sha, callables: ["savePointIdentity", "newCallable"],
     inventoryCallables: ["savePointIdentity"], requiredApis: expected.requiredApis,
+    preflightRequiredApis: expected.requiredApis,
     generation: "GEN_2", runtime: "nodejs22", effectiveOptions: { region: "us-east1", maxInstances: 3 },
     callableInvoker: { role: "roles/run.invoker", member: "allUsers" },
     retainedFunctions: [], environmentExceptions: [],
