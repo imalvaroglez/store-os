@@ -522,6 +522,19 @@ export function stockCorrectionResultNeedsRepublish(result: { corrected?: boolea
   return result.corrected === true || result.alreadyApplied === true;
 }
 
+/** Public availability depends on quantity and stock dimension, never the
+ * label price. Avoid a public Firestore refresh for price-only corrections. */
+export function stockCorrectionChangesStock(
+  changes: Array<{
+    expected: { quantity: number; variantId?: string | null; variantSizeId?: string | null };
+    after: { quantity: number; variantId?: string | null; variantSizeId?: string | null };
+  }>,
+): boolean {
+  return changes.some(({ expected, after }) => expected.quantity !== after.quantity ||
+    (expected.variantId ?? null) !== (after.variantId ?? null) ||
+    (expected.variantSizeId ?? null) !== (after.variantSizeId ?? null));
+}
+
 /**
  * Plan a corte (#524): which entries the SALES consume (FIFO, oldest first,
  * restricted to the chosen marked price), then which entries the WRITE-OFFS

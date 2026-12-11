@@ -36,7 +36,7 @@ import { migrateCatalog } from "../lib/catalog";
 import { uid } from "../lib/ids";
 import { nowIso, todayIso } from "../lib/dates";
 import { reservationDeltasForOrderChange } from "../lib/inventory";
-import { stockCorrectionResultNeedsRepublish } from "../lib/pointOfSale";
+import { stockCorrectionChangesStock, stockCorrectionResultNeedsRepublish } from "../lib/pointOfSale";
 import { receivedProductsFromStockUpdates } from "../lib/purchases";
 import { ruleChangeEvent } from "../lib/priceDiagnostics";
 import type {
@@ -1999,7 +1999,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       requireAuthenticatedUser();
       const result = await correctPointStockingTrusted(params);
       const store = state.stores.find((candidate) => candidate.id === params.storeId);
-      if (store && stockCorrectionResultNeedsRepublish(result)) {
+      if (store && stockCorrectionResultNeedsRepublish(result) && stockCorrectionChangesStock(params.changes)) {
         const changed = [...new Set(params.changes.flatMap((change) => {
           const entry = state.pointEntries.find((candidate) => candidate.id === change.entryId);
           return entry?.productId ? [entry.productId] : [];

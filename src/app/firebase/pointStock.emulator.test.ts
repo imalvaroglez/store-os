@@ -10,6 +10,8 @@ import { deleteApp, initializeApp, type FirebaseApp } from "firebase/app";
 import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from "firebase/auth";
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
 import { readFileSync } from "node:fs";
+import type { Product, Store } from "../../types";
+import { republishStockSignals } from "./firestoreData";
 
 const holder = vi.hoisted(() => ({ db: null as any }));
 vi.mock("./config", () => ({
@@ -1517,6 +1519,248 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#671 corrige surtidos con
       // Independent per-dimension totals: source 0+3 = 3+0; destination 2+0 = 0+2.
       expect(0 + 3).toBe(product.variants[0].sizes[0].quantityOnHand + 0);
       expect(2 + 0).toBe(product.variants[1].sizes[0].quantityOnHand + entry.quantity);
+    });
+  });
+
+  it.each([
+    { scenario: "first_surtido", operationKind: "first_surtido", entryOrderId: undefined },
+    { scenario: "entrada de pedido", operationKind: "surtido", entryOrderId: "order-source-671" },
+  ])("excluye del alcance $scenario y conserva sus documentos", async ({ scenario, operationKind, entryOrderId }) => {
+    const excludedStoreId = `excluded-${scenario === "first_surtido" ? "initial" : "order"}-671`;
+    const excludedPointId = `pt-${excludedStoreId}`;
+    const excludedProductId = `p-${excludedStoreId}`;
+    const excludedEntryId = `pe-${excludedStoreId}`;
+    const excludedOperationId = `op-${excludedStoreId}`;
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, `adminStores/${excludedStoreId}`), { ownerUid: "excluded-owner", memberUids: [operator.uid] });
+      await setDoc(doc(fs, `points/${excludedPointId}`), { id: excludedPointId, storeId: excludedStoreId, active: true });
+      await setDoc(doc(fs, `products/${excludedProductId}`), { id: excludedProductId, storeId: excludedStoreId, quantityOnHand: 5, cost: 4 });
+      await setDoc(doc(fs, `pointEntries/${excludedEntryId}`), {
+        id: excludedEntryId, storeId: excludedStoreId, pointId: excludedPointId, productId: excludedProductId,
+        entryDate: "2026-11-22", quantity: 3, consumedQty: 0, markedPriceCents: 95000,
+        unitCostCents: 40000, originOperationId: excludedOperationId,
+        ...(entryOrderId ? { originOrderId: entryOrderId } : {}),
+      });
+      await setDoc(doc(fs, `pointOperations/${excludedOperationId}`), {
+        id: excludedOperationId, storeId: excludedStoreId, pointId: excludedPointId,
+        kind: operationKind, physicalDate: "2026-11-22", lines: [{ productId: excludedProductId, qty: 3 }],
+      });
+    });
+
+    await expect(callStock(operator.app, "correctPointStocking", {
+      storeId: excludedStoreId, pointId: excludedPointId, originalOperationId: excludedOperationId,
+      intentId: `671-excluded-${scenario === "first_surtido" ? "initial" : "order"}`,
+      motive: "Prueba de exclusión definida para la primera entrega.",
+      changes: [{ entryId: excludedEntryId,
+        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+        after: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 } }],
+    })).rejects.toMatchObject({ code: "functions/failed-precondition" });
+
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      expect((await getDoc(doc(fs, `products/${excludedProductId}`))).get("quantityOnHand")).toBe(5);
+      expect((await getDoc(doc(fs, `pointEntries/${excludedEntryId}`))).data()).toMatchObject({ quantity: 3, consumedQty: 0 });
+      expect((await getDoc(doc(fs, `pointOperations/${excludedOperationId}`))).get("kind")).toBe(operationKind);
+      expect((await getDoc(doc(fs, `pointOperations/corr_surtido_671-excluded-${scenario === "first_surtido" ? "initial" : "order"}`))).exists()).toBe(false);
+    });
+  });
+
+  it("rechaza atómicamente una intención con una entrada elegible y otra consumida", async () => {
+    const mixedStoreId = "mixed-entry-store-671";
+    const mixedPointId = "pt-mixed-entry-671";
+    const mixedProductId = "p-mixed-entry-671";
+    const mixedOperationId = "surt-mixed-entry-671";
+    const eligibleEntryId = "pe-mixed-eligible-671";
+    const consumedEntryId = "pe-mixed-consumed-671";
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, `adminStores/${mixedStoreId}`), { ownerUid: "mixed-owner", memberUids: [operator.uid] });
+      await setDoc(doc(fs, `points/${mixedPointId}`), { id: mixedPointId, storeId: mixedStoreId, active: true });
+      await setDoc(doc(fs, `products/${mixedProductId}`), { id: mixedProductId, storeId: mixedStoreId, quantityOnHand: 5, cost: 4 });
+      for (const [id, consumedQty] of [[eligibleEntryId, 0], [consumedEntryId, 1]] as const) {
+        await setDoc(doc(fs, `pointEntries/${id}`), {
+          id, storeId: mixedStoreId, pointId: mixedPointId, productId: mixedProductId,
+          entryDate: "2026-11-22", quantity: 2, consumedQty, markedPriceCents: 95000,
+          unitCostCents: 40000, originOperationId: mixedOperationId,
+        });
+      }
+      await setDoc(doc(fs, `pointOperations/${mixedOperationId}`), {
+        id: mixedOperationId, storeId: mixedStoreId, pointId: mixedPointId, kind: "surtido",
+        physicalDate: "2026-11-22", lines: [{ productId: mixedProductId, qty: 4 }],
+      });
+    });
+
+    await expect(callStock(operator.app, "correctPointStocking", {
+      storeId: mixedStoreId, pointId: mixedPointId, originalOperationId: mixedOperationId,
+      intentId: "671-mixed-entry", motive: "Una de las entradas ya tuvo consumo.",
+      changes: [eligibleEntryId, consumedEntryId].map((entryId) => ({
+        entryId,
+        expected: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+        after: { quantity: 1, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+      })),
+    })).rejects.toMatchObject({ code: "functions/failed-precondition" });
+
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      expect((await getDoc(doc(fs, `products/${mixedProductId}`))).get("quantityOnHand")).toBe(5);
+      expect((await getDoc(doc(fs, `pointEntries/${eligibleEntryId}`))).get("quantity")).toBe(2);
+      expect((await getDoc(doc(fs, `pointEntries/${consumedEntryId}`))).data()).toMatchObject({ quantity: 2, consumedQty: 1 });
+      expect((await getDoc(doc(fs, "pointOperations/corr_surtido_671-mixed-entry"))).exists()).toBe(false);
+      expect((await getDoc(doc(fs, `adminStores/${mixedStoreId}/pointCloseRevisions/2026-11`))).exists()).toBe(false);
+    });
+  });
+
+  it("aumenta una entrada descontando exactamente el mismo estante de almacén", async () => {
+    const increaseStoreId = "increase-store-671";
+    const increasePointId = "pt-increase-671";
+    const increaseProductId = "p-increase-671";
+    const increaseEntryId = "pe-increase-671";
+    const increaseOperationId = "surt-increase-671";
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, `adminStores/${increaseStoreId}`), { ownerUid: "increase-owner", memberUids: [operator.uid] });
+      await setDoc(doc(fs, `points/${increasePointId}`), { id: increasePointId, storeId: increaseStoreId, active: true });
+      await setDoc(doc(fs, `products/${increaseProductId}`), { id: increaseProductId, storeId: increaseStoreId, quantityOnHand: 5, cost: 4 });
+      await setDoc(doc(fs, `pointEntries/${increaseEntryId}`), {
+        id: increaseEntryId, storeId: increaseStoreId, pointId: increasePointId, productId: increaseProductId,
+        entryDate: "2026-11-22", quantity: 3, consumedQty: 0, markedPriceCents: 95000,
+        unitCostCents: 40000, originOperationId: increaseOperationId,
+      });
+      await setDoc(doc(fs, `pointOperations/${increaseOperationId}`), {
+        id: increaseOperationId, storeId: increaseStoreId, pointId: increasePointId, kind: "surtido",
+        physicalDate: "2026-11-22", lines: [{ productId: increaseProductId, qty: 3 }],
+      });
+    });
+
+    await expect(callStock(operator.app, "correctPointStocking", {
+      storeId: increaseStoreId, pointId: increasePointId, originalOperationId: increaseOperationId,
+      intentId: "671-increase", motive: "Se confirmaron cuatro piezas recibidas.",
+      changes: [{ entryId: increaseEntryId,
+        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+        after: { quantity: 4, variantId: null, variantSizeId: null, markedPriceCents: 95000 } }],
+    })).resolves.toMatchObject({ data: { corrected: true, alreadyApplied: false } });
+
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      const warehouseQty = (await getDoc(doc(fs, `products/${increaseProductId}`))).get("quantityOnHand");
+      const pointQty = (await getDoc(doc(fs, `pointEntries/${increaseEntryId}`))).get("quantity");
+      expect(warehouseQty).toBe(4);
+      expect(pointQty).toBe(4);
+      expect(warehouseQty + pointQty).toBe(8);
+    });
+  });
+
+  it("actualiza la disponibilidad pública desde el stock canónico tras corregir el surtido", async () => {
+    const publicStore: Store = {
+      id: "public-correction-store-671", name: "Tienda prueba corrección", slug: "public-correction-671",
+      type: "inventory_tiered", ownerUid: "tx-user", memberUids: ["tx-user", operator.uid],
+      defaultTierId: "t_retail", createdAt: NOW, updatedAt: NOW,
+    };
+    const publicProduct: Product = {
+      id: "public-correction-product-671", storeId: publicStore.id, name: "Artículo corregido", category: "other",
+      slug: "articulo-corregido", status: "published", isPublic: true, quantityOnHand: 0, cost: 4,
+      prices: { t_retail: 95 }, createdAt: NOW, updatedAt: NOW,
+    };
+    const publicPointId = "pt-public-correction-671";
+    const publicEntryId = "pe-public-correction-671";
+    const publicOperationId = "surt-public-correction-671";
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, `adminStores/${publicStore.id}`), { ownerUid: "tx-user", memberUids: ["tx-user", operator.uid] });
+      await setDoc(doc(fs, `stores/${publicStore.id}`), publicStore);
+      await setDoc(doc(fs, `slugs/${publicStore.slug}`), { storeId: publicStore.id, ownerUid: "tx-user", claimedAt: 0 });
+      await setDoc(doc(fs, `points/${publicPointId}`), { id: publicPointId, storeId: publicStore.id, active: true });
+      await setDoc(doc(fs, `products/${publicProduct.id}`), publicProduct);
+      await setDoc(doc(fs, `pointEntries/${publicEntryId}`), {
+        id: publicEntryId, storeId: publicStore.id, pointId: publicPointId, productId: publicProduct.id,
+        entryDate: "2026-11-22", quantity: 3, consumedQty: 0, markedPriceCents: 95000,
+        unitCostCents: 40000, originOperationId: publicOperationId,
+      });
+      await setDoc(doc(fs, `pointOperations/${publicOperationId}`), {
+        id: publicOperationId, storeId: publicStore.id, pointId: publicPointId,
+        kind: "surtido", physicalDate: "2026-11-22", lines: [{ productId: publicProduct.id, qty: 3 }],
+      });
+    });
+
+    await expect(callStock(operator.app, "correctPointStocking", {
+      storeId: publicStore.id, pointId: publicPointId, originalOperationId: publicOperationId,
+      intentId: "671-public-correction", motive: "Se recibió una pieza adicional no asentada.",
+      changes: [{ entryId: publicEntryId,
+        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+        after: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 } }],
+    })).resolves.toMatchObject({ data: { corrected: true, alreadyApplied: false } });
+
+    // The caller's product is intentionally stale (warehouse quantity 0).
+    // The projection routine must reread canonical Firestore after the commit.
+    await republishStockSignals(publicStore, [publicProduct], [], [publicProduct.id]);
+    const publicDb = env.unauthenticatedContext().firestore();
+    const detail = (await getDoc(doc(publicDb, `publicProducts/${publicStore.id}__${publicProduct.slug}`))).data();
+    expect(detail).toMatchObject({ storeId: publicStore.id, stockSignal: "disponible", availability: "available" });
+    expect(detail).not.toHaveProperty("quantityOnHand");
+    expect(detail).not.toHaveProperty("cost");
+    const catalog = (await getDoc(doc(publicDb, `publicCatalogs/${publicStore.slug}`))).data();
+    expect(catalog?.products).toEqual(expect.arrayContaining([
+      expect.objectContaining({ productSlug: publicProduct.slug, stockSignal: "disponible", availability: "available" }),
+    ]));
+  });
+
+  it("corrige precio sin reescribir existencias ni movimientos financieros históricos", async () => {
+    const auditStoreId = "price-audit-store-671";
+    const auditPointId = "pt-price-audit-671";
+    const auditProductId = "p-price-audit-671";
+    const auditEntryId = "pe-price-audit-671";
+    const auditSurtidoId = "surt-price-audit-671";
+    const historicalCutId = "corte-price-audit-671";
+    const originalSurtido = {
+      id: auditSurtidoId, storeId: auditStoreId, pointId: auditPointId, kind: "surtido",
+      physicalDate: "2026-11-22", units: 3, lines: [{ productId: auditProductId, qty: 3, unitCostCents: 40000 }],
+    };
+    const historicalCut = {
+      id: historicalCutId, storeId: auditStoreId, pointId: auditPointId, kind: "corte",
+      status: "confirmado", effectiveDate: "2026-11-23", lines: [{ productId: auditProductId, soldQty: 1, markedPriceCents: 95000 }],
+      saleAllocations: [{ allocations: [{ entryId: "pe-other-671", quantity: 1 }] }],
+      grossCents: 95000, commissionCents: 19000, collectedCents: 76000, cashCents: 76000,
+    };
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, `adminStores/${auditStoreId}`), { ownerUid: "price-owner", memberUids: [operator.uid] });
+      await setDoc(doc(fs, `points/${auditPointId}`), { id: auditPointId, storeId: auditStoreId, active: true });
+      await setDoc(doc(fs, `products/${auditProductId}`), {
+        id: auditProductId, storeId: auditStoreId, quantityOnHand: 5, cost: 4, updatedAt: "2026-11-22T12:00:00.000Z",
+      });
+      await setDoc(doc(fs, `pointEntries/${auditEntryId}`), {
+        id: auditEntryId, storeId: auditStoreId, pointId: auditPointId, productId: auditProductId,
+        entryDate: "2026-11-22", quantity: 3, consumedQty: 0, markedPriceCents: 95000,
+        unitCostCents: 40000, originOperationId: auditSurtidoId,
+      });
+      await setDoc(doc(fs, `pointOperations/${auditSurtidoId}`), originalSurtido);
+      await setDoc(doc(fs, `pointOperations/${historicalCutId}`), historicalCut);
+    });
+
+    await expect(callStock(operator.app, "correctPointStocking", {
+      storeId: auditStoreId, pointId: auditPointId, originalOperationId: auditSurtidoId,
+      intentId: "671-price-audit", motive: "La etiqueta se capturó con un importe incorrecto.",
+      changes: [{ entryId: auditEntryId,
+        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+        after: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 96000 } }],
+    })).resolves.toMatchObject({ data: { corrected: true, alreadyApplied: false } });
+
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      expect((await getDoc(doc(fs, `products/${auditProductId}`))).data()).toEqual({
+        id: auditProductId, storeId: auditStoreId, quantityOnHand: 5, cost: 4, updatedAt: "2026-11-22T12:00:00.000Z",
+      });
+      expect((await getDoc(doc(fs, `pointEntries/${auditEntryId}`))).data()).toMatchObject({
+        quantity: 3, markedPriceCents: 96000, unitCostCents: 40000, consumedQty: 0,
+      });
+      expect((await getDoc(doc(fs, `pointOperations/${auditSurtidoId}`))).data()).toEqual(originalSurtido);
+      expect((await getDoc(doc(fs, `pointOperations/${historicalCutId}`))).data()).toEqual(historicalCut);
+      const correction = (await getDoc(doc(fs, "pointOperations/corr_surtido_671-price-audit"))).data()!;
+      expect(correction.changes[0]).toMatchObject({
+        before: { quantity: 3, markedPriceCents: 95000, unitCostCents: 40000 },
+        after: { quantity: 3, markedPriceCents: 96000, unitCostCents: 40000 },
+      });
     });
   });
 

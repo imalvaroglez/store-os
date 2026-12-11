@@ -9,6 +9,7 @@ import {
   planCorte,
   pointSummaries,
   pointValuation,
+  stockCorrectionChangesStock,
   stockCorrectionResultNeedsRepublish,
   stockTooLarge,
   withdrawTooLarge,
@@ -875,6 +876,14 @@ describe("corteUndoImpediments (#583): elegibilidad de anular o corregir", () =>
 });
 
 describe("#605 (H2): presupuesto de escrituras por transacción", () => {
+  it("refresca disponibilidad por cantidades/dimensiones, no por precio de etiqueta", () => {
+    const base = { quantity: 3, variantId: "v-a", variantSizeId: "s" };
+    expect(stockCorrectionChangesStock([{ expected: base, after: { ...base, quantity: 2 } }])).toBe(true);
+    expect(stockCorrectionChangesStock([{ expected: base, after: { ...base, variantId: "v-b" } }])).toBe(true);
+    expect(stockCorrectionChangesStock([{ expected: base, after: { ...base } }])).toBe(false);
+    expect(stockCorrectionChangesStock([])).toBe(false);
+  });
+
   it("reintenta la proyección pública cuando el callable confirma que la corrección ya se aplicó", () => {
     expect(stockCorrectionResultNeedsRepublish({ corrected: true })).toBe(true);
     expect(stockCorrectionResultNeedsRepublish({ corrected: false, alreadyApplied: true })).toBe(true);

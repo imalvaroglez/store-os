@@ -22,6 +22,8 @@ const mocks = vi.hoisted(() => ({
   projectPublicForStore: vi.fn(),
   ensureStoreFinancials: vi.fn(),
   loadCardPayments: vi.fn(),
+  correctPointStockingTrusted: vi.fn(),
+  republishStockSignals: vi.fn(),
 }));
 
 vi.mock("./firebase/AuthProvider", () => ({
@@ -50,7 +52,12 @@ vi.mock("./firebase/firestoreData", async (importOriginal) => {
     loadCardPayments: mocks.loadCardPayments,
     saveProductPreservingConcurrentTx: mocks.saveProduct,
     upsertPublicProduct: mocks.upsertPublicProduct,
+    republishStockSignals: mocks.republishStockSignals,
   };
+});
+vi.mock("./firebase/pointFunctions", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./firebase/pointFunctions")>();
+  return { ...actual, correctPointStockingTrusted: mocks.correctPointStockingTrusted };
 });
 vi.mock("../lib/storage", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/storage")>();
@@ -77,6 +84,10 @@ const otherStore: Store = {
   name: "Tienda B",
   slug: "tienda-b",
 };
+const stockProduct = {
+  id: "point-product-a", storeId: store.id, name: "Producto de prueba", category: "other",
+  quantityOnHand: 5, createdAt: store.createdAt, updatedAt: store.updatedAt,
+} as Product;
 const testState: AppState = {
   stores: [store],
   activeStoreId: store.id,
@@ -115,6 +126,8 @@ describe("StoreProvider background save errors", () => {
     mocks.saveEntity.mockReset().mockResolvedValue(undefined);
     mocks.claimSlug.mockReset().mockResolvedValue(undefined);
     mocks.projectPublicForStore.mockReset().mockResolvedValue(undefined);
+    mocks.correctPointStockingTrusted.mockReset().mockResolvedValue({ corrected: true, alreadyApplied: false });
+    mocks.republishStockSignals.mockReset().mockResolvedValue(undefined);
     mocks.loadCloudState.mockClear();
   });
 
@@ -181,6 +194,67 @@ describe("StoreProvider background save errors", () => {
     await act(async () => staleRetry());
 
     expect(mocks.retainStoreEvidence).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("StoreProvider stock correction projection", () => {
+  beforeEach(() => {
+    mocks.user = { uid: "uid-a", email: "a@example.com", role: "super_admin" };
+    mocks.loadCloudState.mockReset().mockResolvedValue({
+      ...testState,
+      products: [stockProduct],
+      pointEntries: [{ id: "entry-a", productId: stockProduct.id } as AppState["pointEntries"][number]],
+    });
+    mocks.subscribeCloudState.mockReset().mockImplementation((_user, initialState, onChange) => {
+      onChange(initialState);
+      return () => {};
+    });
+    mocks.correctPointStockingTrusted.mockReset().mockResolvedValue({ corrected: true, alreadyApplied: false });
+    mocks.republishStockSignals.mockReset().mockResolvedValue(undefined);
+  });
+
+  afterEach(() => cleanup());
+
+  const correction = (price = 95000, quantity = 2) => ({
+    storeId: store.id,
+    pointId: "point-a",
+    originalOperationId: "surtido-a",
+    intentId: "correction-a",
+    motive: "Se verificó el conteo del surtido.",
+    changes: [{
+      entryId: "entry-a",
+      expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
+      after: { quantity, variantId: null, variantSizeId: null, markedPriceCents: price },
+    }],
+  });
+
+  it("recupera la proyección fallida sin repetir el movimiento confirmado", async () => {
+    mocks.republishStockSignals.mockRejectedValueOnce(new Error("unavailable")).mockResolvedValue(undefined);
+    const { result } = renderHook(() => useStore(), { wrapper: Wrapper });
+    await waitForCloudHydration();
+
+    await act(async () => { await result.current.correctPointStocking(correction()); });
+    await waitFor(() => expect(result.current.syncError?.label).toBe("actualizar la disponibilidad pública"));
+    const retry = result.current.syncError!.retry;
+    await act(async () => retry());
+
+    expect(mocks.correctPointStockingTrusted).toHaveBeenCalledTimes(1);
+    expect(mocks.republishStockSignals).toHaveBeenCalledTimes(2);
+    expect(mocks.republishStockSignals.mock.calls[mocks.republishStockSignals.mock.calls.length - 1]).toEqual([
+      expect.objectContaining({ id: store.id, slug: store.slug }),
+      expect.any(Array), expect.any(Array), [stockProduct.id],
+    ]);
+    expect(result.current.syncError).toBeNull();
+  });
+
+  it("no lee ni reescribe proyecciones públicas al corregir solo el precio de etiqueta", async () => {
+    const { result } = renderHook(() => useStore(), { wrapper: Wrapper });
+    await waitForCloudHydration();
+
+    await act(async () => { await result.current.correctPointStocking(correction(96000, 3)); });
+
+    expect(mocks.correctPointStockingTrusted).toHaveBeenCalledTimes(1);
+    expect(mocks.republishStockSignals).not.toHaveBeenCalled();
   });
 });
 
