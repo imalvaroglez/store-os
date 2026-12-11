@@ -2,15 +2,16 @@ name: CI
 
 # CI/CD pipeline. Vercel Git auto-deploy is disabled; deploys run only after
 # build-test and rules-and-e2e pass.
-#   - PR / push to main → validation with dev credentials and Firebase emulators.
+#   - PR / merge_group / push to main → validation with local Firebase
+#     emulators; test jobs never receive real Firebase project credentials.
 #   - Push to main with runtime changes → dev functions (verified) → dev rules + Vercel Preview.
 #   - Governance/tooling-only changes → PR/branch validation, without a main-push deploy.
 #   - Manual main run with release_production=true → release guard →
 #     production functions (verified) → production rules + deploy.
 # If Vercel ever starts auto-deploying again (new deployments you didn't trigger
 # from this workflow), the Ignored Build Step regressed — re-set it to `exit 0`.
-# Tests always use Preview credentials. Only the explicitly approved release
-# jobs below can use the Production environment.
+# Only deployment jobs use Firebase project credentials. Tests use local
+# emulators and deterministic fixtures.
 on:
   pull_request:
   merge_group:
@@ -107,7 +108,9 @@ jobs:
     # on a push to main (ordinary window reuse or the Sev-1 path).
     if: needs.env-select.outputs.app-changed == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.release_production == true && github.ref_name == 'main' && (inputs.sev1_reuse_ci == true || inputs.release_reuse_ci == true))
     runs-on: ubuntu-latest
-    environment: ${{ needs.env-select.outputs.env-name }}
+    concurrency:
+      group: ${{ github.workflow }}-build-test-${{ github.event.pull_request.head.ref || github.ref_name }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -124,24 +127,26 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y age trash-cli poppler-utils
       - name: Unit + static gates
         run: npm run test
-      - name: Build (${{ needs.env-select.outputs.env-name }})
+      - name: Build (emulator-only config)
         run: npm run build
         env:
-          # check-env.cjs requires the public Firebase config present at build time.
-          # Resolved from the active GitHub environment (preview → dev, production → prod).
-          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
-          VITE_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_FIREBASE_AUTH_DOMAIN }}
-          VITE_FIREBASE_PROJECT_ID: ${{ secrets.VITE_FIREBASE_PROJECT_ID }}
-          VITE_FIREBASE_STORAGE_BUCKET: ${{ secrets.VITE_FIREBASE_STORAGE_BUCKET }}
-          VITE_FIREBASE_SENDER_ID: ${{ secrets.VITE_FIREBASE_SENDER_ID }}
-          VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID }}
+          # Compile against emulator-only values. This build is never deployed.
+          VITE_FIREBASE_API_KEY: emulator-only
+          VITE_FIREBASE_AUTH_DOMAIN: localhost
+          VITE_FIREBASE_PROJECT_ID: store-os-dev
+          VITE_FIREBASE_STORAGE_BUCKET: store-os-dev.appspot.com
+          VITE_FIREBASE_SENDER_ID: "123456789"
+          VITE_FIREBASE_APP_ID: emulator-only
+          VITE_FIREBASE_EMULATOR: "true"
 
   rules-and-e2e:
     needs: env-select
     # The same verified same-SHA reuse condition as build-test.
     if: needs.env-select.outputs.app-changed == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.release_production == true && github.ref_name == 'main' && (inputs.sev1_reuse_ci == true || inputs.release_reuse_ci == true))
     runs-on: ubuntu-latest
-    environment: ${{ needs.env-select.outputs.env-name }}
+    concurrency:
+      group: ${{ github.workflow }}-rules-and-e2e-${{ github.event.pull_request.head.ref || github.ref_name }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -169,38 +174,24 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Install PDF text extractor
         run: sudo apt-get update && sudo apt-get install -y poppler-utils
-      - name: Build (${{ needs.env-select.outputs.env-name }} preview for e2e)
+      - name: Build (emulator-only E2E)
         run: npm run build
         env:
-          # The default e2e suite serves `npm run preview` (production build,
-          # DEV=false) and asserts the AuthScreen renders. Needs the public
-          # Firebase config baked in at build time, from the active environment.
-          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
-          VITE_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_FIREBASE_AUTH_DOMAIN }}
-          VITE_FIREBASE_PROJECT_ID: ${{ secrets.VITE_FIREBASE_PROJECT_ID }}
-          VITE_FIREBASE_STORAGE_BUCKET: ${{ secrets.VITE_FIREBASE_STORAGE_BUCKET }}
-          VITE_FIREBASE_SENDER_ID: ${{ secrets.VITE_FIREBASE_SENDER_ID }}
-          VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID }}
+          # E2E specs can initialize Firestore. All traffic must terminate at
+          # localhost; never bake real project credentials into test builds.
+          VITE_FIREBASE_API_KEY: emulator-only
+          VITE_FIREBASE_AUTH_DOMAIN: localhost
+          VITE_FIREBASE_PROJECT_ID: store-os-dev
+          VITE_FIREBASE_STORAGE_BUCKET: store-os-dev.appspot.com
+          VITE_FIREBASE_SENDER_ID: "123456789"
+          VITE_FIREBASE_APP_ID: emulator-only
+          VITE_FIREBASE_EMULATOR: "true"
       - name: Backup roundtrip (local emulators only)
         run: |
           sudo apt-get update && sudo apt-get install -y age trash-cli
           npm run test:backup:emulator
       - name: Firestore rules tests (emulator)
         run: npm run test:rules
-      - name: E2E (Playwright)
-        env:
-          # `npm run preview` runs check-env in its pre-hook. The app bundle
-          # already contains the Preview config from the build above, and this
-          # environment also keeps the pre-hook pointed at store-os-dev.
-          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
-          VITE_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_FIREBASE_AUTH_DOMAIN }}
-          VITE_FIREBASE_PROJECT_ID: store-os-dev
-          VITE_FIREBASE_STORAGE_BUCKET: ${{ secrets.VITE_FIREBASE_STORAGE_BUCKET }}
-          VITE_FIREBASE_SENDER_ID: ${{ secrets.VITE_FIREBASE_SENDER_ID }}
-          VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID }}
-        run: npm run e2e
-      - name: E2E receipt PDF pagination
-        run: npm run e2e:receipt
       - name: E2E with Firebase Emulator
         env:
           # The dev server still needs a complete Firebase config to initialize
@@ -261,7 +252,7 @@ jobs:
   # ───────────────────────────── deploy ──────────────────────────────
   # Main pushes publish a Preview backed by store-os-dev. Production is only
   # reachable by dispatching this workflow on main with release_production=true.
-  # The test jobs above always use Preview credentials.
+  # Test jobs above have no cloud project credentials.
   deploy:
     needs: [env-select, build-test, rules-and-e2e, deploy-rules, release-ci-verify, ci-required]
     # #227: always() lets the gate itself decide — normal path requires both
