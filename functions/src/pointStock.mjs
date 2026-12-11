@@ -754,8 +754,10 @@ export function createCorrectPointStockingHandler({
         const snap = productSnaps.get(productId);
         const data = snap.data();
         let nextData = { ...data };
+        let changed = false;
         for (const [key, delta] of byDimension) {
           if (!delta) continue;
+          changed = true;
           const [variantId, sizeId] = key.split("|");
           const shelf = shelfOf(data, variantId || undefined, sizeId || undefined);
           const nextQty = shelf.available + delta;
@@ -771,7 +773,7 @@ export function createCorrectPointStockingHandler({
           }
           warehouseDeltas.push({ productId, variantId: variantId || null, variantSizeId: sizeId || null, delta });
         }
-        productUpdates.push({ ref: snap.ref, beforeData: data, data: { ...nextData, updatedAt: at } });
+        if (changed) productUpdates.push({ ref: snap.ref, beforeData: data, data: { ...nextData, updatedAt: at } });
       }
       const entryUpdates = entrySnaps.map(({ snap, change }) => {
         const beforeData = snap.data();
@@ -792,11 +794,16 @@ export function createCorrectPointStockingHandler({
       });
       const by = req.auth.uid;
       const correctionData = { id: correctionId, storeId, pointId, kind: "correccion_surtido", originalOperationId,
-        intentionId: intentId, effectiveDate, motive: motive.trim(), changes: entrySnaps.map(({ snap, change }) => ({
-          entryId: snap.id, before: { quantity: change.expected.quantity, variantId: change.expected.variantId,
-            variantSizeId: change.expected.variantSizeId, markedPriceCents: change.expected.markedPriceCents,
-            unitCostCents: snap.get("unitCostCents") ?? null }, after: change.after,
-        })), warehouseDeltas, intentPayload: payload, confirmedBy: by, confirmedAt: at, registeredAt: at };
+        intentionId: intentId, effectiveDate, motive: motive.trim(), changes: entrySnaps.map(({ snap, change }) => {
+          const historicalCostCents = snap.get("unitCostCents") ?? null;
+          return {
+            entryId: snap.id,
+            before: { quantity: change.expected.quantity, variantId: change.expected.variantId,
+              variantSizeId: change.expected.variantSizeId, markedPriceCents: change.expected.markedPriceCents,
+              unitCostCents: historicalCostCents },
+            after: { ...change.after, unitCostCents: historicalCostCents },
+          };
+        }), warehouseDeltas, intentPayload: payload, confirmedBy: by, confirmedAt: at, registeredAt: at };
       const revisionRef = db.collection("adminStores").doc(storeId).collection("pointCloseRevisions").doc(effectiveDate.slice(0, 7));
       const estimatedTransactionBytes = firestoreCommitFootprintBytes(db, [
         ...productUpdates.map(({ ref, beforeData, data }) => ({ kind: "update", ref, beforeData, data })),
