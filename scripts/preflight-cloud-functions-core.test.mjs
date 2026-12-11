@@ -1,15 +1,26 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { collectPreflightEvidence } from "./preflight-cloud-functions.mjs";
-import { classifyPostDeployProbe, classifyPreflight } from "./preflight-cloud-functions-core.mjs";
+import { collectPreflightEvidence, getDeploymentServiceAccounts } from "./preflight-cloud-functions.mjs";
+import { assertNoCustomRuntimeServiceAccount, classifyDeploymentPermissions, classifyPostDeployProbe, classifyPreflight, REQUIRED_DEPLOYER_PERMISSIONS } from "./preflight-cloud-functions-core.mjs";
 
 const expected = {
   project: "store-os-f7cf8", sha: "a".repeat(40), callables: ["savePointIdentity"],
+  requiredDeployPermissions: [...REQUIRED_DEPLOYER_PERMISSIONS],
   requiredApis: ["cloudfunctions.googleapis.com", "run.googleapis.com", "cloudbuild.googleapis.com", "artifactregistry.googleapis.com", "serviceusage.googleapis.com"],
   region: "us-east1", generation: "GEN_2", runtime: "nodejs22", retained: ["importPurchasePdf"],
   environmentExceptions: [], retiring: [],
 };
+const validDeploymentPermissions = () => ({
+  project: expected.project,
+  principal: "firebase-deploy-token",
+  status: "verified",
+  projectPermissions: [...REQUIRED_DEPLOYER_PERMISSIONS],
+  serviceAccountActAs: [
+    { serviceAccount: "runtime@store-os-f7cf8.iam.gserviceaccount.com", status: "verified", actAs: true },
+    { serviceAccount: "builder@store-os-f7cf8.iam.gserviceaccount.com", status: "verified", actAs: true },
+  ],
+});
 const valid = () => ({
   project: expected.project,
   sha: expected.sha,
@@ -18,6 +29,9 @@ const valid = () => ({
   runtime: { status: "verified", project: expected.project, count: 1, region: "us-east1", generation: "GEN_2", runtime: "nodejs22" },
   retained: ["importPurchasePdf"], outsideContract: [], retiring: [],
   postDeployProbe: { status: "pending-after-deploy" },
+  deploymentPermissions: {
+    ...validDeploymentPermissions(),
+  },
   iam: {
     savePointIdentity: { status: "verified", project: expected.project, callable: "savePointIdentity", invoker: "verified" },
   },
@@ -32,9 +46,77 @@ const valid = () => ({
     },
   },
 });
+test("deployment IAM evidence covers the actual Firebase deploy principal and its service accounts", () => {
+  const evidence = {
+    project: expected.project,
+    principal: "firebase-deploy-token",
+    status: "verified",
+    projectPermissions: [...REQUIRED_DEPLOYER_PERMISSIONS],
+    serviceAccountActAs: [
+      { serviceAccount: "runtime@store-os-f7cf8.iam.gserviceaccount.com", status: "verified", actAs: true },
+      { serviceAccount: "builder@store-os-f7cf8.iam.gserviceaccount.com", status: "verified", actAs: true },
+    ],
+  };
+  assert.deepEqual(classifyDeploymentPermissions(evidence, expected.project), { ok: true, failures: [] });
+});
+
+test("deployment IAM evidence fails closed for wrong principal, missing permissions, and inaccessible service accounts", () => {
+  const base = {
+    project: expected.project,
+    principal: "firebase-deploy-token",
+    status: "verified",
+    projectPermissions: [...REQUIRED_DEPLOYER_PERMISSIONS],
+    serviceAccountActAs: [{ serviceAccount: "runtime@store-os-f7cf8.iam.gserviceaccount.com", status: "verified", actAs: true }],
+  };
+  for (const evidence of [
+    { ...base, principal: "metadata-reader" },
+    { ...base, projectPermissions: base.projectPermissions.filter((permission) => permission !== "cloudfunctions.functions.update") },
+    { ...base, serviceAccountActAs: [{ ...base.serviceAccountActAs[0], status: "inaccessible", actAs: false }] },
+    { ...base, serviceAccountActAs: [] },
+    { ...base, status: "inaccessible" },
+  ]) assert.equal(classifyDeploymentPermissions(evidence, expected.project).ok, false);
+});
+
+test("deployment service account inventory covers active, new, and build identities", () => {
+  const accounts = getDeploymentServiceAccounts({
+    project: expected.project,
+    projectNumber: "123456789012",
+    callables: ["activeCallable", "newCallable"],
+    inventory: [{
+      name: `projects/${expected.project}/locations/us-east1/functions/activeCallable`,
+      serviceConfig: { serviceAccountEmail: "custom-runtime@store-os-f7cf8.iam.gserviceaccount.com" },
+    }],
+    buildServiceAccount: "123456789012@cloudbuild.gserviceaccount.com",
+  });
+  assert.deepEqual(accounts, [
+    "123456789012-compute@developer.gserviceaccount.com",
+    "123456789012@cloudbuild.gserviceaccount.com",
+    "custom-runtime@store-os-f7cf8.iam.gserviceaccount.com",
+  ]);
+});
+
+test("deployment service account inventory fails closed when an active callable identity is missing", () => {
+  assert.throws(() => getDeploymentServiceAccounts({
+    project: expected.project, projectNumber: "123456789012", callables: ["activeCallable"],
+    inventory: [{ name: `projects/${expected.project}/locations/us-east1/functions/activeCallable`, serviceConfig: {} }],
+    buildServiceAccount: "123456789012@cloudbuild.gserviceaccount.com",
+  }), /runtime-service-account-unavailable/);
+});
+
+test("candidate source fails closed if a callable adds an unchecked custom runtime identity", () => {
+  assert.doesNotThrow(() => assertNoCustomRuntimeServiceAccount("export const fn = onCall(() => {});"));
+  assert.throws(() => assertNoCustomRuntimeServiceAccount("export const fn = onCall({ serviceAccount: 'custom@example.iam.gserviceaccount.com' }, () => {});"), /candidate-runtime-service-account-declaration-unsupported/);
+});
 
 test("accepts a recognized Firebase callable response with matching inventory, IAM, project, and SHA", () => {
   assert.deepEqual(classifyPreflight(valid(), expected), { ok: true, failures: [] });
+});
+
+test("preflight blocks when deploy identity permission evidence or contract is missing", () => {
+  const noEvidence = valid();
+  delete noEvidence.deploymentPermissions;
+  assert.equal(classifyPreflight(noEvidence, expected).ok, false);
+  assert.equal(classifyPreflight(valid(), { ...expected, requiredDeployPermissions: [] }).ok, false);
 });
 
 test("postdeploy callable probe rejects 403 and accepts only recognized Firebase errors", () => {
@@ -91,6 +173,8 @@ test("rejects missing APIs, incompatible runtime, and missing retained-function 
 
 test("postdeploy workflow probe rejects infrastructure 403 before deploying rules", async () => {
   const workflow = await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  const contract = JSON.parse(await readFile(new URL("./functions-contract.json", import.meta.url), "utf8"));
+  assert.deepEqual(contract.deployerRequiredPermissions, REQUIRED_DEPLOYER_PERMISSIONS);
   assert.match(workflow, /deploy-rules:[\s\S]*?needs: \[env-select, build-test, rules-and-e2e, release-ci-verify, deploy-functions\]/);
   assert.match(workflow, /400\|401\)/);
   assert.match(workflow, /403\)[\s\S]*?HTTP 403 de infraestructura/);
@@ -100,12 +184,14 @@ test("postdeploy workflow probe rejects infrastructure 403 before deploying rule
   assert.match(workflow, /for fn in \$CALLABLES/);
   const deployFunctions = workflow.split("  deploy-functions:\n")[1].split("\n  # ")[0];
   const preflightPosition = deployFunctions.indexOf("Production callable preflight (read-only, fail-closed)");
+  const firebaseInstallPosition = deployFunctions.indexOf("Install Firebase CLI for deploy-identity preflight");
   const publishPosition = deployFunctions.indexOf("firebase deploy --only functions:");
-  assert.ok(preflightPosition >= 0 && publishPosition > preflightPosition, "production preflight must precede the first function mutation in the same job");
+  assert.ok(firebaseInstallPosition >= 0 && preflightPosition > firebaseInstallPosition && publishPosition > preflightPosition, "Firebase CLI auth and preflight must precede the first function mutation in the same job");
   assert.match(deployFunctions, /PREFLIGHT_SHA: \$\{\{ github\.sha \}\}/);
   assert.match(deployFunctions, /uses: google-github-actions\/auth@v2[\s\S]*?credentials_json: \$\{\{ secrets\.FIREBASE_PROD_SERVICE_ACCOUNT_JSON \}\}/);
   const preflightStep = deployFunctions.split("- name: Production callable preflight (read-only, fail-closed)")[1].split("\n      - name:")[0];
   assert.match(preflightStep, /run: node scripts\/run-production-preflight\.mjs/);
+  assert.match(preflightStep, /FIREBASE_TOKEN: \$\{\{ secrets\.FIREBASE_TOKEN \}\}/);
   assert.doesNotMatch(preflightStep, /continue-on-error: true/);
   assert.match(workflow, /deploy-rules:[\s\S]*?needs: \[env-select, build-test, rules-and-e2e, release-ci-verify, deploy-functions\]/);
   assert.match(workflow, /deploy:[\s\S]*?needs: \[env-select, build-test, rules-and-e2e, deploy-rules, release-ci-verify, ci-required\]/);
@@ -119,20 +205,20 @@ test("metadata collector accepts complete synthetic read-only evidence", () => {
       name: `projects/${expected.project}/locations/us-east1/functions/${name}`,
       environment: "GEN_2",
       buildConfig: { runtime: "nodejs22" },
-      serviceConfig: { service: `projects/p/locations/us-east1/services/${name}`, uri: `https://us-east1-${expected.project}.cloudfunctions.net/${name}`, maxInstanceCount: 3 },
+      serviceConfig: { service: `projects/p/locations/us-east1/services/${name}`, serviceAccountEmail: "runtime@store-os-f7cf8.iam.gserviceaccount.com", uri: `https://us-east1-${expected.project}.cloudfunctions.net/${name}`, maxInstanceCount: 3 },
     })).concat([{ name: `projects/${expected.project}/locations/us-east1/functions/importPurchasePdf`, environment: "GEN_2", buildConfig: { runtime: "nodejs22" } }]);
     if (args[0] === "run") return { bindings: [{ role: "roles/run.invoker", members: ["allUsers"] }] };
     throw new Error("unexpected command");
   };
   const contract = {
-    ...expected, generation: "GEN_2", runtime: "nodejs22",
+    ...expected, generation: "GEN_2", runtime: "nodejs22", deployerRequiredPermissions: expected.requiredDeployPermissions,
     preflightRequiredApis: expected.requiredApis,
     effectiveOptions: { ...expected.effectiveOptions, region: "us-east1", maxInstances: 3 },
     callableInvoker: { role: "roles/run.invoker", member: "allUsers" },
     retainedFunctions: [{ name: "importPurchasePdf" }],
     environmentExceptions: [],
   };
-  const { result } = collectPreflightEvidence({ project: expected.project, sha: expected.sha, contract, source, read });
+  const { result } = collectPreflightEvidence({ project: expected.project, sha: expected.sha, contract, source, deploymentPermissions: validDeploymentPermissions(), read });
   assert.deepEqual(result, { ok: true, failures: [] });
 });
 
@@ -141,6 +227,7 @@ test("metadata collector blocks missing API and divergent invoker policy", () =>
   const contract = {
     project: expected.project, sha: expected.sha, callables: ["savePointIdentity"],
     preflightRequiredApis: expected.requiredApis,
+    deployerRequiredPermissions: expected.requiredDeployPermissions,
     requiredApis: expected.requiredApis, generation: "GEN_2", runtime: "nodejs22",
     effectiveOptions: { region: "us-east1", maxInstances: 3 },
     callableInvoker: { role: "roles/run.invoker", member: "allUsers" },
@@ -150,11 +237,11 @@ test("metadata collector blocks missing API and divergent invoker policy", () =>
     if (args[0] === "services") return "run.googleapis.com";
     if (args[0] === "functions") return [{
       name: `projects/${expected.project}/locations/us-east1/functions/savePointIdentity`, environment: "GEN_2",
-      buildConfig: { runtime: "nodejs22" }, serviceConfig: { service: "projects/p/locations/us-east1/services/savePointIdentity", uri: "https://us-east1-store-os-f7cf8.cloudfunctions.net/savePointIdentity", maxInstanceCount: 3 },
+      buildConfig: { runtime: "nodejs22" }, serviceConfig: { service: "projects/p/locations/us-east1/services/savePointIdentity", serviceAccountEmail: "runtime@store-os-f7cf8.iam.gserviceaccount.com", uri: "https://us-east1-store-os-f7cf8.cloudfunctions.net/savePointIdentity", maxInstanceCount: 3 },
     }];
     return { bindings: [] };
   };
-  const { result } = collectPreflightEvidence({ project: expected.project, sha: expected.sha, contract, source, read });
+  const { result } = collectPreflightEvidence({ project: expected.project, sha: expected.sha, contract, source, deploymentPermissions: validDeploymentPermissions(), read });
   assert.equal(result.ok, false);
   assert.ok(result.failures.some((failure) => failure.includes("api-not-enabled")));
   assert.ok(result.failures.some((failure) => failure.includes("invoker-policy-incompatible")));
@@ -166,6 +253,7 @@ test("metadata collector distinguishes new candidate callables from deployed cal
     project: expected.project, sha: expected.sha, callables: ["savePointIdentity", "newCallable"],
     inventoryCallables: ["savePointIdentity"], requiredApis: expected.requiredApis,
     preflightRequiredApis: expected.requiredApis,
+    deployerRequiredPermissions: expected.requiredDeployPermissions,
     generation: "GEN_2", runtime: "nodejs22", effectiveOptions: { region: "us-east1", maxInstances: 3 },
     callableInvoker: { role: "roles/run.invoker", member: "allUsers" },
     retainedFunctions: [], environmentExceptions: [],
@@ -174,11 +262,11 @@ test("metadata collector distinguishes new candidate callables from deployed cal
     if (args[0] === "services") return expected.requiredApis.join("\n");
     if (args[0] === "functions") return [{
       name: `projects/${expected.project}/locations/us-east1/functions/savePointIdentity`, environment: "GEN_2",
-      buildConfig: { runtime: "nodejs22" }, serviceConfig: { service: "projects/p/locations/us-east1/services/savePointIdentity", uri: "https://savepointidentity-abc.a.run.app", maxInstanceCount: 3 },
+      buildConfig: { runtime: "nodejs22" }, serviceConfig: { service: "projects/p/locations/us-east1/services/savePointIdentity", serviceAccountEmail: "runtime@store-os-f7cf8.iam.gserviceaccount.com", uri: "https://savepointidentity-abc.a.run.app", maxInstanceCount: 3 },
     }];
     return { bindings: [{ role: "roles/run.invoker", members: ["allUsers"] }] };
   };
-  const { evidence, result } = collectPreflightEvidence({ project: expected.project, sha: expected.sha, contract, source, read });
+  const { evidence, result } = collectPreflightEvidence({ project: expected.project, sha: expected.sha, contract, source, deploymentPermissions: validDeploymentPermissions(), read });
   assert.equal(result.ok, true);
   assert.deepEqual(evidence.newCallables, ["newCallable"]);
   assert.deepEqual(evidence.activeCallables, ["savePointIdentity"]);
@@ -191,6 +279,7 @@ test("removed callable resources require an explicit retained disposition", () =
     project: expected.project, sha: expected.sha, callables: ["savePointIdentity"],
     inventoryCallables: ["savePointIdentity"], requiredApis: expected.requiredApis,
     preflightRequiredApis: expected.requiredApis,
+    deployerRequiredPermissions: expected.requiredDeployPermissions,
     generation: "GEN_2", runtime: "nodejs22", effectiveOptions: { region: "us-east1", maxInstances: 3 },
     callableInvoker: { role: "roles/run.invoker", member: "allUsers" },
     environmentExceptions: [],
@@ -200,7 +289,7 @@ test("removed callable resources require an explicit retained disposition", () =
     environment: "GEN_2", buildConfig: { runtime: "nodejs22" },
     serviceConfig: {
       service: `projects/p/locations/us-east1/services/${name}`,
-      uri: `https://us-east1-${expected.project}.cloudfunctions.net/${name}`, maxInstanceCount: 3,
+      serviceAccountEmail: "runtime@store-os-f7cf8.iam.gserviceaccount.com", uri: `https://us-east1-${expected.project}.cloudfunctions.net/${name}`, maxInstanceCount: 3,
     },
   }));
   const read = (args) => {
@@ -212,7 +301,7 @@ test("removed callable resources require an explicit retained disposition", () =
 
   const undisposed = collectPreflightEvidence({
     project: expected.project, sha: expected.sha,
-    contract: { ...baseContract, retainedFunctions: [] }, source, read,
+    contract: { ...baseContract, retainedFunctions: [] }, source, deploymentPermissions: validDeploymentPermissions(), read,
   });
   assert.equal(undisposed.result.ok, false);
   assert.ok(undisposed.result.failures.includes("unexpected-existing-resource:retiredCallable"));
@@ -220,7 +309,7 @@ test("removed callable resources require an explicit retained disposition", () =
   const retained = collectPreflightEvidence({
     project: expected.project, sha: expected.sha,
     contract: { ...baseContract, retainedFunctions: [{ name: "retiredCallable", reason: "Preserve existing resource." }] },
-    source, read,
+    source, deploymentPermissions: validDeploymentPermissions(), read,
   });
   assert.equal(retained.result.ok, true);
   assert.deepEqual(retained.evidence.retained, ["retiredCallable"]);

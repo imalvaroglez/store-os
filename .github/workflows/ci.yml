@@ -448,14 +448,19 @@ jobs:
         uses: google-github-actions/setup-gcloud@v2
         with:
           project_id: store-os-f7cf8
+      - name: Install Firebase CLI for deploy-identity preflight
+        if: github.event_name == 'workflow_dispatch' && inputs.release_production == true
+        run: npm install --global firebase-tools@15.37.0
       - name: Production callable preflight (read-only, fail-closed)
         if: github.event_name == 'workflow_dispatch' && inputs.release_production == true
         env:
           PREFLIGHT_PROJECT: store-os-f7cf8
           PREFLIGHT_SHA: ${{ github.sha }}
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
         run: node scripts/run-production-preflight.mjs
       - name: Install Firebase CLI
-        run: npm i -g firebase-tools@15.37.0
+        if: github.event_name != 'workflow_dispatch' || inputs.release_production != true
+        run: npm install --global firebase-tools@15.37.0
       - name: Snapshot active function bundle hashes before changes
         id: before
         continue-on-error: true

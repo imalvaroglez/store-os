@@ -1,6 +1,29 @@
 import { classifyPreflight } from "./preflight-cloud-functions-core.mjs";
 
-export function collectPreflightEvidence({ project, sha, contract, source, sourceCallables, read }) {
+const validServiceAccount = (value) => typeof value === "string"
+  && /^[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9.-]+\.iam|cloudbuild|developer)\.gserviceaccount\.com$/.test(value);
+const ALLOWED_PROJECTS = new Set(["store-os-dev", "store-os-f7cf8"]);
+
+export function getDeploymentServiceAccounts({ project, projectNumber, callables, inventory, buildServiceAccount }) {
+  if (!ALLOWED_PROJECTS.has(project) || !/^\d{6,20}$/.test(projectNumber || "") || !Array.isArray(callables) || !Array.isArray(inventory)
+    || !validServiceAccount(buildServiceAccount)) throw new Error("deployment-service-account-inventory-incomplete");
+  const accounts = new Set([buildServiceAccount]);
+  const defaultRuntimeAccount = `${projectNumber}-compute@developer.gserviceaccount.com`;
+  for (const name of callables) {
+    const matches = inventory.filter((fn) => fn?.name?.split("/").at(-1) === name);
+    if (matches.length > 1) throw new Error(`deployment-runtime-service-account-ambiguous:${name}`);
+    if (matches.length === 0) {
+      accounts.add(defaultRuntimeAccount);
+      continue;
+    }
+    const serviceAccount = matches[0]?.serviceConfig?.serviceAccountEmail;
+    if (!validServiceAccount(serviceAccount)) throw new Error(`runtime-service-account-unavailable:${name}`);
+    accounts.add(serviceAccount);
+  }
+  return [...accounts].sort();
+}
+
+export function collectPreflightEvidence({ project, sha, contract, source, sourceCallables, inventorySnapshot, deploymentPermissions, read }) {
   if (project !== "store-os-dev" && project !== "store-os-f7cf8") throw new Error("target-project-not-allowed");
   if (!/^[0-9a-f]{40}$/i.test(sha)) throw new Error("candidate-sha-invalid");
   if (typeof read !== "function") throw new Error("metadata-reader-required");
@@ -10,7 +33,7 @@ export function collectPreflightEvidence({ project, sha, contract, source, sourc
   }
   const enabled = read(["services", "list", "--enabled", "--project", project, "--format=value(config.name)"])
     .split(/\r?\n/).map((name) => name.trim()).filter(Boolean);
-  const inventory = read(["functions", "list", "--regions=-", "--project", project, "--format=json"]);
+  const inventory = inventorySnapshot ?? read(["functions", "list", "--regions=-", "--project", project, "--format=json"]);
   if (!Array.isArray(inventory)) throw new Error("function-inventory-invalid");
   const byName = new Map();
   for (const fn of inventory) {
@@ -77,10 +100,12 @@ export function collectPreflightEvidence({ project, sha, contract, source, sourc
       generation: runtime.every((item) => item.generation === contract.generation) ? contract.generation : "divergent",
       runtime: runtime.every((item) => item.runtime === contract.runtime) ? contract.runtime : "divergent" },
     retained, outsideContract, retiring, iam, callables: callableInfo, newCallables, activeCallables,
+    deploymentPermissions,
     postDeployProbe: { status: "pending-after-deploy" },
   };
   const result = classifyPreflight(evidence, {
     project, sha, callables, inventoryCallables: activeCallables, requiredApis: contract.preflightRequiredApis,
+    requiredDeployPermissions: contract.deployerRequiredPermissions,
     region: contract.effectiveOptions.region, generation: contract.generation, runtime: contract.runtime,
     retained: retained,
     environmentExceptions: exceptions, retiring,

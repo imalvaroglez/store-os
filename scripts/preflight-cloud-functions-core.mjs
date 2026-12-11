@@ -1,4 +1,51 @@
 const COMMIT_SHA = /^[0-9a-f]{40}$/i;
+export const REQUIRED_DEPLOYER_PERMISSIONS = [
+  "cloudbuild.builds.get",
+  "cloudbuild.builds.list",
+  "cloudbuild.operations.get",
+  "cloudbuild.operations.list",
+  "cloudbuild.locations.get",
+  "cloudbuild.locations.list",
+  "cloudfunctions.functions.create",
+  "cloudfunctions.functions.get",
+  "cloudfunctions.functions.list",
+  "cloudfunctions.functions.update",
+  "cloudfunctions.operations.get",
+  "cloudfunctions.operations.list",
+  "run.services.create",
+  "run.services.update",
+  "run.services.get",
+  "run.services.setIamPolicy",
+  "eventarc.triggers.create",
+  "serviceusage.services.use",
+];
+
+export function assertNoCustomRuntimeServiceAccount(source) {
+  if (/\bserviceAccount\s*:/.test(source || "")) throw new Error("candidate-runtime-service-account-declaration-unsupported");
+}
+
+/** Validate testIamPermissions results without exposing the deploy principal. */
+export function classifyDeploymentPermissions(evidence, expectedProject, requiredPermissions = REQUIRED_DEPLOYER_PERMISSIONS) {
+  if (!evidence || evidence.project !== expectedProject || evidence.principal !== "firebase-deploy-token"
+    || evidence.status !== "verified" || !Array.isArray(evidence.projectPermissions)
+    || !Array.isArray(evidence.serviceAccountActAs) || !Array.isArray(requiredPermissions) || requiredPermissions.length === 0) {
+    return { ok: false, failures: ["deployment-permissions-incomplete-or-inaccessible"] };
+  }
+  const failures = [];
+  for (const permission of requiredPermissions) {
+    if (!evidence.projectPermissions.includes(permission)) failures.push(`deployer-permission-missing:${permission}`);
+  }
+  const accounts = evidence.serviceAccountActAs;
+  if (accounts.length === 0) failures.push("deployer-service-account-actas-evidence-missing");
+  for (const entry of accounts) {
+    if (typeof entry?.serviceAccount !== "string" || !entry.serviceAccount
+      || entry.status !== "verified" || entry.actAs !== true) {
+      failures.push("deployer-service-account-actas-missing-or-unverified");
+    }
+  }
+  return { ok: failures.length === 0, failures };
+}
+
 /** Classify a supplied read-only preflight envelope. This function performs no I/O. */
 export function classifyPreflight(evidence, expected) {
   const failures = [];
@@ -67,6 +114,8 @@ export function classifyPreflight(evidence, expected) {
   const observedRetiring = new Set(evidence.retiring || []);
   if ([...expectedRetiring].some((name) => !observedRetiring.has(name))) failures.push("retired-resource-disposition-unverified");
   if (evidence.postDeployProbe?.status !== "pending-after-deploy") failures.push("post-deploy-callable-probe-contract-missing");
+  const deploymentPermissions = classifyDeploymentPermissions(evidence.deploymentPermissions, expected?.project, expected?.requiredDeployPermissions);
+  failures.push(...deploymentPermissions.failures);
   return { ok: failures.length === 0, failures };
 }
 
