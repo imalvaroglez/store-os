@@ -1,5 +1,6 @@
 export interface ReleaseReview {
   author: string;
+  reviewId: number;
   state: string;
   commitId: string;
   body: string;

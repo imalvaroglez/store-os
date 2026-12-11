@@ -62,8 +62,10 @@ producto ni relaja los existentes.
 4. **Dictámenes del lote**: `scripts/release-review-gate.mjs` recorre las PRs
    fusionadas desde `release/last`, asocia cada una con su historia y consulta
    las reviews públicas de GitHub. Exige clasificación `fin:F0`–`fin:F3`,
-   Code y UX aprobados sobre el head SHA actual por autores independientes y,
-   para F2/F3, Integridad Financiera aprobada por una tercera identidad. Una
+   Code y UX en reviews separadas sobre el head SHA actual y, para F2/F3,
+   Integridad Financiera en una tercera review. Testing/Release verifica la
+   independencia de sesiones en el handoff vigente; GitHub puede mostrar la
+   misma cuenta para sesiones distintas y el gate no infiere esa identidad. Una
    solicitud de cambios, SHA anterior, error de API, referencia sin asociar o
    dictamen faltante detiene la ventana antes del dispatch. Los marcadores se
    registran en una review de GitHub según la plantilla del PR; no se requiere

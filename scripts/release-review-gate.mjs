@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // #317: fail closed before production dispatch unless every PR in the
-// release batch carries current, independent review evidence.
+// release batch carries current, separately recorded review evidence.
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
@@ -23,7 +23,6 @@ export function evaluateReleaseReviewGate(pullRequests) {
   const blockers = [];
   for (const pull of pullRequests) {
     const id = `PR #${pull.number}`;
-    const author = String(pull.author ?? "").toLowerCase();
     const headSha = String(pull.headSha ?? "").toLowerCase();
     const financialClass = pull.financialClass;
     if (!/^f[0-3]$/i.test(String(financialClass ?? ""))) {
@@ -54,15 +53,15 @@ export function evaluateReleaseReviewGate(pullRequests) {
       if (!latest || String(latest.review.state).toUpperCase() !== "APPROVED" || !allowedMarker.includes(latest.marker[1].toUpperCase())) {
         const label = role === "code" ? "Código" : role === "ux" ? "UX" : "Integridad Financiera";
         const suffix = role === "financial" ? ` para ${String(financialClass).toUpperCase()}` : "";
-        blockers.push(`${id}: falta dictamen independiente de ${label} aprobado en el head SHA actual${suffix}`);
+        blockers.push(`${id}: falta dictamen de ${label} aprobado en el head SHA actual${suffix}`);
         continue;
       }
-      assigned[role] = String(latest.review.author ?? "").toLowerCase();
-      if (!assigned[role] || assigned[role] === author) blockers.push(`${id}: ${role} no es independiente de Development`);
+      assigned[role] = latest.review.reviewId;
+      if (assigned[role] === null || assigned[role] === undefined) blockers.push(`${id}: falta ID verificable de la review ${role}`);
     }
-    const reviewers = Object.values(assigned);
-    if (new Set(reviewers).size !== reviewers.length) {
-      blockers.push(`${id}: las revisiones de Código, UX e Integridad Financiera deben ser independientes`);
+    const reviewIds = Object.values(assigned);
+    if (new Set(reviewIds).size !== reviewIds.length) {
+      blockers.push(`${id}: Código, UX e Integridad Financiera deben quedar en reviews separadas`);
     }
   }
   return { eligible: blockers.length === 0, blockers };
@@ -156,6 +155,7 @@ async function main() {
       financialClass: await financialClassForPull(repository, pull),
       reviews: reviews.map((review) => ({
         author: review.user?.login,
+        reviewId: review.id,
         state: review.state,
         commitId: review.commit_id,
         body: review.body,

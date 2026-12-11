@@ -33,7 +33,7 @@ Obligatoria si el cambio puede afectar dinero o su trazabilidad, directamente o 
 
 ### Dictámenes independientes de revisión
 
-Los revisores registran su veredicto en una review de GitHub sobre el head SHA exacto del PR. Incluye exactamente una de estas líneas, según el rol; para UX se permite `NO_APLICA` con justificación en el cuerpo. No copies estas líneas en la descripción del PR: deben formar parte de la review del revisor.
+Los revisores registran su veredicto en una review de GitHub sobre el head SHA exacto del PR. Usa una review separada por rol; para UX se permite `NO_APLICA` con justificación en el cuerpo. No copies estas líneas en la descripción del PR: deben formar parte de la review del revisor.
 
 ```text
 Store-OS-Code: APPROVED
@@ -41,4 +41,4 @@ Store-OS-UX: APPROVED
 Store-OS-Financial: APPROVED
 ```
 
-Código y UX deben tener autores distintos entre sí y del autor del PR. Para `fin:F2`/`fin:F3`, Integridad Financiera requiere una review adicional de Testing, también independiente y en el head SHA actual. La ventana de release comprueba estas reviews para las PRs fusionadas desde `release/last`; falta, rechazo, clasificación ausente o SHA distinto detiene el despacho.
+Las cuentas de GitHub de distintas sesiones pueden coincidir. Testing y Release verifican la independencia de las sesiones mediante el handoff vigente; el control automático exige una review separada por rol, pero no infiere identidad de sesión a partir del usuario de GitHub. Para `fin:F2`/`fin:F3`, Integridad Financiera requiere una review adicional de Testing en el head SHA actual. La ventana de release comprueba cada review; falta, rechazo, clasificación ausente o SHA distinto detiene el despacho.

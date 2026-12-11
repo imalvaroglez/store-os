@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { evaluateReleaseReviewGate, isNonProductReleasePull, type ReleasePullRequest } from "../../scripts/release-review-gate.mjs";
 
 const headSha = "a".repeat(40);
+let nextReviewId = 1;
 
 function review(
   role: "code" | "ux" | "financial",
@@ -12,6 +13,7 @@ function review(
   commitId = headSha,
 ) {
   return {
+    reviewId: nextReviewId++,
     author,
     state,
     commitId,
@@ -68,15 +70,15 @@ describe("release review gate", () => {
   it.each(["F2", "F3"] as const)("exige Integridad Financiera para %s", (financialClass) => {
     const result = evaluateReleaseReviewGate([candidate({ financialClass })]);
     expect(result.eligible).toBe(false);
-    expect(result.blockers).toContain(`PR #900: falta dictamen independiente de Integridad Financiera aprobado en el head SHA actual para ${financialClass}`);
+    expect(result.blockers).toContain(`PR #900: falta dictamen de Integridad Financiera aprobado en el head SHA actual para ${financialClass}`);
   });
 
   it("rechaza dictámenes aprobados sobre un SHA anterior", () => {
     const staleReviews = [review("code", "code-reviewer", "APPROVED", "b".repeat(40)), review("ux", "ux-reviewer", "APPROVED", "b".repeat(40))];
     const result = evaluateReleaseReviewGate([candidate({ reviews: staleReviews })]);
     expect(result.eligible).toBe(false);
-    expect(result.blockers).toContain("PR #900: falta dictamen independiente de Código aprobado en el head SHA actual");
-    expect(result.blockers).toContain("PR #900: falta dictamen independiente de UX aprobado en el head SHA actual");
+    expect(result.blockers).toContain("PR #900: falta dictamen de Código aprobado en el head SHA actual");
+    expect(result.blockers).toContain("PR #900: falta dictamen de UX aprobado en el head SHA actual");
   });
 
   it("rechaza dictamen más reciente que solicita cambios", () => {
@@ -87,13 +89,13 @@ describe("release review gate", () => {
     ];
     const result = evaluateReleaseReviewGate([candidate({ reviews })]);
     expect(result.eligible).toBe(false);
-    expect(result.blockers).toContain("PR #900: falta dictamen independiente de Código aprobado en el head SHA actual");
+    expect(result.blockers).toContain("PR #900: falta dictamen de Código aprobado en el head SHA actual");
   });
 
   it("rechaza una solicitud de cambios vigente aunque no use el marcador de rol", () => {
     const reviews = [
       review("code", "code-reviewer", "APPROVED"),
-      { author: "other-reviewer", state: "CHANGES_REQUESTED", commitId: headSha, body: "blocker", submittedAt: "2026-12-11T12:01:00Z" },
+      { reviewId: nextReviewId++, author: "other-reviewer", state: "CHANGES_REQUESTED", commitId: headSha, body: "blocker", submittedAt: "2026-12-11T12:01:00Z" },
       review("ux", "ux-reviewer", "APPROVED"),
     ];
     const result = evaluateReleaseReviewGate([candidate({ reviews })]);
@@ -101,15 +103,22 @@ describe("release review gate", () => {
     expect(result.blockers).toContain("PR #900: hay una solicitud de cambios vigente en el head SHA actual");
   });
 
-  it("exige Code, UX e Integridad Financiera de revisores distintos del autor y entre roles", () => {
+  it("acepta sesiones distintas que usan la misma cuenta de GitHub cuando cada rol tiene su review separada", () => {
     const reviews = [
-      review("code", "developer", "APPROVED"),
-      review("ux", "developer", "APPROVED"),
-      review("financial", "code-reviewer", "APPROVED"),
+      review("code", "shared-github-account", "APPROVED"),
+      review("ux", "shared-github-account", "APPROVED"),
+      review("financial", "shared-github-account", "APPROVED"),
     ];
     const result = evaluateReleaseReviewGate([candidate({ financialClass: "F3", reviews })]);
+    expect(result).toEqual({ eligible: true, blockers: [] });
+  });
+
+  it("no permite cubrir varios roles con una sola review", () => {
+    const oneReview = review("code", "shared-github-account", "APPROVED");
+    oneReview.body = "Store-OS-Code: APPROVED\nStore-OS-UX: APPROVED\nStore-OS-Financial: APPROVED";
+    const result = evaluateReleaseReviewGate([candidate({ financialClass: "F3", reviews: [oneReview] })]);
     expect(result.eligible).toBe(false);
-    expect(result.blockers).toContain("PR #900: las revisiones de Código, UX e Integridad Financiera deben ser independientes");
+    expect(result.blockers).toContain("PR #900: Código, UX e Integridad Financiera deben quedar en reviews separadas");
   });
 
   it("permite F3 cuando las tres lentes independientes aprueban el mismo head SHA", () => {
