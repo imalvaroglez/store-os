@@ -494,15 +494,19 @@ jobs:
           fi
           for fn in applyCredit releaseCredit convertOrderToFirstSurtido savePointIdentity stockPointFromWarehouse withdrawFromPoint registerPointCut registerPointCutPayment annulPointCut correctPointCut deliverPointExhibitors confirmPointExhibitorCost withdrawPointExhibitors managePointOperationIntent; do
             URL="https://us-east1-${P}.cloudfunctions.net/${fn}"
-            CODE="$(curl -s -o /tmp/fn-body -w '%{http_code}' -X POST "$URL" \
+            CODE="$(curl -sS --max-time 20 -o /tmp/fn-body -w '%{http_code}' -X POST "$URL" \
               -H 'Content-Type: application/json' -d '{}')"
             case "$CODE" in
-              400|401|403)
-                if ! grep -qE 'UNAUTHENTICATED|INVALID_ARGUMENT|PERMISSION_DENIED' /tmp/fn-body; then
-                  echo "::error::$fn en $P: HTTP $CODE sin cuerpo de error Firebase: $(head -c 200 /tmp/fn-body)"
+              400|401)
+                if ! node -e 'let raw="";process.stdin.on("data",c=>raw+=c);process.stdin.on("end",()=>{try{const v=JSON.parse(raw);const s=v?.error?.status;process.exit(s==="UNAUTHENTICATED"||s==="INVALID_ARGUMENT"?0:1)}catch{process.exit(1)}})' < /tmp/fn-body; then
+                  echo "::error::$fn en $P: HTTP $CODE sin respuesta callable Firebase reconocida"
                   exit 1
                 fi
                 echo "✓ $fn responde en $P (HTTP $CODE; rechaza el sondeo sin sesión, como debe)"
+                ;;
+              403)
+                echo "::error::$fn en $P: HTTP 403 de infraestructura; no acredita una respuesta callable"
+                exit 1
                 ;;
               *)
                 echo "::error::$fn en $P respondió HTTP $CODE — las reglas no deben endurecerse: $(head -c 200 /tmp/fn-body)"

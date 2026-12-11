@@ -1,18 +1,31 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyPreflight } from "./preflight-cloud-functions-core.mjs";
+import { readFile } from "node:fs/promises";
+import { collectPreflightEvidence } from "./preflight-cloud-functions.mjs";
+import { classifyPostDeployProbe, classifyPreflight } from "./preflight-cloud-functions-core.mjs";
 
-const expected = { project: "store-os-f7cf8", sha: "a".repeat(40), callables: ["savePointIdentity"] };
+const expected = {
+  project: "store-os-f7cf8", sha: "a".repeat(40), callables: ["savePointIdentity"],
+  requiredApis: ["cloudfunctions.googleapis.com", "run.googleapis.com", "serviceusage.googleapis.com"],
+  region: "us-east1", generation: "GEN_2", runtime: "nodejs22", retained: ["importPurchasePdf"],
+  environmentExceptions: [], retiring: [],
+};
 const valid = () => ({
   project: expected.project,
   sha: expected.sha,
   inventory: { status: "verified", project: expected.project, names: ["savePointIdentity"] },
+  apis: { status: "verified", project: expected.project, enabled: [...expected.requiredApis] },
+  runtime: { status: "verified", project: expected.project, count: 1, region: "us-east1", generation: "GEN_2", runtime: "nodejs22" },
+  retained: ["importPurchasePdf"], outsideContract: [], retiring: [],
+  postDeployProbe: { status: "pending-after-deploy" },
   iam: {
     savePointIdentity: { status: "verified", project: expected.project, callable: "savePointIdentity", invoker: "verified" },
   },
   callables: {
     savePointIdentity: {
-      url: "https://us-east1-store-os-f7cf8.cloudfunctions.net/savePointIdentity",
+      resourceProject: expected.project,
+      serviceName: "savePointIdentity",
+      url: "https://savepointidentity-abc-ue.a.run.app/savePointIdentity",
       httpStatus: 401,
       contentType: "application/json",
       body: { error: { status: "UNAUTHENTICATED", message: "Authentication required" } },
@@ -24,12 +37,10 @@ test("accepts a recognized Firebase callable response with matching inventory, I
   assert.deepEqual(classifyPreflight(valid(), expected), { ok: true, failures: [] });
 });
 
-test("rejects HTTP 403 HTML instead of treating it as a callable response", () => {
-  const evidence = valid();
-  evidence.callables.savePointIdentity.httpStatus = 403;
-  evidence.callables.savePointIdentity.contentType = "text/html";
-  evidence.callables.savePointIdentity.body = "<html>permission denied</html>";
-  assert.equal(classifyPreflight(evidence, expected).ok, false);
+test("postdeploy callable probe rejects 403 and accepts only recognized Firebase errors", () => {
+  assert.deepEqual(classifyPostDeployProbe({ httpStatus: 403, contentType: "text/html", body: "denied" }), { ok: false, reason: "http-403-infrastructure" });
+  assert.deepEqual(classifyPostDeployProbe({ httpStatus: 401, contentType: "application/json; charset=utf-8", body: { error: { status: "UNAUTHENTICATED" } } }), { ok: true, reason: "firebase-callable-response" });
+  assert.equal(classifyPostDeployProbe({ httpStatus: 200, contentType: "application/json", body: {} }).ok, false);
 });
 
 test("rejects a missing URL, inaccessible API, and insufficient IAM evidence", () => {
@@ -49,7 +60,6 @@ test("rejects wrong project, SHA, missing inventory entries, and unrecognized ca
     (e) => { e.project = "store-os-dev"; },
     (e) => { e.sha = "b".repeat(40); },
     (e) => { e.inventory.names = []; },
-    (e) => { e.callables.savePointIdentity.body = { html: "not callable" }; },
   ]) {
     const evidence = valid();
     mutate(evidence);
@@ -62,4 +72,99 @@ test("fails closed for absent, malformed, or stale context", () => {
   assert.equal(classifyPreflight(valid(), { ...expected, sha: "bad" }).ok, false);
   const noContext = valid(); delete noContext.project;
   assert.equal(classifyPreflight(noContext, expected).ok, false);
+});
+
+test("rejects missing APIs, incompatible runtime, and missing retained-function evidence", () => {
+  for (const mutate of [
+    (e) => { e.apis.enabled = []; },
+    (e) => { e.runtime.runtime = "nodejs20"; },
+    (e) => { e.runtime.count = 0; },
+    (e) => { e.retained = ["unknownRetained"]; },
+    (e) => { e.outsideContract = ["unexpectedFunction"]; },
+    (e) => { e.postDeployProbe.status = "verified-before-deploy"; },
+  ]) {
+    const evidence = valid();
+    mutate(evidence);
+    assert.equal(classifyPreflight(evidence, expected).ok, false);
+  }
+});
+
+test("postdeploy workflow probe rejects infrastructure 403 before deploying rules", async () => {
+  const workflow = await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  assert.match(workflow, /deploy-rules:[\s\S]*?needs: \[env-select, build-test, rules-and-e2e, release-ci-verify, deploy-functions\]/);
+  assert.match(workflow, /400\|401\)/);
+  assert.match(workflow, /403\)[\s\S]*?HTTP 403 de infraestructura/);
+  assert.doesNotMatch(workflow, /400\|401\|403/);
+  assert.doesNotMatch(workflow, /production-preflight:/);
+});
+
+test("metadata collector accepts complete synthetic read-only evidence", () => {
+  const source = expected.callables.map((name) => `export const ${name} = onCall(() => {});`).join("\n");
+  const read = (args) => {
+    if (args[0] === "services") return expected.requiredApis.join("\n");
+    if (args[0] === "functions") return expected.callables.map((name) => ({
+      name: `projects/${expected.project}/locations/us-east1/functions/${name}`,
+      environment: "GEN_2",
+      buildConfig: { runtime: "nodejs22" },
+      serviceConfig: { service: `projects/p/locations/us-east1/services/${name}`, uri: `https://us-east1-${expected.project}.cloudfunctions.net/${name}`, maxInstanceCount: 3 },
+    })).concat([{ name: `projects/${expected.project}/locations/us-east1/functions/importPurchasePdf`, environment: "GEN_2", buildConfig: { runtime: "nodejs22" } }]);
+    if (args[0] === "run") return { bindings: [{ role: "roles/run.invoker", members: ["allUsers"] }] };
+    throw new Error("unexpected command");
+  };
+  const contract = {
+    ...expected, generation: "GEN_2", runtime: "nodejs22",
+    effectiveOptions: { ...expected.effectiveOptions, region: "us-east1", maxInstances: 3 },
+    callableInvoker: { role: "roles/run.invoker", member: "allUsers" },
+    retainedFunctions: [{ name: "importPurchasePdf" }],
+    environmentExceptions: [],
+  };
+  const { result } = collectPreflightEvidence({ project: expected.project, sha: expected.sha, contract, source, read });
+  assert.deepEqual(result, { ok: true, failures: [] });
+});
+
+test("metadata collector blocks missing API and divergent invoker policy", () => {
+  const source = `export const savePointIdentity = onCall(() => {});`;
+  const contract = {
+    project: expected.project, sha: expected.sha, callables: ["savePointIdentity"],
+    requiredApis: expected.requiredApis, generation: "GEN_2", runtime: "nodejs22",
+    effectiveOptions: { region: "us-east1", maxInstances: 3 },
+    callableInvoker: { role: "roles/run.invoker", member: "allUsers" },
+    retainedFunctions: [], environmentExceptions: [],
+  };
+  const read = (args) => {
+    if (args[0] === "services") return "run.googleapis.com";
+    if (args[0] === "functions") return [{
+      name: `projects/${expected.project}/locations/us-east1/functions/savePointIdentity`, environment: "GEN_2",
+      buildConfig: { runtime: "nodejs22" }, serviceConfig: { service: "projects/p/locations/us-east1/services/savePointIdentity", uri: "https://us-east1-store-os-f7cf8.cloudfunctions.net/savePointIdentity", maxInstanceCount: 3 },
+    }];
+    return { bindings: [] };
+  };
+  const { result } = collectPreflightEvidence({ project: expected.project, sha: expected.sha, contract, source, read });
+  assert.equal(result.ok, false);
+  assert.ok(result.failures.some((failure) => failure.includes("api-not-enabled")));
+  assert.ok(result.failures.some((failure) => failure.includes("invoker-policy-incompatible")));
+});
+
+test("metadata collector distinguishes new candidate callables from deployed callables", () => {
+  const source = ["savePointIdentity", "newCallable"].map((name) => `export const ${name} = onCall(() => {});`).join("\n");
+  const contract = {
+    project: expected.project, sha: expected.sha, callables: ["savePointIdentity", "newCallable"],
+    inventoryCallables: ["savePointIdentity"], requiredApis: expected.requiredApis,
+    generation: "GEN_2", runtime: "nodejs22", effectiveOptions: { region: "us-east1", maxInstances: 3 },
+    callableInvoker: { role: "roles/run.invoker", member: "allUsers" },
+    retainedFunctions: [], environmentExceptions: [],
+  };
+  const read = (args) => {
+    if (args[0] === "services") return expected.requiredApis.join("\n");
+    if (args[0] === "functions") return [{
+      name: `projects/${expected.project}/locations/us-east1/functions/savePointIdentity`, environment: "GEN_2",
+      buildConfig: { runtime: "nodejs22" }, serviceConfig: { service: "projects/p/locations/us-east1/services/savePointIdentity", uri: "https://savepointidentity-abc.a.run.app", maxInstanceCount: 3 },
+    }];
+    return { bindings: [{ role: "roles/run.invoker", members: ["allUsers"] }] };
+  };
+  const { evidence, result } = collectPreflightEvidence({ project: expected.project, sha: expected.sha, contract, source, read });
+  assert.equal(result.ok, true);
+  assert.deepEqual(evidence.newCallables, ["newCallable"]);
+  assert.deepEqual(evidence.activeCallables, ["savePointIdentity"]);
+  assert.equal(evidence.callables.newCallable.probe, "required-after-deploy");
 });

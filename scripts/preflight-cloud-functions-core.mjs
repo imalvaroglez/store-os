@@ -1,6 +1,4 @@
 const COMMIT_SHA = /^[0-9a-f]{40}$/i;
-const VALID_CALLABLE_ERRORS = new Set(["UNAUTHENTICATED", "INVALID_ARGUMENT"]);
-
 /** Classify a supplied read-only preflight envelope. This function performs no I/O. */
 export function classifyPreflight(evidence, expected) {
   const failures = [];
@@ -18,34 +16,65 @@ export function classifyPreflight(evidence, expected) {
     failures.push("inventory-incomplete-or-inaccessible");
   } else {
     const observed = [...new Set(inventory.names)].sort();
-    const required = [...new Set(expected.callables || [])].sort();
+    const required = [...new Set(expected.inventoryCallables || expected.callables || [])].sort();
     if (observed.length !== required.length || observed.some((name, index) => name !== required[index])) {
       failures.push("callable-inventory-mismatch");
     }
   }
 
+  if (evidence.apis?.status !== "verified" || evidence.apis.project !== expected?.project
+    || !Array.isArray(evidence.apis.enabled) || !Array.isArray(expected?.requiredApis)) {
+    failures.push("api-inventory-incomplete-or-inaccessible");
+  } else {
+    const enabled = new Set(evidence.apis.enabled);
+    for (const api of expected.requiredApis) if (!enabled.has(api)) failures.push(`api-not-enabled:${api}`);
+  }
+
+  if (!evidence.runtime || evidence.runtime.status !== "verified" || evidence.runtime.count === 0
+    || evidence.runtime.project !== expected?.project
+    || evidence.runtime.region !== expected?.region
+    || evidence.runtime.generation !== expected?.generation
+    || evidence.runtime.runtime !== expected?.runtime) {
+    failures.push("runtime-region-or-generation-incompatible");
+  }
+
+  if (!Array.isArray(evidence.retained) || !Array.isArray(expected?.retained)) {
+    failures.push("retained-resource-inventory-incomplete");
+  } else if (evidence.retained.some((name) => !(expected.retained || []).includes(name))) {
+    failures.push("retained-resource-inventory-unknown");
+  }
+
   for (const name of expected?.callables || []) {
     const callable = evidence.callables?.[name];
-    const expectedHost = `-${expected?.project}.cloudfunctions.net/`;
-    if (!callable || typeof callable.url !== "string" || !callable.url.startsWith("https://")
-      || !callable.url.includes(expectedHost) || !callable.url.endsWith(`/${name}`)) {
+    if (callable?.probe === "required-after-deploy" && callable.resourceProject === expected?.project && callable.serviceName === name) continue;
+    if (!callable || callable.resourceProject !== expected?.project || callable.serviceName !== name
+      || typeof callable.url !== "string" || !callable.url.startsWith("https://")) {
       failures.push(`${name}:url-absent-or-wrong-project`);
       continue;
-    }
-    if (callable.httpStatus === 403) {
-      failures.push(`${name}:http-403-not-callable-proof`);
-      continue;
-    }
-    const contentType = String(callable.contentType || "").split(";")[0].trim().toLowerCase();
-    const firebaseStatus = callable.body?.error?.status;
-    if (![400, 401].includes(callable.httpStatus) || contentType !== "application/json"
-      || !VALID_CALLABLE_ERRORS.has(firebaseStatus)) {
-      failures.push(`${name}:expected-firebase-callable-response-missing`);
     }
     const iam = evidence.iam?.[name];
     if (iam?.status !== "verified" || iam.project !== expected?.project || iam.callable !== name || iam.invoker !== "verified") {
       failures.push(`${name}:iam-api-or-invoker-permission-unverified`);
     }
   }
+  for (const name of evidence.outsideContract || []) {
+    if (!(expected?.retained || []).includes(name) && !(expected?.environmentExceptions || []).includes(name)) {
+      failures.push(`unexpected-existing-resource:${name}`);
+    }
+  }
+  const expectedRetiring = new Set(expected?.retiring || []);
+  if (!Array.isArray(evidence.retiring)) failures.push("retired-resource-inventory-incomplete");
+  const observedRetiring = new Set(evidence.retiring || []);
+  if ([...expectedRetiring].some((name) => !observedRetiring.has(name))) failures.push("retired-resource-disposition-unverified");
+  if (evidence.postDeployProbe?.status !== "pending-after-deploy") failures.push("post-deploy-callable-probe-contract-missing");
   return { ok: failures.length === 0, failures };
+}
+
+export function classifyPostDeployProbe({ httpStatus, contentType, body }) {
+  if (httpStatus === 403) return { ok: false, reason: "http-403-infrastructure" };
+  const normalizedType = String(contentType || "").split(";")[0].trim().toLowerCase();
+  const status = body?.error?.status;
+  const validStatus = status === "UNAUTHENTICATED" || status === "INVALID_ARGUMENT";
+  const ok = [400, 401].includes(httpStatus) && normalizedType === "application/json" && validStatus;
+  return { ok, reason: ok ? "firebase-callable-response" : "callable-response-unrecognized" };
 }
