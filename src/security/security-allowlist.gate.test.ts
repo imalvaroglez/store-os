@@ -5,6 +5,7 @@ import {
   FORBIDDEN_TELEMETRY_PACKAGES,
   FORBIDDEN_TELEMETRY_ROUTES,
   ADMIN_STORE_EXCLUSIONS,
+  APPROVED_FIREBASE_FUNCTION_HOSTS,
 } from "../app/firebase/rules-allowlist";
 
 const SRC_FILES = [
@@ -46,6 +47,14 @@ describe("security allow-list gate", () => {
       }
     }
     expect(offenders, offenders.join("\n")).toEqual([]);
+  });
+
+  it("allows only the configured Firebase Functions hosts, never arbitrary cloudfunctions.net projects", () => {
+    expect(APPROVED_FIREBASE_FUNCTION_HOSTS).toEqual([
+      "us-east1-store-os-dev.cloudfunctions.net",
+      "us-east1-store-os-f7cf8.cloudfunctions.net",
+    ]);
+    expect(APPROVED_FIREBASE_FUNCTION_HOSTS).not.toContain("us-east1-other-project.cloudfunctions.net");
   });
 
   it("package.json declares no forbidden telemetry dependency", () => {

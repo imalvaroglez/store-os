@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { ProductForm } from "./ProductForm";
@@ -7,6 +7,7 @@ import { fixtureState } from "../../lib/testFixtures";
 import type { AppUser } from "../../app/firebase/auth";
 import { StaleProductError } from "../../lib/productMerge";
 import type { Product } from "../../types";
+import * as diagnostics from "../../app/firebase/incidentDiagnostics";
 
 const mocks = vi.hoisted(() => ({
   user: null as AppUser | null,
@@ -61,8 +62,55 @@ beforeEach(() => {
   mocks.cloud = false;
   mocks.upsertProduct.mockReset().mockResolvedValue(undefined);
 });
+afterEach(() => vi.unstubAllEnvs());
+
+function enableDiagnosticCapture() {
+  vi.stubEnv("DEV", true);
+  vi.stubEnv("VITE_FIREBASE_PROJECT_ID", "store-os-dev");
+  vi.stubEnv("VITE_STORE_OS_DIAGNOSTICS_ENABLED", "true");
+}
 
 describe("ProductForm #124 — editor de colores", () => {
+  it("records the real product editor opening with its operation context", async () => {
+    enableDiagnosticCapture();
+    const report = vi.spyOn(diagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
+    render(<ProductForm product={{ ...design, status: "draft" }} onDone={() => {}} />);
+    await waitFor(() => expect(report).toHaveBeenCalled());
+    expect(report.mock.calls[0][0]).toMatchObject({ operation: "product", storeId: "store_olivia" });
+    expect(report.mock.calls[0][0].sessionId).toBe(report.mock.calls[0][1]);
+    expect(report.mock.calls[0][2][0]).toMatchObject({ type: "editor_create_opened" });
+    report.mockRestore();
+  });
+
+  it("records a specific frontend publication rejection without form text", async () => {
+    enableDiagnosticCapture();
+    const report = vi.spyOn(diagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
+    render(<ProductForm product={{ ...design, status: "published", sku: "" }} onDone={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Guardar producto" }));
+    await waitFor(() => expect(report.mock.calls.some((call) => call[2].some((event) => event.type === "validation_rejected"))).toBe(true));
+    const rejected = report.mock.calls.find((call) => call[2].some((event) => event.type === "validation_rejected")!)!;
+    const rejectedEvent = rejected[2].find((event) => event.type === "validation_rejected")!;
+    expect(rejectedEvent).toMatchObject({ stage: "validation", reason: "missing_sku", errorCode: "validation.product.missing_sku" });
+    expect(JSON.stringify(rejected[2])).not.toContain("Anillo Sol");
+    report.mockRestore();
+  });
+
+  it("numbers save retries within the product operation", async () => {
+    enableDiagnosticCapture();
+    const report = vi.spyOn(diagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
+    mocks.upsertProduct.mockRejectedValueOnce(new Error("temporary failure")).mockResolvedValueOnce(undefined);
+    render(<ProductForm product={{ ...design, status: "draft" }} onDone={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Guardar producto" }));
+    await waitFor(() => expect(report.mock.calls.some((call) => call[2].some((event) => event.type === "save_rejected"))).toBe(true));
+    fireEvent.click(screen.getByRole("button", { name: "Guardar producto" }));
+    await waitFor(() => expect(report.mock.calls.some((call) => call[2].some((event) => event.type === "save_succeeded"))).toBe(true));
+    const events = report.mock.calls.flatMap((call) => call[2]);
+    expect(events.filter((event) => event.type === "save_attempted").map((event) => event.attempt)).toEqual([1, 2]);
+    expect(events.find((event) => event.type === "save_rejected")?.attempt).toBe(1);
+    expect(events.find((event) => event.type === "save_succeeded")?.attempt).toBe(2);
+    report.mockRestore();
+  });
+
   it("conserva el punto al capturar centavos en el costo de un color", async () => {
     const { unmount } = render(
       <ProductForm

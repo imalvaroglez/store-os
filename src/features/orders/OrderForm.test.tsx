@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../design-system";
 import { InsufficientStockError } from "../../app/firebase/firestoreData";
 import { OrderForm } from "./OrderForm";
+import * as incidentDiagnostics from "../../app/firebase/incidentDiagnostics";
 import type { Order, Purchase } from "../../types";
 
 const { mockUpsertOrder, activeStore, state } = vi.hoisted(() => ({
@@ -78,6 +79,53 @@ describe("foto del producto en la línea", () => {
     fireEvent.change(screen.getByLabelText("Producto"), { target: { value: "Pieza personalizada" } });
     expect(screen.queryByRole("img", { name: /Collar azul/ })).not.toBeInTheDocument();
     state.products.pop();
+  });
+});
+
+describe("el diagnóstico conserva el rechazo comercial de productos archivados", () => {
+  it("rechaza la selección sin registrar diagnóstico fuera de desarrollo", async () => {
+    vi.stubEnv("DEV", false);
+    vi.stubEnv("VITE_FIREBASE_PROJECT_ID", "store-os-dev");
+    vi.stubEnv("VITE_STORE_OS_DIAGNOSTICS_ENABLED", "true");
+    const report = vi.spyOn(incidentDiagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
+    state.products.push({ ...state.products[0], id: "prod_archived_diagnostics_off", name: "Producto archivado diagnóstico apagado", status: "archived" } as unknown as typeof state.products[number]);
+    const order = { id: "archived-order", storeId: "store_olivia", customerId: "customer_1", items: [], deposit: 0, orderStatus: "asked" as const, paymentStatus: "unpaid" as const, schemaVersion: 2, createdAt: "", updatedAt: "" };
+    const rendered = render(<ToastProvider><OrderForm order={order} isNew onDone={() => {}} /></ToastProvider>);
+    fireEvent.change(screen.getByLabelText("Producto"), { target: { value: "Producto archivado diagnóstico apagado" } });
+    expect(await screen.findByText("No se puede agregar un producto archivado a un pedido.")).toBeInTheDocument();
+    expect(mockUpsertOrder).not.toHaveBeenCalled();
+    expect(report).not.toHaveBeenCalled();
+    rendered.unmount();
+    state.products.pop();
+    report.mockRestore();
+    vi.unstubAllEnvs();
+  });
+
+  it("registra el rechazo como diagnóstico cuando la captura de desarrollo está habilitada", async () => {
+    vi.stubEnv("DEV", true);
+    vi.stubEnv("VITE_FIREBASE_PROJECT_ID", "store-os-dev");
+    vi.stubEnv("VITE_STORE_OS_DIAGNOSTICS_ENABLED", "true");
+    const report = vi.spyOn(incidentDiagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
+    state.products.push({ ...state.products[0], id: "prod_archived_diagnostics_on", name: "Producto archivado diagnóstico encendido", status: "archived" } as unknown as typeof state.products[number]);
+    const order = { id: "archived-order", storeId: "store_olivia", customerId: "customer_1", items: [], deposit: 0, orderStatus: "asked" as const, paymentStatus: "unpaid" as const, schemaVersion: 2, createdAt: "", updatedAt: "" };
+    const rendered = render(<ToastProvider><OrderForm order={order} isNew onDone={() => {}} /></ToastProvider>);
+    fireEvent.change(screen.getByLabelText("Producto"), { target: { value: "Producto archivado diagnóstico encendido" } });
+    expect(await screen.findByText("No se puede agregar un producto archivado a un pedido.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Producto")).toHaveValue("");
+    expect(mockUpsertOrder).not.toHaveBeenCalled();
+    rendered.unmount();
+    await waitFor(() => expect(report).toHaveBeenCalled());
+    const events = report.mock.calls.flatMap(([, , batch]) => batch);
+    expect(events).toContainEqual(expect.objectContaining({
+      type: "order_validation_rejected",
+      stage: "validation",
+      reason: "archived_product",
+      errorCode: "validation.order.archived_product",
+      productStatus: "archived",
+    }));
+    state.products.pop();
+    report.mockRestore();
+    vi.unstubAllEnvs();
   });
 });
 

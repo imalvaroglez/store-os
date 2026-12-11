@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../../app/StoreProvider";
+import { DevelopmentDiagnosticsNotice } from "../../app/DevelopmentDiagnosticsNotice";
 import {
   resizeImageFile,
   uploadGalleryImage,
@@ -23,6 +24,7 @@ import { slugify, uniqueProductSlug, suggestSkuBase, uniqueProductSku } from "..
 import { uid } from "../../lib/ids";
 import { StaleProductError } from "../../lib/productMerge";
 import { activeCategoriesForStore } from "../../lib/selectors";
+import { createIncidentContext, createOperationalTracker, isDevelopmentIncidentCaptureEnabled, reportOperationalEvents, safeIncidentErrorCode, type IncidentContext, type OperationalEvent, type OperationalEventType } from "../../app/firebase/incidentDiagnostics";
 import {
   MAX_PRODUCT_CATEGORIES,
   MAX_PRODUCT_IMAGES,
@@ -64,6 +66,26 @@ export function ProductForm({
   onFirstCapture?: () => void;
 }) {
   const { state, upsertProduct, activeStore, cloud } = useStore();
+  const diagnostics = useRef<{ context: IncidentContext; tracker: ReturnType<typeof createOperationalTracker> } | null>(null);
+  const saveAttempts = useRef(0);
+  const operationalCaptureEnabled = isDevelopmentIncidentCaptureEnabled(import.meta.env.DEV, import.meta.env.VITE_FIREBASE_PROJECT_ID, import.meta.env.VITE_STORE_OS_DIAGNOSTICS_ENABLED === "true");
+  if (!diagnostics.current) {
+    const tracker = createOperationalTracker();
+    diagnostics.current = { context: createIncidentContext("product", product.storeId, tracker.sessionId), tracker };
+  }
+  const operationalQueue = useRef<OperationalEvent[]>([]);
+  function flushOperational() {
+    if (!operationalCaptureEnabled) return;
+    const current = diagnostics.current!;
+    const events = operationalQueue.current.splice(0, 25);
+    if (events.length) void reportOperationalEvents(current.context, current.tracker.sessionId, events);
+  }
+  const recordOperational = (type: OperationalEventType, fields: Parameters<ReturnType<typeof createOperationalTracker>["event"]>[1] = {}) => {
+    if (!operationalCaptureEnabled) return;
+    const current = diagnostics.current!;
+    operationalQueue.current.push(current.tracker.event(type, fields));
+    if (["editor_create_opened", "editor_edit_opened", "validation_rejected", "save_succeeded", "save_rejected", "draft_saved", "draft_save_failed"].includes(type) || operationalQueue.current.length >= 8) flushOperational();
+  };
   const isTiered = activeStore?.type === "inventory_tiered";
   const [draft, setDraft] = useState<Product>(product);
 
@@ -83,6 +105,15 @@ export function ProductForm({
       for (const s of staged) URL.revokeObjectURL(s.previewUrl);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    recordOperational(state.products.some((item) => item.id === product.id && item.storeId === product.storeId) ? "editor_edit_opened" : "editor_create_opened");
+  }, []);
+  useEffect(() => {
+    const flushOnExit = () => flushOperational();
+    window.addEventListener("pagehide", flushOnExit);
+    return () => { window.removeEventListener("pagehide", flushOnExit); flushOperational(); };
   }, []);
 
   // Numeric inputs as strings, coerced on submit (no NaN into state).
@@ -229,10 +260,12 @@ export function ProductForm({
 
   // ── #124: variant handlers ─────────────────────────────────────────────
   function addColor() {
+    const id = uid("var");
+    recordOperational("variant_added", { variantId: id });
     const now = new Date().toISOString();
     setVariants((vs) => [
       ...vs,
-      { id: uid("var"), color: "", skuSuffix: "", cost: parseAmount(cost), createdAt: now, updatedAt: now },
+      { id, color: "", skuSuffix: "", cost: parseAmount(cost), createdAt: now, updatedAt: now },
     ]);
   }
 
@@ -267,6 +300,7 @@ export function ProductForm({
   // #461 corte 2: sizes under a color. Stock lives PER COMBINATION — the
   // color's own shelf becomes derived (never written) while sizes exist.
   function addSize(variantId: string) {
+    recordOperational("size_added", { variantId });
     const now = new Date().toISOString();
     patchVariant(variantId, {
       sizes: [
@@ -299,6 +333,7 @@ export function ProductForm({
     patchSize(variantId, sizeId, { size, ...(wasAuto ? { skuSuffix: size ? suggestSizeSkuSuffix(size) : "" } : {}) });
   }
   function removeSize(variantId: string, sizeId: string) {
+    recordOperational("size_removed", { variantId, sizeId });
     const variant = variants.find((v) => v.id === variantId);
     if (!variant?.sizes) return;
     const sizes = variant.sizes.filter((s) => s.id !== sizeId);
@@ -320,6 +355,7 @@ export function ProductForm({
   }
 
   function removeColor(id: string) {
+    recordOperational("variant_removed", { variantId: id });
     setVariants((vs) => vs.filter((v) => v.id !== id));
     setVariantStaged((m) => {
       const next = { ...m };
@@ -373,18 +409,27 @@ export function ProductForm({
 
   async function submit() {
     setValidationError(null);
-    const fail = (msg: string) => {
+    const fail = (msg: string, reason: OperationalEvent["reason"] = "invalid_fields") => {
       setValidationError(msg);
       setSaving(false);
+      const code = reason ?? "invalid_fields";
+      recordOperational("validation_rejected", { stage: "validation", reason: code, errorCode: `validation.product.${code}` });
     };
-    if (!draft.name.trim() || saving) return;
+    if (saving) return;
+    if (!draft.name.trim()) {
+      recordOperational("validation_rejected", { stage: "validation", reason: "missing_name", errorCode: "validation.product.missing_name" });
+      return;
+    }
     if (Object.values(variantMoneyDrafts).some((raw) => {
       const amount = parseAmount(raw);
       return raw.trim() !== "" && (amount == null || amount < 0);
-    })) return fail("Los precios y costos no pueden ser negativos.");
+    })) return fail("Los precios y costos no pueden ser negativos.", "invalid_amount");
     // #489: every save moves stock, even without new photos. Lock before
     // the first await so repeated taps cannot replay the same manual delta.
     setSaving(true);
+    const startedAt = performance.now();
+    const attempt = ++saveAttempts.current;
+    recordOperational("save_attempted", { productId: draft.id, productStatus: draft.status ?? "published", attempt });
 
     // Upload staged images first; block save on failure (no half-uploaded state).
     let uploaded: ProductImageType[] = [];
@@ -410,7 +455,8 @@ export function ProductForm({
             };
           })
         );
-      } catch {
+      } catch (error) {
+        recordOperational("save_rejected", { stage: "frontend", errorCode: safeIncidentErrorCode(error, "product", "frontend"), reason: "image_upload_failed", durationMs: Math.max(0, Math.round(performance.now() - startedAt)), attempt });
         setPhotoError("No se pudieron subir las fotos. Revisa tu conexión.");
         setSaving(false);
         return;
@@ -461,7 +507,8 @@ export function ProductForm({
                 return { id: s.id, url, storagePath, width: s.width, height: s.height, order: (variant.photos?.length ?? 0) + idx, isPrimary: false };
               })
             );
-          } catch {
+            } catch (error) {
+              recordOperational("save_rejected", { stage: "frontend", errorCode: safeIncidentErrorCode(error, "product", "frontend"), reason: "image_upload_failed", durationMs: Math.max(0, Math.round(performance.now() - startedAt)), attempt });
             setVariantPhotoError("No se pudieron subir las fotos del color. Revisa tu conexión.");
             setSaving(false);
             return;
@@ -490,13 +537,14 @@ export function ProductForm({
     // placeholder, and blocking save entirely fights the natural "add now,
     // photograph later" flow.
     const willPublish = (draft.status ?? "published") === "published";
+    recordOperational("product_status_selected", { productId: draft.id, productStatus: draft.status ?? "published" });
     // A ficha absorbed by the assisted conversion stays out of sale for good:
     // republishing it would sell the same pieces (and clave) twice.
     if (willPublish && draft.mergedInto) {
-      return fail("Esta ficha está fusionada en otra: sus piezas ya se venden desde la ficha unificada. Déjala en Borrador o Archivada.");
+      return fail("Esta ficha está fusionada en otra: sus piezas ya se venden desde la ficha unificada. Déjala en Borrador o Archivada.", "merged_product");
     }
     if (willPublish) {
-      if (!draft.sku?.trim()) return fail("Para publicar, agrega una clave.");
+      if (!draft.sku?.trim()) return fail("Para publicar, agrega una clave.", "missing_sku");
       const def = defaultTier(activeStore);
       const designPrices = Object.fromEntries(Object.entries(tierPrices).map(([id, value]) => [id, parseAmount(value) ?? 0]));
       const hasPrice = isTiered
@@ -504,25 +552,25 @@ export function ProductForm({
           ? variants.length > 0 && variants.every((variant) => !!variantEffectivePrice(variant, def?.id ?? "", { ...draft, prices: designPrices }))
           : !!parseAmount(tierPrices[def?.id ?? ""])
         : !!parseAmount(price);
-      if (!hasPrice) return fail("Para publicar, define un precio.");
-      if ((draft.categoryIds ?? []).length === 0) return fail("Para publicar, elige al menos una categoría.");
+      if (!hasPrice) return fail("Para publicar, define un precio.", "missing_price");
+      if ((draft.categoryIds ?? []).length === 0) return fail("Para publicar, elige al menos una categoría.", "missing_category");
       // #489 (PO decision, 18-nov): a legacy cover — a bare imageUrl from
       // pre-gallery data — is a valid cover in cloud too, so a published
       // piece can return from Borrador without re-uploading. Pieces with no
       // photo at all keep the gate.
       const hasCover = (merged.length > 0 && merged.some((image) => image.isPrimary)) || !!draft.imageUrl;
       const hasPhoto = cloud ? hasCover : !!draft.imageUrl || (variantsEnabled && merged.length > 0);
-      if (!hasPhoto) return fail("Para publicar, agrega una foto de portada.");
+      if (!hasPhoto) return fail("Para publicar, agrega una foto de portada.", "missing_cover");
       // #124: per-color publish gates (photo, clave, distinct names) on the
       // FINAL array (staged photos already uploaded into finalVariants).
       if (variantsEnabled) {
         if (finalVariants.length === 0) return fail("Activa colores solo cuando agregues al menos uno.");
         const variantError = variantPublishError({ sku: draft.sku, variants: finalVariants });
-        if (variantError) return fail(variantError);
+        if (variantError) return fail(variantError, "variant_invalid");
       }
     }
     if (variantsEnabled && variants.length === 0) {
-      return fail("Agrega al menos un color o desactiva «Se vende por color».");
+      return fail("Agrega al menos un color o desactiva «Se vende por color».", "variant_invalid");
     }
     // #461 corte 2 (PO 22-nov, opción A): per-combination gates run on EVERY
     // save, not just publish — each color×size needs its clave and a
@@ -532,7 +580,7 @@ export function ProductForm({
       // Structural first (duplicate sizes, clave clashes), then the
       // per-combination data gate (confirmed cost).
       const sizesError = combinationPublishError({ sku: draft.sku, variants: finalVariants });
-      if (sizesError) return fail(sizesError);
+      if (sizesError) return fail(sizesError, "combination_invalid");
       for (const variant of finalVariants) {
         for (const size of variant.sizes ?? []) {
           const previous = (product.variants ?? []).find((candidate) => candidate.id === variant.id)
@@ -541,7 +589,7 @@ export function ProductForm({
           // an explicitly cleared known cost) requires a fresh confirmation.
           if (previous && previous.cost === undefined && size.cost === undefined) continue;
           const combinationError = combinationSaveError(variant.color.trim() || "color", variant, size, draft.sku);
-          if (combinationError) return fail(combinationError);
+          if (combinationError) return fail(combinationError, "combination_invalid");
         }
       }
       // #461 (dictamen QA 23-nov, crítico 3): every piece of each color stays
@@ -549,12 +597,12 @@ export function ProductForm({
       // pieces «sin talla», requires the exact split before anything is written.
       for (const variant of variants) {
         const shelfError = shelfNotice(variant);
-        if (shelfError) return fail(shelfError);
+        if (shelfError) return fail(shelfError, "held_stock");
       }
       for (const removed of (product.variants ?? []).filter((loaded) => !variants.some((next) => next.id === loaded.id))) {
         const held = (removed.sizes ?? []).find((size) => heldSizeIds.has(size.id));
         if (held) {
-          return fail(`El color ${removed.color} tiene piezas apartadas en pedidos de su talla ${held.size}. Entrega o cancela esos pedidos antes de quitar el color.`);
+          return fail(`El color ${removed.color} tiene piezas apartadas en pedidos de su talla ${held.size}. Entrega o cancela esos pedidos antes de quitar el color.`, "held_stock");
         }
         // A color with pieces cannot just vanish: they would be lost. Zero it
         // first, or stop selling by color to return them to the design.
@@ -563,6 +611,7 @@ export function ProductForm({
           const count = Math.abs(pieces);
           return fail(
             `El color ${removed.color} todavía tiene ${count} pieza${count === 1 ? "" : "s"}. Deja su existencia en 0 antes de quitarlo, o desactiva «Se vende por color» para devolver sus piezas al diseño.`
+            , "held_stock"
           );
         }
       }
@@ -584,7 +633,7 @@ export function ProductForm({
       const clashes = state.products.some(
         (p) => p.id !== product.id && p.storeId === store.id && (p.sku ?? "").toUpperCase() === sku.toUpperCase()
       );
-      if (clashes) return fail("Esa clave ya la usa otro producto. Elige otra.");
+      if (clashes) return fail("Esa clave ya la usa otro producto. Elige otra.", "sku_conflict");
     }
 
     if (variantsEnabled) {
@@ -622,13 +671,13 @@ export function ProductForm({
         (v.sku ?? "").toUpperCase(),
         ...(v.sizes ?? []).map((s) => (s.sku ?? "").toUpperCase()),
       ]);
-      if (new Set(claves).size !== claves.length) return fail("Dos colores o tallas comparten la misma clave; dale a cada uno su sufijo.");
+      if (new Set(claves).size !== claves.length) return fail("Dos colores o tallas comparten la misma clave; dale a cada uno su sufijo.", "duplicate_variant_sku");
       // #461: also against the colors and tallas of every OTHER ficha — a
       // combination's clave may be a full custom one (it travels in purchases
       // and tickets), so repeating one already in use is ambiguous.
       const inUse = storeClaves(state.products, store.id, product.id);
       const clash = claves.find((clave) => clave && inUse.has(clave));
-      if (clash) return fail(`La clave ${clash} ya la usa otra pieza, color o talla del catálogo. Elige otra.`);
+      if (clash) return fail(`La clave ${clash} ya la usa otra pieza, color o talla del catálogo. Elige otra.`, "sku_conflict");
     }
     const next: Product = {
       ...draft,
@@ -666,12 +715,15 @@ export function ProductForm({
     try {
       // #373: the loaded entity is the BASELINE — the save merges untouched
       // stock/cost with the fresh doc instead of replaying this clone.
-      await upsertProduct(next, product);
+      await upsertProduct(next, product, diagnostics.current!.context);
+      recordOperational("save_succeeded", { productId: next.id, durationMs: Math.max(0, Math.round(performance.now() - startedAt)), attempt });
       onDone();
     } catch (error) {
       // #461: a talla or color that changed existence elsewhere stops the save
       // and says so — a generic "try again" would invite replaying the split.
-      fail(error instanceof StaleProductError ? error.message : "No se pudo guardar. Intenta de nuevo.");
+      recordOperational("save_rejected", { stage: "persistence", errorCode: safeIncidentErrorCode(error, "product", "persistence"), durationMs: Math.max(0, Math.round(performance.now() - startedAt)), reason: error instanceof StaleProductError ? "stale_revision" : "server_rejected", attempt });
+      setValidationError(error instanceof StaleProductError ? error.message : "No se pudo guardar. Intenta de nuevo.");
+      setSaving(false);
     }
   }
 
@@ -695,6 +747,7 @@ export function ProductForm({
 
   return (
     <div className="space-y-4">
+      <DevelopmentDiagnosticsNotice enabled={import.meta.env.DEV && import.meta.env.VITE_FIREBASE_PROJECT_ID === "store-os-dev" && import.meta.env.VITE_STORE_OS_DIAGNOSTICS_ENABLED === "true"} />
       <TextField
         label="Nombre"
         placeholder="Ej. Anillo de plata 925"

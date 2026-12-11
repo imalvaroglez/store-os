@@ -1,5 +1,5 @@
 import { test, expect, type Request } from "@playwright/test";
-import { FORBIDDEN_TELEMETRY_ROUTES } from "../src/app/firebase/rules-allowlist";
+import { APPROVED_FIREBASE_FUNCTION_HOSTS, FORBIDDEN_TELEMETRY_ROUTES } from "../src/app/firebase/rules-allowlist";
 
 // G-P08 runtime gate: no egress to telemetry routes/hosts. The static gate
 // (security-allowlist.gate.test.ts) catches telemetry SDKs/imports; this spec
@@ -42,6 +42,7 @@ test("catalog route makes no request to forbidden telemetry routes or hosts", as
         u.hostname.endsWith("googleapis.com") ||
         u.hostname.endsWith("firebaseapp.com") ||
         u.hostname.endsWith("firebasedatabase.app") ||
+        APPROVED_FIREBASE_FUNCTION_HOSTS.includes(u.hostname as typeof APPROVED_FIREBASE_FUNCTION_HOSTS[number]) ||
         u.hostname === "wa.me" ||
         // Google Fonts CDN: src/index.css @imports the webfont CSS, which then
         // loads the .woff2 files. Design-system typography, not telemetry.

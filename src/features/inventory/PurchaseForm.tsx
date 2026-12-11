@@ -1,5 +1,6 @@
 import { useRef, useEffect, useMemo, useState } from "react";
 import { useStore, newSupplier, newProduct } from "../../app/StoreProvider";
+import { DevelopmentDiagnosticsNotice } from "../../app/DevelopmentDiagnosticsNotice";
 import {
   Button,
   TabList,
@@ -33,6 +34,7 @@ import {
 import { suggestedProductFor } from "../../lib/supplierLinks";
 import { openPurchasePdf } from "../../app/firebase/purchaseDocument";
 import { StalePurchaseError } from "../../app/firebase/firestoreData";
+import { createIncidentContext, createOperationalTracker, isDevelopmentIncidentCaptureEnabled, reportOperationalEvents, safeIncidentErrorCode, type IncidentContext, type OperationalEvent, type OperationalEventType } from "../../app/firebase/incidentDiagnostics";
 import {
   effectivePurchaseStatus,
   isSaleExpense,
@@ -87,9 +89,42 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
   // recent classified record.
   const defaultMethod = lastPaymentMethodUsed({ purchases: state.purchases, expenses: state.expenses });
   const toast = useToast();
+  const diagnostics = useRef<{ purchase: IncidentContext; receiving: IncidentContext; tracker: ReturnType<typeof createOperationalTracker> } | null>(null);
+  const operationalCaptureEnabled = isDevelopmentIncidentCaptureEnabled(import.meta.env.DEV, import.meta.env.VITE_FIREBASE_PROJECT_ID, import.meta.env.VITE_STORE_OS_DIAGNOSTICS_ENABLED === "true");
+  if (!diagnostics.current) {
+    const tracker = createOperationalTracker();
+    diagnostics.current = {
+      purchase: createIncidentContext("purchase", purchase.storeId, tracker.sessionId),
+      receiving: createIncidentContext("receiving", purchase.storeId, tracker.sessionId),
+      tracker,
+    };
+  }
+  const operationalQueues = useRef(new Map<string, { context: IncidentContext; events: OperationalEvent[] }>());
+  function flushOperational(context: IncidentContext) {
+    if (!operationalCaptureEnabled) return;
+    const entry = operationalQueues.current.get(context.operationId);
+    if (!entry) return;
+    const events = entry.events.splice(0, 25);
+    if (entry.events.length === 0) operationalQueues.current.delete(context.operationId);
+    if (events.length) void reportOperationalEvents(context, diagnostics.current!.tracker.sessionId, events);
+  }
+  function recordOperational(context: IncidentContext, type: OperationalEventType, fields: Omit<OperationalEvent, "type" | "sequence" | "elapsedMs"> = {}) {
+    if (!operationalCaptureEnabled) return;
+    const current = diagnostics.current!;
+    const entry = operationalQueues.current.get(context.operationId) ?? { context, events: [] };
+    entry.events.push(current.tracker.event(type, fields));
+    operationalQueues.current.set(context.operationId, entry);
+    if (["editor_create_opened", "editor_edit_opened", "validation_rejected", "save_succeeded", "save_rejected", "draft_saved", "draft_save_failed", "receive_succeeded", "receive_rejected"].includes(type) || entry.events.length >= 8) flushOperational(context);
+  }
   // #373: the revision this form is editing against — advanced on every save
   // so the in-place draft loop stays fresh, rejected when another tab moved on.
   const revisionRef = useRef<number | null>(purchase.revision ?? null);
+  const purchaseAttempts = useRef(0);
+  const receivingAttempts = useRef(0);
+  const miniProductContext = useRef<IncidentContext | null>(null);
+  const miniProductAttempts = useRef(0);
+  const lateExpenseContext = useRef<IncidentContext | null>(null);
+  const lateExpenseAttempts = useRef(0);
   // #373 r2 (hallazgo CRÍTICO de revisión): the expense baseline must be «what
   // the form LAST SAVED», not the frozen opening prop — otherwise every save
   // re-appends the form's own prior expenses as «concurrent» assignments and
@@ -142,6 +177,19 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
     field?.scrollIntoView?.({ block: focusTarget.startsWith("review:") ? "start" : "center" });
     setFocusTarget(null);
   }, [focusTarget, review, activeTicketId]);
+
+  useEffect(() => {
+    const flushAll = () => [...operationalQueues.current.values()].forEach((entry) => flushOperational(entry.context));
+    window.addEventListener("pagehide", flushAll);
+    return () => { window.removeEventListener("pagehide", flushAll); flushAll(); };
+  }, []);
+
+  useEffect(() => {
+    recordOperational(
+      diagnostics.current!.purchase,
+      state.purchases.some((item) => item.id === purchase.id && item.storeId === purchase.storeId) ? "editor_edit_opened" : "editor_create_opened",
+    );
+  }, []);
 
   if (!activeStore) return null;
   const isTiered = activeStore.type === "inventory_tiered";
@@ -307,9 +355,12 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
   }
   function addLine() {
     // Any line change — including adding — invalidates a prior confirmation.
+    recordOperational(diagnostics.current!.purchase, "line_added");
     setDraft(invalidateMismatch({ ...draft, lines: [...draft.lines, { lineId: uid("pl"), ticketId: activeTicket.id, productId: "", name: "", quantity: 1, unitCost: 0 }] }));
   }
   function updateLine(idx: number, patch: Partial<PurchaseLine>) {
+    if (patch.variantId) recordOperational(diagnostics.current!.purchase, "variant_selected", { productId: draft.lines[idx]?.productId, variantId: patch.variantId });
+    if (patch.variantSizeId) recordOperational(diagnostics.current!.purchase, "size_selected", { productId: draft.lines[idx]?.productId, variantId: draft.lines[idx]?.variantId, sizeId: patch.variantSizeId });
     if (patch.unitCost != null) {
       const key = `line:${draft.lines[idx].lineId}`;
       setAmountDrafts((previous) => {
@@ -322,7 +373,9 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
     setDraft(invalidateMismatch({ ...draft, lines: draft.lines.map((l, i) => (i === idx ? { ...l, ...patch } : l)) }));
   }
   function removeLine(idx: number) {
-    const lineId = draft.lines[idx].lineId;
+    const line = draft.lines[idx];
+    const lineId = line.lineId;
+    recordOperational(diagnostics.current!.purchase, "line_removed", { productId: line.productId || undefined, variantId: line.variantId, sizeId: line.variantSizeId });
     setAmountDrafts((previous) => {
       const next = { ...previous };
       delete next[`line:${lineId}`]; delete next[`quantity:${lineId}`];
@@ -397,6 +450,9 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
       return;
     }
     const base = newProduct(activeStore.id);
+    miniProductContext.current = createIncidentContext("product", activeStore.id, diagnostics.current!.tracker.sessionId);
+    miniProductAttempts.current = 0;
+    recordOperational(miniProductContext.current, "editor_create_opened");
     const fullName = line.variant ? `${line.name} ${line.variant}` : line.name;
     setProductDraft({
       ...base,
@@ -408,6 +464,7 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
   }
   function pickProduct(idx: number, productId: string) {
     const product = products.find((p) => p.id === productId);
+    recordOperational(diagnostics.current!.purchase, "product_selected", { productId, productStatus: product?.status ?? "published" });
     if (product) {
       setProductQueries((previous) => ({ ...previous, [draft.lines[idx].lineId!]: product.name }));
       // Linking identifies the product; it does not edit the purchase amount
@@ -457,20 +514,26 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
 
   async function saveDraft(receive = false) {
     if (saving || receiving) return;
+    const purchaseContext = diagnostics.current!.purchase;
+    const receivingContext = diagnostics.current!.receiving;
     if (!cloud) {
+      recordOperational(receive ? receivingContext : purchaseContext, "save_rejected", { stage: "frontend", errorCode: "unknown", reason: "network_unavailable" });
       toast.error("Inicia sesión y conecta Firebase para guardar la compra de inventario.");
       return;
     }
-    if (invalidInput) { showReview(); toast.error("Revisa los importes y las cantidades que estás escribiendo."); return; }
+    if (invalidInput) { recordOperational(purchaseContext, "validation_rejected", { stage: "validation", errorCode: "validation.purchase.invalid_fields", reason: "invalid_fields" }); showReview(); toast.error("Revisa los importes y las cantidades que estás escribiendo."); return; }
     if (incompleteExpenseCount > 0) {
+      recordOperational(purchaseContext, "validation_rejected", { stage: "validation", errorCode: "validation.purchase.incomplete_expense", reason: "incomplete_expense" });
       toast.error("Completa el importe de cada gasto o quita los gastos vacíos.");
       return;
     }
     if (draft.lines.length === 0) {
+      recordOperational(purchaseContext, "validation_rejected", { stage: "validation", errorCode: "validation.purchase.no_purchase_lines", reason: "no_purchase_lines" });
       toast.error("Agrega al menos una pieza.");
       return;
     }
     if (receive && !canReceive) {
+      recordOperational(receivingContext, "validation_rejected", { stage: "validation", errorCode: "validation.receiving.purchase_not_receivable", reason: "purchase_not_receivable" });
       toast.error(blockReason ? `No se puede recibir: ${blockReason}.` : "Resuelve la compra antes de recibir.");
       return;
     }
@@ -498,11 +561,14 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
       updatedAt: nowIso(),
     };
     setSaving(true);
+    const saveStartedAt = performance.now();
+    const attempt = (purchaseAttempts.current += 1);
+    recordOperational(purchaseContext, "save_attempted", { attempt });
     try {
       // #373: revision contract — the save is rejected if the purchase changed
       // in another tab/device since THIS form loaded it (no silent last-wins).
       // The saved revision is kept for the in-place "Borrador guardado" loop.
-      const saved = await upsertPurchase(next, revisionRef.current, baselineRef.current);
+      const saved = await upsertPurchase(next, revisionRef.current, baselineRef.current, purchaseContext);
       // The provider returns the SAVED purchase (with its fresh revision);
       // stay defensive for a void return so the receive step below never
       // depends on it.
@@ -512,6 +578,11 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
         Object.assign(next, saved);
       }
     } catch (e) {
+      recordOperational(purchaseContext, "save_rejected", {
+        stage: "persistence", errorCode: safeIncidentErrorCode(e, "purchase", "persistence"),
+        durationMs: Math.max(0, Math.round(performance.now() - saveStartedAt)),
+        reason: e instanceof StalePurchaseError ? "stale_revision" : "server_rejected", attempt,
+      });
       toast.error(e instanceof StalePurchaseError
         ? e.message
         : "No se pudo guardar la compra. Revisa tu conexión e intenta de nuevo.");
@@ -521,12 +592,18 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
     }
     if (!receive) {
       setDraft(next);
+      recordOperational(purchaseContext, "draft_saved", { durationMs: Math.max(0, Math.round(performance.now() - saveStartedAt)), attempt });
       toast.success("Borrador guardado.");
       return;
     }
+    recordOperational(purchaseContext, "save_succeeded", { durationMs: Math.max(0, Math.round(performance.now() - saveStartedAt)), attempt });
     setReceiving(true);
+    const receiveStartedAt = performance.now();
+    const receiveAttempt = (receivingAttempts.current += 1);
+    recordOperational(receivingContext, "receive_attempted", { attempt: receiveAttempt });
     try {
-      const result = await receivePurchase(next);
+      const result = await receivePurchase(next, receivingContext);
+      recordOperational(receivingContext, "receive_succeeded", { durationMs: Math.max(0, Math.round(performance.now() - receiveStartedAt)), attempt: receiveAttempt, ...(result === "already" ? { reason: "already_saved" as const } : {}) });
       toast.success(
         result === "already"
           ? "Esta compra ya había sido recibida; el inventario no cambió."
@@ -534,6 +611,10 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
       );
       onDone();
     } catch (e) {
+      recordOperational(receivingContext, "receive_rejected", {
+        stage: "persistence", errorCode: safeIncidentErrorCode(e, "receiving", "persistence"),
+        durationMs: Math.max(0, Math.round(performance.now() - receiveStartedAt)), reason: "server_rejected", attempt: receiveAttempt,
+      });
       toast.error(e instanceof Error && !("code" in e) && e.message ? e.message : "No se pudo recibir la mercancía. Intenta de nuevo.");
     } finally {
       setReceiving(false);
@@ -544,15 +625,21 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
   // transaction; the received inventory snapshot never changes.
   async function saveLateExpense() {
     if (!lateExpense) return;
+    const context = lateExpenseContext.current ?? createIncidentContext("receiving", draft.storeId, diagnostics.current!.tracker.sessionId);
     const parsed = parseAmount(lateAmountDraft);
     if (parsed == null || parsed <= 0) {
+      recordOperational(context, "validation_rejected", { stage: "validation", reason: "invalid_amount", errorCode: "validation.receiving.invalid_amount" });
       toast.error("Escribe un importe mayor que cero.");
       return;
     }
     const amount = moneyToCents(parsed) / 100;
+    const startedAt = performance.now();
+    const attempt = (lateExpenseAttempts.current += 1);
+    recordOperational(context, "save_attempted", { attempt });
     setSavingLate(true);
     try {
-      const updated = await adjustReceivedPurchase(draft, { ...lateExpense, amount });
+      const updated = await adjustReceivedPurchase(draft, { ...lateExpense, amount }, context);
+      recordOperational(context, "save_succeeded", { durationMs: Math.max(0, Math.round(performance.now() - startedAt)), attempt });
       setDraft((d) => ({
         ...d,
         sourcingExpenses: updated.sourcingExpenses,
@@ -563,6 +650,7 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
       setLateAmountDraft("");
       toast.success("Gasto agregado a la compra recibida.");
     } catch (e) {
+      recordOperational(context, "save_rejected", { stage: "persistence", errorCode: safeIncidentErrorCode(e, "receiving", "persistence"), reason: "server_rejected", durationMs: Math.max(0, Math.round(performance.now() - startedAt)), attempt });
       toast.error(e instanceof Error && !("code" in e) && e.message ? e.message : "No se pudo guardar el gasto. Revisa tu conexión e intenta de nuevo.");
     } finally {
       setSavingLate(false);
@@ -588,6 +676,9 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
       return;
     }
     setBulkCreating(true);
+    const startedAt = performance.now();
+    const attempt = (purchaseAttempts.current += 1);
+    recordOperational(diagnostics.current!.purchase, "save_attempted", { attempt });
     try {
       // `products` is the store-scoped selector (never raw state.products).
       // The SKU generator sees the accumulated batch so two lines with the
@@ -617,10 +708,15 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
       });
       // The batch itself must carry the invalidation, not just local state.
       const next: Purchase = invalidateMismatch({ ...draft, lines, subtotal: merchandise, updatedAt: nowIso() });
-      await createDraftProductsForPurchase(batchProducts, next);
+      await createDraftProductsForPurchase(batchProducts, next, diagnostics.current!.purchase);
       setDraft(next);
+      recordOperational(diagnostics.current!.purchase, "save_succeeded", { durationMs: Math.max(0, Math.round(performance.now() - startedAt)), attempt });
       toast.success(`${batchProducts.length} ${batchProducts.length === 1 ? "producto creado" : "productos creados"} y vinculados.`);
-    } catch {
+    } catch (error) {
+      recordOperational(diagnostics.current!.purchase, "save_rejected", {
+        stage: "persistence", errorCode: safeIncidentErrorCode(error, "purchase", "persistence"),
+        reason: "server_rejected", durationMs: Math.max(0, Math.round(performance.now() - startedAt)), attempt,
+      });
       toast.error("No se pudo crear el lote. Revisa tu conexión e intenta de nuevo.");
     } finally {
       setBulkCreating(false);
@@ -821,6 +917,7 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
 
   return (
     <div className="mx-auto max-w-5xl space-y-5">
+      <DevelopmentDiagnosticsNotice enabled={import.meta.env.DEV && import.meta.env.VITE_FIREBASE_PROJECT_ID === "store-os-dev" && import.meta.env.VITE_STORE_OS_DIAGNOSTICS_ENABLED === "true"} />
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         <TextField label="Nombre de la compra" placeholder="Ej. Centro joyero — 30 de octubre" value={draft.name ?? ""} disabled={editDisabled} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
         <Card className="p-3! bg-surface-muted! text-sm">
@@ -1231,7 +1328,11 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
               </p>
             </div>
             {!lateExpense && (
-              <Button size="sm" variant="secondary" onClick={() => setLateExpense({ id: uid("pe"), category: "customer_delivery", amount: 0 })}>
+              <Button size="sm" variant="secondary" onClick={() => {
+                lateExpenseContext.current = createIncidentContext("receiving", draft.storeId, diagnostics.current!.tracker.sessionId);
+                setLateExpense({ id: uid("pe"), category: "customer_delivery", amount: 0 });
+                recordOperational(lateExpenseContext.current, "editor_create_opened");
+              }}>
                 + Agregar gasto después de recibir
               </Button>
             )}
@@ -1280,7 +1381,10 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
                 onChange={(e) => setLateExpense({ ...lateExpense!, description: e.target.value || undefined })}
               />
               <div className="flex gap-2">
-                <Button size="sm" variant="ghost" disabled={savingLate} onClick={() => { setLateExpense(null); setLateAmountDraft(""); }}>
+                <Button size="sm" variant="ghost" disabled={savingLate} onClick={() => {
+                  if (lateExpenseContext.current) recordOperational(lateExpenseContext.current, "editor_cancelled");
+                  setLateExpense(null); setLateAmountDraft("");
+                }}>
                   Cancelar
                 </Button>
                 <Button size="sm" disabled={savingLate} onClick={() => void saveLateExpense()}>
@@ -1388,11 +1492,22 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
             isTiered={isTiered}
             tiers={tiersForStore(activeStore)}
             onDone={async (saved) => {
-              await upsertProduct({
-                ...saved,
-                slug: uniqueProductSlug(products, activeStore.id, saved.id, slugify(saved.name), saved.slug),
-                ...(isTiered ? { quantityOnHand: saved.quantityOnHand ?? 0 } : {}),
-              });
+              const context = miniProductContext.current ?? createIncidentContext("product", activeStore.id);
+              const startedAt = performance.now();
+              const attempt = ++miniProductAttempts.current;
+              recordOperational(context, "product_status_selected", { productId: saved.id, productStatus: saved.status ?? "draft" });
+              recordOperational(context, "save_attempted", { productId: saved.id, productStatus: saved.status ?? "draft", attempt });
+              try {
+                await upsertProduct({
+                  ...saved,
+                  slug: uniqueProductSlug(products, activeStore.id, saved.id, slugify(saved.name), saved.slug),
+                  ...(isTiered ? { quantityOnHand: saved.quantityOnHand ?? 0 } : {}),
+                }, undefined, context);
+              } catch (error) {
+                recordOperational(context, "save_rejected", { stage: "persistence", errorCode: safeIncidentErrorCode(error, "product", "persistence"), reason: "server_rejected", durationMs: Math.max(0, Math.round(performance.now() - startedAt)), attempt });
+                throw error;
+              }
+              recordOperational(context, "save_succeeded", { productId: saved.id, durationMs: Math.max(0, Math.round(performance.now() - startedAt)), attempt });
               setProductQueries((previous) => ({ ...previous, [draft.lines[productLineIdx].lineId!]: saved.name }));
               // Creating a product links it to the line but never rewrites
               // the ticket's captured text or cost (#206): the mini form was

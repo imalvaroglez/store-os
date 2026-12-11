@@ -191,7 +191,11 @@ jobs:
           sudo apt-get update && sudo apt-get install -y age trash-cli
           npm run test:backup:emulator
       - name: Firestore rules tests (emulator)
-        run: npm run test:rules
+        run: |
+          # Keep the diagnostic switch test-only and local to the Functions emulator.
+          printf 'STORE_OS_DIAGNOSTICS_ENABLED=true\n' > functions/.env.store-os-dev
+          trap 'rm -f functions/.env.store-os-dev' EXIT
+          npm run test:rules
       - name: E2E with Firebase Emulator
         env:
           # The dev server still needs a complete Firebase config to initialize
