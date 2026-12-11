@@ -1,9 +1,5 @@
 # Guía de diseño del panel
 
-## Carga operativa y estados de atención
-
-La UI separa preparación normal de una incidencia que requiere intervención. Un aviso explica la condición observada, su impacto concreto y la acción disponible; no vuelve a solicitar pasos concluidos ni presenta datos faltantes ordinarios como fallas. Mantén visible la incertidumbre financiera que afecte el cierre, la conciliación o el reparto. No agregues formularios o comprobaciones manuales sin necesidad operativa demostrada; automatiza la complejidad en Store OS y conserva contexto al resolver una excepción.
-
 Cómo se compone una vista del panel de Store OS. La referencia viva es la
 vista **Pedidos**: si una pantalla nueva no se ve como su familia, está mal.
 Esta guía existe porque llegaron a convivir dos anchos de contenido y bloques
