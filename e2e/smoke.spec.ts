@@ -515,6 +515,92 @@ test("orders can be searched and filtered by KPI", async ({ sharedPage: page }) 
   expect(firstTitle!.y - (searchBox!.y + searchBox!.height)).toBeGreaterThanOrEqual(16);
 });
 
+test("#806 repeated order-list hydration keeps each payment total with its source order", async ({ sharedPage: page }) => {
+  const suffix = `qa806-${Date.now()}`;
+  const targetId = `e2e_806_target_${suffix}1`;
+  const neighborId = `e2e_806_neighbor_${suffix}2`;
+  const targetName = `Objetivo ${suffix}`;
+  const now = new Date().toISOString();
+  const order = (id: string, customerName: string, unitPrice: number, receivedCents: number, orderStatus: "confirmed" | "cancelled") => ({
+    id,
+    storeId: "store_santi",
+    customerId: "cust_santi_1",
+    customerName,
+    items: [{ lineId: `${id}-line`, productName: `Producto ${suffix}`, quantity: 1, unitPrice, subtotal: unitPrice }],
+    deposit: 0,
+    paymentsReceivedCents: receivedCents,
+    paymentsRevision: 1,
+    orderStatus,
+    paymentStatus: "paid",
+    createdAt: now,
+    updatedAt: now,
+    schemaVersion: 2,
+  });
+
+  await gotoSantiHome(page);
+  await writeEmulatorDocAsOwner("orders", targetId, order(targetId, targetName, 900, 30000, "confirmed"));
+  await writeEmulatorDocAsOwner("orders", neighborId, order(neighborId, `Vecino ${suffix}`, 500, 50000, "cancelled"));
+
+  const auth = await adminToken("admin@store.os", "password123");
+  const sourceResponse = await fetch(`${FIRESTORE_REST}/orders/${targetId}`, {
+    headers: { Authorization: `Bearer ${auth.token}` },
+  });
+  const sourceText = await sourceResponse.text();
+  expect(sourceResponse.ok, sourceText).toBe(true);
+  const source = JSON.parse(sourceText) as { fields?: Record<string, { integerValue?: string }> };
+  expect(source.fields?.paymentsReceivedCents?.integerValue).toBe("30000");
+  expect(source.fields?.paymentsRevision?.integerValue).toBe("1");
+
+  for (let load = 0; load < 5; load += 1) {
+    await gotoSantiHome(page);
+    await page.evaluate((marker: string) => {
+      const windowWithSamples = window as Window & { __qa806TargetCardSamples?: string[] };
+      windowWithSamples.__qa806TargetCardSamples = [];
+      const capture = () => {
+        for (const heading of document.querySelectorAll("h3")) {
+          if (!heading.textContent?.includes(marker)) continue;
+          const card = heading.closest(".bg-surface");
+          if (card?.textContent && /recibido/i.test(card.textContent)) {
+            windowWithSamples.__qa806TargetCardSamples?.push(card.innerText);
+          }
+        }
+      };
+      new MutationObserver(capture).observe(document.body, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+      });
+      capture();
+    }, targetName);
+    await page.getByRole("button", { name: /^Ventas/ }).click();
+    await page.getByRole("button", { name: "Pedidos", exact: true }).click();
+    await page.getByLabel("Buscar pedidos").fill(suffix);
+    const targetHeading = page.getByRole("heading", {
+      name: `#${orderReference(targetId)} · ${targetName}`,
+    });
+    const neighborHeading = page.getByRole("heading", {
+      name: `#${orderReference(neighborId)} · Vecino ${suffix}`,
+    });
+    await expect(targetHeading).toBeVisible();
+    const targetCard = targetHeading.locator("xpath=ancestor::div[contains(@class, 'bg-surface')][1]");
+    const neighborCard = neighborHeading.locator("xpath=ancestor::div[contains(@class, 'bg-surface')][1]");
+    await expect(neighborCard.getByText("$500.00", { exact: true })).toHaveCount(2);
+    await expect(targetCard.getByText("$300.00", { exact: true })).toBeVisible();
+    await expect(targetCard.getByText("$600.00", { exact: true })).toBeVisible();
+    await expect(targetCard.getByText("$500.00", { exact: true })).toHaveCount(0);
+
+    const samples = await page.evaluate(() =>
+      (window as Window & { __qa806TargetCardSamples?: string[] }).__qa806TargetCardSamples ?? []
+    );
+    expect(samples.length, `load ${load + 1} should capture the target card after its payment rows render`).toBeGreaterThan(0);
+    for (const sample of samples) {
+      expect(sample, `load ${load + 1} transient card sample`).toContain("$300.00");
+      expect(sample, `load ${load + 1} transient card sample`).toContain("$600.00");
+      expect(sample, `load ${load + 1} transient card sample`).not.toContain("$500.00");
+    }
+  }
+});
+
 test("una zona vacía de una tarjeta cancelada no ejecuta la acción del pedido vecino (#715)", async ({ sharedPage: page }, testInfo) => {
   const suffix = `hitbox-${Date.now()}`;
   const cancelledId = `e2e_715_cancelled_${Date.now()}`;
