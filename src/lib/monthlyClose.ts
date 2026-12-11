@@ -38,6 +38,8 @@ export type MonthlyCloseCoverage = {
   /** #524: cortes whose sold (or written-off) pieces carry no known cost —
    * the sale counts, the cost/loss stays pending, never invented. */
   pointCortesWithoutCost: Array<{ corteId: string; pointName?: string; pendingUnits: number }>;
+  /** Closed-period cut corrections awaiting one explicit booking in an open month. */
+  pendingPointAdjustments: Array<{ correctionId: string; sourcePeriod: string; pointId: string }>;
   /** #630: lines that adopted the catalog cost as a TRANSITION base — the
    * merchandise was registered before the historical-cost policy existed and
    * no capture is ever coming. Informational (visible procedence), never a
@@ -280,6 +282,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     unreadableData: [],
     unreadableExpenses: [],
     pointCortesWithoutCost: [],
+    pendingPointAdjustments: [],
     linesWithInheritedCost: [],
     complete: true,
   };
@@ -724,6 +727,46 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
   const METHOD_LABEL: Record<string, string> = { cash: "efectivo", transfer: "transferencia" };
   for (const op of inputs.pointOperations ?? []) {
     if (op.storeId !== storeId) continue;
+    if ((op.kind === "correccion" || op.kind === "anulacion") && op.financialAdjustment?.status === "pending" &&
+        op.financialAdjustment.sourcePeriod <= monthKey) {
+      coverage.pendingPointAdjustments.push({
+        correctionId: op.id,
+        sourcePeriod: op.financialAdjustment.sourcePeriod,
+        pointId: op.pointId,
+      });
+    }
+    if (op.kind === "ajuste_financiero" && op.date && cdmxMonthKey(op.date) === monthKey) {
+      const delta = op.delta;
+      if (!delta?.complete || ![delta.grossSaleCents, delta.soldCostCents, delta.commissionCents, delta.writeOffCostCents].every(Number.isSafeInteger)) {
+        coverage.unreadableData.push({ orderId: op.id, reference: op.id, reason: "ajuste financiero sin desglose completo" });
+        continue;
+      }
+      const pointName = pointNameOf(op.pointId) ?? "punto";
+      salesCents += delta.grossSaleCents!;
+      pointSalesCents += delta.grossSaleCents!;
+      details.sales.push({
+        date: op.date, kind: "sale", reference: op.id,
+        concept: `Ajuste de venta en punto · ${pointName}`,
+        amountCents: delta.grossSaleCents!, evidence: "verified",
+      });
+      costCents += delta.soldCostCents!;
+      if (delta.soldCostCents !== 0) details.costs.push({
+        date: op.date, kind: "cost", reference: op.id,
+        concept: `Ajuste de costo de venta en punto · ${pointName}`,
+        amountCents: -delta.soldCostCents!, evidence: "verified",
+      });
+      expensesCents += delta.commissionCents! + delta.writeOffCostCents!;
+      if (delta.commissionCents !== 0) details.expenses.push({
+        date: op.date, kind: "expense", reference: op.id,
+        concept: `Ajuste de comisión de punto · ${pointName}`,
+        amountCents: -delta.commissionCents!, evidence: "verified",
+      });
+      if (delta.writeOffCostCents !== 0) details.expenses.push({
+        date: op.date, kind: "expense", reference: op.id,
+        concept: `Ajuste de costo de bajas en punto · ${pointName}`,
+        amountCents: -delta.writeOffCostCents!, evidence: "verified",
+      });
+    }
     if (op.kind === "corte" && op.status !== "anulado" && op.effectiveDate && cdmxMonthKey(op.effectiveDate) === monthKey) {
       const pointName = pointNameOf(op.pointId) ?? "punto";
       const totals = op.totals;
@@ -793,6 +836,26 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
         evidence: "verified",
       });
     }
+    if (op.kind === "devolucion" && op.date && cdmxMonthKey(op.date) === monthKey && Number.isSafeInteger(op.amountCents) && op.amountCents! > 0) {
+      const amount = op.amountCents!;
+      collectionsCents -= amount;
+      if (op.method === "transfer") transferCollectionsCents -= amount;
+      else if (op.method === "cash") cashCollectionsCents -= amount;
+      const bucket = groupTotals.get("cobros_de_puntos") ?? { totalCents: 0, count: 0 };
+      bucket.totalCents -= amount;
+      bucket.count += 1;
+      groupTotals.set("cobros_de_puntos", bucket);
+      details.collections.push({
+        date: op.date,
+        kind: "collection",
+        reference: `Devolución de saldo en ${pointNameOf(op.pointId) ?? "punto"} · ${op.date}`,
+        sourceId: op.id,
+        collectionMethod: op.method,
+        concept: `Devolución de saldo · ${METHOD_LABEL[op.method ?? ""] ?? ""}`.trim(),
+        amountCents: -amount,
+        evidence: "verified",
+      });
+    }
   }
 
   const adjustments = (inputs.historicalAdjustments ?? []).filter((entry) =>
@@ -859,6 +922,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     coverage.unreadableData.length === 0 &&
     coverage.unreadableExpenses.length === 0 &&
     coverage.pointCortesWithoutCost.length === 0;
+  coverage.complete = coverage.complete && coverage.pendingPointAdjustments.length === 0;
 
   return {
     month,

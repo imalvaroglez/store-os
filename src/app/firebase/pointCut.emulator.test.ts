@@ -4,7 +4,7 @@
 // production would. The happy path is the issue's own worked example.
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
-import { connectFirestoreEmulator, deleteDoc, doc, getDoc, setDoc, updateDoc, type Firestore } from "firebase/firestore";
+import { connectFirestoreEmulator, doc, getDoc, setDoc, updateDoc, type Firestore } from "firebase/firestore";
 import { initializeFirestore } from "firebase/firestore";
 import { initializeApp, type FirebaseApp } from "firebase/app";
 import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from "firebase/auth";
@@ -263,10 +263,39 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
     })).rejects.toMatchObject({ code: "functions/already-exists" });
   });
 
-  it("anular un corte YA COBRADO se rechaza", async () => {
-    await expect(callCutLegacy(operator.app, "annulPointCut", {
-      storeId: "pt-store", pointId: PT, corteId: "corte_cut-1", intentId: "annul-1", motive: "Error de captura",
-    })).rejects.toThrow(/cobrado no se puede anular/i);
+  it("anular un corte cobrado conserva el recibo, repone la entrada y deja saldo a favor", async () => {
+    const storeId = "pt601-annul-paid";
+    const pointId = `${storeId}__mostrador`;
+    const productId = `${storeId}-product`;
+    const entryId = `${storeId}-entry`;
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, `adminStores/${storeId}`), { ownerUid: "tx-user", memberUids: ["tx-user", operator.uid] });
+      await setDoc(doc(fs, `points/${pointId}`), { id: pointId, storeId, name: "Mostrador", active: true });
+      await setDoc(doc(fs, `products/${productId}`), { id: productId, storeId, name: "Reloj", isPublic: false, quantityOnHand: 0 });
+      await setDoc(doc(fs, `pointEntries/${entryId}`), {
+        id: entryId, storeId, pointId, productId, productName: "Reloj", entryDate: "2026-12-01",
+        quantity: 1, consumedQty: 0, markedPriceCents: 10_000, unitCostCents: 5_000, createdAt: NOW, updatedAt: NOW,
+      });
+    });
+    await sellPoint();
+    await callCutLegacy(operator.app, "registerPointCutPayment", {
+      storeId, pointId, corteId: "corte_601_paid_annul_cut", intentId: "601_paid_annul_receipt", method: "cash", date: "2026-12-11",
+    });
+    const annulled = await callCutLegacy(operator.app, "annulPointCut", {
+      storeId, pointId, corteId: "corte_601_paid_annul_cut", intentId: "601_paid_annul", motive: "Error de captura",
+    });
+    expect(annulled.data).toMatchObject({ registered: true });
+    expect((await getDoc(doc(holder.db, `pointOperations/corte_601_paid_annul_cut`))).data()).toMatchObject({ status: "anulado", creditAvailableCents: 8_000 });
+    expect((await getDoc(doc(holder.db, `pointOperations/cobro_601_paid_annul_receipt`))).data()).toMatchObject({ amountCents: 8_000 });
+    expect((await getDoc(doc(holder.db, `pointEntries/${entryId}`))).data()?.consumedQty).toBe(0);
+
+    async function sellPoint() {
+      return callCutLegacy(operator.app, "registerPointCut", {
+        storeId, pointId, intentId: "601_paid_annul_cut", effectiveDate: "2026-12-10", commissionRate: 0.2,
+        lines: [{ productId, markedPriceCents: 10_000, soldQty: 1 }], writeOffs: [],
+      });
+    }
   });
 
   it("anulación del último corte sin cobrar repone las MISMAS entradas", async () => {
@@ -372,10 +401,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
     })).rejects.toThrow();
   });
 
-  // --- Dictamen QA #524 (22-nov) — Mayor 2: sealed months are enforced by the
-  // SERVER, not the UI: an annulment/backdated cut/payment of a closed month
-  // is rejected inside the transaction with no partial writes.
-  it("un corte de un mes SELLADO no se puede anular: rechazo de servidor sin escrituras (repro QA)", async () => {
+  // #601: physical correction is allowed after a close; sealed financial
+  // totals stay immutable and the difference is booked later in an open month.
+  it("#601 anula un corte de mes sellado, repone existencia y deja ajuste financiero pendiente", async () => {
+    const before = (await getDoc(doc(holder.db, "pointEntries/pe-cut-1"))).data()!.consumedQty;
     await callCutLegacy(operator.app, "registerPointCut", {
       storeId: "pt-store", pointId: PT, intentId: "cut-sealed", effectiveDate: "2026-11-20",
       commissionRate: 0.2,
@@ -387,13 +416,17 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
         status: "authorized", createdAt: NOW, updatedAt: NOW,
       });
     });
+    const closeBefore = (await getDoc(doc(holder.db, "closes/close-2026-11"))).data();
     await expect(callCutLegacy(operator.app, "annulPointCut", {
       storeId: "pt-store", pointId: PT, corteId: "corte_cut-sealed", intentId: "annul-sealed", motive: "Prueba del guard",
-    })).rejects.toThrow(/mes cerrado|sellado|cerrado/i);
-    // No partial writes: the corte keeps its status and NO anulación exists.
+    })).resolves.toMatchObject({ data: { registered: true, financialAdjustmentPending: true } });
     const op = (await getDoc(doc(holder.db, "pointOperations/corte_cut-sealed"))).data()!;
-    expect(op.status).toBe("pendiente_de_cobro");
-    expect((await getDoc(doc(holder.db, "pointOperations/anul_annul-sealed"))).exists()).toBe(false);
+    expect(op.status).toBe("anulado");
+    expect((await getDoc(doc(holder.db, "pointOperations/anul_annul-sealed"))).data()).toMatchObject({
+      kind: "anulacion", financialAdjustment: { sourcePeriod: "2026-11", status: "pending" },
+    });
+    expect((await getDoc(doc(holder.db, "pointEntries/pe-cut-1"))).data()!.consumedQty).toBe(before);
+    expect((await getDoc(doc(holder.db, "closes/close-2026-11"))).data()).toEqual(closeBefore);
   });
 
 
@@ -468,11 +501,28 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
   // with a payment date in an OPEN month is accepted (the close fixed the
   // month's money; collecting later is the normal flow).
   it("M2: cobro de un corte de mes sellado con fecha en mes ABIERTO se acepta", async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "pointEntries/pe-cut-m2"), {
+        id: "pe-cut-m2", storeId: "pt-store", pointId: PT, productId: "p1", productName: "Reloj",
+        entryDate: "2027-03-01", quantity: 1, consumedQty: 0, markedPriceCents: 10000,
+        unitCostCents: 5000, createdAt: NOW, updatedAt: NOW,
+      });
+    });
+    await callCutLegacy(operator.app, "registerPointCut", {
+      storeId: "pt-store", pointId: PT, intentId: "cut-m2-sealed", effectiveDate: "2027-03-10",
+      commissionRate: 0.2, lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 1 }],
+    });
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "closes/close-m2-2027-03"), {
+        id: "close-m2-2027-03", storeId: "pt-store", period: "2027-03",
+        status: "authorized", createdAt: NOW, updatedAt: NOW,
+      });
+    });
     const pay = await callCutLegacy(operator.app, "registerPointCutPayment", {
-      storeId: "pt-store", pointId: PT, corteId: "corte_cut-sealed", intentId: "pay-sealed-open", date: "2026-12-03", method: "cash",
+      storeId: "pt-store", pointId: PT, corteId: "corte_cut-m2-sealed", intentId: "pay-sealed-open", date: "2027-04-03", method: "cash",
     });
     expect(resData(pay)).toMatchObject({ registered: true });
-    const corte = (await getDoc(doc(holder.db, "pointOperations/corte_cut-sealed"))).data()!;
+    const corte = (await getDoc(doc(holder.db, "pointOperations/corte_cut-m2-sealed"))).data()!;
     expect(corte.status).toBe("cobrado");
   });
 
@@ -619,12 +669,219 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       return { storeId, pointId, productId };
     }
 
-    function sell(point: { storeId: string; pointId: string; productId: string }, intentId: string, effectiveDate: string, soldQty: number) {
+    function sell(point: { storeId: string; pointId: string; productId: string }, intentId: string, effectiveDate: string, soldQty: number, commissionRate = 0.2) {
       return callCutLegacy(operator.app, "registerPointCut", {
-        storeId: point.storeId, pointId: point.pointId, intentId, effectiveDate, commissionRate: 0.2,
+        storeId: point.storeId, pointId: point.pointId, intentId, effectiveDate, commissionRate,
         lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty }], writeOffs: [],
       });
     }
+
+    it("#601 conserva cobros parciales en sus fechas y solo marca cobrado al completar el neto", async () => {
+      const point = await seedPoint("pt601-partial-payment", [{ id: "pe601-partial-payment", entryDate: "2026-12-01", quantity: 2 }]);
+      await sell(point, "601_partial_cut", "2026-12-10", 1);
+      const first = await callCut(operator.app, "registerPointCutPayment", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_601_partial_cut", intentId: "601_partial_1",
+        amountCents: 3_000, method: "cash", date: "2026-12-11",
+      });
+      expect(resData(first)).toMatchObject({ registered: true, amountCents: 3_000, date: "2026-12-11", method: "cash", remainingDueCents: 5_000 });
+      expect(await opOf("corte_601_partial_cut")).toMatchObject({ status: "pendiente_de_cobro" });
+      const afterFirst = await pointState(point);
+      await expect(callCut(operator.app, "registerPointCutPayment", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_601_partial_cut", intentId: "601_partial_overpay",
+        amountCents: 5_001, method: "cash", date: "2026-12-11",
+      })).rejects.toMatchObject({ code: "functions/failed-precondition" });
+      expect(await pointState(point)).toEqual(afterFirst);
+
+      const retry = await callCut(operator.app, "registerPointCutPayment", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_601_partial_cut", intentId: "601_partial_1",
+        amountCents: 3_000, method: "cash", date: "2026-12-11",
+      });
+      expect(resData(retry)).toMatchObject({ registered: false, alreadyRegistered: true, amountCents: 3_000, remainingDueCents: 5_000 });
+      expect(await pointState(point)).toEqual(afterFirst);
+
+      const second = await callCut(operator.app, "registerPointCutPayment", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_601_partial_cut", intentId: "601_partial_2",
+        amountCents: 5_000, method: "transfer", date: "2026-12-12",
+      });
+      expect(resData(second)).toMatchObject({ registered: true, amountCents: 5_000, date: "2026-12-12", method: "transfer", remainingDueCents: 0 });
+      expect(await opOf("corte_601_partial_cut")).toMatchObject({ status: "cobrado" });
+      expect(await opOf("cobro_601_partial_1")).toMatchObject({ amountCents: 3_000, date: "2026-12-11", method: "cash" });
+      expect(await opOf("cobro_601_partial_2")).toMatchObject({ amountCents: 5_000, date: "2026-12-12", method: "transfer" });
+      const close = monthlyClose({
+        storeId: point.storeId, month: { year: 2026, month: 12 }, orders: [], paymentsByOrder: {}, expenses: [],
+        pointOperations: [await opOf("corte_601_partial_cut"), await opOf("cobro_601_partial_1"), await opOf("cobro_601_partial_2")] as any,
+        points: [{ id: point.pointId, name: "Mostrador centro" }],
+      });
+      expect(close.collectionsCents).toBe(8_000);
+      expect(close.details.collections.map((row) => row.date).sort()).toEqual(["2026-12-11", "2026-12-12"]);
+    });
+
+    it("#601 serializa dos cobros parciales concurrentes contra el saldo vigente", async () => {
+      const point = await seedPoint("pt601-partial-race", [{ id: "pe601-partial-race", entryDate: "2026-12-01", quantity: 2 }]);
+      await sell(point, "601_race_cut", "2026-12-10", 1);
+      const payment = (intentId: string) => callCut(operator.app, "registerPointCutPayment", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_601_race_cut", intentId,
+        amountCents: 5_000, method: "cash", date: "2026-12-11",
+      });
+      const results = await Promise.allSettled([payment("601_race_a"), payment("601_race_b")]);
+      expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+      expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
+      const payments = (await pointState(point)).operations.filter((op) => op.kind === "cobro");
+      expect(payments).toHaveLength(1);
+      expect(payments[0].amountCents).toBe(5_000);
+      expect(await opOf("corte_601_race_cut")).toMatchObject({ status: "pendiente_de_cobro", amountReceivedCents: 5_000, remainingDueCents: 3_000 });
+    });
+
+    it("#601 corrige un corte cobrado conservando su recibo y cobra solo la diferencia", async () => {
+      const point = await seedPoint("pt601-paid-correction", [{ id: "pe601-paid-correction", entryDate: "2026-12-01", quantity: 2 }]);
+      await sell(point, "601_paid_cut", "2026-12-10", 1);
+      await callCutLegacy(operator.app, "registerPointCutPayment", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_601_paid_cut", intentId: "601_paid_receipt",
+        method: "cash", date: "2026-12-11",
+      });
+      const correction = await callCutLegacy(operator.app, "correctPointCut", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_601_paid_cut", intentId: "601_paid_correction",
+        motive: "Precio registrado incorrectamente",
+        lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 2 }], writeOffs: [],
+      });
+      expect(correction.data).toMatchObject({ corrected: true, corteId: "corte_corr_601_paid_correction" });
+      expect(await opOf("corte_601_paid_cut")).toMatchObject({ status: "anulado", replacedByCorteId: "corte_corr_601_paid_correction" });
+      expect(await opOf("cobro_601_paid_receipt")).toMatchObject({ amountCents: 8_000, date: "2026-12-11", method: "cash" });
+      expect(await opOf("corte_corr_601_paid_correction")).toMatchObject({ status: "pendiente_de_cobro", amountReceivedCents: 8_000, remainingDueCents: 8_000 });
+      const finalPayment = await callCut(operator.app, "registerPointCutPayment", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_corr_601_paid_correction", intentId: "601_paid_delta",
+        amountCents: 8_000, method: "transfer", date: "2026-12-12",
+      });
+      expect(resData(finalPayment)).toMatchObject({ registered: true, amountCents: 8_000, remainingDueCents: 0 });
+      const close = monthlyClose({
+        storeId: point.storeId, month: { year: 2026, month: 12 }, orders: [], paymentsByOrder: {}, expenses: [],
+        pointOperations: [await opOf("corte_601_paid_cut"), await opOf("corte_corr_601_paid_correction"), await opOf("cobro_601_paid_receipt"), await opOf("cobro_601_paid_delta")] as any,
+        points: [{ id: point.pointId, name: "Mostrador centro" }],
+      });
+      expect(close.collectionsCents).toBe(16_000);
+      expect(close.details.collections.map((row) => row.date).sort()).toEqual(["2026-12-11", "2026-12-12"]);
+    });
+
+    it("#601 aplica crédito y devuelve un remanente sin inventar caja", async () => {
+      const point = await seedPoint("pt601-credit-refund", [{ id: "pe601-credit-refund", entryDate: "2026-12-01", quantity: 3 }]);
+      await sell(point, "601_credit_source", "2026-12-10", 1, 0);
+      await sell(point, "601_credit_target", "2026-12-10", 1, 0.3);
+      await callCutLegacy(operator.app, "registerPointCutPayment", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_601_credit_source", intentId: "601_credit_receipt",
+        method: "cash", date: "2026-12-11",
+      });
+      await callCutLegacy(operator.app, "correctPointCut", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_601_credit_source", intentId: "601_credit_reprice",
+        motive: "Ajuste confirmado de comisión", commissionRate: 0.2,
+        lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 1 }], writeOffs: [],
+      });
+      const source = "corte_corr_601_credit_reprice";
+      const target = "corte_601_credit_target";
+      const base = { storeId: point.storeId, pointId: point.pointId, date: "2026-12-12" };
+      const apply = (intentId: string, amountCents: number, from = source, to = target) => callCut(operator.app, "applyPointCutCredit", {
+        ...base, sourceCorteId: from, targetCorteId: to, intentId, amountCents,
+      });
+      const before = await pointState(point);
+      await expect(apply("601_credit_self", 500, source, source)).rejects.toMatchObject({ code: "functions/invalid-argument" });
+      await expect(apply("601_credit_exceeds", 2_001)).rejects.toMatchObject({ code: "functions/failed-precondition" });
+      await expect(apply("601_due_exceeds", 7_001)).rejects.toMatchObject({ code: "functions/failed-precondition" });
+      expect(await pointState(point)).toEqual(before);
+
+      const firstApply = await callCut(operator.app, "applyPointCutCredit", {
+        ...base, sourceCorteId: source, targetCorteId: target, intentId: "601_credit_apply", amountCents: 500,
+      });
+      expect(resData(firstApply)).toMatchObject({ applied: true, amountCents: 500, sourceCreditCents: 1_500, targetDueCents: 6_500 });
+      expect(resData(await callCut(operator.app, "applyPointCutCredit", {
+        ...base, sourceCorteId: source, targetCorteId: target, intentId: "601_credit_apply", amountCents: 500,
+      }))).toMatchObject({ applied: false, alreadyApplied: true, amountCents: 500 });
+      const refund = (intentId: string, amountCents: number) => callCut(operator.app, "refundPointCutCredit", {
+        ...base, corteId: source, intentId, amountCents, date: base.date, method: "transfer", motive: "Devolución solicitada por Olivia",
+      });
+      const refunded = await refund("601_credit_refund", 300);
+      expect(resData(refunded)).toMatchObject({ registered: true, amountCents: 300, remainingCreditCents: 1_200 });
+      expect(resData(await refund("601_credit_refund", 300))).toMatchObject({ registered: false, alreadyRegistered: true });
+      expect(await opOf(source)).toMatchObject({ creditAvailableCents: 1_200, amountReceivedCents: 10_000 });
+      expect(await opOf(target)).toMatchObject({ creditReceivedCents: 500, remainingDueCents: 6_500, status: "pendiente_de_cobro" });
+
+      const close = monthlyClose({
+        storeId: point.storeId, month: { year: 2026, month: 12 }, orders: [], paymentsByOrder: {}, expenses: [],
+        pointOperations: [await opOf("corte_601_credit_source"), await opOf(source), await opOf(target), await opOf("cobro_601_credit_receipt"), await opOf("aplica_601_credit_apply"), await opOf("devol_601_credit_refund")] as any,
+        points: [{ id: point.pointId, name: "Mostrador centro" }],
+      });
+      expect(close.collectionsCents).toBe(9_700);
+      expect(close.collectionsByMedium).toMatchObject({ cashCents: 10_000, transferCents: -300 });
+      expect(close.details.collections.find((row) => row.sourceId === "aplica_601_credit_apply")).toBeUndefined();
+      expect(close.details.collections.find((row) => row.sourceId === "devol_601_credit_refund")?.amountCents).toBe(-300);
+
+      // Criterio 10: after $5 applied and $3 refunded, those $8 stay settled.
+      // Repricing the active cut from $80 to $90 leaves exactly $2 available.
+      const repriced = await callCutLegacy(operator.app, "correctPointCut", {
+        storeId: point.storeId, pointId: point.pointId, corteId: source, intentId: "601_credit_post_reconcile",
+        motive: "Corrección posterior a aplicación y devolución", commissionRate: 0.1,
+        lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 1 }], writeOffs: [],
+      });
+      expect(resData(repriced)).toMatchObject({ corrected: true, corteId: "corte_corr_601_credit_post_reconcile" });
+      expect(await opOf("corte_corr_601_credit_post_reconcile")).toMatchObject({
+        totals: { netCents: 9_000 }, amountReceivedCents: 10_000, creditAvailableCents: 200,
+      });
+
+      // A $93 net would leave only $7 against $8 already applied/refunded.
+      // Reject before writing; never claw back the confirmed $8.
+      const underfundedBefore = await pointState(point);
+      await expect(callCutLegacy(operator.app, "correctPointCut", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_corr_601_credit_post_reconcile", intentId: "601_credit_post_reconcile_underfunded",
+        motive: "Caso de saldo insuficiente", commissionRate: 0.07,
+        lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 1 }], writeOffs: [],
+      })).rejects.toMatchObject({ code: "functions/failed-precondition" });
+      expect(await pointState(point)).toEqual(underfundedBefore);
+    });
+
+    it("#601 serializa devoluciones y aplicaciones concurrentes contra el mismo crédito", async () => {
+      const point = await seedPoint("pt601-credit-race", [{ id: "pe601-credit-race", entryDate: "2026-12-01", quantity: 4 }]);
+      await sell(point, "601_race_source", "2026-12-10", 1, 0);
+      await sell(point, "601_race_target_a", "2026-12-10", 1, 0);
+      await sell(point, "601_race_target_b", "2026-12-10", 1, 0);
+      await callCutLegacy(operator.app, "registerPointCutPayment", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_601_race_source", intentId: "601_race_receipt",
+        method: "cash", date: "2026-12-11",
+      });
+      await callCutLegacy(operator.app, "correctPointCut", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_601_race_source", intentId: "601_race_reprice",
+        motive: "Saldo confirmado", commissionRate: 0.2,
+        lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 1 }], writeOffs: [],
+      });
+
+      const source = "corte_corr_601_race_reprice";
+      const date = "2026-12-12";
+      const apply = (intentId: string, target: string, amountCents: number) => callCut(operator.app, "applyPointCutCredit", {
+        storeId: point.storeId, pointId: point.pointId, sourceCorteId: source, targetCorteId: target,
+        intentId, amountCents, date,
+      });
+      const refund = callCut(operator.app, "refundPointCutCredit", {
+        storeId: point.storeId, pointId: point.pointId, corteId: source, intentId: "601_race_refund",
+        amountCents: 1_500, date, method: "transfer", motive: "Devolución parcial confirmada",
+      });
+      const results = await Promise.allSettled([
+        apply("601_race_apply_a", "corte_601_race_target_a", 1_500),
+        refund,
+      ]);
+      expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+      expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
+      const afterRace = await pointState(point);
+      expect(afterRace.operations.filter((operation) => operation.kind === "aplicacion_saldo" || operation.kind === "devolucion")).toHaveLength(1);
+      expect(await opOf(source)).toMatchObject({ creditAvailableCents: 500 });
+
+      const competingApplications = await Promise.allSettled([
+        apply("601_race_apply_b", "corte_601_race_target_a", 500),
+        apply("601_race_apply_c", "corte_601_race_target_b", 500),
+      ]);
+      expect(competingApplications.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+      expect(competingApplications.filter((result) => result.status === "rejected")).toHaveLength(1);
+      expect(await opOf(source)).toMatchObject({ creditAvailableCents: 0 });
+      const completed = await pointState(point);
+      expect(completed.operations.filter((operation) => operation.kind === "aplicacion_saldo" || operation.kind === "devolucion")).toHaveLength(2);
+    });
+
     const entryOf = async (id: string) =>
       (await getDoc(doc(holder.db, `pointEntries/${id}`))).data() as { quantity: number; consumedQty: number };
     const opOf = async (id: string) => {
@@ -877,14 +1134,17 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
         id: "cobro_h_stray", storeId: point.storeId, pointId: point.pointId, kind: "cobro", corteId: "corte_h0",
         amountCents: 16000, method: "cash", date: "2026-12-11", confirmedBy: "tx-user", confirmedAt: NOW,
       });
-      await expect(correct("h_d")).rejects.toThrow(/ya tiene cobro registrado/);
-      await expect(annul("h_d")).rejects.toThrow(/ya tiene cobro registrado/);
-      await env.withSecurityRulesDisabled((ctx) => deleteDoc(doc(ctx.firestore(), "pointOperations/cobro_h_stray")));
+      // A valid receipt is now reconciled by a paid-cut annulment into visible
+      // available credit while the original collection remains immutable.
+      expect(resData(await annul("h_d"))).toMatchObject({ registered: true });
+      expect(await opOf("corte_h0")).toMatchObject({ status: "anulado", creditAvailableCents: 16_000 });
+      expect(await opOf("cobro_h_stray")).toMatchObject({ amountCents: 16_000 });
 
-      // Nothing was written: the cut and its entry are exactly as recorded.
-      expect(await opOf("corte_h0")).toEqual(original);
-      expect(await leftOf("pe594h")).toBe(3);
-      for (const id of ["corr_h_a", "anul_h_a", "corr_h_b", "anul_h_b", "corr_h_c", "anul_h_c", "corr_h_d", "anul_h_d"]) {
+      // Earlier malformed evidence is still rejected without writes; this
+      // valid receipt is retained and the annulment restores the exact entry.
+      expect(await opOf("corte_h0")).toMatchObject({ totals: original.totals, saleAllocations: original.saleAllocations });
+      expect(await leftOf("pe594h")).toBe(5);
+      for (const id of ["corr_h_a", "anul_h_a", "corr_h_b", "anul_h_b", "corr_h_c", "anul_h_c"]) {
         expect(await opExists(id)).toBe(false);
       }
     });
@@ -1264,22 +1524,119 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       expect(await opExists("anul_619a_annul")).toBe(false);
     });
 
-    it("#619: a correction in an authorized month is rejected without writes", async () => {
+    it("#601: correcting a cut from an authorized month records the financial delta as pending", async () => {
       const point = await seedPoint("pt619-closed", [{ id: "pe619-closed", entryDate: "2026-12-01", quantity: 5 }]);
       await sell(point, "619_closed_cut", "2026-12-10", 2);
-      await withAdmin("closes/close-619-2026-12", {
-        id: "close-619-2026-12", storeId: point.storeId, period: "2026-12", status: "authorized", createdAt: NOW, updatedAt: NOW,
-      });
-      const before = await pointState(point);
+      const close = { id: "close-619-2026-12", storeId: point.storeId, period: "2026-12", status: "authorized", netProfitCents: 12_000, createdAt: NOW, updatedAt: NOW };
+      await withAdmin("closes/close-619-2026-12", close);
 
-      await expect(callCut(operator.app, "correctPointCut", {
+      const correction = await callCut(operator.app, "correctPointCut", {
         storeId: point.storeId, pointId: point.pointId, corteId: "corte_619_closed_cut", intentId: "619_closed_correct", motive: "Ajuste",
         lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 1 }], writeOffs: [],
-      })).rejects.toThrow(/mes cerrado|sellado|cerrado/i);
+      });
 
-      expect(await pointState(point)).toEqual(before);
-      expect(await revisionOf(point.storeId, "2026-12")).toBe(1);
-      expect(await opExists("corte_corr_619_closed_correct")).toBe(false);
+      expect(correction.data).toMatchObject({ corrected: true, financialAdjustmentPending: true, adjustmentId: "corr_619_closed_correct" });
+      expect(await getDoc(doc(holder.db, "closes/close-619-2026-12")).then((snapshot) => snapshot.data())).toEqual(close);
+      expect(await opOf("corte_619_closed_cut")).toMatchObject({ status: "anulado", replacedByCorteId: "corte_corr_619_closed_correct" });
+      expect(await opOf("corte_corr_619_closed_correct")).toMatchObject({ status: "pendiente_de_cobro", remainingDueCents: 8_000 });
+      expect(await opOf("corr_619_closed_correct")).toMatchObject({
+        kind: "correccion", corteId: "corte_619_closed_cut", newCorteId: "corte_corr_619_closed_correct",
+        financialAdjustment: {
+          sourcePeriod: "2026-12", status: "pending", fromCorteId: "corte_619_closed_cut", toCorteId: "corte_corr_619_closed_correct",
+          delta: { grossSaleCents: -10_000, soldCostCents: -5_000, commissionCents: -2_000, writeOffCostCents: 0, complete: true },
+        },
+      });
+      expect(await leftOf("pe619-closed")).toBe(4);
+      expect(await revisionOf(point.storeId, "2026-12")).toBe(2);
+
+      const beforeApply = await pointState(point);
+      const pendingClose = monthlyClose({
+        storeId: point.storeId, month: { year: 2027, month: 1 }, orders: [], paymentsByOrder: {}, expenses: [],
+        pointOperations: beforeApply.operations as any, points: [{ id: point.pointId, name: "Mostrador" }],
+      });
+      expect(pendingClose.coverage.pendingPointAdjustments).toEqual([
+        { correctionId: "corr_619_closed_correct", sourcePeriod: "2026-12", pointId: point.pointId },
+      ]);
+      expect(pendingClose.coverage.complete).toBe(false);
+      const applied = await callCut(operator.app, "applyPendingPointCutAdjustment", {
+        storeId: point.storeId, pointId: point.pointId, sourceOperationId: "corr_619_closed_correct", intentId: "619_closed_apply", date: "2027-01-05",
+      });
+      expect(applied.data).toMatchObject({ applied: true, adjustmentId: "ajuste_financiero_619_closed_apply", date: "2027-01-05" });
+      expect(resData(await callCut(operator.app, "applyPendingPointCutAdjustment", {
+        storeId: point.storeId, pointId: point.pointId, sourceOperationId: "corr_619_closed_correct", intentId: "619_closed_apply", date: "2027-01-05",
+      }))).toMatchObject({ applied: false, alreadyApplied: true, adjustmentId: "ajuste_financiero_619_closed_apply" });
+      expect(await opOf("corr_619_closed_correct")).toMatchObject({
+        financialAdjustment: { status: "applied", appliedDate: "2027-01-05", operationId: "ajuste_financiero_619_closed_apply" },
+      });
+      expect(await opOf("ajuste_financiero_619_closed_apply")).toMatchObject({
+        kind: "ajuste_financiero", sourceOperationId: "corr_619_closed_correct", date: "2027-01-05", sourcePeriod: "2026-12",
+        delta: { grossSaleCents: -10_000, soldCostCents: -5_000, commissionCents: -2_000, writeOffCostCents: 0, complete: true },
+      });
+      expect(await leftOf("pe619-closed")).toBe(4);
+      expect(await revisionOf(point.storeId, "2026-12")).toBe(2);
+      expect(await revisionOf(point.storeId, "2027-01")).toBe(1);
+      const appliedState = await pointState(point);
+      const january = monthlyClose({
+        storeId: point.storeId, month: { year: 2027, month: 1 }, orders: [], paymentsByOrder: {}, expenses: [],
+        pointOperations: appliedState.operations as any, points: [{ id: point.pointId, name: "Mostrador" }],
+      });
+      expect(january.salesCents).toBe(-10_000);
+      expect(january.costCents).toBe(-5_000);
+      expect(january.expensesCents).toBe(-2_000);
+      expect(january.operatingResultCents).toBe(-3_000);
+      expect(january.details.sales).toHaveLength(1);
+      expect(january.details.costs).toHaveLength(1);
+      expect(january.details.expenses).toHaveLength(1);
+      expect(appliedState.entries).toEqual(beforeApply.entries);
+    });
+
+    it("#601: annulment in an authorized month restores stock and applies its financial delta later", async () => {
+      const point = await seedPoint("pt601-closed-annul", [{ id: "pe601-closed-annul", entryDate: "2026-12-01", quantity: 5 }]);
+      await sell(point, "601_closed_annul_cut", "2026-12-10", 2);
+      await callCutLegacy(operator.app, "registerPointCutPayment", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_601_closed_annul_cut", intentId: "601_closed_annul_receipt",
+        method: "cash", date: "2026-12-11",
+      });
+      const close = { id: "close-601-annul-2026-12", storeId: point.storeId, period: "2026-12", status: "authorized", netProfitCents: 6_000, createdAt: NOW, updatedAt: NOW };
+      await withAdmin("closes/close-601-annul-2026-12", close);
+
+      const annulled = await callCut(operator.app, "annulPointCut", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_601_closed_annul_cut", intentId: "601_closed_annul", motive: "Corte duplicado",
+      });
+      expect(annulled.data).toMatchObject({ registered: true, financialAdjustmentPending: true, adjustmentId: "anul_601_closed_annul" });
+      expect(await opOf("corte_601_closed_annul_cut")).toMatchObject({ status: "anulado", creditAvailableCents: 16_000 });
+      expect(await opOf("anul_601_closed_annul")).toMatchObject({
+        kind: "anulacion", financialAdjustment: {
+          sourcePeriod: "2026-12", status: "pending", fromCorteId: "corte_601_closed_annul_cut",
+          delta: { grossSaleCents: -20_000, soldCostCents: -10_000, commissionCents: -4_000, writeOffCostCents: 0, complete: true },
+        },
+      });
+      expect(await leftOf("pe601-closed-annul")).toBe(5);
+      expect(await getDoc(doc(holder.db, "closes/close-601-annul-2026-12")).then((snapshot) => snapshot.data())).toEqual(close);
+
+      const beforeApply = await pointState(point);
+      const applied = await callCut(operator.app, "applyPendingPointCutAdjustment", {
+        storeId: point.storeId, pointId: point.pointId, sourceOperationId: "anul_601_closed_annul", intentId: "601_closed_annul_apply", date: "2027-01-06",
+      });
+      expect(applied.data).toMatchObject({ applied: true, adjustmentId: "ajuste_financiero_601_closed_annul_apply" });
+      expect(resData(await callCut(operator.app, "applyPendingPointCutAdjustment", {
+        storeId: point.storeId, pointId: point.pointId, sourceOperationId: "anul_601_closed_annul", intentId: "601_closed_annul_apply", date: "2027-01-06",
+      }))).toMatchObject({ applied: false, alreadyApplied: true, adjustmentId: "ajuste_financiero_601_closed_annul_apply" });
+      expect(await opOf("ajuste_financiero_601_closed_annul_apply")).toMatchObject({
+        kind: "ajuste_financiero", sourceOperationId: "anul_601_closed_annul", date: "2027-01-06",
+        delta: { grossSaleCents: -20_000, soldCostCents: -10_000, commissionCents: -4_000, writeOffCostCents: 0, complete: true },
+      });
+      const stateAfterApply = await pointState(point);
+      const january = monthlyClose({
+        storeId: point.storeId, month: { year: 2027, month: 1 }, orders: [], paymentsByOrder: {}, expenses: [],
+        pointOperations: stateAfterApply.operations as any, points: [{ id: point.pointId, name: "Mostrador" }],
+      });
+      expect(january.salesCents).toBe(-20_000);
+      expect(january.costCents).toBe(-10_000);
+      expect(january.expensesCents).toBe(-4_000);
+      expect(january.operatingResultCents).toBe(-6_000);
+      expect(january.collectionsCents).toBe(0);
+      expect(stateAfterApply.entries).toEqual(beforeApply.entries);
     });
 
     it("#619: a fresh intent from a non-member cannot target another store", async () => {

@@ -48,6 +48,72 @@ function isRealDate(text) {
   return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d;
 }
 
+function cutSettlementTotals(netCents, operations, cutIds) {
+  if (!Number.isSafeInteger(netCents) || netCents < 0) {
+    throw new HttpsError("failed-precondition", "El neto del corte no tiene evidencia completa.");
+  }
+  const sum = (events, predicate) => {
+    let cents = 0;
+    for (const event of events.filter(predicate)) {
+      const amount = event.amountCents;
+      if (!Number.isSafeInteger(amount) || amount <= 0 || !Number.isSafeInteger(cents + amount)) return null;
+      cents += amount;
+    }
+    return cents;
+  };
+  const receivedCents = sum(operations, (event) => event.kind === "cobro" && cutIds.has(event.corteId));
+  const refundedCents = sum(operations, (event) => event.kind === "devolucion" && cutIds.has(event.corteId));
+  const creditAppliedCents = sum(operations, (event) => event.kind === "aplicacion_saldo" && cutIds.has(event.creditFromCorteId));
+  const creditReceivedCents = sum(operations, (event) => event.kind === "aplicacion_saldo" && cutIds.has(event.creditToCorteId));
+  if ([receivedCents, refundedCents, creditAppliedCents, creditReceivedCents].some((value) => value === null)) {
+    throw new HttpsError("failed-precondition", "La evidencia de cobros, devoluciones o aplicaciones del corte está incompleta.");
+  }
+  const fundedCents = receivedCents + creditReceivedCents;
+  const consumedCreditCents = refundedCents + creditAppliedCents;
+  if (!Number.isSafeInteger(fundedCents) || !Number.isSafeInteger(consumedCreditCents)) {
+    throw new HttpsError("failed-precondition", "El saldo acumulado excede el rango monetario permitido.");
+  }
+  const grossCreditCents = Math.max(0, fundedCents - netCents);
+  if (consumedCreditCents > grossCreditCents) {
+    throw new HttpsError("failed-precondition", "La corrección dejaría sin respaldo una devolución o aplicación ya confirmada.");
+  }
+  return {
+    receivedCents,
+    refundedCents,
+    creditAppliedCents,
+    creditReceivedCents,
+    dueCents: Math.max(0, netCents - fundedCents),
+    creditAvailableCents: grossCreditCents - consumedCreditCents,
+  };
+}
+
+function cutFinancialDelta(previous, next) {
+  const delta = (key) => Number.isSafeInteger(previous?.[key]) && Number.isSafeInteger(next?.[key])
+    ? next[key] - previous[key]
+    : null;
+  const values = {
+    grossSaleCents: delta("grossSaleCents"),
+    soldCostCents: delta("soldCostCents"),
+    commissionCents: delta("commissionCents"),
+    writeOffCostCents: delta("writeOffCostCents"),
+  };
+  return { ...values, complete: Object.values(values).every(Number.isSafeInteger) };
+}
+
+function verifiedCutChain(corteId, cut, operationsById) {
+  const ids = new Set([corteId]);
+  let current = cut;
+  while (current.replacesCorteId) {
+    const parent = operationsById.get(current.replacesCorteId);
+    if (!parent || parent.replacedByCorteId !== current.id || ids.has(parent.id)) {
+      throw new HttpsError("failed-precondition", "La cadena de correcciones del corte no tiene evidencia completa.");
+    }
+    ids.add(parent.id);
+    current = parent;
+  }
+  return ids;
+}
+
 function isoNow() {
   return new Date().toISOString();
 }
@@ -337,8 +403,12 @@ export const registerPointCut = onCall(
         writeOffAllocations: plan.writeOffAllocations,
         totals,
         // A zero net needs no collection trip; anything else waits for its
-        // cobro (full amount, real date — partials are out of this version).
+        // first confirmed receipt, whose amount/date/method are preserved.
         status: totals.netCents === 0 ? "sin_cobro" : "pendiente_de_cobro",
+        amountReceivedCents: 0,
+        creditReceivedCents: 0,
+        remainingDueCents: totals.netCents,
+        creditAvailableCents: 0,
         confirmedBy: by,
         confirmedAt: at,
       });
@@ -362,17 +432,20 @@ export const registerPointCut = onCall(
 export const registerPointCutPayment = onCall(
   { region: "us-east1", maxInstances: 3, retry: false, memory: "256MiB", timeoutSeconds: 30, minInstances: 0 },
   async (req) => {
-    const { storeId, pointId, corteId, intentId, method, date } = req.data ?? {};
+    const { storeId, pointId, corteId, intentId, amountCents: requestedAmountCents, method, date } = req.data ?? {};
     if (typeof storeId !== "string" || !storeId) throw new HttpsError("invalid-argument", "Falta la tienda.");
     if (typeof pointId !== "string" || !pointId) throw new HttpsError("invalid-argument", "Falta el punto de venta.");
     if (typeof corteId !== "string" || !corteId) throw new HttpsError("invalid-argument", "Falta el corte.");
     if (typeof intentId !== "string" || !intentId) throw new HttpsError("invalid-argument", "Falta el identificador de intento.");
     if (method !== "cash" && method !== "transfer") throw new HttpsError("invalid-argument", "El medio de cobro no es válido.");
     if (!isRealDate(date)) throw new HttpsError("invalid-argument", "La fecha real del cobro no es una fecha real.");
+    if (requestedAmountCents !== undefined && (!Number.isSafeInteger(requestedAmountCents) || requestedAmountCents <= 0)) {
+      throw new HttpsError("invalid-argument", "El importe del cobro debe ser un número entero de centavos mayor a cero.");
+    }
 
     const db = getFirestore();
     const paymentOpId = `cobro_${intentId}`;
-    const paymentPayload = paymentIntentPayload(corteId, method, date);
+    const paymentPayload = paymentIntentPayload(corteId, method, date, requestedAmountCents);
     return db.runTransaction(async (tx) => {
       await requireOperator(tx, db, storeId, req.auth);
       const paymentRef = db.collection("pointOperations").doc(paymentOpId);
@@ -380,7 +453,12 @@ export const registerPointCutPayment = onCall(
       if (savedPayment.exists) {
         checkIntent(savedPayment, storeId, pointId, corteId);
         assertSamePayload(savedPayment, paymentPayload);
-        return { registered: false, alreadyRegistered: true, amountCents: savedPayment.get("amountCents") };
+        return {
+          registered: false,
+          alreadyRegistered: true,
+          amountCents: savedPayment.get("amountCents"),
+          remainingDueCents: savedPayment.get("remainingDueCents"),
+        };
       }
       // #524 QA r2/M1: idempotency first; the sealed guard follows.
       const sealed = await sealedPeriods(tx, db, storeId);
@@ -399,9 +477,41 @@ export const registerPointCutPayment = onCall(
       if (status !== "pendiente_de_cobro") {
         throw new HttpsError("failed-precondition", "Este corte no espera cobro (sin cobro o anulado).");
       }
-      const amountCents = corteSnap.get("totals")?.netCents;
-      if (!Number.isSafeInteger(amountCents) || amountCents <= 0) {
+      const netCents = corteSnap.get("totals")?.netCents;
+      if (!Number.isSafeInteger(netCents) || netCents <= 0) {
         throw new HttpsError("failed-precondition", "El corte no tiene un neto por cobrar.");
+      }
+      let receivedCents = corteSnap.get("amountReceivedCents");
+      if (receivedCents === undefined) {
+        // Legacy cuts predate the transactionally maintained accumulator.
+        // Read immutable receipts once and populate the accumulator on commit.
+        const receipts = await tx.get(db.collection("pointOperations").where("corteId", "==", corteId));
+        receivedCents = 0;
+        for (const receipt of receipts.docs.filter((doc) => doc.get("kind") === "cobro")) {
+          const priorAmount = receipt.get("amountCents");
+          if (!Number.isSafeInteger(priorAmount) || priorAmount <= 0 || !Number.isSafeInteger(receivedCents + priorAmount)) {
+            throw new HttpsError("failed-precondition", "Los cobros del corte tienen evidencia incompleta; no se registró otro importe.");
+          }
+          receivedCents += priorAmount;
+        }
+      } else if (!Number.isSafeInteger(receivedCents) || receivedCents < 0) {
+        throw new HttpsError("failed-precondition", "El saldo acumulado del corte no tiene evidencia completa; no se registró otro importe.");
+      }
+      if (receivedCents >= netCents) {
+        throw new HttpsError("failed-precondition", "Este corte ya no tiene saldo por cobrar.");
+      }
+      const creditReceivedCents = corteSnap.get("creditReceivedCents") ?? 0;
+      if (!Number.isSafeInteger(creditReceivedCents) || creditReceivedCents < 0 ||
+          !Number.isSafeInteger(receivedCents + creditReceivedCents)) {
+        throw new HttpsError("failed-precondition", "El saldo acumulado del corte no tiene evidencia completa; no se registró otro importe.");
+      }
+      const remainingDueCents = netCents - receivedCents - creditReceivedCents;
+      if (remainingDueCents <= 0) {
+        throw new HttpsError("failed-precondition", "Este corte ya no tiene saldo por cobrar.");
+      }
+      const amountCents = requestedAmountCents ?? remainingDueCents;
+      if (amountCents > remainingDueCents) {
+        throw new HttpsError("failed-precondition", "El cobro excede el saldo pendiente del corte.");
       }
 
       const at = isoNow();
@@ -414,15 +524,199 @@ export const registerPointCutPayment = onCall(
         intentionId: intentId,
         corteId,
         amountCents,
+        remainingDueCents: remainingDueCents - amountCents,
         method,
         date,
         intentPayload: paymentPayload,
         confirmedBy: by,
         confirmedAt: at,
       });
-      tx.update(corteRef, { status: "cobrado", paymentOperationId: paymentOpId, updatedAt: at });
+      const complete = amountCents === remainingDueCents;
+      tx.update(corteRef, {
+        status: complete ? "cobrado" : "pendiente_de_cobro",
+        ...(complete ? { paymentOperationId: paymentOpId } : { lastPaymentOperationId: paymentOpId }),
+        amountReceivedCents: receivedCents + amountCents,
+        remainingDueCents: remainingDueCents - amountCents,
+        updatedAt: at,
+      });
       bumpPointCloseRevision(tx, db, storeId, date);
-      return { registered: true, amountCents, date, method };
+      return { registered: true, amountCents, remainingDueCents: remainingDueCents - amountCents, date, method };
+    });
+  }
+);
+
+function creditActionPayload(kind, sourceCorteId, amountCents, date, method, targetCorteId, motive) {
+  return JSON.stringify({ kind, sourceCorteId, amountCents, date, method: method ?? "", targetCorteId: targetCorteId ?? "", motive: motive?.trim() ?? "" });
+}
+
+/** Return confirmed surplus from a point cut; the event is cash dated and immutable. */
+export const refundPointCutCredit = onCall(
+  { region: "us-east1", maxInstances: 3, retry: false, memory: "256MiB", timeoutSeconds: 30, minInstances: 0 },
+  async (req) => {
+    const { storeId, pointId, corteId, intentId, amountCents, date, method, motive } = req.data ?? {};
+    if (typeof storeId !== "string" || !storeId || typeof pointId !== "string" || !pointId ||
+        typeof corteId !== "string" || !corteId || typeof intentId !== "string" || !intentId) {
+      throw new HttpsError("invalid-argument", "Faltan los datos del corte o del intento de devolución.");
+    }
+    if (!Number.isSafeInteger(amountCents) || amountCents <= 0) throw new HttpsError("invalid-argument", "El importe devuelto debe ser un número entero de centavos mayor a cero.");
+    if (!isRealDate(date) || (method !== "cash" && method !== "transfer")) throw new HttpsError("invalid-argument", "La fecha o el medio real de devolución no es válido.");
+    if (typeof motive !== "string" || !motive.trim()) throw new HttpsError("invalid-argument", "La devolución necesita su motivo.");
+
+    const db = getFirestore();
+    const operationId = `devol_${intentId}`;
+    const payload = creditActionPayload("devolucion", corteId, amountCents, date, method, undefined, motive);
+    return db.runTransaction(async (tx) => {
+      await requireOperator(tx, db, storeId, req.auth);
+      const ref = db.collection("pointOperations").doc(operationId);
+      const saved = await tx.get(ref);
+      if (saved.exists) {
+        checkIntent(saved, storeId, pointId, corteId);
+        assertSamePayload(saved, payload);
+        return { registered: false, alreadyRegistered: true, amountCents: saved.get("amountCents") };
+      }
+      await readPoint(tx, db, storeId, pointId);
+      const sealed = await sealedPeriods(tx, db, storeId);
+      assertOpenPeriod(sealed, date, "registrar una devolución de un mes cerrado");
+      const opsSnap = await tx.get(db.collection("pointOperations").where("pointId", "==", pointId));
+      const operations = opsSnap.docs.filter((doc) => doc.get("storeId") === storeId).map((doc) => ({ ...doc.data(), id: doc.id }));
+      const cuts = new Map(operations.filter((op) => op.kind === "corte").map((op) => [op.id, op]));
+      const source = cuts.get(corteId);
+      if (!source || source.pointId !== pointId || source.storeId !== storeId) throw new HttpsError("not-found", "No se encontró el corte de origen.");
+      if (source.replacedByCorteId || source.status === "anulado") throw new HttpsError("failed-precondition", "La devolución debe referirse al corte vigente de la cadena.");
+      const chainIds = verifiedCutChain(corteId, source, cuts);
+      const settlement = cutSettlementTotals(source.totals?.netCents, operations, chainIds);
+      if (amountCents > settlement.creditAvailableCents) throw new HttpsError("failed-precondition", "La devolución excede el saldo a favor disponible.");
+      const nextCreditCents = settlement.creditAvailableCents - amountCents;
+      const at = isoNow();
+      tx.set(ref, {
+        id: operationId, storeId, pointId, kind: "devolucion", intentionId: intentId, corteId,
+        amountCents, date, method, motive: motive.trim(), intentPayload: payload, confirmedBy: req.auth.uid, confirmedAt: at,
+      });
+      tx.update(db.collection("pointOperations").doc(corteId), { creditAvailableCents: nextCreditCents, updatedAt: at });
+      bumpPointCloseRevision(tx, db, storeId, date);
+      return { registered: true, amountCents, remainingCreditCents: nextCreditCents, date, method };
+    });
+  }
+);
+
+/** Move available credit between distinct cuts at the same store and point. No cash event is created. */
+export const applyPointCutCredit = onCall(
+  { region: "us-east1", maxInstances: 3, retry: false, memory: "256MiB", timeoutSeconds: 30, minInstances: 0 },
+  async (req) => {
+    const { storeId, pointId, sourceCorteId, targetCorteId, intentId, amountCents, date } = req.data ?? {};
+    if (typeof storeId !== "string" || !storeId || typeof pointId !== "string" || !pointId ||
+        typeof sourceCorteId !== "string" || !sourceCorteId || typeof targetCorteId !== "string" || !targetCorteId ||
+        typeof intentId !== "string" || !intentId) throw new HttpsError("invalid-argument", "Faltan los datos de origen, destino o intento.");
+    if (sourceCorteId === targetCorteId) throw new HttpsError("invalid-argument", "El origen y el destino deben ser cortes distintos.");
+    if (!Number.isSafeInteger(amountCents) || amountCents <= 0) throw new HttpsError("invalid-argument", "El importe aplicado debe ser un número entero de centavos mayor a cero.");
+    if (!isRealDate(date)) throw new HttpsError("invalid-argument", "La fecha real de aplicación no es válida.");
+
+    const db = getFirestore();
+    const operationId = `aplica_${intentId}`;
+    const payload = creditActionPayload("aplicacion_saldo", sourceCorteId, amountCents, date, undefined, targetCorteId);
+    return db.runTransaction(async (tx) => {
+      await requireOperator(tx, db, storeId, req.auth);
+      const ref = db.collection("pointOperations").doc(operationId);
+      const saved = await tx.get(ref);
+      if (saved.exists) {
+        checkIntent(saved, storeId, pointId, sourceCorteId);
+        assertSamePayload(saved, payload);
+        return { applied: false, alreadyApplied: true, amountCents: saved.get("amountCents") };
+      }
+      await readPoint(tx, db, storeId, pointId);
+      const sealed = await sealedPeriods(tx, db, storeId);
+      assertOpenPeriod(sealed, date, "aplicar un saldo en un mes cerrado");
+      const opsSnap = await tx.get(db.collection("pointOperations").where("pointId", "==", pointId));
+      const operations = opsSnap.docs.filter((doc) => doc.get("storeId") === storeId).map((doc) => ({ ...doc.data(), id: doc.id }));
+      const cuts = new Map(operations.filter((op) => op.kind === "corte").map((op) => [op.id, op]));
+      const source = cuts.get(sourceCorteId);
+      const target = cuts.get(targetCorteId);
+      if (!source || !target || source.storeId !== storeId || target.storeId !== storeId || source.pointId !== pointId || target.pointId !== pointId) {
+        throw new HttpsError("not-found", "No se encontraron ambos cortes del mismo punto y tienda.");
+      }
+      if (source.replacedByCorteId || target.replacedByCorteId || source.status === "anulado" || target.status === "anulado") {
+        throw new HttpsError("failed-precondition", "El origen y el destino deben ser cortes vigentes.");
+      }
+      const sourceChain = verifiedCutChain(sourceCorteId, source, cuts);
+      const targetChain = verifiedCutChain(targetCorteId, target, cuts);
+      if ([...sourceChain].some((id) => targetChain.has(id))) throw new HttpsError("invalid-argument", "El origen y el destino pertenecen a la misma cadena de corrección.");
+      const sourceSettlement = cutSettlementTotals(source.totals?.netCents, operations, sourceChain);
+      const targetSettlement = cutSettlementTotals(target.totals?.netCents, operations, targetChain);
+      if (amountCents > sourceSettlement.creditAvailableCents) throw new HttpsError("failed-precondition", "La aplicación excede el saldo a favor disponible.");
+      if (amountCents > targetSettlement.dueCents) throw new HttpsError("failed-precondition", "La aplicación excede el saldo por cobrar del destino.");
+      const at = isoNow();
+      tx.set(ref, {
+        id: operationId, storeId, pointId, kind: "aplicacion_saldo", intentionId: intentId,
+        corteId: sourceCorteId, creditFromCorteId: sourceCorteId, creditToCorteId: targetCorteId,
+        amountCents, date, intentPayload: payload, confirmedBy: req.auth.uid, confirmedAt: at,
+      });
+      tx.update(db.collection("pointOperations").doc(sourceCorteId), {
+        creditAvailableCents: sourceSettlement.creditAvailableCents - amountCents, updatedAt: at,
+      });
+      const targetDueCents = targetSettlement.dueCents - amountCents;
+      tx.update(db.collection("pointOperations").doc(targetCorteId), {
+        creditReceivedCents: targetSettlement.creditReceivedCents + amountCents,
+        remainingDueCents: targetDueCents,
+        ...(targetDueCents === 0 && target.totals.netCents > 0 ? { status: "cobrado" } : {}),
+        updatedAt: at,
+      });
+      bumpPointCloseRevision(tx, db, storeId, date);
+      return { applied: true, amountCents, sourceCreditCents: sourceSettlement.creditAvailableCents - amountCents, targetDueCents, date };
+    });
+  }
+);
+
+/** Book a closed-period cut correction once in a later open period; stock is untouched. */
+export const applyPendingPointCutAdjustment = onCall(
+  { region: "us-east1", maxInstances: 3, retry: false, memory: "256MiB", timeoutSeconds: 30, minInstances: 0 },
+  async (req) => {
+    const { storeId, pointId, sourceOperationId, intentId, date } = req.data ?? {};
+    if (typeof storeId !== "string" || !storeId || typeof pointId !== "string" || !pointId ||
+        typeof sourceOperationId !== "string" || !sourceOperationId || typeof intentId !== "string" || !intentId) {
+      throw new HttpsError("invalid-argument", "Faltan los datos de la corrección o del intento de aplicación.");
+    }
+    if (!isRealDate(date)) throw new HttpsError("invalid-argument", "La fecha real de aplicación no es válida.");
+
+    const db = getFirestore();
+    const operationId = `ajuste_financiero_${intentId}`;
+    const payload = JSON.stringify({ sourceOperationId, date });
+    return db.runTransaction(async (tx) => {
+      await requireOperator(tx, db, storeId, req.auth);
+      const ref = db.collection("pointOperations").doc(operationId);
+      const saved = await tx.get(ref);
+      if (saved.exists) {
+        checkIntent(saved, storeId, pointId, sourceOperationId);
+        assertSamePayload(saved, payload);
+        return { applied: false, alreadyApplied: true, adjustmentId: operationId, date: saved.get("date") };
+      }
+      await readPoint(tx, db, storeId, pointId);
+      const sealed = await sealedPeriods(tx, db, storeId);
+      assertOpenPeriod(sealed, date, "aplicar un ajuste financiero en un mes cerrado");
+      const sourceRef = db.collection("pointOperations").doc(sourceOperationId);
+      const source = await tx.get(sourceRef);
+      if (!source.exists || !["correccion", "anulacion"].includes(source.get("kind")) || source.get("storeId") !== storeId || source.get("pointId") !== pointId) {
+        throw new HttpsError("not-found", "No se encontró el movimiento pendiente de esta tienda y punto.");
+      }
+      const pending = source.get("financialAdjustment");
+      if (!pending || pending.status !== "pending") throw new HttpsError("failed-precondition", "El movimiento no tiene un ajuste financiero pendiente.");
+      if (!pending.delta?.complete || !["grossSaleCents", "soldCostCents", "commissionCents", "writeOffCostCents"]
+        .every((key) => Number.isSafeInteger(pending.delta[key]))) {
+        throw new HttpsError("failed-precondition", "El ajuste tiene costos sin evidencia completa y no puede aplicarse todavía.");
+      }
+      const at = isoNow();
+      tx.set(ref, {
+        id: operationId, storeId, pointId, kind: "ajuste_financiero", intentionId: intentId,
+        sourceOperationId, corteId: sourceOperationId, fromCorteId: pending.fromCorteId,
+        ...(pending.toCorteId ? { newCorteId: pending.toCorteId } : {}),
+        sourcePeriod: pending.sourcePeriod, date, delta: pending.delta,
+        intentPayload: payload, confirmedBy: req.auth.uid, confirmedAt: at,
+      });
+      tx.update(sourceRef, {
+        financialAdjustment: { ...pending, status: "applied", appliedDate: date, operationId, appliedBy: req.auth.uid, appliedAt: at },
+        updatedAt: at,
+      });
+      bumpPointCloseRevision(tx, db, storeId, date);
+      return { applied: true, adjustmentId: operationId, date };
     });
   }
 );
@@ -561,8 +855,8 @@ function cutLossKey(line) {
 // repeated intent carrying a different load is refused (already-exists),
 // never blessed as "already applied". Saved docs from before the payload
 // was stored reconstruct it from their own fields.
-function paymentIntentPayload(corteId, method, date) {
-  return JSON.stringify({ corteId, method, date });
+function paymentIntentPayload(corteId, method, date, amountCents) {
+  return JSON.stringify({ corteId, method, date, ...(amountCents === undefined ? {} : { amountCents }) });
 }
 
 function annulIntentPayload(corteId, motive) {
@@ -594,7 +888,7 @@ function assertSamePayload(saved, intentPayload, savedReplacement) {
 
 function intentPayloadOfSaved(saved, savedReplacement) {
   const kind = saved.get("kind");
-  if (kind === "cobro") return paymentIntentPayload(saved.get("corteId"), saved.get("method"), saved.get("date"));
+  if (kind === "cobro") return paymentIntentPayload(saved.get("corteId"), saved.get("method"), saved.get("date"), saved.get("amountCents"));
   if (kind === "anulacion") return annulIntentPayload(saved.get("corteId"), saved.get("motive"));
   if (kind === "correccion") {
     // Corrections predate stored intent payloads; their replacement corte is
@@ -617,7 +911,7 @@ function checkIntent(snap, storeId, pointId, corteId) {
   }
 }
 
-/** Annul an unpaid cut in an open month using its exact recorded allocations. */
+/** Annul a cut using its exact allocations; closed-period financial effects remain pending. */
 export const annulPointCut = onCall(
   { region: "us-east1", maxInstances: 3, retry: false, memory: "256MiB", timeoutSeconds: 30, minInstances: 0 },
   async (req) => {
@@ -633,9 +927,8 @@ export const annulPointCut = onCall(
     const annulPayload = annulIntentPayload(corteId, motive);
     return db.runTransaction(async (tx) => {
       await requireOperator(tx, db, storeId, req.auth);
-      // #524 QA (mayor): an authorized close fixed this month's money — its
-      // cuts cannot be annulled; the recomposition would stop reconciling
-      // with the close and its profit distribution.
+      // Keep the authorized close immutable; the transaction records a linked
+      // financial adjustment for later booking in an open period.
       const sealed = await sealedPeriods(tx, db, storeId);
       const annulRef = db.collection("pointOperations").doc(annulmentOpId);
       const savedAnnul = await tx.get(annulRef);
@@ -651,17 +944,14 @@ export const annulPointCut = onCall(
       if (!corteSnap.exists || corteSnap.get("kind") !== "corte" || corteSnap.get("storeId") !== storeId || corteSnap.get("pointId") !== pointId) {
         throw new HttpsError("not-found", "No se encontró el corte de este punto.");
       }
-      if (corteSnap.get("status") === "cobrado") {
-        throw new HttpsError("failed-precondition", "Un corte ya cobrado no se puede anular.");
-      }
       if (corteSnap.get("status") === "anulado") {
         throw new HttpsError("failed-precondition", "Este corte ya está anulado.");
       }
-      assertOpenPeriod(sealed, corteSnap.get("effectiveDate"), "anular un corte de un mes cerrado");
-      const payment = await tx.get(db.collection("pointOperations").where("corteId", "==", corteId));
-      if (payment.docs.some((doc) => doc.get("kind") === "cobro")) {
-        throw new HttpsError("failed-precondition", "El corte ya tiene cobro registrado.");
+      if (!isRealDate(corteSnap.get("effectiveDate"))) {
+        throw new HttpsError("failed-precondition", "La fecha efectiva de este corte requiere revisión.");
       }
+      const sourcePeriod = corteSnap.get("effectiveDate").slice(0, 7);
+      const financialAdjustmentPending = sealed.has(sourcePeriod);
       const cut = corteSnap.data();
       const entryIds = [...new Set([...(cut.saleAllocations ?? []), ...(cut.writeOffAllocations ?? [])]
         .flatMap((group) => (group.allocations ?? []).map((allocation) => allocation.entryId)))];
@@ -670,9 +960,15 @@ export const annulPointCut = onCall(
       // The point's other movements: restoring this cut must leave the pieces
       // they hold covered by the entries (see heldByOtherMovements).
       const ops = await tx.get(db.collection("pointOperations").where("pointId", "==", pointId));
-      const otherMovements = ops.docs
-        .filter((doc) => doc.id !== corteId && doc.get("storeId") === storeId)
-        .map((doc) => ({ ...doc.data(), id: doc.id }));
+      const operations = ops.docs.filter((doc) => doc.get("storeId") === storeId).map((doc) => ({ ...doc.data(), id: doc.id }));
+      const cuts = new Map(operations.filter((op) => op.kind === "corte").map((op) => [op.id, op]));
+      const chainIds = verifiedCutChain(corteId, cut, cuts);
+      if (cut.replacedByCorteId) throw new HttpsError("failed-precondition", "La anulación debe referirse al corte vigente de la cadena.");
+      const settlement = cutSettlementTotals(0, operations, chainIds);
+      const financialDelta = financialAdjustmentPending
+        ? cutFinancialDelta(cut.totals, { grossSaleCents: 0, soldCostCents: 0, commissionCents: 0, writeOffCostCents: 0 })
+        : null;
+      const otherMovements = operations.filter((op) => op.id !== corteId);
       const { restored: consumption } = readCutAllocations(cut, entries, storeId, pointId, otherMovements);
 
       const at = isoNow();
@@ -701,12 +997,28 @@ export const annulPointCut = onCall(
         intentPayload: annulPayload,
         restoredAllocations: corteSnap.get("saleAllocations") ?? [],
         restoredWriteOffAllocations: corteSnap.get("writeOffAllocations") ?? [],
+        creditAvailableCents: settlement.creditAvailableCents,
+        ...(financialAdjustmentPending ? {
+          financialAdjustment: {
+            sourcePeriod,
+            status: "pending",
+            delta: financialDelta,
+            fromCorteId: corteId,
+          },
+        } : {}),
         confirmedBy: by,
         confirmedAt: at,
       });
-      tx.update(corteRef, { status: "anulado", annulmentOperationId: annulRef.id, updatedAt: at });
+      tx.update(corteRef, {
+        status: "anulado", annulmentOperationId: annulRef.id,
+        amountReceivedCents: settlement.receivedCents,
+        creditReceivedCents: settlement.creditReceivedCents,
+        remainingDueCents: 0,
+        creditAvailableCents: settlement.creditAvailableCents,
+        updatedAt: at,
+      });
       bumpPointCloseRevision(tx, db, storeId, cut.effectiveDate);
-      return { registered: true };
+      return { registered: true, ...(financialAdjustmentPending ? { financialAdjustmentPending: true, adjustmentId: annulRef.id } : {}) };
     });
   }
 );
@@ -741,7 +1053,9 @@ function cutChain(corteId, cut, operationsById) {
  * commission unless the caller supplies a new one (#599: the historic rate
  * of a corte is editable — never the point's current suggestion); no other
  * monetary rule changes. Supports reducing an earlier cut while retaining its
- * lots. The cut must be unpaid and its month open. Idempotent per intentId.
+ * lots. A paid cut retains its immutable receipts and reconciles the new
+ * balance against the whole replacement chain. Its month must remain open.
+ * Idempotent per intentId.
  * data: { storeId, pointId, corteId, intentId, motive, observations?,
  *         commissionRate?, commissionRateDecimal?,
  *         lines: [{productId, variantId?, markedPriceCents, soldQty}],
@@ -797,16 +1111,18 @@ export const correctPointCut = onCall(
       if (!corteSnap.exists || corteSnap.get("kind") !== "corte" || corteSnap.get("storeId") !== storeId || corteSnap.get("pointId") !== pointId) {
         throw new HttpsError("not-found", "No se encontró el corte de este punto.");
       }
-      if (corteSnap.get("status") === "cobrado") {
-        throw new HttpsError("failed-precondition", "Un corte ya cobrado no se puede corregir.");
-      }
       if (corteSnap.get("status") === "anulado") {
         throw new HttpsError("failed-precondition", "Este corte ya está anulado.");
       }
-      // The replacement keeps the original's month; an authorized close on
-      // that month keeps both sides out of reach (cierre cut parity).
+      // Preserve authorized close figures. Physical corrections are allowed
+      // after close, while their signed financial delta waits for an open
+      // period and remains linked to this correction intent.
       const sealed = await sealedPeriods(tx, db, storeId);
-      assertOpenPeriod(sealed, corteSnap.get("effectiveDate"), "corregir un corte de un mes cerrado");
+      if (!isRealDate(corteSnap.get("effectiveDate"))) {
+        throw new HttpsError("failed-precondition", "La fecha efectiva de este corte requiere revisión.");
+      }
+      const sourcePeriod = corteSnap.get("effectiveDate").slice(0, 7);
+      const financialAdjustmentPending = sealed.has(sourcePeriod);
       const suppliedRate = req.data.commissionRate;
       const commissionRate = suppliedRate ?? corteSnap.get("commissionRate");
       const commissionRateDecimal = suppliedRate === undefined
@@ -817,9 +1133,10 @@ export const correctPointCut = onCall(
       const cut = corteSnap.data();
       const ops = await tx.get(db.collection("pointOperations").where("pointId", "==", pointId));
       const others = ops.docs.filter((doc) => doc.id !== corteId && doc.get("storeId") === storeId);
-      if (others.some((doc) => doc.get("kind") === "cobro" && doc.get("corteId") === corteId)) {
-        throw new HttpsError("failed-precondition", "El corte ya tiene cobro registrado.");
-      }
+      const operationsById = new Map(others.map((doc) => [doc.id, { ...doc.data(), id: doc.id }]));
+      operationsById.set(corteId, { ...cut, id: corteId });
+      const chain = cutChain(corteId, cut, operationsById);
+      const chainOperations = [...others].map((doc) => ({ ...doc.data(), id: doc.id }));
       const otherMovements = others.map((doc) => ({ ...doc.data(), id: doc.id }));
 
       const entriesSnap = await tx.get(db.collection("pointEntries").where("pointId", "==", pointId));
@@ -892,6 +1209,9 @@ export const correctPointCut = onCall(
       // The replacement is a NORMAL corte (cobros treat it as such) linked to
       // its original; the correction op carries motive + restore evidence.
       const totals = plan.totals;
+      const settlement = cutSettlementTotals(totals.netCents, chainOperations, chain.own);
+      const financialDelta = financialAdjustmentPending ? cutFinancialDelta(cut.totals, totals) : null;
+      const lastReceipt = [...chainOperations].reverse().find((event) => event.kind === "cobro" && chain.own.has(event.corteId));
       tx.set(db.collection("pointOperations").doc(newCorteId), {
         id: newCorteId,
         storeId,
@@ -908,7 +1228,12 @@ export const correctPointCut = onCall(
         saleAllocations: plan.saleAllocations,
         writeOffAllocations: plan.writeOffAllocations,
         totals,
-        status: totals.netCents === 0 ? "sin_cobro" : "pendiente_de_cobro",
+        status: totals.netCents === 0 ? "sin_cobro" : settlement.dueCents === 0 ? "cobrado" : "pendiente_de_cobro",
+        ...(lastReceipt ? { paymentOperationId: lastReceipt.id } : {}),
+        amountReceivedCents: settlement.receivedCents,
+        creditReceivedCents: settlement.creditReceivedCents,
+        remainingDueCents: settlement.dueCents,
+        creditAvailableCents: settlement.creditAvailableCents,
         confirmedBy: by,
         confirmedAt: at,
       });
@@ -927,6 +1252,15 @@ export const correctPointCut = onCall(
           ...(req.data.commissionRateDecimal === undefined ? {} : { commissionRateDecimal: req.data.commissionRateDecimal }),
         }),
         intentPayload: corrPayload,
+        ...(financialAdjustmentPending ? {
+          financialAdjustment: {
+            sourcePeriod,
+            status: "pending",
+            delta: financialDelta,
+            fromCorteId: corteId,
+            toCorteId: newCorteId,
+          },
+        } : {}),
         restoredAllocations: corteSnap.get("saleAllocations") ?? [],
         restoredWriteOffAllocations: corteSnap.get("writeOffAllocations") ?? [],
         confirmedBy: by,
@@ -934,7 +1268,12 @@ export const correctPointCut = onCall(
       });
       tx.update(corteRef, { status: "anulado", replacedByCorteId: newCorteId, annulmentOperationId: corrOpId, updatedAt: at });
       bumpPointCloseRevision(tx, db, storeId, cut.effectiveDate);
-      return { corrected: true, corteId: newCorteId, totals };
+      return {
+        corrected: true,
+        corteId: newCorteId,
+        totals,
+        ...(financialAdjustmentPending ? { financialAdjustmentPending: true, adjustmentId: corrOpId } : {}),
+      };
     });
   }
 );

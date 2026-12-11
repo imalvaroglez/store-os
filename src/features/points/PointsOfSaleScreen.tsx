@@ -36,12 +36,14 @@ import {
 } from "../../design-system";
 import { navigate, setRouteGuard } from "../../lib/router";
 import { hasVisibleText, looseText } from "../../lib/text";
+import { cdmxToday } from "../../lib/monthlyClose";
 import { landScrollTop, useListRestore } from "../../lib/listRestore";
 import { loadClosesForStore, PointCommissionRefusal } from "../../app/firebase/firestoreData";
 import { formatDate, todayIso } from "../../lib/dates";
 import { orderItems, orderTotals } from "../../lib/orders";
-import { formatMoneyExact, parseAmount } from "../../lib/money";
+import { formatMoneyExact, moneyToCents, parseAmount } from "../../lib/money";
 import { orderAmountCents } from "../../lib/orderMoney";
+import { pointCutSettlement } from "../../lib/pointSettlement";
 import { REGULAR_TIER_ID, tiersForStore } from "../../lib/pricing";
 
 /** #609: keep product names and variants legible in dense inventory rows. */
@@ -102,6 +104,20 @@ function corteStatusLabel(corte: PointOperation): string {
 
 /** Cents → pesos for the Money component (whole-peso rounding, exact cents kept). */
 const pesos = (cents: number): number => Math.round(cents) / 100;
+function enteredPaymentCents(text: string): number | null {
+  const amount = parseAmount(text);
+  if (amount === undefined) return null;
+  try {
+    const cents = moneyToCents(amount);
+    return Number.isSafeInteger(cents) && cents > 0 ? cents : null;
+  } catch {
+    return null;
+  }
+}
+function pointCutDueCents(cut: PointOperation, operations: PointOperation[]): number | null {
+  const settlement = pointCutSettlement(cut, operations);
+  return settlement?.dueCents ?? null;
+}
 import { uid } from "../../lib/ids";
 import { orderReference } from "../../lib/orders";
 import { commissionFromPercent, commissionPercentText, correctionRate, sameCommissionRate, storedCommissionRate } from "../../lib/pointCutCommission";
@@ -295,6 +311,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     withdrawFromPoint,
     annulPointCut,
     correctPointCut,
+    applyPendingPointCutAdjustment,
     deliverPointExhibitors,
     confirmExhibitorCost: confirmExhibitorCostCall,
     withdrawPointExhibitors,
@@ -364,6 +381,10 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // #599 UX-01: only the cortes that still await their cobro (the frequent task).
   const [pendingOnly, setPendingOnly] = useState(false);
   const [detailCutId, setDetailCutId] = useState<string | null>(null);
+  const [adjustmentDate, setAdjustmentDate] = useState(cdmxToday());
+  const [adjustmentBusy, setAdjustmentBusy] = useState(false);
+  const [adjustmentError, setAdjustmentError] = useState<string | null>(null);
+  const adjustmentAttempt = useRef<{ sourceOperationId: string; date: string; intentId: string } | null>(null);
   const [editingCommission, setEditingCommission] = useState<PointOfSale | null>(null);
   const [suggestedRateText, setSuggestedRateText] = useState("");
   // #599: the save's refusal is read inside the dialog, never in a floating toast.
@@ -392,6 +413,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [correctIntentId, setCorrectIntentId] = useState("");
   const [payDate, setPayDate] = useState(todayIso());
   const [payMethod, setPayMethod] = useState<"cash" | "transfer">("cash");
+  const [payAmountText, setPayAmountText] = useState("");
   // #524 Exhibidores: the ficha's tab + delivery/cost/withdrawal capture.
   const [pointTab, setPointTab] = useState<"mercancia" | "cortes" | "exhibidores">("mercancia");
   // #597: «Vendidas» lands on Cortes with EVERY cut that sold that variety
@@ -626,6 +648,15 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // said by «Por cobrar» whether or not the filter is on.
   const pendingCount = useMemo(() => visibleCortes(pointCortes, historyPeriod, false, true).length, [pointCortes, historyPeriod]);
   const detailCut = pointCortes.find((cut) => cut.id === detailCutId) ?? null;
+  const detailSettlement = useMemo(
+    () => detailCut ? pointCutSettlement(detailCut, pointOperations) : null,
+    [detailCut, pointOperations],
+  );
+  const pendingAdjustmentOperation = detailCut
+    ? pointOperations.find((operation) => operation.financialAdjustment?.status === "pending" &&
+      ((operation.kind === "correccion" && operation.newCorteId === detailCut.id) || (operation.kind === "anulacion" && operation.corteId === detailCut.id)))
+    : undefined;
+  const pendingCutAdjustment = pendingAdjustmentOperation?.financialAdjustment;
   const entryById = useMemo(() => new Map(pointEntries.map((entry) => [entry.id, entry])), [pointEntries]);
   const undoMotiveByCorte = useMemo(() => {
     const map = new Map<string, string>();
@@ -669,7 +700,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     });
   }, [historyCuts, corteQuery, corteStatus, productNameOf, variantLabelOf, corteReferenceById]);
   const correctTarget = pointOperations.find((op) => op.id === correcting) ?? null;
-  const correctEligibility = correctTarget && corteUndoImpediments(correctTarget, pointOperations, sealedPeriods);
+  const correctEligibility = correctTarget && corteUndoImpediments(correctTarget, pointOperations, sealedPeriods, { allowPaid: true, allowSealed: true });
   // The correction re-captures over the RESTORED availability: what the
   // original corte consumed comes back for its replacement.
   const correctedEntries = useMemo(() => {
@@ -815,10 +846,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   useEffect(() => { setCorrectError(null); }, [correctQtyByRow, correctBajas, correctMotive, correctObservations]);
 
   const annulTarget = pointOperations.find((op) => op.id === annulling) ?? null;
-  const annulEligibility = annulTarget ? corteUndoImpediments(annulTarget, pointOperations, sealedPeriods) : null;
+  const annulEligibility = annulTarget ? corteUndoImpediments(annulTarget, pointOperations, sealedPeriods, { allowPaid: true, allowSealed: true }) : null;
   const annulMonthSealed = annulTarget?.effectiveDate ? sealedPeriods.has(annulTarget.effectiveDate.slice(0, 7)) : false;
   const annulPieces = annulTarget ? annulSummary(annulTarget) : null;
   const payingCorteOp = pointOperations.find((op) => op.id === payingCorte) ?? null;
+  const payingCorteRemainingCents = payingCorteOp ? pointCutDueCents(payingCorteOp, pointOperations) : null;
+  const payAmountCents = enteredPaymentCents(payAmountText);
 
   if (activeStore?.type !== "inventory_tiered") {
     return (
@@ -1430,7 +1463,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   }
 
   async function confirmPay() {
-    if (!openPoint || !payingCorteOp) return;
+    if (!openPoint || !payingCorteOp || payAmountCents === null || payingCorteRemainingCents === null || payAmountCents > payingCorteRemainingCents) return;
     setBusy(true);
     try {
       const result = await registerPointCutPayment({
@@ -1438,6 +1471,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         pointId: openPoint.id,
         corteId: payingCorteOp.id,
         intentId: payIntentId,
+        amountCents: payAmountCents,
         method: payMethod,
         date: payDate,
       });
@@ -1449,6 +1483,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       setPayingCorte(null);
       setPayDate(todayIso());
       setPayMethod("cash");
+      setPayAmountText("");
       setPayIntentId("");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "No se pudo registrar el cobro.");
@@ -1509,7 +1544,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
 
   async function confirmAnnul() {
     if (!openPoint || !annulTarget || !annulMotive.trim()) return;
-    const eligibility = corteUndoImpediments(annulTarget, pointOperations, sealedPeriods);
+    const eligibility = corteUndoImpediments(annulTarget, pointOperations, sealedPeriods, { allowPaid: true, allowSealed: true });
     if (!eligibility.canUndo) {
       setAnnulError(`${eligibility.reasons.join(" ")} Cierra este diálogo y revisa el corte en Cortes.`);
       return;
@@ -1523,7 +1558,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         intentId: annulIntentId,
         motive: annulMotive.trim(),
       });
-      toast.success(result.registered ? "Corte anulado: las piezas vuelven al punto." : "Este corte ya estaba anulado.");
+      toast.success(result.registered
+        ? result.financialAdjustmentPending
+          ? "Corte anulado: las piezas vuelven al punto y el ajuste queda pendiente para un periodo abierto."
+          : "Corte anulado: las piezas vuelven al punto."
+        : "Este corte ya estaba anulado.");
       setAnnulling(null);
       setAnnulMotive("");
       setAnnulIntentId("");
@@ -1632,6 +1671,30 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       setCorrectError(corteRefusal(error, "No se pudo corregir el corte."));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function applyPendingCutAdjustment(date: string) {
+    if (!openPoint || !detailCut) return;
+    const sourceOperation = pendingAdjustmentOperation;
+    if (!sourceOperation) return;
+    const previous = adjustmentAttempt.current;
+    const attempt = previous?.sourceOperationId === sourceOperation.id && previous.date === date
+      ? previous
+      : { sourceOperationId: sourceOperation.id, date, intentId: uid("ajuste") };
+    adjustmentAttempt.current = attempt;
+    setAdjustmentBusy(true);
+    setAdjustmentError(null);
+    try {
+      const result = await applyPendingPointCutAdjustment({
+        storeId, pointId: openPoint.id, sourceOperationId: sourceOperation.id, intentId: attempt.intentId, date,
+      });
+      adjustmentAttempt.current = null;
+      toast.success(result.applied ? "Ajuste aplicado al periodo abierto. Existencias y cierre anterior se conservaron." : "Este ajuste ya estaba aplicado.");
+    } catch (error) {
+      setAdjustmentError(error instanceof Error ? error.message : "No se pudo aplicar el ajuste financiero.");
+    } finally {
+      setAdjustmentBusy(false);
     }
   }
 
@@ -1966,16 +2029,23 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   includeArchived={includeArchived}
                   onIncludeArchivedChange={setIncludeArchived}
                   statusLabel={corteStatusLabel}
-                  undoOf={(corte) => corteUndoImpediments(corte, pointOperations, sealedPeriods)}
+                  undoOf={(corte) => corteUndoImpediments(corte, pointOperations, sealedPeriods, { allowPaid: true, allowSealed: true })}
+                  correctOf={(corte) => corteUndoImpediments(corte, pointOperations, sealedPeriods, { allowPaid: true, allowSealed: true })}
                   motiveOf={(corte) => undoMotiveByCorte.get(corte.id)}
                   markLabel={cutMark?.label}
                   soldHereOf={(corte) => (cutMark && !cutMark.acted.includes(corte.id) ? soldInCorte(corte, cutMark.productId, cutMark.variantId) : 0)}
                   onActed={(corteId) => setCutMark((mark) => (mark ? { ...mark, acted: [...mark.acted, corteId] } : mark))}
-                  onDetail={(corte) => setDetailCutId(corte.id)}
+                  onDetail={(corte) => {
+                    setDetailCutId(corte.id);
+                    setAdjustmentDate(cdmxToday());
+                    setAdjustmentError(null);
+                  }}
                   onPay={(corte) => {
                     setPayingCorte(corte.id);
                     setPayIntentId(uid());
                     setPayDate(todayIso());
+                    const due = pointCutDueCents(corte, pointOperations);
+                    setPayAmountText(due !== null && due > 0 ? (due / 100).toFixed(2) : "");
                   }}
                   onCorrect={openCorrection}
                   onAnnul={(corte) => { setAnnulling(corte.id); setAnnulMotive(""); setAnnulError(null); setAnnulIntentId(uid()); }}
@@ -2345,10 +2415,21 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         corte={detailCut}
         statusLabel={detailCut ? corteStatusLabel(detailCut) : ""}
         entryById={entryById}
-        payments={detailCut ? pointOperations.filter((operation) => operation.kind === "cobro" && operation.corteId === detailCut.id) : []}
+        settlement={detailSettlement}
+        settlementEvents={detailSettlement?.events ?? []}
+        payments={detailSettlement?.events.filter((operation) => operation.kind === "cobro") ?? []}
         undoMotive={detailCut ? undoMotiveByCorte.get(detailCut.id) : undefined}
         storeName={activeStore.name}
         productNameOf={(productId) => state.products.find((product) => product.id === productId)?.name}
+        pendingFinancialAdjustment={pendingCutAdjustment}
+        adjustmentDate={adjustmentDate}
+        adjustmentBusy={adjustmentBusy}
+        adjustmentError={adjustmentError}
+        onAdjustmentDateChange={(date) => {
+          setAdjustmentDate(date);
+          setAdjustmentError(null);
+        }}
+        onApplyAdjustment={(date) => void applyPendingCutAdjustment(date)}
         onClose={() => setDetailCutId(null)}
       />
       <Dialog
@@ -2357,28 +2438,17 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         title="Anular corte"
         tone="danger"
         footer={
-          annulMonthSealed ? (
-            <Button variant="secondary" onClick={() => setAnnulling(null)}>Entendido</Button>
-          ) : (
-            <>
-              <Button variant="ghost" onClick={() => setAnnulling(null)}>Cancelar</Button>
-              <Button variant="secondary" disabled={busy || !annulEligibility?.canUndo || !annulMotive.trim()} onClick={() => void confirmAnnul()}>
-                Anular corte
-              </Button>
-            </>
-          )
+          <>
+            <Button variant="ghost" onClick={() => setAnnulling(null)}>Cancelar</Button>
+            <Button variant="secondary" disabled={busy || !annulEligibility?.canUndo || !annulMotive.trim()} onClick={() => void confirmAnnul()}>
+              Anular corte
+            </Button>
+          </>
         }
       >
         {annulTarget ? (
-          annulMonthSealed ? (
             <div className="space-y-2">
-              <p className="text-sm font-semibold text-on-surface">El mes de este corte ya tiene un cierre autorizado.</p>
-              <p className="text-xs text-on-surface-soft">
-                Un periodo autorizado no se reescribe: registra el ajuste en la revisión de ajustes del cierre de ese mes.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-2">
+              {annulMonthSealed && <p role="status" className="text-sm text-on-surface-soft">El cierre autorizado conserva sus cifras. El ajuste financiero quedará pendiente para aplicarse una vez en un periodo abierto.</p>}
               {!annulEligibility?.canUndo && (
                 <p role="status" className="text-sm text-danger">
                   {(annulEligibility?.reasons ?? ["Este corte ya no se puede anular."]).join(" ")} Cierra este diálogo y revisa el corte en Cortes.
@@ -2418,7 +2488,6 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 onChange={(e) => setAnnulMotive(e.target.value)}
               />
             </div>
-          )
         ) : null}
       </Dialog>
 
@@ -2931,7 +3000,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         footer={
           <>
             <Button variant="ghost" onClick={() => setPayingCorte(null)}>Cancelar</Button>
-            <Button disabled={busy || !isRealDate(payDate)} onClick={() => void confirmPay()}>
+            <Button disabled={busy || !isRealDate(payDate) || payingCorteRemainingCents === null || payingCorteRemainingCents <= 0 || payAmountCents === null || payAmountCents > payingCorteRemainingCents} onClick={() => void confirmPay()}>
               Registrar cobro
             </Button>
           </>
@@ -2940,9 +3009,16 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         {payingCorteOp ? (
           <div className="space-y-3">
             <p className="text-sm text-on-surface-soft">
-              Importe completo: <span className="font-semibold text-on-surface"><Money exact amount={pesos(payingCorteOp.totals?.netCents ?? 0)} /></span>{" "}
+              Saldo pendiente: <span className="font-semibold text-on-surface">{payingCorteRemainingCents === null ? "No disponible: falta evidencia completa de cobros." : <Money exact amount={pesos(payingCorteRemainingCents)} />}</span>{" "}
               (corte del {formatDate(payingCorteOp.effectiveDate ?? "")}).
             </p>
+            <TextField
+              label="Importe realmente recibido"
+              inputMode="decimal"
+              value={payAmountText}
+              onChange={(event) => setPayAmountText(event.target.value)}
+            />
+            <p className="text-xs text-on-surface-soft">Puedes registrar un abono; el saldo restante seguirá por cobrar.</p>
             <TextField
               label="Fecha real del cobro"
               inputMode="numeric"

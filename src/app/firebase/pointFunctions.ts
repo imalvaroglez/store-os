@@ -141,6 +141,8 @@ export interface RegisterPointCutPaymentParams {
   pointId: string;
   corteId: string;
   intentId: string;
+  /** Real amount received in integer cents; omission records the full remainder. */
+  amountCents?: number;
   method: "cash" | "transfer";
   date: string;
 }
@@ -149,6 +151,7 @@ export interface RegisterPointCutPaymentResult {
   registered: boolean;
   alreadyRegistered?: boolean;
   amountCents?: number;
+  remainingDueCents?: number;
   date?: string;
   method?: string;
 }
@@ -157,6 +160,50 @@ export async function registerPointCutPaymentTrusted(params: RegisterPointCutPay
   const call = httpsCallable<RegisterPointCutPaymentParams, RegisterPointCutPaymentResult>(functionsInstance(), "registerPointCutPayment");
   const res = await call(params);
   return res.data;
+}
+
+export async function refundPointCutCreditTrusted(params: RefundPointCutCreditParams) {
+  const call = httpsCallable<RefundPointCutCreditParams, { registered: boolean; alreadyRegistered?: boolean; amountCents?: number; remainingCreditCents?: number }>(functionsInstance(), "refundPointCutCredit");
+  return (await call(params)).data;
+}
+
+export async function applyPointCutCreditTrusted(params: ApplyPointCutCreditParams) {
+  const call = httpsCallable<ApplyPointCutCreditParams, { applied: boolean; alreadyApplied?: boolean; amountCents?: number; sourceCreditCents?: number; targetDueCents?: number }>(functionsInstance(), "applyPointCutCredit");
+  return (await call(params)).data;
+}
+
+export interface ApplyPendingPointCutAdjustmentParams {
+  storeId: string;
+  pointId: string;
+  sourceOperationId: string;
+  intentId: string;
+  date: string;
+}
+
+export async function applyPendingPointCutAdjustmentTrusted(params: ApplyPendingPointCutAdjustmentParams) {
+  const call = httpsCallable<ApplyPendingPointCutAdjustmentParams, { applied: boolean; alreadyApplied?: boolean; adjustmentId: string; date?: string }>(functionsInstance(), "applyPendingPointCutAdjustment");
+  return (await call(params)).data;
+}
+
+export interface RefundPointCutCreditParams {
+  storeId: string;
+  pointId: string;
+  corteId: string;
+  intentId: string;
+  amountCents: number;
+  date: string;
+  method: "cash" | "transfer";
+  motive: string;
+}
+
+export interface ApplyPointCutCreditParams {
+  storeId: string;
+  pointId: string;
+  sourceCorteId: string;
+  targetCorteId: string;
+  intentId: string;
+  amountCents: number;
+  date: string;
 }
 
 export interface AnnulPointCutParams {
@@ -170,6 +217,8 @@ export interface AnnulPointCutParams {
 export interface AnnulPointCutResult {
   registered: boolean;
   alreadyRegistered?: boolean;
+  financialAdjustmentPending?: boolean;
+  adjustmentId?: string;
 }
 
 export async function annulPointCutTrusted(params: AnnulPointCutParams): Promise<AnnulPointCutResult> {

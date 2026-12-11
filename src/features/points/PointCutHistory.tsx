@@ -29,7 +29,7 @@ const NO_AMOUNT = "—";
 
 export function PointCutHistory({
   cortes, periods, period, onPeriodChange, pendingOnly, onPendingOnlyChange, pendingCount,
-  includeArchived, onIncludeArchivedChange, statusLabel, undoOf, motiveOf, onDetail, onPay, onCorrect, onAnnul,
+  includeArchived, onIncludeArchivedChange, statusLabel, undoOf, correctOf, motiveOf, onDetail, onPay, onCorrect, onAnnul,
   markLabel, soldHereOf, onActed, query, onQueryChange, status, onStatusChange, referenceOf,
   totalCount, filteredCount, visibleCount, onLoadMore, piecesOf,
 }: {
@@ -49,6 +49,7 @@ export function PointCutHistory({
   statusLabel: (corte: PointOperation) => string;
   /** The shared undo eligibility of each corte (mirror of the server guard). */
   undoOf: (corte: PointOperation) => CorteUndoCheck;
+  correctOf?: (corte: PointOperation) => CorteUndoCheck;
   /** The motive of the correction or annulment that rewrote a corte, when there is one. */
   motiveOf: (corte: PointOperation) => string | undefined;
   onDetail: (corte: PointOperation) => void;
@@ -136,15 +137,16 @@ export function PointCutHistory({
           <tbody role="rowgroup" className="block xl:table-row-group">
             {cortes.map((corte) => {
               const undo = undoOf(corte);
+              const correction = correctOf?.(corte) ?? undo;
               const totals = corte.totals;
               // #597: the variety «Vendidas» named — what THIS cut sold of it.
               const soldHere = markLabel ? soldHereOf?.(corte) ?? 0 : 0;
               const marked = soldHere > 0;
               // UX-01: «cobrado» already says it in the chip — never repeated under the row.
               const closeReason = undo.reasons.find((item) => item.includes("cierre autorizado"));
-              const reason = closeReason && corte.status !== "cobrado"
+              const reason = closeReason && !correction.canUndo
                 ? closeReason
-                : corte.status === "cobrado" || undo.canUndo
+                : correction.canUndo || undo.canUndo
                   ? null
                   : `${undo.reasons[0] ?? ""}${corte.status === "anulado" && motiveOf(corte) ? ` Motivo: ${motiveOf(corte)}` : ""}`;
               // A corte with an explanation takes two rows that read as one: its
@@ -206,12 +208,8 @@ export function PointCutHistory({
                           <Button size="sm" onClick={() => onPay(corte)}>Registrar cobro</Button>
                         )}
                         <Button variant="ghost" size="sm" onClick={() => onDetail(corte)}>Ver detalle del corte</Button>
-                        {undo.canUndo && (
-                          <>
-                            <Button variant="ghost" size="sm" onClick={() => onCorrect(corte)}>Corregir corte</Button>
-                            <Button variant="ghost" size="sm" onClick={() => onAnnul(corte)}>Anular corte</Button>
-                          </>
-                        )}
+                        {correction.canUndo && <Button variant="ghost" size="sm" onClick={() => onCorrect(corte)}>Corregir corte</Button>}
+                        {undo.canUndo && <Button variant="ghost" size="sm" onClick={() => onAnnul(corte)}>Anular corte</Button>}
                       </span>
                     </td>
                   </tr>

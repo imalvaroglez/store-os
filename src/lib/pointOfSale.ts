@@ -405,15 +405,16 @@ export function cutChain(
 export function corteUndoImpediments(
   corte: { id: string; status?: string; confirmedAt?: string; effectiveDate?: string; replacesCorteId?: string },
   pointOperations: UndoOperation[],
-  sealedPeriods: ReadonlySet<string>
+  sealedPeriods: ReadonlySet<string>,
+  options: { allowPaid?: boolean; allowSealed?: boolean } = {},
 ): CorteUndoCheck {
   const reasons: string[] = [];
   if (corte.status === "anulado") reasons.push("Este corte ya está anulado.");
-  if (corte.status === "cobrado" || pointOperations.some((op) => op.kind === "cobro" && op.corteId === corte.id)) {
+  if (!options.allowPaid && (corte.status === "cobrado" || pointOperations.some((op) => op.kind === "cobro" && op.corteId === corte.id))) {
     reasons.push("El corte ya tiene su cobro registrado.");
   }
   const period = (corte.effectiveDate ?? "").slice(0, 7);
-  if (period && sealedPeriods.has(period)) {
+  if (!options.allowSealed && period && sealedPeriods.has(period)) {
     reasons.push("El mes de este corte ya tiene un cierre autorizado; el ajuste se registra en la revisión de ajustes de ese cierre.");
   }
   // A replacement stands where the ORIGINAL stood: what was confirmed after
