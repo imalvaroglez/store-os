@@ -19,7 +19,7 @@ function review(
     author,
     state,
     commitId,
-    body: `Store-OS-${role === "financial" ? "Financial" : role.toUpperCase()}: ${state === "APPROVED" ? "APPROVED" : "REJECTED"}\n${sessionId ? `Store-OS-Session: ${sessionId}` : ""}`,
+    body: `Store-OS-${role === "financial" ? "Financial" : role.toUpperCase()}: ${state === "APPROVED" ? "APPROVED" : "REJECTED"}${role === "financial" ? "\nStore-OS-Financial-Class: F3" : ""}\n${sessionId ? `Store-OS-Session: ${sessionId}` : ""}`,
     sessionId,
     submittedAt: "2026-12-11T12:00:00Z",
   };
@@ -199,6 +199,28 @@ describe("release review gate", () => {
     const result = evaluateReleaseReviewGate([candidate({ financialClass: "F3", reviews: [oneReview] })]);
     expect(result.eligible).toBe(false);
     expect(result.blockers).toContain("PR #900: Código, UX e Integridad Financiera deben quedar en reviews separadas");
+  });
+
+  it("acepta dictamen F2 cuando coincide con la clasificación de la historia", () => {
+    const reviews = [
+      review("code", "code-reviewer", "APPROVED"),
+      review("ux", "ux-reviewer", "APPROVED"),
+      { ...review("financial", "financial-reviewer", "APPROVED"), body: "Store-OS-Financial: APPROVED\nStore-OS-Financial-Class: F2\nStore-OS-Session: 00000000-0000-4000-8000-000000000044" },
+      review("release", "release-reviewer", "APPROVED"),
+    ];
+    expect(evaluateReleaseReviewGate([candidate({ financialClass: "F2", reviews })])).toEqual({ eligible: true, blockers: [] });
+  });
+
+  it("rechaza un dictamen financiero F2 como evidencia de una historia F3", () => {
+    const reviews = [
+      review("code", "code-reviewer", "APPROVED"),
+      review("ux", "ux-reviewer", "APPROVED"),
+      { ...review("financial", "financial-reviewer", "APPROVED"), body: "Store-OS-Financial: APPROVED\nStore-OS-Financial-Class: F2\nStore-OS-Session: 00000000-0000-4000-8000-000000000043" },
+      review("release", "release-reviewer", "APPROVED"),
+    ];
+    const result = evaluateReleaseReviewGate([candidate({ financialClass: "F3", reviews })]);
+    expect(result.eligible).toBe(false);
+    expect(result.blockers).toContain("PR #900: falta dictamen de Integridad Financiera aprobado en el head SHA actual para F3");
   });
 
   it("permite F3 cuando las tres lentes independientes aprueban el mismo head SHA", () => {

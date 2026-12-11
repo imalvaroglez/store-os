@@ -13,6 +13,7 @@ const ROLE_MARKERS = Object.freeze({
 const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REVIEW_SESSION_MARKER = /(?:^|\n)\s*Store-OS-Session:\s*([0-9a-f-]{36})\s*(?:\n|$)/i;
 const DEVELOPMENT_SESSION_MARKER = /(?:^|\n)\s*Store-OS-Development-Session:\s*([0-9a-f-]{36})\s*(?:\n|$)/i;
+const FINANCIAL_CLASS_MARKER = /(?:^|\n)\s*Store-OS-Financial-Class:\s*(F2|F3)\s*(?:\n|$)/gi;
 const UX_NOT_APPLICABLE_JUSTIFICATION = /(?:^|\n)[ \t]*Justificación:[ \t]*([^\r\n]+)[ \t]*(?:\n|$)/i;
 const FINANCIAL_RANK = Object.freeze({ F0: 0, F1: 1, F2: 2, F3: 3 });
 const RELEASE_METADATA_FILES = new Set(["package.json", "package-lock.json", "src/releases/releases.json"]);
@@ -86,8 +87,12 @@ export function evaluateReleaseReviewGate(pullRequests) {
       if (role === "financial" && !["F2", "F3"].includes(String(financialClass).toUpperCase())) continue;
       const matches = (pull.reviews ?? [])
         .filter((review) => String(review.commitId ?? "").toLowerCase() === headSha)
-        .map((review) => ({ review, marker: String(review.body ?? "").match(ROLE_MARKERS[role]) }))
-        .filter(({ marker }) => marker)
+        .map((review) => ({
+          review,
+          marker: String(review.body ?? "").match(ROLE_MARKERS[role]),
+          financialClasses: [...String(review.body ?? "").matchAll(FINANCIAL_CLASS_MARKER)].map((match) => match[1].toUpperCase()),
+        }))
+        .filter(({ marker, financialClasses }) => marker && (role !== "financial" || (financialClasses.length === 1 && financialClasses[0] === String(financialClass).toUpperCase())))
         .sort((a, b) => String(a.review.submittedAt ?? "").localeCompare(String(b.review.submittedAt ?? "")));
       const latest = matches.at(-1);
       const allowedMarker = role === "ux" ? ["APPROVED", "NO_APLICA"] : ["APPROVED"];
