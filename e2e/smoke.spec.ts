@@ -635,10 +635,11 @@ test("customer price level applies to new order lines", async ({ sharedPage: pag
   // subscription. This covers customer pricing without navigating away and
   // waiting for a second Firestore subscription to hydrate the same record.
   await page.getByRole("button", { name: "+ Nuevo cliente" }).click();
-  await page.getByLabel("Nombre", { exact: true }).fill(name);
-  await page.getByLabel("Tipo de cliente").selectOption("entrepreneur");
-  await page.getByRole("combobox", { name: "Nivel de precio", exact: true }).selectOption("t_wholesale");
-  await page.getByRole("button", { name: "Guardar cliente" }).click();
+  const newCustomerDialog = page.getByRole("dialog", { name: "Nuevo cliente" });
+  await newCustomerDialog.getByLabel("Nombre", { exact: true }).fill(name);
+  await newCustomerDialog.getByLabel("Tipo de cliente").selectOption("entrepreneur");
+  await newCustomerDialog.getByLabel("Nivel de precio", { exact: true }).selectOption("t_wholesale");
+  await newCustomerDialog.getByRole("button", { name: "Guardar cliente" }).click();
   await expect(page.getByRole("combobox", { name: "Cliente", exact: true })).toHaveValue(name);
   await page.getByLabel("Producto").fill("Cadena de plata 925");
   await expect(page.getByLabel("Precio unitario")).toHaveValue("700");
