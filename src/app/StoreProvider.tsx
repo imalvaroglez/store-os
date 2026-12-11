@@ -460,7 +460,7 @@ type StoreContextValue = {
     revisionMotive?: string;
   }) => Promise<void>;
   /** Republish a store's public catalog projection (backfill / repair). */
-  republishCatalog: (storeId: string) => Promise<void>;
+  republishCatalog: (storeId: string, onProgress?: (stage: string, processed: number, total: number) => void) => Promise<void>;
   setActiveStore: (storeId: string | null) => void;
   upsertProduct: (product: Product, baseline?: Product) => Promise<Product>;
   /** #461: assisted conversion — moves each origin's shelf onto its exact
@@ -1314,7 +1314,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const updated = { ...store, ...patch, updatedAt: nowIso() };
       dispatch({ type: "UPDATE_STORE", store: updated });
     },
-    republishCatalog: async (storeId) => {
+    republishCatalog: async (storeId, onProgress) => {
       requireAuthenticatedUser();
       const store = state.stores.find((s) => s.id === storeId);
       if (!store) return;
@@ -1323,7 +1323,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         await projectPublicForStore(
           store,
           state.products.filter((p) => p.storeId === storeId),
-          state.categories.filter((c) => c.storeId === storeId)
+          state.categories.filter((c) => c.storeId === storeId),
+          { onProgress: onProgress as import("./firebase/firestoreData").PublicationProgress | undefined }
         );
       } catch (error) {
         throw new PublicCatalogProjectionError(error);

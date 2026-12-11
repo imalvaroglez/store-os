@@ -127,6 +127,32 @@ describe("loadPublicCatalog (REST)", () => {
     expect((rejection as Error).message).toMatch("aún no está publicado");
   });
 
+  it("#547 loads versioned segments in manifest order and checks their identity and count", async () => {
+    const manifest = restDoc({ storeId: "store_olivia", storeSlug: "olivia", version: "v2", categories: [], segments: [
+      { id: "olivia__v2__001", index: 1, count: 1 },
+      { id: "olivia__v2__000", index: 0, count: 1 },
+    ] });
+    const fetchMock = stubFetchByUrl({
+      "/publicStores/olivia": jsonResponse(200, STORE_DOC),
+      "/publicCatalogs/olivia": jsonResponse(200, manifest),
+      "/publicCatalogSegments/olivia__v2__000": jsonResponse(200, restDoc({ storeId: "store_olivia", storeSlug: "olivia", version: "v2", index: 0, products: [{ productSlug: "primero" }] })),
+      "/publicCatalogSegments/olivia__v2__001": jsonResponse(200, restDoc({ storeId: "store_olivia", storeSlug: "olivia", version: "v2", index: 1, products: [{ productSlug: "segundo" }] })),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { catalog } = await loadPublicCatalog("olivia");
+    expect(catalog.products.map((item) => item.productSlug)).toEqual(["primero", "segundo"]);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("#547 refuses a segment from another version or with a partial payload", async () => {
+    vi.stubGlobal("fetch", stubFetchByUrl({
+      "/publicStores/olivia": jsonResponse(200, STORE_DOC),
+      "/publicCatalogs/olivia": jsonResponse(200, restDoc({ storeId: "store_olivia", storeSlug: "olivia", version: "v2", categories: [], segments: [{ id: "olivia__v2__000", index: 0, count: 1 }] })),
+      "/publicCatalogSegments/olivia__v2__000": jsonResponse(200, restDoc({ storeId: "store_olivia", storeSlug: "olivia", version: "v1", index: 0, products: [{ productSlug: "obsoleto" }] })),
+    }));
+    await expect(loadPublicCatalog("olivia")).rejects.toBeInstanceOf(PublicCatalogNotFoundError);
+  });
+
   it("propagates non-404 HTTP failures instead of swallowing them", async () => {
     vi.stubGlobal(
       "fetch",
@@ -176,6 +202,17 @@ describe("loadPublicProduct (REST)", () => {
     expect(product.name).toBe("Anillo Luna");
     expect(product.canInquire).toBe(true);
     expect(store.slug).toBe("olivia");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("#547 reads the detail pinned to the store's active catalog version", async () => {
+    const fetchMock = stubFetchByUrl({
+      "/publicProducts/store_olivia__anillo-luna__v2": jsonResponse(200, PRODUCT_DOC),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(loadPublicProduct("olivia", "anillo-luna", {
+      storeId: "store_olivia", slug: "olivia", name: "Olivia", type: "on_demand", catalogVersion: "v2",
+    })).resolves.toMatchObject({ product: { name: "Anillo Luna" } });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
