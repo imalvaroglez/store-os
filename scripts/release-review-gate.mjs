@@ -13,6 +13,7 @@ const ROLE_MARKERS = Object.freeze({
 const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REVIEW_SESSION_MARKER = /(?:^|\n)\s*Store-OS-Session:\s*([0-9a-f-]{36})\s*(?:\n|$)/i;
 const DEVELOPMENT_SESSION_MARKER = /(?:^|\n)\s*Store-OS-Development-Session:\s*([0-9a-f-]{36})\s*(?:\n|$)/i;
+const UX_NOT_APPLICABLE_JUSTIFICATION = /(?:^|\n)[ \t]*Justificación:[ \t]*([^\r\n]+)[ \t]*(?:\n|$)/i;
 const FINANCIAL_RANK = Object.freeze({ F0: 0, F1: 1, F2: 2, F3: 3 });
 const RELEASE_METADATA_FILES = new Set(["package.json", "package-lock.json", "src/releases/releases.json"]);
 
@@ -99,6 +100,9 @@ export function evaluateReleaseReviewGate(pullRequests) {
         const suffix = role === "financial" ? ` para ${String(financialClass).toUpperCase()}` : "";
         blockers.push(`${id}: falta dictamen de ${label} aprobado en el head SHA actual${suffix}`);
         continue;
+      }
+      if (role === "ux" && latest.marker[1].toUpperCase() === "NO_APLICA" && !String(latest.review.body ?? "").match(UX_NOT_APPLICABLE_JUSTIFICATION)?.[1]?.trim()) {
+        blockers.push(`${id}: UX NO_APLICA requiere una justificación en el dictamen vigente`);
       }
       const sessionId = latest.review.sessionId;
       if (!SESSION_ID_RE.test(String(sessionId ?? ""))) {

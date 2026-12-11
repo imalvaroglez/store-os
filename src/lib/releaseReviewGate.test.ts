@@ -90,6 +90,28 @@ describe("release review gate", () => {
     expect(evaluateReleaseReviewGate([candidate({ financialClass: "F0", reviews })])).toEqual({ eligible: true, blockers: [] });
   });
 
+  it("rechaza UX como NO_APLICA cuando falta una justificación", () => {
+    const reviews = [
+      review("code", "code-reviewer", "APPROVED"),
+      { ...review("ux", "ux-reviewer", "APPROVED"), body: "Store-OS-UX: NO_APLICA\nStore-OS-Session: 00000000-0000-4000-8000-000000000042" },
+      review("release", "release-reviewer", "APPROVED"),
+    ];
+    const result = evaluateReleaseReviewGate([candidate({ financialClass: "F0", reviews })]);
+    expect(result.eligible).toBe(false);
+    expect(result.blockers).toContain("PR #900: UX NO_APLICA requiere una justificación en el dictamen vigente");
+  });
+
+  it("rechaza UX como NO_APLICA con una justificación vacía", () => {
+    const reviews = [
+      review("code", "code-reviewer", "APPROVED"),
+      { ...review("ux", "ux-reviewer", "APPROVED"), body: "Store-OS-UX: NO_APLICA\nJustificación:   \nStore-OS-Session: 00000000-0000-4000-8000-000000000042" },
+      review("release", "release-reviewer", "APPROVED"),
+    ];
+    const result = evaluateReleaseReviewGate([candidate({ financialClass: "F0", reviews })]);
+    expect(result.eligible).toBe(false);
+    expect(result.blockers).toContain("PR #900: UX NO_APLICA requiere una justificación en el dictamen vigente");
+  });
+
   it("falla cerrado cuando falta una clase financiera", () => {
     const { eligible, blockers } = evaluateReleaseReviewGate([candidate({ financialClass: null })]);
     expect(eligible).toBe(false);
