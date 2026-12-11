@@ -1,0 +1,235 @@
+{
+  "version": 1,
+  "suites": [
+    {
+      "file": "src/app/firebase/firestore.rules.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/securityMatrix.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/orderTransactions.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/orderPayments.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/creditEditInvariants.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/creditCustomerChange.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/deliveredBalanceSeal.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/incidents.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/expenses.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/installments.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/customerPricing.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/variantConversion.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/protoCreditRules.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/republishStockSignals.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/financialRules.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/closeAdjustments.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/paymentDateConfirmations.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/staleWrites.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/combinationSizes.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/deliveryEvidence.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/rankingConfirmations.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/supplierLinks.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/storefrontSave.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/priceEvents.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/profitDistribution.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/installmentsMarkerRules.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/inheritedDepositDating.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/closeReconciliations.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/categoryPricingApply.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/adoptedCostBases.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/customerCredit.emulator.test.ts",
+      "runner": "functions",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/deleteCredit.emulator.test.ts",
+      "runner": "functions",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/deleteStoreRetention.emulator.test.ts",
+      "runner": "functions",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/pointConversion.emulator.test.ts",
+      "runner": "functions",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/pointCut.emulator.test.ts",
+      "runner": "functions",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/pointCutCommission.emulator.test.ts",
+      "runner": "functions",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/pointsOfSale.emulator.test.ts",
+      "runner": "functions",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/pointStock.emulator.test.ts",
+      "runner": "functions",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/pointExhibitors.emulator.test.ts",
+      "runner": "functions",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/incidentsNoChange.emulator.test.ts",
+      "runner": "functions",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/platformVerifiedEmail.emulator.test.ts",
+      "runner": "functions",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/storage.rules.test.ts",
+      "runner": "storage",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/storage.rules.matrix.test.ts",
+      "runner": "storage",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/convertedOrderLocks.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/financialLifecycle.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/settlementClose.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    }
+  ]
+}
