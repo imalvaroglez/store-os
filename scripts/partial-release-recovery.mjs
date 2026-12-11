@@ -21,6 +21,9 @@ export function classifyRecovery(evidence) {
     || !["safe", "unsafe"].includes(evidence.retryEvidence.idempotencyStatus))) {
     return hold("hold-retry-evidence-incomplete", "a retry requires fresh inventory, recorded prior actions and effects, and reassessed compatibility and idempotency");
   }
+  if (evidence.priorAttempt && evidence.retryEvidence.idempotencyStatus === "unsafe") {
+    return hold("hold-unsafe-retry", "a prior action is not proven safe to repeat; recovery remains on hold until an approved non-repeating path is evidenced");
+  }
   if (!SHA.test(evidence.candidateSha ?? "") || !SHA.test(evidence.previousSha ?? "")
     || evidence.candidateSha === evidence.previousSha || !evidence.releaseWindow) {
     return hold("hold-inventory-incomplete", "candidate, previous SHA, or release window is invalid");

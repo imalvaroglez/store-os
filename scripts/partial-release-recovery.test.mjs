@@ -41,6 +41,11 @@ test("a prior partial attempt cannot authorize a retry without fresh inventory a
     idempotencyStatus: "safe",
   };
   assert.equal(classifyRecovery(scenario.evidence).path, "forward-fix-pending-po-approval");
+
+  scenario.evidence.retryEvidence.idempotencyStatus = "unsafe";
+  const unsafe = classifyRecovery(scenario.evidence);
+  assert.equal(unsafe.path, "hold-unsafe-retry");
+  assert.equal(unsafe.mutationAllowed, false);
 });
 
 test("Sev-1 verification failure routes through partial recovery before any rollback", async () => {
