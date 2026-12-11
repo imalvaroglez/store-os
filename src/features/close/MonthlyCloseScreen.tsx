@@ -700,11 +700,14 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   }
 
   const resultCents = close.operatingResultCents;
+  const displayedResultCents = existingClose?.totals.operatingResultCents ?? resultCents;
   // #455 r2 (revisión): a partial estimate is indeterminate — even a positive
   // result gets the NEUTRAL tone while a cost is missing.
   const resultTone =
-    resultCents < 0 ? "danger" : resultCents > 0 && !close.costCoverage.partialByMissingCost ? "success" : "default";
-  const heroLabel = resultCents < 0 ? "PÉRDIDA OPERATIVA ESTIMADA" : "GANANCIA OPERATIVA ESTIMADA";
+    displayedResultCents < 0 ? "danger"
+      : displayedResultCents > 0 && (existingClose !== null || !close.costCoverage.partialByMissingCost) ? "success"
+        : "default";
+  const heroLabel = displayedResultCents < 0 ? "PÉRDIDA OPERATIVA ESTIMADA" : "GANANCIA OPERATIVA ESTIMADA";
 
   return (
     <Screen>
@@ -729,7 +732,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             {close.costCoverage.partialByMissingCost && <Badge tone="warning">Estimación incompleta</Badge>}
           </p>
           <p className={`serif-display tnum text-4xl leading-tight mt-1 ${resultTone === "success" ? "text-success" : resultTone === "danger" ? "text-danger" : "text-ink"}`}>
-            {loading ? "—" : existingClose ? signedMoney(existingClose.totals.operatingResultCents ?? resultCents) : signedMoney(resultCents)}
+            {loading ? "—" : signedMoney(displayedResultCents)}
           </p>
           <p className="text-sm text-on-surface-soft mt-2">
             {existingClose

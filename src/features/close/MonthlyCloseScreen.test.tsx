@@ -268,6 +268,24 @@ describe("#455 estados del contrato", () => {
     expect(screen.getByText("−$200.00")).toBeTruthy();
   });
 
+  it("el héroe usa el signo del importe sellado aunque el recálculo tenga signo opuesto", async () => {
+    const losingRecalculation: Order = {
+      ...contractOrder,
+      items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 300, subtotal: 300, cost: 500 }],
+    };
+    mocks.state.orders = [losingRecalculation];
+    mocks.loadLatestClose.mockImplementation(async (storeId, period) => ({
+      id: `${storeId}__${period}__v1`, storeId, period, version: 1,
+      authorizedByUid: "u_owner", authorizedAt: "2026-12-01T10:00:00.000Z",
+      totals: { operatingResultCents: 50000 },
+    }));
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+
+    await waitFor(() => expect(screen.getByText("GANANCIA OPERATIVA ESTIMADA")).toBeTruthy());
+    const heroAmount = screen.getAllByText("$500.00")[0];
+    expect(heroAmount.className).toContain("text-success");
+  });
+
   it("sin pendientes: estado sobrio, sin contenedor de advertencia vacío", async () => {
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     await waitFor(() => expect(screen.getByText("Ventas de productos entregados")).toBeTruthy());
