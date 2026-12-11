@@ -322,6 +322,7 @@ test("a failing preflight exits before the mutator in a local gate simulation", 
   const { join } = await import("node:path");
   const temp = await mkdtemp(join(tmpdir(), "store-os-preflight-gate-"));
   const marker = join(temp, "mutator-started");
+  const producer = join(temp, "producer.mjs");
   try {
     const gate = spawnSync(process.execPath, ["scripts/run-production-preflight.mjs"], {
       cwd: process.cwd(), encoding: "utf8", env: {
@@ -332,7 +333,12 @@ test("a failing preflight exits before the mutator in a local gate simulation", 
       },
     });
     assert.notEqual(gate.status, 0, "invalid candidate SHA must fail preflight");
-    if (gate.status === 0) await writeFile(marker, "mutation started");
+    await writeFile(producer, `import { writeFile } from "node:fs/promises";\nawait writeFile(${JSON.stringify(marker)}, "producer started");\n`);
+    if (gate.status === 0) {
+      const downstream = spawnSync(process.execPath, [producer], { cwd: process.cwd(), encoding: "utf8" });
+      assert.equal(downstream.status, 0);
+      await readFile(marker);
+    }
     await assert.rejects(readFile(marker));
     const workflow = await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
     const deployFunctions = workflow.split("  deploy-functions:\n")[1].split("\n  # ")[0];
@@ -341,6 +347,8 @@ test("a failing preflight exits before the mutator in a local gate simulation", 
     assert.ok(preflightPosition >= 0 && firstMutationPosition > preflightPosition);
     const preflightStep = deployFunctions.split("- name: Production callable preflight (read-only, fail-closed)")[1].split("\n      - name:")[0];
     assert.doesNotMatch(preflightStep, /continue-on-error: true/);
+    assert.match(workflow, /deploy-rules:[\s\S]*?needs: \[env-select, build-test, rules-and-e2e, release-ci-verify, deploy-functions\][\s\S]*?needs\.deploy-functions\.result == 'success'/);
+    assert.match(workflow, /deploy:[\s\S]*?needs: \[env-select, build-test, rules-and-e2e, deploy-rules, release-ci-verify, ci-required\][\s\S]*?needs\.deploy-rules\.result == 'success'/);
   } finally {
     await rm(temp, { recursive: true, force: true });
   }
