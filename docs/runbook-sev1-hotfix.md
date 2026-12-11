@@ -52,7 +52,7 @@ Ejemplo: #391, versión 1.15.3. Se reprodujo el rechazo al sustituir colores de 
 
 ### Qué hace `sev1_reuse_ci` (y qué no)
 
-- `sev1-verify` corre `scripts/check-sev1-ci-reuse.cjs`, que **falla cerrado**
+- `release-ci-verify` corre `scripts/check-sev1-ci-reuse.cjs`, que **falla cerrado**
   y solo aprueba el reuso si, para el commit exacto despachado:
   - es la punta actual de `origin/main`;
   - existe una corrida completada y exitosa del workflow CI con evento `push`
@@ -86,11 +86,11 @@ Revisa los campos del fixture con una lista de lo que se necesita para la prueba
 
 Ensayar en dev con incidentes sintéticos, sin tocar producción:
 
-1. **Guarda pura**: `node scripts/check-sev1-ci-reuse.cjs --self-test` (9 casos:
+1. **Guarda pura**: `node scripts/check-sev1-ci-reuse.cjs --self-test` (13 casos:
    camino verde, push doc-only, suite fallida, corrida de PR, SHA no-punta,
    SHA de otro commit, SHA malformado, sin corridas, jobs de otra corrida).
 2. **Rechazos del guard en vivo**: despachar `sev1_reuse_ci=true` con un SHA
-   sin CI verde (p. ej. recién empujado) → `sev1-verify` debe fallar y NO
+   sin CI verde (p. ej. recién empujado) → `release-ci-verify` debe fallar y NO
    ejecutarse `deploy`/`deploy-rules`.
 3. **Aprobación**: tras un push con CI verde, despacho Sev-1 → medir el tiempo
    de aprobación→disponibilidad contra el despacho normal (~12 min de suites
