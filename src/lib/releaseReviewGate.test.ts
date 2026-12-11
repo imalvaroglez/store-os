@@ -1,0 +1,123 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import { evaluateReleaseReviewGate, isNonProductReleasePull, type ReleasePullRequest } from "../../scripts/release-review-gate.mjs";
+
+const headSha = "a".repeat(40);
+
+function review(
+  role: "code" | "ux" | "financial",
+  author: string,
+  state: "APPROVED" | "CHANGES_REQUESTED",
+  commitId = headSha,
+) {
+  return {
+    author,
+    state,
+    commitId,
+    body: `Store-OS-${role === "financial" ? "Financial" : role.toUpperCase()}: ${state === "APPROVED" ? "APPROVED" : "REJECTED"}`,
+    submittedAt: "2026-12-11T12:00:00Z",
+  };
+}
+
+function candidate(overrides: Partial<ReleasePullRequest> = {}): ReleasePullRequest {
+  return {
+    number: 900,
+    author: "developer",
+    headSha,
+    financialClass: "F1",
+    reviews: [review("code", "code-reviewer", "APPROVED"), review("ux", "ux-reviewer", "APPROVED")],
+    ...overrides,
+  };
+}
+
+describe("release review gate", () => {
+  it("excluye PRs que solo cambian documentación o metadatos de versión", () => {
+    expect(isNonProductReleasePull(["LOOPS.md", "docs/runbook-release-window.md"])).toBe(true);
+    expect(isNonProductReleasePull(["package.json", "src/releases/releases.json"])).toBe(true);
+    expect(isNonProductReleasePull(["src/app/firebase/firestoreData.ts", "LOOPS.md"])).toBe(false);
+    expect(isNonProductReleasePull([])).toBe(false);
+  });
+
+  it("mantiene el gate de dictámenes antes del despacho de producción", () => {
+    const workflow = readFileSync(resolve(process.cwd(), ".github/workflows/release-window.yml"), "utf8");
+    const gateIndex = workflow.indexOf("node scripts/release-review-gate.mjs");
+    const dispatchIndex = workflow.indexOf("node scripts/release-window-dispatch.mjs");
+    expect(gateIndex).toBeGreaterThan(-1);
+    expect(gateIndex).toBeLessThan(dispatchIndex);
+  });
+
+  it("permite revisión vigente de Código y UX con clasificación financiera", () => {
+    expect(evaluateReleaseReviewGate([candidate()])).toEqual({ eligible: true, blockers: [] });
+  });
+
+  it("acepta UX como NO_APLICA cuando la persona revisora firma su veredicto en el head actual", () => {
+    const reviews = [
+      review("code", "code-reviewer", "APPROVED"),
+      { ...review("ux", "ux-reviewer", "APPROVED"), body: "Store-OS-UX: NO_APLICA\nJustificación: workflow sin interfaz de operador." },
+    ];
+    expect(evaluateReleaseReviewGate([candidate({ financialClass: "F0", reviews })])).toEqual({ eligible: true, blockers: [] });
+  });
+
+  it("falla cerrado cuando falta una clase financiera", () => {
+    const { eligible, blockers } = evaluateReleaseReviewGate([candidate({ financialClass: null })]);
+    expect(eligible).toBe(false);
+    expect(blockers).toContain("PR #900: falta clasificación fin:F0–F3");
+  });
+
+  it.each(["F2", "F3"] as const)("exige Integridad Financiera para %s", (financialClass) => {
+    const result = evaluateReleaseReviewGate([candidate({ financialClass })]);
+    expect(result.eligible).toBe(false);
+    expect(result.blockers).toContain(`PR #900: falta dictamen independiente de Integridad Financiera aprobado en el head SHA actual para ${financialClass}`);
+  });
+
+  it("rechaza dictámenes aprobados sobre un SHA anterior", () => {
+    const staleReviews = [review("code", "code-reviewer", "APPROVED", "b".repeat(40)), review("ux", "ux-reviewer", "APPROVED", "b".repeat(40))];
+    const result = evaluateReleaseReviewGate([candidate({ reviews: staleReviews })]);
+    expect(result.eligible).toBe(false);
+    expect(result.blockers).toContain("PR #900: falta dictamen independiente de Código aprobado en el head SHA actual");
+    expect(result.blockers).toContain("PR #900: falta dictamen independiente de UX aprobado en el head SHA actual");
+  });
+
+  it("rechaza dictamen más reciente que solicita cambios", () => {
+    const reviews = [
+      review("code", "code-reviewer", "APPROVED"),
+      { ...review("code", "code-reviewer", "CHANGES_REQUESTED"), submittedAt: "2026-12-11T12:01:00Z" },
+      review("ux", "ux-reviewer", "APPROVED"),
+    ];
+    const result = evaluateReleaseReviewGate([candidate({ reviews })]);
+    expect(result.eligible).toBe(false);
+    expect(result.blockers).toContain("PR #900: falta dictamen independiente de Código aprobado en el head SHA actual");
+  });
+
+  it("rechaza una solicitud de cambios vigente aunque no use el marcador de rol", () => {
+    const reviews = [
+      review("code", "code-reviewer", "APPROVED"),
+      { author: "other-reviewer", state: "CHANGES_REQUESTED", commitId: headSha, body: "blocker", submittedAt: "2026-12-11T12:01:00Z" },
+      review("ux", "ux-reviewer", "APPROVED"),
+    ];
+    const result = evaluateReleaseReviewGate([candidate({ reviews })]);
+    expect(result.eligible).toBe(false);
+    expect(result.blockers).toContain("PR #900: hay una solicitud de cambios vigente en el head SHA actual");
+  });
+
+  it("exige Code, UX e Integridad Financiera de revisores distintos del autor y entre roles", () => {
+    const reviews = [
+      review("code", "developer", "APPROVED"),
+      review("ux", "developer", "APPROVED"),
+      review("financial", "code-reviewer", "APPROVED"),
+    ];
+    const result = evaluateReleaseReviewGate([candidate({ financialClass: "F3", reviews })]);
+    expect(result.eligible).toBe(false);
+    expect(result.blockers).toContain("PR #900: las revisiones de Código, UX e Integridad Financiera deben ser independientes");
+  });
+
+  it("permite F3 cuando las tres lentes independientes aprueban el mismo head SHA", () => {
+    const reviews = [
+      review("code", "code-reviewer", "APPROVED"),
+      review("ux", "ux-reviewer", "APPROVED"),
+      review("financial", "financial-reviewer", "APPROVED"),
+    ];
+    expect(evaluateReleaseReviewGate([candidate({ financialClass: "F3", reviews })])).toEqual({ eligible: true, blockers: [] });
+  });
+});
