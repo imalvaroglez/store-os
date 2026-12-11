@@ -11,6 +11,7 @@ import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from "fi
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
 import { readFileSync } from "node:fs";
 import { planCortePort } from "../../../functions/src/pointCutMath.mjs";
+import { monthlyClose } from "../../lib/monthlyClose";
 
 const holder = vi.hoisted(() => ({ db: null as any }));
 vi.mock("./config", () => ({
@@ -118,6 +119,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       await setDoc(doc(fs, "users/tx-user"), { role: "member" });
       await setDoc(doc(fs, "adminStores/pt-store"), { ownerUid: "tx-user", memberUids: ["tx-user", operator.uid] });
       await setDoc(doc(fs, "products/p1"), { id: "p1", storeId: "pt-store", name: "Reloj", variants: [], quantityOnHand: 0 });
+      await setDoc(doc(fs, "products/p3"), { id: "p3", storeId: "pt-store", name: "Brazalete", variants: [], quantityOnHand: 2, cost: 50 });
       await setDoc(doc(fs, "points/" + PT), {
         id: PT, storeId: "pt-store", name: "Mostrador centro", active: true,
         priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
@@ -156,6 +158,18 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
     const op = (await getDoc(doc(holder.db, "pointOperations/corte_cut-1"))).data()!;
     expect(op).toMatchObject({ kind: "corte", status: "pendiente_de_cobro", effectiveDate: "2026-11-21", commissionRate: 0.2 });
     expect(op.confirmedBy).toBe(operator.uid);
+
+    const november = monthlyClose({
+      storeId: "pt-store", month: { year: 2026, month: 11 }, orders: [], paymentsByOrder: {}, expenses: [],
+      pointOperations: [op as any], points: [{ id: PT, name: "Mostrador centro" }],
+    });
+    // Independent literal-cent oracle over the callable's persisted ledger: the
+    // $100 sale, $50 cost and $10 commission + $5 write-off reconcile to $10.
+    expect([november.salesCents, november.costCents, november.expensesCents, november.operatingResultCents])
+      .toEqual([50000, 25000, 15000, 10000]);
+    expect(november.details.sales.reduce((sum, row) => sum + row.amountCents, 0)).toBe(50000);
+    expect(november.details.costs.reduce((sum, row) => sum - row.amountCents, 0)).toBe(25000);
+    expect(november.details.expenses.reduce((sum, row) => sum - row.amountCents, 0)).toBe(15000);
   });
 
   it("reintentar el MISMO intento no duplica consumos ni evidencia", async () => {
@@ -168,6 +182,35 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
     expect(res.data).toMatchObject({ registered: false, alreadyRegistered: true });
     const entry = (await getDoc(doc(holder.db, "pointEntries/pe-cut-1"))).data()!;
     expect(entry.consumedQty).toBe(6);
+  });
+
+  it("surtido real, venta, corte y cobro llegan al cierre sin doble conteo (#761)", async () => {
+    const stocked = await callCut(operator.app, "stockPointFromWarehouse", {
+      storeId: "pt-store", pointId: PT, intentId: "life-stock", physicalDate: "2026-11-18",
+      lines: [{ productId: "p3", qty: 2, markedPriceCents: 10000, unitCostCents: 5000 }],
+    });
+    expect(stocked.data).toMatchObject({ stocked: true, entryCount: 1, units: 2 });
+    const cut = await callCutLegacy(operator.app, "registerPointCut", {
+      storeId: "pt-store", pointId: PT, intentId: "life-cut", effectiveDate: "2026-11-21",
+      commissionRate: 0.2,
+      lines: [{ productId: "p3", markedPriceCents: 10000, soldQty: 1 }],
+    });
+    expect(resData(cut)).toMatchObject({ registered: true, totals: { grossSaleCents: 10000, commissionCents: 2000, netCents: 8000, soldCostCents: 5000 } });
+    await callCut(operator.app, "registerPointCutPayment", {
+      storeId: "pt-store", pointId: PT, corteId: "corte_life-cut", intentId: "life-payment",
+      method: "cash", date: "2026-11-23",
+    });
+    const corte = (await getDoc(doc(holder.db, "pointOperations/corte_life-cut"))).data()!;
+    const cobro = (await getDoc(doc(holder.db, "pointOperations/cobro_life-payment"))).data()!;
+    const close = monthlyClose({
+      storeId: "pt-store", month: { year: 2026, month: 11 }, orders: [], paymentsByOrder: {}, expenses: [],
+      pointOperations: [corte as any, cobro as any], points: [{ id: PT, name: "Mostrador centro" }],
+    });
+    expect([close.salesCents, close.costCents, close.expensesCents, close.collectionsCents, close.operatingResultCents])
+      .toEqual([10000, 5000, 2000, 8000, 3000]);
+    expect(close.details.sales).toHaveLength(1);
+    expect(close.details.costs).toHaveLength(1);
+    expect(close.details.collections).toHaveLength(1);
   });
 
   it("stock insuficiente se rechaza con la línea y no consume nada", async () => {

@@ -1,5 +1,6 @@
 import type { LooseExpense, Order, OrderPayment, PointOperation } from "../types";
 import { orderAmountCents } from "./orderMoney";
+import { moneyToCents } from "./money";
 import { effectiveOrderStatus, orderItems, orderReference as canonicalOrderReference } from "./orders";
 import { LOOSE_EXPENSE_CATEGORY_LABEL } from "../types";
 import { incidentSaleAdjustmentCents } from "./orderMoney";
@@ -895,8 +896,5 @@ function isDateOnlyString(value: unknown): value is string {
 }
 
 function signedCents(pesos: number): number {
-  // Adjustments carry NEGATIVE pesos; orderAmountCents rejects them. Exact
-  // cents with the sign preserved — a −$15.00 adjustment is −1500 cents.
-  if (!Number.isFinite(pesos)) throw new Error("Invalid order amount");
-  return Math.round(pesos * 100);
+  return moneyToCents(pesos);
 }

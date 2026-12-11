@@ -12,6 +12,7 @@
 //   commercial confidence of each tier's price (orders back Iconic; Regular is
 //   a reference pending physical-point validation).
 import { baseCostForTier } from "./pricingRules";
+import { moneyToCents } from "./money";
 import type { Product, StorePackaging } from "../types";
 
 // --- Tuning parameters (documented in the spec; deterministic, no randomness).
@@ -109,8 +110,9 @@ export function packagingGaps(packaging: StorePackaging | undefined, tierId: str
   const materials = new Map((packaging?.materials ?? []).map((m) => [m.id, m]));
   return (packaging?.byTier?.[tierId]?.perPiece ?? [])
     .filter((line) => {
-      const cost = materials.get(line.materialId)?.estimatedCost;
-      return cost === undefined || cost === null;
+      const material = materials.get(line.materialId);
+      const cost = material?.estimatedCost;
+      return cost == null || !Number.isFinite(cost) || cost < 0 || !Number.isFinite(line.units) || line.units < 0;
     })
     .map((line) => materials.get(line.materialId)?.name ?? line.materialId);
 }
@@ -132,7 +134,7 @@ function percentileCents(sorted: number[], q: number): number {
   return lo === hi ? sorted[lo] : sorted[lo] + Math.round((sorted[hi] - sorted[lo]) * (pos - lo));
 }
 
-const toCents = (pesos: number) => Math.round(pesos * 100);
+const toCents = (amount: number) => moneyToCents(amount)
 const toPesos = (cents: number) => Math.round(cents) / 100;
 
 function medianCents(values: number[]): number {
@@ -160,11 +162,11 @@ function modeShare(values: number[]): number {
 /** Descriptive stats for one category (shown even when no bands are proposed). */
 export function analyzeCategory(products: BandProduct[], categoryId: string, tiers: BandTier[]): CategoryAnalysis {
   const inCategory = products.filter((p) => p.categoryIds?.[0] === categoryId);
-  const withCost = inCategory.filter((p) => typeof p.cost === "number" && p.cost > 0) as Array<BandProduct & { cost: number }>;
+  const withCost = inCategory.filter((p) => typeof p.cost === "number" && Number.isFinite(p.cost) && p.cost > 0) as Array<BandProduct & { cost: number }>;
   const costs = withCost.map((p) => toCents(p.cost)).sort((a, b) => a - b);
   const priceOutliersByTier: Record<string, number> = {};
   for (const tier of tiers) {
-    const prices = withCost.map((p) => p.prices?.[tier.id]).filter((v): v is number => typeof v === "number" && v > 0);
+    const prices = withCost.map((p) => p.prices?.[tier.id]).filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0);
     priceOutliersByTier[tier.id] = iqrOutliersCents(prices.map(toCents).sort((a, b) => a - b)).length;
   }
   return {
@@ -302,7 +304,7 @@ export function proposeCategoryBands(input: {
   const { products, categoryId, tiers, packaging } = input;
   const analysis = analyzeCategory(products, categoryId, tiers);
   const inCategory = products.filter((p) => p.categoryIds?.[0] === categoryId);
-  const withCost = inCategory.filter((p): p is BandProduct & { cost: number } => typeof p.cost === "number" && p.cost > 0);
+  const withCost = inCategory.filter((p): p is BandProduct & { cost: number } => typeof p.cost === "number" && Number.isFinite(p.cost) && p.cost > 0);
 
   // Statistical support of the STRUCTURE (band count/limits), separate from
   // each tier's price confidence.
@@ -340,7 +342,7 @@ export function proposeCategoryBands(input: {
   for (const tier of tiers) {
     const prices = withCost
       .map((p) => p.prices?.[tier.id])
-      .filter((v): v is number => typeof v === "number" && v > 0)
+      .filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0)
       .map(toCents)
       .sort((a, b) => a - b);
     outlierPricesByTier.set(tier.id, new Set(iqrOutliersCents(prices)));
@@ -367,7 +369,7 @@ export function proposeCategoryBands(input: {
       // Price cohesion: how uniformly Fer already prices each group, per tier.
       const members = membersOfGroups(withCost, candidate, index);
       const shares = tiers
-        .map((t) => modeShare(members.map((m) => m.currentPrices[t.id]).filter((v): v is number => typeof v === "number" && v > 0).map(toCents)))
+        .map((t) => modeShare(members.map((m) => m.currentPrices[t.id]).filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0).map(toCents)))
         .filter((s) => s > 0);
       return acc + (shares.length > 0 ? shares.reduce((a, b) => a + b, 0) / shares.length : 0.5);
     }, 0);
@@ -526,7 +528,7 @@ export function evidenceForTable(
   for (const tier of tiers) {
     const values = withCost
       .map((p) => p.prices?.[tier.id])
-      .filter((v): v is number => typeof v === "number" && v > 0)
+      .filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0)
       .map(toCents)
       .sort((a, b) => a - b);
     outlierPricesByTier.set(tier.id, new Set(iqrOutliersCents(values)));
@@ -552,7 +554,7 @@ export function evidenceForTable(
       const outliers = outlierPricesByTier.get(tier.id) ?? new Set<number>();
       const evidenceCount = members
         .map((m) => m.currentPrices[tier.id])
-        .filter((v): v is number => typeof v === "number" && v > 0)
+        .filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0)
         .map(toCents)
         .filter((cents) => !outliers.has(cents)).length;
       priceSupport[tier.id] = evidenceCount === 0 ? "pending" : evidenceCount >= BANDS_PARAMS.strongPriceEvidence ? "strong" : "weak";
@@ -600,8 +602,8 @@ export function bandSplitCut(band: { min: number; max?: number }, memberCosts: n
   const inBand = memberCosts.filter((c) => c > 0 && c >= band.min && (band.max === undefined || c < band.max));
   const cut =
     inBand.length > 0
-      ? Math.round(((Math.min(...inBand) + Math.max(...inBand)) / 2) * 100) / 100
-      : Math.round((band.min + 50) * 100) / 100;
+      ? moneyToCents((Math.min(...inBand) + Math.max(...inBand)) / 2) / 100
+      : moneyToCents(band.min + 50) / 100;
   if (!(cut > band.min)) return null;
   if (band.max !== undefined && !(cut < band.max)) return null;
   if (inBand.length > 0) {
@@ -626,7 +628,7 @@ function buildBand(
     const outliers = outlierPricesByTier.get(tier.id) ?? new Set<number>();
     const values = members
       .map((m) => m.currentPrices[tier.id])
-      .filter((v): v is number => typeof v === "number" && v > 0)
+      .filter((v): v is number => typeof v === "number" && Number.isFinite(v) && v > 0)
       .map(toCents)
       .filter((cents) => !outliers.has(cents));
     if (values.length === 0) {
@@ -643,8 +645,11 @@ function buildBand(
     prices[tier.id] = toPesos(proposed);
     priceSupport[tier.id] = values.length >= BANDS_PARAMS.strongPriceEvidence ? "strong" : "weak";
     // Worst case inside the band: the most expensive member's full base cost.
-    const worstBase = Math.max(...members.map((m) => baseCostForTier({ cost: m.cost }, tier.id, packaging) ?? 0));
-    minContribution[tier.id] = toPesos(proposed - toCents(worstBase));
+    const baseCosts = members.map((m) => baseCostForTier({ cost: m.cost }, tier.id, packaging));
+    const hasUnknownBase = baseCosts.some((cost) => cost === undefined || !Number.isFinite(cost) || cost < 0);
+    minContribution[tier.id] = hasUnknownBase
+      ? null
+      : toPesos(proposed - toCents(Math.max(...baseCosts as number[])));
   }
   // P0-1: members whose proposed price for ANY tier is under that tier's full
   // base cost, with the offending tiers listed for the exception decision.
@@ -655,7 +660,7 @@ function buildBand(
           const price = prices[tier.id];
           if (price === null) return null;
           const base = baseCostForTier({ cost: member.cost }, tier.id, packaging);
-          if (base === undefined || !(price < base)) return null;
+          if (base === undefined || !Number.isFinite(base) || base < 0 || !(price < base)) return null;
           return { tierId: tier.id, price, baseCost: base };
         })
         .filter((entry): entry is { tierId: string; price: number; baseCost: number } => entry !== null);

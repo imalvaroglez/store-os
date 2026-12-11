@@ -1,76 +1,63 @@
 #!/usr/bin/env bash
-set -euo pipefail
-# Run each rules/emulator suite in its OWN emulator process. All suites share a
-# projectId and one emulator process keeps state across files, while vitest
-# orders files by SIZE (not CLI order) — so cross-file state made results
-# depend on incidental file-size changes (2026-11-03 incident on PR #166:
-# editing orderPayments.emulator.test.ts flipped the execution order and broke
-# orderTransactions). One emulator per file is hermetic and order-proof.
-FIRESTORE_FILES=(
-  src/app/firebase/firestore.rules.test.ts
-  src/app/firebase/securityMatrix.emulator.test.ts
-  src/app/firebase/orderTransactions.emulator.test.ts
-  src/app/firebase/orderPayments.emulator.test.ts
-  src/app/firebase/creditEditInvariants.emulator.test.ts
-  src/app/firebase/creditCustomerChange.emulator.test.ts
-  src/app/firebase/deliveredBalanceSeal.emulator.test.ts
-  src/app/firebase/incidents.emulator.test.ts
-  src/app/firebase/expenses.emulator.test.ts
-  src/app/firebase/installments.emulator.test.ts
-  src/app/firebase/customerPricing.emulator.test.ts
-  src/app/firebase/variantConversion.emulator.test.ts
-  src/app/firebase/protoCreditRules.emulator.test.ts
-  src/app/firebase/republishStockSignals.emulator.test.ts
-  src/app/firebase/financialRules.emulator.test.ts
-  src/app/firebase/closeAdjustments.emulator.test.ts
-  src/app/firebase/staleWrites.emulator.test.ts
-  src/app/firebase/combinationSizes.emulator.test.ts
-  src/app/firebase/deliveryEvidence.emulator.test.ts
-  src/app/firebase/rankingConfirmations.emulator.test.ts
-  src/app/firebase/supplierLinks.emulator.test.ts
-  src/app/firebase/storefrontSave.emulator.test.ts
-  src/app/firebase/priceEvents.emulator.test.ts
-  src/app/firebase/profitDistribution.emulator.test.ts
-  src/app/firebase/installmentsMarkerRules.emulator.test.ts
-)
-# #380: the saldo-a-favor suites drive the TRUSTED applyCredit/releaseCredit
-# callables (rules deny every client write to the credit fields), so they need
-# the FUNCTIONS emulator plus AUTH — the callables authenticate a real
-# emulator user before moving a clienta's credit.
-CALLABLE_FILES=(
-  src/app/firebase/customerCredit.emulator.test.ts
-  src/app/firebase/deleteCredit.emulator.test.ts
-  src/app/firebase/deleteStoreRetention.emulator.test.ts
-  src/app/firebase/pointConversion.emulator.test.ts
-  src/app/firebase/pointCut.emulator.test.ts
-  src/app/firebase/pointCutCommission.emulator.test.ts
-  src/app/firebase/pointsOfSale.emulator.test.ts
-  src/app/firebase/pointStock.emulator.test.ts
-  src/app/firebase/pointExhibitors.emulator.test.ts
-  src/app/firebase/incidentsNoChange.emulator.test.ts
-  src/app/firebase/platformVerifiedEmail.emulator.test.ts
-)
-# Storage suites (#176): the emulator loads each file's rules explicitly, so
-# they do NOT use firebase.emulator.json's storage.rules.emulator swap.
-STORAGE_FILES=(
-  src/app/firebase/storage.rules.test.ts
-  src/app/firebase/storage.rules.matrix.test.ts
-)
-for f in "${FIRESTORE_FILES[@]}"; do
-  [ -f "$f" ] || continue
-  firebase emulators:exec --project store-os-dev --config firebase.emulator.json --only firestore \
-    "npx vitest run --no-file-parallelism $f"
-done
-# The functions emulator loads functions/src/*.mjs, which needs its deps
-# (installed once; local runs usually already have them).
-[ -d functions/node_modules ] || npm --prefix functions ci --silent
-for f in "${CALLABLE_FILES[@]}"; do
-  [ -f "$f" ] || continue
-  firebase emulators:exec --project store-os-dev --config firebase.emulator.json --only auth,firestore,functions \
-    "npx vitest run --no-file-parallelism $f"
-done
-for f in "${STORAGE_FILES[@]}"; do
-  [ -f "$f" ] || continue
-  firebase emulators:exec --project store-os-dev --config firebase.emulator.json --only storage \
-    "npx vitest run --no-file-parallelism $f"
-done
+set -Eeu -o pipefail
+
+# The manifest is the single required-suite inventory. Validation checks the
+# composed checkout before any emulator is started and fails on drift.
+# Keep one emulator process per file: shared emulator state made test order
+# dependent in the 2026-11-03 #166 incident.
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(cd -- "$script_dir/.." && pwd)"
+manifest_list="$(mktemp)"
+trap 'rm -f "$manifest_list"' EXIT
+node "$script_dir/rules-test-manifest.mjs" --list > "$manifest_list"
+
+executed=0
+current_suite=""
+run_suite() {
+  local runner="$1"
+  local file="$2"
+  current_suite="$file"
+  printf 'RUN REQUIRED RULES SUITE [%s] %s\n' "$runner" "$file"
+  case "$runner" in
+    firestore)
+      firebase emulators:exec --project store-os-dev --config "$repo_root/firebase.emulator.json" --only firestore \
+        "npx vitest run --no-file-parallelism $file"
+      ;;
+    functions)
+      firebase emulators:exec --project store-os-dev --config "$repo_root/firebase.emulator.json" --only auth,firestore,functions \
+        "npx vitest run --no-file-parallelism $file"
+      ;;
+    storage)
+      firebase emulators:exec --project store-os-dev --config "$repo_root/firebase.emulator.json" --only storage \
+        "npx vitest run --no-file-parallelism $file"
+      ;;
+    *)
+      printf 'Unsupported runner in validated manifest: %s\n' "$runner" >&2
+      return 2
+      ;;
+  esac
+  executed=$((executed + 1))
+}
+on_failure() {
+  local status=$?
+  printf 'RULES SUITE FAILURE: %s (exit %s)\n' "${current_suite:-manifest validation}" "$status" >&2
+  exit "$status"
+}
+trap on_failure ERR
+
+if grep -q '^functions[[:space:]]' "$manifest_list" && [ ! -d "$repo_root/functions/node_modules" ]; then
+  npm --prefix "$repo_root/functions" ci --silent
+fi
+
+while IFS=$'\t' read -r runner file <&3; do
+  [ -n "$runner" ] || continue
+  run_suite "$runner" "$file"
+done 3< "$manifest_list"
+
+trap - ERR
+expected="$(wc -l < "$manifest_list" | tr -d ' ')"
+if [ "$executed" -ne "$expected" ]; then
+  printf 'RULES SUITE COUNT MISMATCH: %s/%s mandatory suites executed.\n' "$executed" "$expected" >&2
+  exit 1
+fi
+printf 'RULES SUITES COMPLETE: %s/%s mandatory suites executed successfully.\n' "$executed" "$expected"

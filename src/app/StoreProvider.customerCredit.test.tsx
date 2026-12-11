@@ -63,7 +63,11 @@ beforeEach(() => {
   hooks.snapshot = null;
   hooks.user = { uid: "operator-a", role: "member", email: "a@example.test" } as AppUser;
   hooks.load.mockReset().mockResolvedValue(stateWith([creditor(), debtor()]));
-  hooks.subscribe.mockReset().mockImplementation((...args) => { hooks.snapshot = args[args.length - 1]; });
+  hooks.subscribe.mockReset().mockImplementation((_user, initialState, onChange) => {
+    hooks.snapshot = onChange;
+    onChange(initialState);
+    return () => {};
+  });
   hooks.apply.mockReset().mockResolvedValue(undefined);
   hooks.release.mockReset().mockResolvedValue(0);
   hooks.saveOrderTx.mockReset();
@@ -150,6 +154,20 @@ describe("automatic saldo a favor compensation (#189)", () => {
     expect(retryCall.orderId).toBe(first.orderId);
     expect(retryCall.entry.fromOrderId).toBe(first.entry.fromOrderId);
     expect(retryCall.entry.amountCents).toBe(first.entry.amountCents);
+  });
+
+  it("#563: a destination converted mid-flight refuses quietly — no sync error, the listener replans", async () => {
+    hooks.apply.mockRejectedValue(
+      new Error("Un pedido convertido a un punto de venta no participa en la compensación de saldo a favor: su cobro se registra en el corte del punto.")
+    );
+    await mount();
+    await waitFor(() => expect(hooks.apply).toHaveBeenCalledTimes(1));
+    // The refusal is expected concurrency: nothing surfaces (the round-trip
+    // that carried the conversion also carries the replan).
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    expect(context.syncError).toBeFalsy();
   });
 
   it("restitutes the consumed credit when an order is validly cancelled", async () => {
