@@ -30,7 +30,7 @@ test("seven tickets: capture, targeted errors, save/reopen, one scroll and recei
     createdAt: "2026-11-05T12:00:00Z", updatedAt: "2026-11-05T12:00:00Z",
   });
   await openJourney(page);
-  const names = page.getByLabel("Producto", { exact: true });
+  const names = page.getByLabel("Producto del ticket", { exact: true });
   await expect(names).toHaveCount(5);
   await expect(names.first()).toHaveValue("Pieza QA 1-1");
   await expect(page.getByLabel("Ticket de esta línea")).toHaveCount(0);
@@ -74,7 +74,7 @@ test("seven tickets: capture, targeted errors, save/reopen, one scroll and recei
   await reopened.getByRole("tab", { name: "Revisión general" }).click();
   await reopened.getByText("Revisar productos (35 renglones)", { exact: true }).click();
   await expect(reopened.getByRole("button", { name: "Todas (35)" })).toBeVisible();
-  await expect(reopened.getByLabel("Producto", { exact: true })).toHaveCount(35);
+  await expect(reopened.getByLabel("Producto del ticket", { exact: true })).toHaveCount(35);
   await reopened.close();
 
   await page.getByRole("tab", { name: "Revisión general" }).click();
@@ -187,7 +187,7 @@ test("seven tickets: capture, targeted errors, save/reopen, one scroll and recei
   // has settled. A hard navigation here can cancel the browser's in-flight
   // projection request, making the next route's 404 look like a CI flake.
   await openJourney(page);
-  await expect(page.getByLabel("Costo unitario", { exact: true }).first()).toBeDisabled();
+  await expect(page.getByLabel("Costo por pieza", { exact: true }).first()).toBeDisabled();
   await expect(page.getByRole("button", { name: "Recibir mercancía", exact: true })).toHaveCount(0);
 
   await gotoClean(page, "/pedidos/nuevo");
