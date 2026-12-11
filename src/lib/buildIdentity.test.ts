@@ -37,13 +37,20 @@ describe("identidad de build compartida (review #194 F3)", () => {
     expect(metaVersion).toBe(releases[0].version);
   });
 
-  it("resolveBuildSha: override explícito gana; sin él y sin producción queda en dev", () => {
+  it("resolveBuildSha: override explícito gana y desarrollo identifica el checkout", () => {
     expect(resolveBuildSha({ STORE_OS_BUILD_SHA: "abc123" })).toBe("abc123");
-    expect(resolveBuildSha({})).toBe("dev");
+    const expected = execSync("git rev-parse --short HEAD").toString().trim();
+    expect(resolveBuildSha({ NODE_ENV: "development" })).toBe(expected);
   });
 
   it("resolveBuildSha en producción usa el SHA de git del checkout", () => {
     const expected = execSync("git rev-parse --short HEAD").toString().trim();
     expect(resolveBuildSha({ NODE_ENV: "production" })).toBe(expected);
+  });
+
+  it("usa fallbacks explícitos cuando Git no está disponible", () => {
+    const missingGit = () => { throw new Error("Git metadata unavailable"); };
+    expect(resolveBuildSha({ NODE_ENV: "development" }, missingGit)).toBe("dev");
+    expect(resolveBuildSha({ NODE_ENV: "production" }, missingGit)).toBe("unknown");
   });
 });
