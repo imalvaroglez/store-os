@@ -15,6 +15,19 @@ test("checked-in manifest covers every rules emulator suite in the composed chec
   assert.ok(result.suites.every((suite) => suite.required === true));
 });
 
+test("callable-backed incident suites require the Functions emulator", async () => {
+  const manifest = JSON.parse(await readFile(manifestUrl, "utf8"));
+  const runners = new Map(manifest.suites.map((suite) => [suite.file, suite.runner]));
+
+  for (const file of [
+    "src/app/firebase/incidents.emulator.test.ts",
+    "src/app/firebase/incidentsNoChange.emulator.test.ts",
+    "src/app/firebase/cancelledRefund.emulator.test.ts",
+  ]) {
+    assert.equal(runners.get(file), "functions", `${file} invokes trusted callables`);
+  }
+});
+
 test("an existing but undeclared rules suite fails manifest parity", () => {
   const result = validateRulesTestManifest(
     { version: 1, suites: [{ file: "src/app/firebase/a.emulator.test.ts", runner: "firestore", required: true }] },
