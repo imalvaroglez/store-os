@@ -82,16 +82,16 @@ describe("foto del producto en la línea", () => {
   });
 });
 
-describe("restricción de productos archivados", () => {
-  it("conserva el rechazo comercial sin crear eventos de diagnóstico fuera de dev", async () => {
+describe("el diagnóstico conserva el rechazo comercial de productos archivados", () => {
+  it("rechaza la selección sin registrar diagnóstico fuera de desarrollo", async () => {
     vi.stubEnv("DEV", false);
     vi.stubEnv("VITE_FIREBASE_PROJECT_ID", "store-os-dev");
     vi.stubEnv("VITE_STORE_OS_DIAGNOSTICS_ENABLED", "true");
     const report = vi.spyOn(incidentDiagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
-    state.products.push({ ...state.products[0], id: "prod_archived_test", name: "Arracadas Basic medianas", status: "archived" } as unknown as typeof state.products[number]);
+    state.products.push({ ...state.products[0], id: "prod_archived_diagnostics_off", name: "Producto archivado diagnóstico apagado", status: "archived" } as unknown as typeof state.products[number]);
     const order = { id: "archived-order", storeId: "store_olivia", customerId: "customer_1", items: [], deposit: 0, orderStatus: "asked" as const, paymentStatus: "unpaid" as const, schemaVersion: 2, createdAt: "", updatedAt: "" };
     const rendered = render(<ToastProvider><OrderForm order={order} isNew onDone={() => {}} /></ToastProvider>);
-    fireEvent.change(screen.getByLabelText("Producto"), { target: { value: "Arracadas Basic medianas" } });
+    fireEvent.change(screen.getByLabelText("Producto"), { target: { value: "Producto archivado diagnóstico apagado" } });
     expect(await screen.findByText("No se puede agregar un producto archivado a un pedido.")).toBeInTheDocument();
     expect(mockUpsertOrder).not.toHaveBeenCalled();
     expect(report).not.toHaveBeenCalled();
@@ -101,18 +101,19 @@ describe("restricción de productos archivados", () => {
     vi.unstubAllEnvs();
   });
 
-  it("rechaza la selección antes de guardar y conserva la restricción", async () => {
+  it("registra el rechazo como diagnóstico cuando la captura de desarrollo está habilitada", async () => {
     vi.stubEnv("DEV", true);
     vi.stubEnv("VITE_FIREBASE_PROJECT_ID", "store-os-dev");
     vi.stubEnv("VITE_STORE_OS_DIAGNOSTICS_ENABLED", "true");
     const report = vi.spyOn(incidentDiagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
-    state.products.push({ ...state.products[0], id: "prod_archived_test", name: "Arracadas Basic medianas", status: "archived" } as unknown as typeof state.products[number]);
+    state.products.push({ ...state.products[0], id: "prod_archived_diagnostics_on", name: "Producto archivado diagnóstico encendido", status: "archived" } as unknown as typeof state.products[number]);
     const order = { id: "archived-order", storeId: "store_olivia", customerId: "customer_1", items: [], deposit: 0, orderStatus: "asked" as const, paymentStatus: "unpaid" as const, schemaVersion: 2, createdAt: "", updatedAt: "" };
     const rendered = render(<ToastProvider><OrderForm order={order} isNew onDone={() => {}} /></ToastProvider>);
-    fireEvent.change(screen.getByLabelText("Producto"), { target: { value: "Arracadas Basic medianas" } });
+    fireEvent.change(screen.getByLabelText("Producto"), { target: { value: "Producto archivado diagnóstico encendido" } });
     expect(await screen.findByText("No se puede agregar un producto archivado a un pedido.")).toBeInTheDocument();
     expect(screen.getByLabelText("Producto")).toHaveValue("");
     expect(mockUpsertOrder).not.toHaveBeenCalled();
+    rendered.unmount();
     await waitFor(() => expect(report).toHaveBeenCalled());
     const events = report.mock.calls.flatMap(([, , batch]) => batch);
     expect(events).toContainEqual(expect.objectContaining({
@@ -122,7 +123,6 @@ describe("restricción de productos archivados", () => {
       errorCode: "validation.order.archived_product",
       productStatus: "archived",
     }));
-    rendered.unmount();
     state.products.pop();
     report.mockRestore();
     vi.unstubAllEnvs();

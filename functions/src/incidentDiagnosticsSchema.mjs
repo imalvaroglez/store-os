@@ -49,9 +49,14 @@ export function sanitizeOperationalReport(input) {
   if (typeof appVersion !== "string" || !/^\d+\.\d+\.\d+$/.test(appVersion)) throw new TypeError("invalid version");
   if (typeof buildSha !== "string" || !/^(?:[a-f0-9]{7,40}|dev|unknown)$/.test(buildSha)) throw new TypeError("invalid build sha");
   if (!Array.isArray(events) || events.length < 1 || events.length > 25) throw new TypeError("invalid event batch");
+  let previousSequence = 0;
+  let previousElapsedMs = 0;
   const sanitizedEvents = events.map((event) => {
     if (!event || typeof event !== "object" || Array.isArray(event) || !EVENT_TYPES.has(event.type)) throw new TypeError("invalid event");
     if (!Number.isSafeInteger(event.sequence) || event.sequence < 1 || event.sequence > 1000 || !Number.isSafeInteger(event.elapsedMs) || event.elapsedMs < 0 || event.elapsedMs > 86_400_000) throw new TypeError("invalid chronology");
+    if (event.sequence <= previousSequence || event.elapsedMs < previousElapsedMs) throw new TypeError("non-monotone chronology");
+    previousSequence = event.sequence;
+    previousElapsedMs = event.elapsedMs;
     const clean = { type: event.type, sequence: event.sequence, elapsedMs: event.elapsedMs };
     if (event.durationMs !== undefined) {
       if (!Number.isSafeInteger(event.durationMs) || event.durationMs < 0 || event.durationMs > 86_400_000) throw new TypeError("invalid duration");

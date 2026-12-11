@@ -75,6 +75,14 @@ describe("sanitizeOperationalReport", () => {
       .toMatchObject({ operation: "purchase", events: [{ type: "save_rejected", sequence: 2, elapsedMs: 1200, durationMs: 380, stage: "persistence", errorCode: "firestore/unavailable", reason: "network_unavailable" }] });
   });
   it.each([
+    [{ ...validOperational.events[0], sequence: 1 }, { ...validOperational.events[0], sequence: 1, elapsedMs: 900 }],
+    [{ ...validOperational.events[0], sequence: 2 }, { ...validOperational.events[0], sequence: 1, elapsedMs: 900 }],
+    [{ ...validOperational.events[0], sequence: 1, elapsedMs: 900 }, { ...validOperational.events[0], sequence: 2, elapsedMs: 899 }],
+  ])("rejects operational batches with non-monotone event chronology", (events) => {
+    expect(() => sanitizeOperationalReport({ ...validOperational, events })).toThrow();
+  });
+
+  it.each([
     { events: [{ ...validOperational.events[0], reason: "clienta: Fer" }] },
     { events: [{ ...validOperational.events[0], elapsedMs: -1 }] },
     { events: [{ ...validOperational.events[0], productId: "name with spaces" }] },
