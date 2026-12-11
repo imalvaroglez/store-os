@@ -109,7 +109,7 @@ function normalizeAmount(amountText: string): number {
 
 function normalizeDate(input: PaymentFormInput, now: string): string {
   const date = input.date?.trim();
-  if (!date) return now.slice(0, 10);
+  if (!date) throw new Error("Confirma la fecha de recepción del cobro.");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error("La fecha del cobro no es válida.");
   // #219 (Cobros audit): a reception is money ALREADY received — a future
   // date is an impossible capture (today's date is the exact boundary).

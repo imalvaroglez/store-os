@@ -1,4 +1,4 @@
-import type { LooseExpense, Order, OrderPayment, PointOperation } from "../types";
+import type { LooseExpense, Order, OrderPayment, OrderPaymentMethod, PointOperation } from "../types";
 import { orderAmountCents } from "./orderMoney";
 import { moneyToCents } from "./money";
 import { effectiveOrderStatus, orderItems, orderReference as canonicalOrderReference } from "./orders";
@@ -128,6 +128,20 @@ export type MonthlyClose = {
   /** #524: sales split by channel — delivered orders vs physical points —
    * reconciling to salesCents exactly. */
   salesByChannel: Array<{ channel: "pedidos" | "puntos_fisicos"; label: string; totalCents: number }>;
+  /** #629 (PO 30-nov): the SEPARATE estimated impact of legacy delivered
+   * orders whose promised date falls in this month — a reference («promesa»),
+   * never a fabricated OrderDelivery and never part of the verified totals. */
+  estimatedLegacyDeliveries: {
+    rows: Array<{
+      orderId: string;
+      reference: string;
+      promisedDate: string;
+      salesCents: number | null;
+      costCents: number | null;
+    }>;
+    salesCents: number | null;
+    costCents: number | null;
+  };
 };
 
 /** Immutable accounting evidence. The period can be known without an effective day. */
@@ -146,11 +160,34 @@ export type HistoricalFinancialAdjustment = {
   | { kind: "stock_transfer"; baselineSalesCents: number; baselineCostCents: number }
 );
 
+/** Immutable owner confirmation that supplies a verified effective date for
+ * one pre-existing undated receipt. It never changes the receipt amount or
+ * method; corrections are newer linked revisions. */
+export type UndatedPaymentDateConfirmation = {
+  id: string;
+  storeId: string;
+  kind: "payment_date_confirmation";
+  orderId: string;
+  paymentId: string;
+  amountCents: number;
+  method: OrderPaymentMethod;
+  date: string;
+  evidenceRef: string;
+  revision: number;
+  supersedes: string | null;
+  createdAt: string;
+  createdBy: string;
+};
+
+export const paymentDateConfirmationDocId = (storeId: string, orderId: string, paymentId: string, revision: number) =>
+  `${storeId}__${orderId}__${paymentId}__r${revision}`;
+
 export type CloseInputs = {
   storeId: string;
   month: CloseMonth;
   orders: Order[];
   historicalAdjustments?: HistoricalFinancialAdjustment[];
+  paymentDateConfirmations?: UndatedPaymentDateConfirmation[];
   settlementEvidence?: SettlementCloseEvidence;
   /** Payment records per order id (subcollections, loaded on demand). */
   paymentsByOrder: Record<string, OrderPayment[] | undefined>;
@@ -323,16 +360,51 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     }
   };
 
+  for (const confirmation of inputs.paymentDateConfirmations ?? []) {
+    if (confirmation.storeId === storeId && !orders.some((order) => order.storeId === storeId && order.id === confirmation.orderId)) {
+      coverage.unreadableData.push({ orderId: confirmation.orderId, reference: confirmation.orderId, reason: `Confirmación de fecha de cobro sin pedido de origen (${confirmation.paymentId}).` });
+    }
+  }
+
   for (const order of orders) {
     if (order.storeId !== storeId) continue;
     const items = orderItems(order);
     const datedPayments = paymentsByOrder[order.id] ?? [];
-    const orderRecognition = settlementEvidence && orderSettlement(order, datedPayments, monthKey, settlementEvidence.orders[order.id]);
+    const orderConfirmations = (inputs.paymentDateConfirmations ?? []).filter((entry) => entry.orderId === order.id);
+    const confirmationByPayment = new Map<string, UndatedPaymentDateConfirmation>();
+    const invalidConfirmationIds = new Set<string>();
+    for (const confirmation of orderConfirmations) {
+      const payment = datedPayments.find((entry) => entry.id === confirmation.paymentId);
+      const expectedId = paymentDateConfirmationDocId(storeId, order.id, confirmation.paymentId, confirmation.revision);
+      const valid = !confirmationByPayment.has(confirmation.paymentId)
+        && confirmation.storeId === storeId
+        && confirmation.id === expectedId
+        && Number.isSafeInteger(confirmation.amountCents)
+        && isDateOnlyString(confirmation.date)
+        && !!confirmation.evidenceRef?.trim()
+        && Number.isSafeInteger(confirmation.revision) && confirmation.revision > 0
+        && confirmation.supersedes === (confirmation.revision === 1
+          ? null : paymentDateConfirmationDocId(storeId, order.id, confirmation.paymentId, confirmation.revision - 1))
+        && !!confirmation.createdBy?.trim() && Number.isFinite(Date.parse(confirmation.createdAt))
+        && !!payment && payment.kind === "payment" && !payment.date
+        && payment.method === confirmation.method && signedCents(payment.amount) === confirmation.amountCents;
+      if (valid) confirmationByPayment.set(confirmation.paymentId, confirmation);
+      else invalidConfirmationIds.add(confirmation.paymentId);
+    }
+    const effectivePayments = datedPayments.map((payment) => {
+      if (invalidConfirmationIds.has(payment.id)) return payment;
+      const confirmation = confirmationByPayment.get(payment.id);
+      return confirmation ? { ...payment, date: confirmation.date } : payment;
+    });
+    for (const paymentId of invalidConfirmationIds) {
+      coverage.unreadableData.push({ orderId: order.id, reference: orderReference(order), reason: `Confirmación de fecha de cobro no válida (${paymentId}).` });
+    }
+    const orderRecognition = settlementEvidence && orderSettlement(order, effectivePayments, monthKey, settlementEvidence.orders[order.id]);
     const receiptProof = orderRecognition?.legacyReceipt;
-    const effectivePayments = receiptProof ? [...datedPayments, {
+    const effectiveReceipts = receiptProof ? [...effectivePayments, {
       id: `documented_legacy:${order.id}`, orderId: order.id, storeId, amount: receiptProof.amountCents / 100,
       date: receiptProof.date, kind: "payment" as const, method: receiptProof.method,
-    }] : datedPayments;
+    }] : effectivePayments;
     if (settlement && orderRecognition) {
       settlement.advanceCents += orderRecognition.advanceCents;
       settlement.receivablesCents += orderRecognition.receivableCents;
@@ -510,7 +582,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       .filter((d) => typeof d.deliveredAt === "string" && /^\d{4}-\d{2}-\d{2}/.test(d.deliveredAt))
       .map((d) => d.deliveredAt.slice(0, 10))
       .sort();
-    for (const payment of effectivePayments) {
+    for (const payment of effectiveReceipts) {
       // #458 r3 (UX review): a dated ADJUSTMENT participates SIGNED in its
       // date month — the operadora's own corrective path discounts. Skipping
       // them left duplicated collections standing after a repair.
@@ -860,6 +932,58 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     coverage.unreadableExpenses.length === 0 &&
     coverage.pointCortesWithoutCost.length === 0;
 
+  // #629 (PO 30-nov): legacy «Entregado» without evidence, promised to THIS
+  // month — its would-be figures read APART, origin «promesa». No delivery is
+  // fabricated; createdAt/payments are never delivery substitutes; the order
+  // stays a pending (deliveredWithoutDate) until real evidence lands.
+  const estimatedLegacy = { rows: [] as Array<{ orderId: string; reference: string; promisedDate: string; salesCents: number | null; costCents: number | null }>, salesCents: null as number | null, costCents: null as number | null };
+  for (const order of orders) {
+    if (order.storeId !== storeId) continue;
+    if ((order.deliveries ?? []).length > 0 || effectiveOrderStatus(order) !== "delivered") continue;
+    if (typeof order.promisedDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(order.promisedDate)) continue;
+    // #629 r2 (revisión, menor): a promise must be a REAL calendar date —
+    // «2026-02-31» is not February evidence; the order stays a pending.
+    {
+      const [year, month, day] = order.promisedDate.split("-").map(Number);
+      const calendar = new Date(Date.UTC(year, month - 1, day));
+      if (calendar.getUTCFullYear() !== year || calendar.getUTCMonth() !== month - 1 || calendar.getUTCDate() !== day) continue;
+    }
+    if (cdmxMonthKey(order.promisedDate) !== monthKey) continue;
+    const items = orderItems(order);
+    let sales: number | null = 0;
+    let cost: number | null = 0;
+    for (const item of items) {
+      // #629 r2 (revisión, importante): damaged legacy figures must degrade
+      // the ESTIMATE, never abort the whole close — a negative price/cost
+      // fails orderAmountCents with RangeError and took the screen down.
+      if (typeof item.unitPrice !== "number" || !Number.isFinite(item.unitPrice) || item.unitPrice < 0 || !Number.isInteger(item.quantity) || item.quantity <= 0) {
+        sales = null;
+        continue;
+      }
+      if (sales !== null) sales += orderAmountCents(item.unitPrice, item.quantity);
+      if (cost !== null && typeof item.cost === "number" && Number.isFinite(item.cost) && item.cost >= 0) {
+        cost += orderAmountCents(item.cost, item.quantity);
+      } else {
+        cost = null;
+      }
+    }
+    estimatedLegacy.rows.push({
+      orderId: order.id,
+      reference: orderReference(order),
+      promisedDate: order.promisedDate,
+      salesCents: sales,
+      costCents: cost,
+    });
+  }
+  if (estimatedLegacy.rows.length > 0) {
+    estimatedLegacy.salesCents = estimatedLegacy.rows.every((row) => row.salesCents !== null)
+      ? estimatedLegacy.rows.reduce((sum, row) => sum + (row.salesCents ?? 0), 0)
+      : null;
+    estimatedLegacy.costCents = estimatedLegacy.rows.every((row) => row.costCents !== null)
+      ? estimatedLegacy.rows.reduce((sum, row) => sum + (row.costCents ?? 0), 0)
+      : null;
+  }
+
   return {
     month,
     monthLabel: `${MONTH_NAMES[month.month - 1]} ${month.year}`,
@@ -880,6 +1004,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       count: bucket.count,
     })),
     costCoverage: { partialByMissingCost: coverage.linesWithoutCost.length > 0 || coverage.pointCortesWithoutCost.length > 0 },
+    estimatedLegacyDeliveries: estimatedLegacy,
     collectionsByMedium: { cashCents: cashCollectionsCents, transferCents: transferCollectionsCents, undatedCents: undatedCollectionsCents, adjustmentsCents: adjustmentsWithoutMediumCents },
     salesByChannel: [
       { channel: "pedidos", label: settlement ? "Pedidos liquidados" : "Pedidos entregados", totalCents: salesCents - pointSalesCents },

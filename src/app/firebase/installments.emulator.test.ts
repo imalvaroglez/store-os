@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
 import { collection, deleteDoc, deleteField, doc, getDoc, getDocs, setDoc, updateDoc } from "firebase/firestore";
 import { readFileSync } from "node:fs";
-import type { Order, OrderPayment } from "../../types";
+import type { Order, OrderPayment, Purchase } from "../../types";
 
 const holder = vi.hoisted(() => ({ db: null as any }));
 vi.mock("./config", () => ({ getFirebase: () => ({ db: holder.db }) }));
@@ -12,6 +12,9 @@ import {
   deleteOrderWithStockTx,
   InsufficientStockError,
   registerOrderPaymentTx,
+  PurchaseAlreadyReceived,
+  receivePurchaseTx,
+  savePurchaseTx,
   saveOrderWithStockTx,
 } from "./firestoreData";
 
@@ -282,6 +285,106 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("installment reservation a
     expect((await orderDoc("res-edit"))?.revision).toBe(cancelled.order.revision);
     expect(await stock("p-res-edit")).toBe(0);
     expect(await paymentCount("res-edit")).toBe(1);
+  });
+
+  it("rejects adding a new zero-stock product to an already-reserved plan atomically", async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "products/p-res-new-line"), { storeId: "tx-store", quantityOnHand: 2 });
+      await setDoc(doc(ctx.firestore(), "products/p-new-zero"), { storeId: "tx-store", quantityOnHand: 0 });
+    });
+    const created = await saveOrderWithStockTx(user, makeOrder("res-new-line", "p-res-new-line", 1, { installments: plan }), null, "res-new-line-create");
+    await registerOrderPaymentTx(payment("res-new-line-pay", 100, "res-new-line"));
+    const reserved = (await orderDoc("res-new-line"))!;
+    const withNewProduct = {
+      ...created.order,
+      items: [
+        ...created.order.items,
+        { lineId: "new-line", productId: "p-new-zero", productName: "Pieza agregada", quantity: 1, unitPrice: 100, subtotal: 100 },
+      ],
+    };
+
+    const rejected = await saveOrderWithStockTx(user, withNewProduct, reserved.revision, "res-new-line-expand")
+      .catch((error) => error as InsufficientStockError);
+    expect(rejected).toBeInstanceOf(InsufficientStockError);
+    if (!(rejected instanceof InsufficientStockError)) throw rejected;
+    expect(rejected.shortages).toEqual([{ productId: "p-new-zero", missing: 1 }]);
+    expect(await stock("p-res-new-line")).toBe(1);
+    expect(await stock("p-new-zero")).toBe(0);
+    expect((await orderDoc("res-new-line"))?.revision).toBe(reserved.revision);
+    expect((await orderDoc("res-new-line"))?.items).toHaveLength(1);
+    expect(await paymentCount("res-new-line")).toBe(1);
+  });
+
+  it("alta anticipada → compra pendiente → encargo → recepción → reintento de ampliación respaldada", async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "products/p-existing-plan"), { storeId: "tx-store", quantityOnHand: 2 });
+      await setDoc(doc(ctx.firestore(), "products/p-color-added-yesterday"), {
+        storeId: "tx-store", name: "Pulsera nueva", quantityOnHand: 0,
+        variants: [{ id: "color-amatista", color: "Amatista", cost: 0, quantityOnHand: 0, createdAt: "", updatedAt: "" }],
+      });
+    });
+
+    const reservedOrder = await saveOrderWithStockTx(user, makeOrder("cycle-plan-order", "p-existing-plan", 1, { installments: plan }), null, "cycle-plan-create");
+    await registerOrderPaymentTx(payment("cycle-plan-payment", 100, "cycle-plan-order"));
+    const financiallyReserved = (await orderDoc("cycle-plan-order"))!;
+    expect(financiallyReserved.installmentsReservedAt).toBeTruthy();
+
+    const pendingPurchase: Purchase = {
+      id: "cycle-color-purchase", storeId: "tx-store", date: "2026-12-09",
+      status: "ready", costingMethod: "latest_purchase",
+      tickets: [{ id: "cycle-ticket", totalConfirmed: 240 }],
+      lines: [{ lineId: "cycle-purchase-line", ticketId: "cycle-ticket", productId: "p-color-added-yesterday", variantId: "color-amatista", name: "Pulsera nueva", quantity: 3, unitCost: 80 }],
+      subtotal: 240, totalConfirmed: 240, createdAt: "2026-12-09T10:00:00.000Z", updatedAt: "2026-12-09T10:00:00.000Z",
+    };
+    const savedPurchase = await savePurchaseTx(pendingPurchase, null);
+    expect(savedPurchase.revision).toBe(1);
+    expect((await getDoc(doc(holder.db, "purchases/cycle-color-purchase"))).data()?.lines).toMatchObject([
+      { productId: "p-color-added-yesterday", variantId: "color-amatista", quantity: 3, unitCost: 80 },
+    ]);
+    expect((await getDoc(doc(holder.db, "products/p-color-added-yesterday"))).data()?.variants[0].quantityOnHand).toBe(0);
+
+    // Ordinary orders retain the approved encargo path while this merchandise
+    // is pending: the exact color shelf shows the shortage as a negative balance.
+    const backorder: Order = {
+      ...makeOrder("cycle-backorder", "p-color-added-yesterday", 1),
+      items: [{ lineId: "cycle-color-line", productId: "p-color-added-yesterday", variantId: "color-amatista", variantColor: "Amatista", productName: "Pulsera nueva", quantity: 1, unitPrice: 200, subtotal: 200 }],
+    };
+    await saveOrderWithStockTx(user, backorder, null, "cycle-backorder-create");
+    expect((await getDoc(doc(holder.db, "products/p-color-added-yesterday"))).data()?.variants[0].quantityOnHand).toBe(-1);
+
+    // A new line on an already money-backed order is different: it must wait
+    // for canonical stock. Rejection is atomic and preserves both records.
+    const withNewColor = {
+      ...reservedOrder.order,
+      items: [
+        ...reservedOrder.order.items,
+        { lineId: "cycle-plan-color-line", productId: "p-color-added-yesterday", variantId: "color-amatista", variantColor: "Amatista", productName: "Pulsera nueva", quantity: 1, unitPrice: 200, subtotal: 200 },
+      ],
+    } as Order;
+    const blocked = await saveOrderWithStockTx(user, withNewColor, financiallyReserved.revision, "cycle-plan-expand-before-receive")
+      .catch((error) => error as InsufficientStockError);
+    expect(blocked).toBeInstanceOf(InsufficientStockError);
+    if (!(blocked instanceof InsufficientStockError)) throw blocked;
+    expect(blocked.shortages).toEqual([{ productId: "p-color-added-yesterday", variantId: "color-amatista", missing: 2 }]);
+    expect((await orderDoc("cycle-plan-order"))?.revision).toBe(financiallyReserved.revision);
+    expect((await orderDoc("cycle-plan-order"))?.items).toHaveLength(1);
+    expect(await paymentCount("cycle-plan-order")).toBe(1);
+    expect((await getDoc(doc(holder.db, "products/p-color-added-yesterday"))).data()?.variants[0].quantityOnHand).toBe(-1);
+
+    const received = await receivePurchaseTx("cycle-color-purchase");
+    expect(received.variantUpdates?.get("p-color-added-yesterday")?.variants[0]).toMatchObject({
+      id: "color-amatista", quantityOnHand: 2, cost: 80,
+    });
+    expect((await getDoc(doc(holder.db, "purchases/cycle-color-purchase"))).data()).toMatchObject({ status: "received", lines: [{ variantId: "color-amatista" }] });
+
+    const retried = await saveOrderWithStockTx(user, withNewColor, financiallyReserved.revision, "cycle-plan-expand-after-receive");
+    expect(retried.order.revision).toBe((financiallyReserved.revision ?? 0) + 1);
+    expect(retried.order.items[retried.order.items.length - 1]).toMatchObject({ variantId: "color-amatista", quantity: 1 });
+    expect((await getDoc(doc(holder.db, "products/p-color-added-yesterday"))).data()?.variants[0].quantityOnHand).toBe(1);
+    expect(await paymentCount("cycle-plan-order")).toBe(1);
+
+    await expect(receivePurchaseTx("cycle-color-purchase")).rejects.toBeInstanceOf(PurchaseAlreadyReceived);
+    expect((await getDoc(doc(holder.db, "products/p-color-added-yesterday"))).data()?.variants[0].quantityOnHand).toBe(1);
   });
 
   it("preserves a net-zero payment history when deleting an ordinary order (#171 C2)", async () => {
