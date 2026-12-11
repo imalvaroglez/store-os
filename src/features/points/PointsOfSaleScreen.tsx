@@ -699,8 +699,14 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       return `${corteReferenceById.get(corte.id) ?? ""} ${formatDate(corte.effectiveDate ?? "")} ${piezas} ${corteStatusLabel(corte)}`.toLowerCase().includes(needle);
     });
   }, [historyCuts, corteQuery, corteStatus, productNameOf, variantLabelOf, corteReferenceById]);
+  const undoEligibilityOf = (corte: PointOperation) => corteUndoImpediments(
+    corte,
+    pointOperations,
+    sealedPeriods,
+    { allowPaid: true, allowSealed: true, financialEvidence: pointCutSettlement(corte, pointOperations) },
+  );
   const correctTarget = pointOperations.find((op) => op.id === correcting) ?? null;
-  const correctEligibility = correctTarget && corteUndoImpediments(correctTarget, pointOperations, sealedPeriods, { allowPaid: true, allowSealed: true });
+  const correctEligibility = correctTarget && undoEligibilityOf(correctTarget);
   // The correction re-captures over the RESTORED availability: what the
   // original corte consumed comes back for its replacement.
   const correctedEntries = useMemo(() => {
@@ -846,7 +852,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   useEffect(() => { setCorrectError(null); }, [correctQtyByRow, correctBajas, correctMotive, correctObservations]);
 
   const annulTarget = pointOperations.find((op) => op.id === annulling) ?? null;
-  const annulEligibility = annulTarget ? corteUndoImpediments(annulTarget, pointOperations, sealedPeriods, { allowPaid: true, allowSealed: true }) : null;
+  const annulEligibility = annulTarget ? undoEligibilityOf(annulTarget) : null;
   const annulMonthSealed = annulTarget?.effectiveDate ? sealedPeriods.has(annulTarget.effectiveDate.slice(0, 7)) : false;
   const annulPieces = annulTarget ? annulSummary(annulTarget) : null;
   const payingCorteOp = pointOperations.find((op) => op.id === payingCorte) ?? null;
@@ -1544,7 +1550,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
 
   async function confirmAnnul() {
     if (!openPoint || !annulTarget || !annulMotive.trim()) return;
-    const eligibility = corteUndoImpediments(annulTarget, pointOperations, sealedPeriods, { allowPaid: true, allowSealed: true });
+    const eligibility = undoEligibilityOf(annulTarget);
     if (!eligibility.canUndo) {
       setAnnulError(`${eligibility.reasons.join(" ")} Cierra este diálogo y revisa el corte en Cortes.`);
       return;
@@ -2029,8 +2035,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   includeArchived={includeArchived}
                   onIncludeArchivedChange={setIncludeArchived}
                   statusLabel={corteStatusLabel}
-                  undoOf={(corte) => corteUndoImpediments(corte, pointOperations, sealedPeriods, { allowPaid: true, allowSealed: true })}
-                  correctOf={(corte) => corteUndoImpediments(corte, pointOperations, sealedPeriods, { allowPaid: true, allowSealed: true })}
+                  undoOf={undoEligibilityOf}
+                  correctOf={undoEligibilityOf}
                   motiveOf={(corte) => undoMotiveByCorte.get(corte.id)}
                   markLabel={cutMark?.label}
                   soldHereOf={(corte) => (cutMark && !cutMark.acted.includes(corte.id) ? soldInCorte(corte, cutMark.productId, cutMark.variantId) : 0)}

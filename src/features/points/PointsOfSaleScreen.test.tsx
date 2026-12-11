@@ -1360,7 +1360,7 @@ describe("#524 anulación de corte en la ficha con mes-abierto", () => {
     expect(within(dialog).queryByRole("alert")).toBeNull();
   });
 
-  it("#620: si Testing actualiza el corte a cobrado mientras el diálogo está abierto, explica el bloqueo y deshabilita Anular", () => {
+  it("#620: si Testing registra el cobro mientras el diálogo está abierto, conserva la anulación conciliada", () => {
     withCorte();
     const view = mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
@@ -1375,12 +1375,12 @@ describe("#524 anulación de corte en la ficha con mes-abierto", () => {
     act(() => view.rerender(<ToastProvider><RoutedPoints /></ToastProvider>));
 
     const dialog = screen.getByRole("dialog", { name: "Anular corte" });
-    expect(within(dialog).getByRole("status")).toHaveTextContent(/ya tiene su cobro registrado/i);
+    expect(within(dialog).queryByRole("status")).toBeNull();
     expect(within(dialog).getByLabelText("Motivo")).toHaveValue("Se capturó dos veces");
-    expect(within(dialog).getByRole("button", { name: "Anular corte" })).toBeDisabled();
+    expect(within(dialog).getByRole("button", { name: "Anular corte" })).toBeEnabled();
   });
 
-  it("un corte ya cobrado o sin cortes pendientes no ofrece anulación", () => {
+  it("un corte cobrado sin evidencia del recibo no ofrece anulación ni ajuste", () => {
     state.points = [
       { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW },
     ];
@@ -1389,6 +1389,7 @@ describe("#524 anulación de corte en la ficha con mes-abierto", () => {
     fireEvent.click(screen.getByText("Mostrador centro"));
     fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     expect(screen.queryByRole("button", { name: "Anular corte" })).toBeNull();
+    expect(screen.getByText(/no se puede comprobar la evidencia de cobro completa/i)).toBeInTheDocument();
   });
 });
 
@@ -2222,7 +2223,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     state.pointOperations = [CORTE_3P];
   }
 
-  it("#620 M1: si el corte se cobra en paralelo, el diálogo abierto explica por qué se bloqueó", async () => {
+  it("#620 M1: si el corte se cobra en paralelo, su liquidación completa mantiene la corrección", async () => {
     withCorteOf3();
     const view = mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
@@ -2239,8 +2240,11 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
       </ToastProvider>
     );
     const dialogo = screen.getByRole("dialog", { name: "Corregir corte" });
-    expect(await within(dialogo).findByText(/ya tiene su cobro registrado/i)).toBeInTheDocument();
+    expect(within(dialogo).queryByText(/ya tiene su cobro registrado/i)).toBeNull();
     expect(within(dialogo).getByRole("button", { name: "Corregir corte" })).toBeDisabled();
+    fireEvent.change(within(dialogo).getAllByLabelText("Vendidas")[0], { target: { value: "2" } });
+    fireEvent.change(within(dialogo).getByLabelText("Motivo de la corrección"), { target: { value: "Se registró el cobro" } });
+    expect(within(dialogo).getByRole("button", { name: "Corregir corte" })).toBeEnabled();
   });
 
   it("#600: permite ampliar la captura con inventario libre y conserva el consumo posterior", () => {
@@ -2324,7 +2328,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     fireEvent.click(screen.getByText("Mostrador centro"));
     fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     expect(screen.getByText("cobrado")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Corregir corte" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Corregir corte" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Registrar cobro" })).toBeNull();
     cobrado.unmount();
   });
@@ -2578,7 +2582,11 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
 
   it("corte cobrado: permite corregir o anular sin cobrar de nuevo", () => {
     withCorteOf3();
-    state.pointOperations = [{ ...CORTE_3P, status: "cobrado" as const }];
+    state.pointOperations = [
+      { ...CORTE_3P, status: "cobrado" as const },
+      { id: "cobro_corte_3p", storeId: "store_olivia", pointId: POINT.id, kind: "cobro" as const, corteId: CORTE_3P.id,
+        amountCents: CORTE_3P.totals.netCents, method: "cash" as const, date: "2026-11-27", confirmedBy: "u1", confirmedAt: "2026-11-27T10:00:00.000Z" } as never,
+    ];
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
     fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
@@ -3578,7 +3586,11 @@ describe("#599 comisión del punto: la sugerencia se edita y sólo aplica hacia 
       { id: "pe1", storeId: "store_olivia", pointId: PUNTO.id, productId: "p1", productName: "Reloj Citizen", entryDate: "2026-11-01", quantity: 10, consumedQty: 1,
         markedPriceCents: 10000, unitCostCents: 5000, createdAt: NOW, updatedAt: NOW } as PointEntry,
     ];
-    state.pointOperations = [CORTE_PASADO];
+    state.pointOperations = [
+      CORTE_PASADO,
+      { id: "cobro_corte_octubre", storeId: "store_olivia", pointId: PUNTO.id, kind: "cobro" as const, corteId: CORTE_PASADO.id,
+        amountCents: CORTE_PASADO.totals.netCents, method: "cash" as const, date: "2026-10-31", confirmedBy: "u1", confirmedAt: "2026-10-31T10:00:00.000Z" } as never,
+    ];
   }
 
   function abrirComision() {
@@ -3638,7 +3650,7 @@ describe("#599 comisión del punto: la sugerencia se edita y sólo aplica hacia 
     fireEvent.click(screen.getByRole("button", { name: "Ver detalle del corte" }));
     const detalle = screen.getByRole("dialog", { name: "Detalle del corte" });
     expect(within(detalle).getByText(/Comisión \(20%\)/)).toBeInTheDocument();
-    expect(within(detalle).getByText("$80.00")).toBeInTheDocument();
+    expect(within(detalle).getAllByText("$80.00").length).toBeGreaterThan(0);
   });
 
   it("#604 una sugerencia prellenada 19.9% conserva la fracción exacta si no se edita", async () => {
@@ -3982,7 +3994,7 @@ describe("#599 historial por periodo y detalle del corte", () => {
     expect(rowCells[3]).toBe("Venta $2,040.00");
     expect(rowCells[4]).toBe("Comisión $408.00");
     expect(rowCells[5]).toBe("neto $1,632.00");
-    expect(rowCells[6]).toBe("Ver detalle del corte");
+    expect(rowCells[6]).toBe("Ver detalle del corteCorregir corteAnular corte");
     fireEvent.click(screen.getByRole("button", { name: "Ver detalle del corte" }));
 
     const detalle = screen.getByRole("dialog", { name: "Detalle del corte" });
@@ -4150,13 +4162,20 @@ describe("#599 UX-01: llegar a los cortes por cobrar sin recorrer el historial",
         quantity: 40, consumedQty: 40, markedPriceCents: 2500, unitCostCents: 1000, createdAt: NOW, updatedAt: NOW } as PointEntry,
     ];
     const dias = Array.from({ length: 28 }, (_, index) => String(index + 1).padStart(2, "0"));
-    state.pointOperations = [
+    const cortes = [
       ...dias.map((day) => corte(`corte_${day}`, "11", day, PENDING_DAYS.includes(day) ? "pendiente_de_cobro" : "cobrado")),
       ...dias.slice(0, 8).map((day) => corte(`corte_tarde_${day}`, "11", day, "cobrado", "18:00:00.000Z")),
       corte("corte_anulado", "11", "20", "anulado"),
       corte("corte_octubre", "10", "30", "cobrado"),
       corte("corte_octubre_pendiente", "10", "31", "pendiente_de_cobro"),
       corte("corte_diciembre", "12", "01", "cobrado"),
+    ];
+    state.pointOperations = [
+      ...cortes,
+      ...cortes.filter((cut) => cut.status === "cobrado").map((cut) => ({
+        id: `cobro_${cut.id}`, storeId: cut.storeId, pointId: cut.pointId, kind: "cobro" as const, corteId: cut.id,
+        amountCents: cut.totals.netCents, method: "cash" as const, date: cut.effectiveDate, confirmedBy: "u1", confirmedAt: `${cut.effectiveDate}T13:00:00.000Z`,
+      })),
     ];
   }
 

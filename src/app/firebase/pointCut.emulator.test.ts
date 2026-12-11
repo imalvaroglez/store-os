@@ -298,6 +298,73 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
     }
   });
 
+  it("rechaza anular un corte marcado cobrado si no hay evidencia de cobro", async () => {
+    const storeId = "pt601-paid-without-receipt";
+    const pointId = `${storeId}__mostrador`;
+    const productId = `${storeId}-product`;
+    const entryId = `${storeId}-entry`;
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, `adminStores/${storeId}`), { ownerUid: "tx-user", memberUids: ["tx-user", operator.uid] });
+      await setDoc(doc(fs, `points/${pointId}`), { id: pointId, storeId, name: "Mostrador", active: true });
+      await setDoc(doc(fs, `products/${productId}`), { id: productId, storeId, name: "Reloj", isPublic: false, quantityOnHand: 0 });
+      await setDoc(doc(fs, `pointEntries/${entryId}`), {
+        id: entryId, storeId, pointId, productId, productName: "Reloj", entryDate: "2026-12-01",
+        quantity: 1, consumedQty: 0, markedPriceCents: 10_000, unitCostCents: 5_000, createdAt: NOW, updatedAt: NOW,
+      });
+    });
+    await callCutLegacy(operator.app, "registerPointCut", {
+      storeId, pointId, intentId: "601_paid_missing_cut", effectiveDate: "2026-12-10", commissionRate: 0.2,
+      lines: [{ productId, markedPriceCents: 10_000, soldQty: 1 }], writeOffs: [],
+    });
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), "pointOperations/corte_601_paid_missing_cut"), { status: "cobrado" });
+    });
+    const entryBefore = (await getDoc(doc(holder.db, `pointEntries/${entryId}`))).data();
+
+    await expect(callCutLegacy(operator.app, "annulPointCut", {
+      storeId, pointId, corteId: "corte_601_paid_missing_cut", intentId: "601_paid_missing_annul", motive: "Revisión",
+    })).rejects.toThrow(/evidencia.*cobro|cobro.*incompleta/i);
+
+    expect((await getDoc(doc(holder.db, "pointOperations/corte_601_paid_missing_cut"))).data()?.status).toBe("cobrado");
+    expect((await getDoc(doc(holder.db, "pointOperations/anul_601_paid_missing_annul"))).exists()).toBe(false);
+    expect((await getDoc(doc(holder.db, `pointEntries/${entryId}`))).data()).toEqual(entryBefore);
+  });
+
+  it("rechaza corregir un corte marcado cobrado si no hay evidencia de cobro", async () => {
+    const storeId = "pt601-correct-paid-without-receipt";
+    const pointId = `${storeId}__mostrador`;
+    const productId = `${storeId}-product`;
+    const entryId = `${storeId}-entry`;
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, `adminStores/${storeId}`), { ownerUid: "tx-user", memberUids: ["tx-user", operator.uid] });
+      await setDoc(doc(fs, `points/${pointId}`), { id: pointId, storeId, name: "Mostrador", active: true });
+      await setDoc(doc(fs, `products/${productId}`), { id: productId, storeId, name: "Reloj", isPublic: false, quantityOnHand: 0 });
+      await setDoc(doc(fs, `pointEntries/${entryId}`), {
+        id: entryId, storeId, pointId, productId, productName: "Reloj", entryDate: "2026-12-01",
+        quantity: 2, consumedQty: 0, markedPriceCents: 10_000, unitCostCents: 5_000, createdAt: NOW, updatedAt: NOW,
+      });
+    });
+    await callCutLegacy(operator.app, "registerPointCut", {
+      storeId, pointId, intentId: "601_correct_paid_missing_cut", effectiveDate: "2026-12-10", commissionRate: 0.2,
+      lines: [{ productId, markedPriceCents: 10_000, soldQty: 1 }], writeOffs: [],
+    });
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), "pointOperations/corte_601_correct_paid_missing_cut"), { status: "cobrado" });
+    });
+    const entryBefore = (await getDoc(doc(holder.db, `pointEntries/${entryId}`))).data();
+
+    await expect(callCutLegacy(operator.app, "correctPointCut", {
+      storeId, pointId, corteId: "corte_601_correct_paid_missing_cut", intentId: "601_correct_paid_missing", motive: "Revisión",
+      lines: [{ productId, markedPriceCents: 10_000, soldQty: 1 }], writeOffs: [],
+    })).rejects.toThrow(/evidencia.*cobro|cobro.*incompleta/i);
+
+    expect((await getDoc(doc(holder.db, "pointOperations/corte_601_correct_paid_missing_cut"))).data()?.status).toBe("cobrado");
+    expect((await getDoc(doc(holder.db, "pointOperations/corte_corr_601_correct_paid_missing"))).exists()).toBe(false);
+    expect((await getDoc(doc(holder.db, `pointEntries/${entryId}`))).data()).toEqual(entryBefore);
+  });
+
   it("anulación del último corte sin cobrar repone las MISMAS entradas", async () => {
     // Un corte fresco sobre lo restante (4 piezas): vender 2.
     const cut = await callCutLegacy(operator.app, "registerPointCut", {

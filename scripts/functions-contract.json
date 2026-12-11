@@ -50,7 +50,10 @@
     "deliverPointExhibitors",
     "confirmPointExhibitorCost",
     "withdrawPointExhibitors",
-    "managePointOperationIntent"
+    "managePointOperationIntent",
+    "refundPointCutCredit",
+    "applyPointCutCredit",
+    "applyPendingPointCutAdjustment"
   ],
   "retainedFunctions": [
     {

@@ -406,12 +406,15 @@ export function corteUndoImpediments(
   corte: { id: string; status?: string; confirmedAt?: string; effectiveDate?: string; replacesCorteId?: string },
   pointOperations: UndoOperation[],
   sealedPeriods: ReadonlySet<string>,
-  options: { allowPaid?: boolean; allowSealed?: boolean } = {},
+  options: { allowPaid?: boolean; allowSealed?: boolean; financialEvidence?: { dueCents: number } | null } = {},
 ): CorteUndoCheck {
   const reasons: string[] = [];
   if (corte.status === "anulado") reasons.push("Este corte ya está anulado.");
   if (!options.allowPaid && (corte.status === "cobrado" || pointOperations.some((op) => op.kind === "cobro" && op.corteId === corte.id))) {
     reasons.push("El corte ya tiene su cobro registrado.");
+  }
+  if (options.allowPaid && corte.status === "cobrado" && options.financialEvidence?.dueCents !== 0) {
+    reasons.push("No se puede comprobar la evidencia de cobro completa; revisa el corte antes de continuar.");
   }
   const period = (corte.effectiveDate ?? "").slice(0, 7);
   if (!options.allowSealed && period && sealedPeriods.has(period)) {

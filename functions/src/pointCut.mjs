@@ -87,6 +87,12 @@ function cutSettlementTotals(netCents, operations, cutIds) {
   };
 }
 
+function assertCutSettlementStatus(cut, settlement) {
+  if (cut.status === "cobrado" && settlement.dueCents !== 0) {
+    throw new HttpsError("failed-precondition", "El estado del corte no coincide con la evidencia de cobro; requiere revisión antes de continuar.");
+  }
+}
+
 function cutFinancialDelta(previous, next) {
   const delta = (key) => Number.isSafeInteger(previous?.[key]) && Number.isSafeInteger(next?.[key])
     ? next[key] - previous[key]
@@ -585,6 +591,7 @@ export const refundPointCutCredit = onCall(
       if (source.replacedByCorteId || source.status === "anulado") throw new HttpsError("failed-precondition", "La devolución debe referirse al corte vigente de la cadena.");
       const chainIds = verifiedCutChain(corteId, source, cuts);
       const settlement = cutSettlementTotals(source.totals?.netCents, operations, chainIds);
+      assertCutSettlementStatus(source, settlement);
       if (amountCents > settlement.creditAvailableCents) throw new HttpsError("failed-precondition", "La devolución excede el saldo a favor disponible.");
       const nextCreditCents = settlement.creditAvailableCents - amountCents;
       const at = isoNow();
@@ -642,6 +649,8 @@ export const applyPointCutCredit = onCall(
       if ([...sourceChain].some((id) => targetChain.has(id))) throw new HttpsError("invalid-argument", "El origen y el destino pertenecen a la misma cadena de corrección.");
       const sourceSettlement = cutSettlementTotals(source.totals?.netCents, operations, sourceChain);
       const targetSettlement = cutSettlementTotals(target.totals?.netCents, operations, targetChain);
+      assertCutSettlementStatus(source, sourceSettlement);
+      assertCutSettlementStatus(target, targetSettlement);
       if (amountCents > sourceSettlement.creditAvailableCents) throw new HttpsError("failed-precondition", "La aplicación excede el saldo a favor disponible.");
       if (amountCents > targetSettlement.dueCents) throw new HttpsError("failed-precondition", "La aplicación excede el saldo por cobrar del destino.");
       const at = isoNow();
@@ -964,6 +973,8 @@ export const annulPointCut = onCall(
       const cuts = new Map(operations.filter((op) => op.kind === "corte").map((op) => [op.id, op]));
       const chainIds = verifiedCutChain(corteId, cut, cuts);
       if (cut.replacedByCorteId) throw new HttpsError("failed-precondition", "La anulación debe referirse al corte vigente de la cadena.");
+      const currentSettlement = cutSettlementTotals(cut.totals?.netCents, operations, chainIds);
+      assertCutSettlementStatus(cut, currentSettlement);
       const settlement = cutSettlementTotals(0, operations, chainIds);
       const financialDelta = financialAdjustmentPending
         ? cutFinancialDelta(cut.totals, { grossSaleCents: 0, soldCostCents: 0, commissionCents: 0, writeOffCostCents: 0 })
@@ -1209,6 +1220,8 @@ export const correctPointCut = onCall(
       // The replacement is a NORMAL corte (cobros treat it as such) linked to
       // its original; the correction op carries motive + restore evidence.
       const totals = plan.totals;
+      const currentSettlement = cutSettlementTotals(cut.totals?.netCents, chainOperations, chain.own);
+      assertCutSettlementStatus(cut, currentSettlement);
       const settlement = cutSettlementTotals(totals.netCents, chainOperations, chain.own);
       const financialDelta = financialAdjustmentPending ? cutFinancialDelta(cut.totals, totals) : null;
       const lastReceipt = [...chainOperations].reverse().find((event) => event.kind === "cobro" && chain.own.has(event.corteId));
