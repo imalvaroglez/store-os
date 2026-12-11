@@ -1,4 +1,5 @@
 import type { Order, PointEntry, Product } from "../types";
+import { commissionCentsOf, type CommissionRate } from "./pointCutCommission";
 import { orderAmountCents } from "./orderMoney";
 import { orderItems } from "./orders";
 import { pendingDeliveryPieces } from "./deliveries";
@@ -458,7 +459,7 @@ export type CorteLineAllocation = { lineIndex: number; allocations: CorteAllocat
 export type CorteTotals = {
   /** Σ sold × marked price, cents. */
   grossSaleCents: number;
-  /** Rounded ONCE to the cent over the gross sale (#524). */
+  /** Exact-decimal rate over the gross, rounded ONCE half up (#524, #599). */
   commissionCents: number;
   /** gross − commission: what the point owes the store. */
   netCents: number;
@@ -481,11 +482,42 @@ export type CortePlan = {
   errors: string[];
 };
 
+/** #605 (H2): Firestore commits at most 500 document writes per
+ * transaction. Every trusted point operation budgets its writes from this
+ * figure; the mjs ports (functions/src/firestoreBudget.mjs and the corte
+ * plan in functions/src/pointCutMath.mjs) keep the same numbers — the port
+ * tests fail if they drift. */
+export const MAX_TRANSACTION_WRITES = 500;
+/** A corte creation writes one update per touched entry, the corte document
+ * and the close-revision counter; its later anulación adds one more fixed
+ * document and a correction up to two more, so creation reserves all four —
+ * the pieces of a corte that exists must always be able to come back. */
+export const CUT_FIXED_WRITES = 4;
+/** A retiro writes one update per distinct product doc, one per consumed
+ * entry and the operation document; it has no revert path of its own. */
+export const WITHDRAW_FIXED_WRITES = 1;
+/** A surtido updates distinct warehouse products, creates point entries and records one operation. */
+export const STOCK_FIXED_WRITES = 1;
+
+/** #605 (H2): can this retiro commit in ONE transaction? `distinctProducts`
+ * are the product docs its lines restore; `touchedEntries` the entry docs
+ * its FIFO consumption updates. Mirrored by firestoreBudget.mjs. */
+export function withdrawTooLarge(distinctProducts: number, touchedEntries: number): boolean {
+  return distinctProducts + touchedEntries + WITHDRAW_FIXED_WRITES > MAX_TRANSACTION_WRITES;
+}
+
+/** Can this surtido commit in ONE transaction? */
+export function stockTooLarge(distinctProducts: number, newEntries: number): boolean {
+  return distinctProducts + newEntries + STOCK_FIXED_WRITES > MAX_TRANSACTION_WRITES;
+}
+
 /**
  * Plan a corte (#524): which entries the SALES consume (FIFO, oldest first,
  * restricted to the chosen marked price), then which entries the WRITE-OFFS
  * consume (FIFO over whatever remains, any price — a loss is cost, not
- * revenue). Totals in exact cents; commission rounds ONCE. A missing cost
+ * revenue). Totals in exact cents; commission is the rate's exact decimal
+ * over the gross, rounded ONCE half up (#599 — historic stored rates keep
+ * their reading; see commissionCentsOf). A missing cost
  * leaves its figure null and counts pending units — never zero, never
  * invented. Insufficient stock produces errors naming the line and voids the
  * allocations; the caller does not write anything on errors.
@@ -494,7 +526,7 @@ export function planCorte(
   entries: Array<Pick<PointEntry, "id" | "entryDate" | "productId" | "quantity" | "consumedQty" | "markedPriceCents" | "unitCostCents"> & { variantId?: string; variantSizeId?: string; variantColor?: string; variantSize?: string; productName?: string; createdAt?: string }>,
   lines: CorteLineInput[],
   writeOffs: CorteWriteOffInput[],
-  commissionRate: number,
+  commissionRate: CommissionRate,
   effectiveDate?: string
 ): CortePlan {
   const errors: string[] = [];
@@ -551,6 +583,10 @@ export function planCorte(
   const saleAllocations: CorteLineAllocation[] = [];
   lines.forEach((line, index) => {
     if (line.soldQty <= 0) return;
+    if (!Number.isSafeInteger(line.soldQty)) {
+      errors.push("La cantidad vendida debe ser entera y segura.");
+      return;
+    }
     const { allocations, short } = consume(line.productId, line.variantId, line.variantSizeId, line.markedPriceCents, line.soldQty);
     if (short > 0) {
       const label = dimensionLabel(line.productId, line.variantId, line.variantSizeId);
@@ -565,6 +601,10 @@ export function planCorte(
   const writeOffAllocations: CorteLineAllocation[] = [];
   writeOffs.forEach((writeOff, index) => {
     if (writeOff.qty <= 0) return;
+    if (!Number.isSafeInteger(writeOff.qty)) {
+      errors.push("La cantidad de baja debe ser entera y segura.");
+      return;
+    }
     // A write-off consumes the OLDEST remaining pieces of the dimension at
     // ANY price (loss = cost), after sales already took theirs.
     const { allocations, short } = consume(writeOff.productId, writeOff.variantId, writeOff.variantSizeId, undefined, writeOff.qty);
@@ -575,6 +615,19 @@ export function planCorte(
     }
     writeOffAllocations.push({ lineIndex: index, allocations });
   });
+
+  // #605 (H2): one transaction, at most MAX_TRANSACTION_WRITES writes — the
+  // corte itself plus room for its later anulación/corrección (see
+  // CUT_FIXED_WRITES). The mjs port computes the identical refusal;
+  // pointCutMathPort.test keeps both sides in lockstep.
+  const touchedEntries = new Set(
+    [...saleAllocations, ...writeOffAllocations].flatMap((group) => group.allocations.map((allocation) => allocation.entryId))
+  );
+  if (touchedEntries.size > MAX_TRANSACTION_WRITES - CUT_FIXED_WRITES) {
+    errors.push(
+      `Este corte toca ${touchedEntries.size} entregas distintas; el máximo por operación es ${MAX_TRANSACTION_WRITES - CUT_FIXED_WRITES}. Regístralo en partes más pequeñas.`
+    );
+  }
 
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
   const costOf = (allocations: CorteAllocation[]) => {
@@ -606,7 +659,7 @@ export function planCorte(
 
   const soldCost = costOf(soldFlat);
   const writeOffCost = costOf(writeOffFlat);
-  const commissionCents = Math.round(grossSaleCents * commissionRate);
+  const commissionCents = commissionCentsOf(grossSaleCents, commissionRate);
   const netCents = grossSaleCents - commissionCents;
   const costComplete = !soldCost.unknown && !writeOffCost.unknown;
 

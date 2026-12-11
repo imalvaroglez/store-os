@@ -19,7 +19,7 @@ import { suppliersForStore, productsForStore } from "../../lib/selectors";
 import { todayIso, nowIso, formatDate } from "../../lib/dates";
 import { lastPaymentMethodUsed, PURCHASE_PAYMENT_METHOD_LABEL } from "../financial/position";
 import type { PurchasePaymentMethod } from "../../types";
-import { formatMoney, formatMoneyExact, parseAmount, sanitizeDecimalInput } from "../../lib/money";
+import { formatMoney, formatMoneyExact, moneyToCents, parseAmount, sanitizeDecimalInput } from "../../lib/money";
 import { tiersForStore } from "../../lib/pricing";
 import { slugify, suggestSkuBase, uniqueProductSku, uniqueProductSlug } from "../../lib/catalog";
 import { uid } from "../../lib/ids";
@@ -213,9 +213,10 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
   const mismatchConfirmed =
     draft.confirmedMismatchAmount != null && Math.abs(mismatch - draft.confirmedMismatchAmount) < 0.005;
   const status = recalcPurchaseStatus(draft);
-  const reviewIssues = purchaseReviewIssues(draft, amountDrafts);
+  const reviewIssues = purchaseReviewIssues(draft, amountDrafts, products);
   const inputIssues = reviewIssues.filter((issue) => issue.input);
   const invalidInput = inputIssues.length > 0;
+  const missingVariantSelection = reviewIssues.some((issue) => issue.target.startsWith("variant:") || issue.target.startsWith("size:"));
   const fieldError = (key: string) => reviewIssues.find((issue) => issue.target === key && issue.input)?.message;
   // The single rule lives in recalcPurchaseStatus; the button just obeys it.
   let allocations: ReturnType<typeof purchaseCostAllocation> = [];
@@ -228,7 +229,7 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
     }
     catch (error) { allocationError = error instanceof Error ? error.message : "Revisa los costos de los productos y los gastos."; }
   }
-  const canReceive = !locked && status === "ready" && draft.lines.length > 0 && !allocationError && !invalidInput;
+  const canReceive = !locked && status === "ready" && draft.lines.length > 0 && !allocationError && !invalidInput && !missingVariantSelection;
   // Sale-side allocation for the cost card: live while editing; once received,
   // the persisted snapshot plus every post-reception adjustment (FER-02).
   const saleCentsTotal = locked ? purchaseSaleExpenseTotalCents(draft)
@@ -373,7 +374,7 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
   function setExpenseAmount(id: string, raw: string) {
     setExpenseAmountDrafts((previous) => ({ ...previous, [id]: raw }));
     const parsed = parseAmount(raw);
-    const amount = parsed == null ? 0 : Math.round(parsed * 100) / 100;
+    const amount = parsed == null ? 0 : moneyToCents(parsed) / 100;
     updateExpense(id, { amount });
   }
   function setQuantity(idx: number, raw: string) {
@@ -548,7 +549,7 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
       toast.error("Escribe un importe mayor que cero.");
       return;
     }
-    const amount = Math.round(parsed * 100) / 100;
+    const amount = moneyToCents(parsed) / 100;
     setSavingLate(true);
     try {
       const updated = await adjustReceivedPurchase(draft, { ...lateExpense, amount });
@@ -756,11 +757,13 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
               return (
                 <>
                 <SelectField
+                  id={`variant:${line.lineId}`}
                   label="Color comprado"
-                  value={line.variantId ?? ""}
+                  value={selected ? line.variantId! : ""}
                   disabled={editDisabled}
                   onChange={(value) => updateLine(idx, { variantId: value || undefined, variantSizeId: undefined })}
                   hint={`Se vende por color: la compra va a un color concreto.${selected?.sku ? ` Clave: ${selected.sku}.` : ""}`}
+                  placeholder="Elige un color"
                   options={product.variants.map((variant) => ({
                     value: variant.id,
                     label: variant.color || "Color sin nombre",
@@ -771,13 +774,15 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
                     clave rides in the hint, never retyped. */}
                 {selected?.sizes?.length ? (
                   <SelectField
+                    id={`size:${line.lineId}`}
                     label="Talla comprada"
-                    value={line.variantSizeId ?? ""}
+                    value={selected.sizes.some((size) => size.id === line.variantSizeId) ? line.variantSizeId! : ""}
                     disabled={editDisabled}
                     onChange={(value) => updateLine(idx, { variantSizeId: value || undefined })}
                     hint={`Ese color se vende por talla: la compra va a una combinación concreta.${
                       selected.sizes.find((s) => s.id === line.variantSizeId)?.sku ? ` Clave: ${selected.sizes.find((s) => s.id === line.variantSizeId)!.sku}.` : ""
                     }`}
+                    placeholder="Elige una talla"
                     options={selected.sizes.map((size) => ({
                       value: size.id,
                       label: size.size,
@@ -1266,7 +1271,7 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
                 onChange={(e) => {
                   setLateAmountDraft(e.target.value);
                   const parsed = parseAmount(e.target.value);
-                  setLateExpense({ ...lateExpense!, amount: parsed == null ? 0 : Math.round(parsed * 100) / 100 });
+                  setLateExpense({ ...lateExpense!, amount: parsed == null ? 0 : moneyToCents(parsed) / 100 });
                 }}
               />
               <TextField

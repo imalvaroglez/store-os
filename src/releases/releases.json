@@ -1,5 +1,106 @@
 [
   {
+    "version": "1.33.0",
+    "date": "2026.12.11",
+    "title": "Cobros con fecha explícita y avisos accionables al ampliar pedidos",
+    "notes": [
+      "Al cobrar un pedido con anticipo previo, la app pide la fecha en que ese anticipo se recibió — estímala si no la recuerdas; ya no se registra ningún cobro con una fecha inventada en silencio.",
+      "El cierre del mes muestra aparte el impacto estimado de los pedidos de meses anteriores entregados sin evidencia, según su fecha prometida, sin mezclarlo con el resultado verificado.",
+      "La cola de pedidos sin fecha del cierre indica su referencia estimada o que no tiene, sin cambiar la atribución verificada; el mes consultado se conserva al volver.",
+      "Al agregar piezas a un pedido pagado por partes, si no hay existencia suficiente el aviso dice qué renglón, producto, color y talla la necesitan y cuánto falta; y solo confirma que tu captura quedó en este dispositivo cuando de verdad se guardó.",
+      "Las liberaciones diarias arrancan en cuanto la revisión completa de la app termina en verde (a partir de las 06:00), sin esperar al horario fijo.",
+      "Más revisiones automáticas del ciclo del dinero antes de cada liberación: las suites obligatorias se validan contra un manifiesto."
+    ]
+  },
+  {
+    "version": "1.32.1",
+    "date": "2026.12.09",
+    "title": "Recepción de compras por color y talla",
+    "notes": [
+      "En una compra vinculada a productos por color o talla, la selección vacía queda visible y permite completar la variante exacta antes de recibir la mercancía."
+    ]
+  },
+  {
+    "version": "1.32.0",
+    "date": "2026.12.09",
+    "title": "Dinero protegido al centavo y pedidos convertidos que quedan en historial",
+    "notes": [
+      "Sin el historial completo de pagos, la app ya no ofrece autorizar repartos: la autorización exige evidencia disponible.",
+      "Toda cifra financiera muestra si su fuente está completa; lo incompleto no se presenta como final.",
+      "La aritmética de costos conserva la precisión exacta en centavos al capturar y validar.",
+      "Un pedido convertido a punto de venta queda como historial en Cobros, Entregas e incidencias: nada lo modifica después.",
+      "Cobros, Entregas y Empaques muestran el folio del pedido con el que trabajas, para no operar el equivocado.",
+      "Productos: busca por nombre, clave o variante y filtra por categoría, existencias, precio y más.",
+      "La app carga menos datos al entrar: solo los de la tienda activa.",
+      "Más pruebas automáticas de todo el ciclo del dinero: cuidado por dentro."
+    ]
+  },
+  {
+    "version": "1.31.6",
+    "date": "2026.12.07",
+    "title": "Cierre mensual: liquidaciones acreditadas y desglose de ventas",
+    "notes": [
+      "El desglose de ventas se presenta por clienta: cada pedido con su folio, fecha de liquidación e importe, con subtotales por clienta y el total que cuadra con la cifra del cierre.",
+      "Un pedido que recibió menos que su precio registrado no cuenta como venta: lo recibido aparece como anticipo y la diferencia como saldo por cobrar, sin bloquear el cierre.",
+      "Las liquidaciones acreditadas de pedidos de meses anteriores dejan de aparecer como pendientes de verificar."
+    ]
+  },
+  {
+    "version": "1.31.5",
+    "date": "2026.12.07",
+    "title": "Cierre por liquidación total de pedidos",
+    "notes": [
+      "En la tienda habilitada, las ventas y sus costos se reconocen al quedar liquidado el pedido. El dinero recibido conserva su fecha y los anticipos se muestran por separado.",
+      "El cierre distingue las partidas que pueden mover el resultado de los pendientes exclusivos de conciliación."
+    ]
+  },
+  {
+    "version": "1.31.4",
+    "date": "2026.12.07",
+    "title": "Regularizaciones históricas en el cierre mensual",
+    "notes": [
+      "El cierre mensual muestra las entregas históricas por mes cuando ese periodo está acreditado y refleja los ajustes contables por surtidos internos."
+    ]
+  },
+  {
+    "version": "1.31.3",
+    "date": "2026.12.07",
+    "title": "Verificación de fuentes antes del cierre",
+    "notes": [
+      "El cierre espera lecturas completas de sus fuentes financieras. Si no se pueden verificar los datos o cambian después de la revisión, el periodo queda en revisión."
+    ]
+  },
+  {
+    "version": "1.31.2",
+    "date": "2026.12.07",
+    "title": "Protección de importes de pedidos entregados",
+    "notes": [
+      "Al editar un pedido se conserva el precio y el costo que respaldan sus entregas registradas. Las líneas pendientes se pueden editar."
+    ]
+  },
+  {
+    "version": "1.31.1",
+    "date": "2026.12.07",
+    "title": "Consulta de pedidos desde el cierre mensual",
+    "notes": [
+      "El detalle del cierre muestra el mismo folio que Pedidos. La acción Ver abre la consulta del pedido correspondiente."
+    ]
+  },
+  {
+    "version": "1.31.0",
+    "date": "2026.12.07",
+    "title": "Puntos de venta al centavo y precios por categoría sin salir de Estrategia",
+    "notes": [
+      "Puntos de venta. El inventario del punto se ve consolidado por producto, color y talla: puedes buscar y ver sólo las filas con cambios sin perder lo que ya elegiste.",
+      "Puntos de venta. El corte y el retiro se registran desde ese mismo inventario; el retiro toma primero las piezas más antiguas y nunca mezcla colores ni tallas distintas.",
+      "Puntos de venta. La comisión de un corte se calcula al centavo; al corregir un corte se conserva la comisión guardada, el original queda como historial consultable y su reemplazo queda vinculado.",
+      "Puntos de venta. Las observaciones del corte se consultan en el detalle y siguen ahí tras recargar; el detalle muestra cifras por pieza y por lote.",
+      "Puntos de venta. Ampliar un corte pasado usa sólo las piezas realmente disponibles a esa fecha; si el inventario o los precios cambiaron te avisa antes de reasignar, y una fila sin precio ya no se queda fuera del corte: se avisa al guardar.",
+      "Estrategia de precios. Editas y aplicas los precios de una categoría sin salir de la pantalla: eliges los productos, simulas el efecto y aplicas con revisión; puedes guardar el borrador y retomarlo.",
+      "Mantenimiento interno: auditoría de permisos y reporte de versiones del sistema; sin botones nuevos por ese lado."
+    ]
+  },
+  {
     "version": "1.30.0",
     "date": "2026.12.06",
     "title": "Colores y tallas por diseño, pedidos que exigen la talla y hojas de incidencia sin confusiones",

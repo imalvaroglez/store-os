@@ -10,7 +10,7 @@ import { useStore } from "../../app/StoreProvider";
 import { Button, Dialog, TextField, useToast } from "../../design-system";
 import { todayIso } from "../../lib/dates";
 import { uid } from "../../lib/ids";
-import { formatMoneyExact, parseAmount, sanitizeIntegerInput } from "../../lib/money";
+import { formatMoneyExact, moneyToCents, parseAmount, sanitizeIntegerInput } from "../../lib/money";
 import { orderAmountCents } from "../../lib/orderMoney";
 import { variantEffectivePrice } from "../../lib/variantPrice";
 import { variantHasSizes } from "../../lib/variants";
@@ -80,7 +80,7 @@ function rowsForProduct(product: Product, tierId: string): StockRow[] {
     const rows: StockRow[] = [];
     for (const variant of variants) {
       const suggestedPrice = variantEffectivePrice(variant, tierId, product);
-      const variantCostCents = typeof variant.cost === "number" ? Math.round(variant.cost * 100) : undefined;
+      const variantCostCents = typeof variant.cost === "number" ? moneyToCents(variant.cost) : undefined;
       if (variantHasSizes(variant)) {
         for (const size of variant.sizes ?? []) {
           const available = typeof size.quantityOnHand === "number" ? size.quantityOnHand : 0;
@@ -94,7 +94,7 @@ function rowsForProduct(product: Product, tierId: string): StockRow[] {
             variantSize: size.size,
             available,
             suggestedPrice,
-            costCents: size.cost !== undefined ? Math.round(size.cost * 100) : variantCostCents,
+            costCents: size.cost !== undefined ? moneyToCents(size.cost) : variantCostCents,
           });
         }
         const loose = variant.quantityOnHand ?? 0;
@@ -135,7 +135,7 @@ function rowsForProduct(product: Product, tierId: string): StockRow[] {
       available: product.quantityOnHand ?? 0,
       suggestedPrice:
         suggested !== undefined && Number.isFinite(suggested) && suggested > 0 ? suggested : undefined,
-      costCents: typeof product.cost === "number" ? Math.round(product.cost * 100) : undefined,
+      costCents: typeof product.cost === "number" ? moneyToCents(product.cost) : undefined,
     },
   ];
 }

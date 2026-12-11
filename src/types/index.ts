@@ -1,3 +1,5 @@
+import { moneyToCents } from "../lib/money";
+
 // Store OS data model. Verbatim from the product brief.
 // Code/types in English; UI labels in Spanish (Mexico).
 
@@ -510,8 +512,11 @@ export type PointOfSale = {
   name: string;
   /** Label price level used when stocking the point (pilot: Regular). */
   priceTierId?: string;
-  /** Suggested commission fraction (0–1) confirmed per corte; pilot: 20%. */
+  /** Suggested commission fraction (0–1) confirmed per corte; pilot: 20%.
+   * Editing it (#599) is prospective only: registered cortes keep their own. */
   commissionRate?: number;
+  /** #599: the suggestion as its exact decimal text ("0.58"), once edited from the ficha. */
+  commissionRateDecimal?: string;
   active: boolean;
   createdAt: string;
   updatedAt: string;
@@ -535,8 +540,12 @@ export type PointOperation = {
   entryCount?: number;
   units?: number;
   // corte
+  observations?: string;
   effectiveDate?: string;
+  /** The rate this corte was registered with — its historic rate (#599). */
   commissionRate?: number;
+  /** #599: that rate as its exact decimal text ("0.58"); absent before #599. */
+  commissionRateDecimal?: string;
   /** #461: lines/write-offs carry the exact color×talla combination they
    * moved — same dimension key as the point entries they consume. */
   lines?: Array<{ productId: string; variantId?: string; variantSizeId?: string; markedPriceCents: number; soldQty: number }>;
@@ -1189,7 +1198,7 @@ export function purchaseConfirmedTotal(p: Pick<Purchase, "totalConfirmed" | "tic
 export function purchaseSourcingExpenseTotal(p: Pick<Purchase, "sourcingExpenses">): number {
   const cents = (p.sourcingExpenses ?? []).reduce((sum, expense) => {
     if (!Number.isFinite(expense.amount) || expense.amount <= 0) return sum;
-    return sum + Math.round(expense.amount * 100);
+    return sum + moneyToCents(expense.amount);
   }, 0);
   return cents / 100;
 }
@@ -1198,7 +1207,7 @@ export function purchaseSourcingExpenseTotal(p: Pick<Purchase, "sourcingExpenses
 export function purchaseAdjustmentTotal(p: Pick<Purchase, "saleCostAdjustments">): number {
   const cents = (p.saleCostAdjustments ?? []).reduce((sum, entry) => {
     if (!Number.isFinite(entry.amount) || entry.amount <= 0) return sum;
-    return sum + Math.round(entry.amount * 100);
+    return sum + moneyToCents(entry.amount);
   }, 0);
   return cents / 100;
 }

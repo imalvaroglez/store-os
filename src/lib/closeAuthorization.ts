@@ -20,6 +20,8 @@ export type ExistingClose = {
 
 export type CloseStatus = {
   state: "en_curso" | "en_revision" | "listo" | "cerrado";
+  /** Financial preparation is independent from calendar eligibility to close. */
+  preparation: "al_dia" | "requiere_atencion";
   canClose: boolean;
   impediments: CloseImpediment[];
   closedBy?: string;
@@ -50,10 +52,14 @@ export function closeStatus(input: {
   close: MonthlyClose;
   existing?: ExistingClose;
   activationDate?: string;
+  /** Failed payment evidence read means the collection total is incomplete. */
+  paymentsFailed?: boolean;
+  adjustmentsFailed?: boolean;
   /** #631 r2: a SAVED collections reconciliation whose source fingerprint no
    * longer matches the live origins — the verification is stale and must be
    * redone before the period can be declared íntegro. */
   reconciliationStale?: boolean;
+  sourcesIssue?: string;
 }): CloseStatus {
   const { month, today, close, existing } = input;
   const monthName = `${MONTH_NAMES[month.month - 1]}`;
@@ -61,6 +67,7 @@ export function closeStatus(input: {
   if (existing) {
     return {
       state: "cerrado",
+      preparation: "al_dia",
       canClose: false,
       impediments: [],
       closedBy: existing.authorizedByUid,
@@ -69,19 +76,14 @@ export function closeStatus(input: {
     };
   }
 
-  if (today <= lastDayOfMonth(month)) {
-    return {
-      state: "en_curso",
-      canClose: false,
-      impediments: [{ reason: "El mes aún no termina" }],
-    };
-  }
+  const periodOpen = today <= lastDayOfMonth(month);
 
   const firstDay = `${month.year}-${String(month.month).padStart(2, "0")}-01`;
   const partialFromActivation = !!input.activationDate && input.activationDate > firstDay;
   if (partialFromActivation) {
     return {
-      state: "en_revision",
+      state: periodOpen ? "en_curso" : "en_revision",
+      preparation: "requiere_atencion",
       canClose: false,
       impediments: [
         {
@@ -92,12 +94,15 @@ export function closeStatus(input: {
   }
 
   const impediments: CloseImpediment[] = [];
+  if (input.sourcesIssue) impediments.push({ reason: input.sourcesIssue });
+  if (input.paymentsFailed) impediments.push({ reason: "No se pudieron verificar los cobros del periodo" });
+  if (input.adjustmentsFailed) impediments.push({ reason: "No se pudieron verificar las correcciones pendientes del periodo" });
   const c = close.coverage;
   if (c.deliveredWithoutDate.length > 0) {
     impediments.push({ reason: `Faltan fechas de entrega verificables que podrían afectar ${monthName}`, queue: "pedidos" });
   }
-  if (c.unconfirmedCollections.length > 0) {
-    impediments.push({ reason: `Hay cobros sin fecha que podrían pertenecer a ${monthName}`, queue: "cobros" });
+  if (!close.settlement && c.unconfirmedCollections.length > 0) {
+    impediments.push({ reason: "Hay cobros sin periodo confirmado; revisa su impacto antes de cerrar o repartir", queue: "cobros" });
   }
   if (c.linesWithoutCost.length > 0) {
     impediments.push({ reason: `Hay un costo desconocido que podría afectar ${monthName}`, queue: "costo" });
@@ -110,19 +115,24 @@ export function closeStatus(input: {
     impediments.push({ reason: `Cortes de puntos de venta con costo de ${units} ${units === 1 ? "pieza pendiente" : "piezas pendientes"} que podrían afectar ${monthName}`, queue: "costo" });
   }
   if (c.deliveredWithoutLine.length > 0 || c.unreadableData.length > 0) {
-    impediments.push({ reason: "Hay entregas con evidencia que no se puede interpretar del todo", queue: "pedidos" });
+    impediments.push({ reason: close.settlement ? "Hay pedidos o liquidaciones con evidencia pendiente de verificar" : "Hay entregas con evidencia que no se puede interpretar del todo", queue: "pedidos" });
   }
   if (c.unreadableExpenses.length > 0) {
     impediments.push({ reason: "Hay gastos con fecha no interpretable que podrían afectar este periodo" });
   }
-  if (input.reconciliationStale) {
+  if (input.reconciliationStale && !close.settlement) {
     impediments.push({ reason: "La conciliación de cobros quedó desactualizada: los cobros cambiaron después de cotejarse. Vuelve a cotejar y guardar." });
   }
 
-  if (impediments.length > 0) {
-    return { state: "en_revision", canClose: false, impediments };
+  if (!c.complete && impediments.length === 0) {
+    impediments.push({ reason: "La cobertura financiera del periodo está incompleta." });
   }
-  return { state: "listo", canClose: true, impediments: [] };
+  if (impediments.length > 0) {
+    return { state: periodOpen ? "en_curso" : "en_revision", preparation: "requiere_atencion", canClose: false, impediments };
+  }
+  return periodOpen
+    ? { state: "en_curso", preparation: "al_dia", canClose: false, impediments: [] }
+    : { state: "listo", preparation: "al_dia", canClose: true, impediments: [] };
 }
 
 /** Deterministic doc id: retry of the same intent = the same doc. */
@@ -169,6 +179,13 @@ export function snapshotFingerprint(close: MonthlyClose): string {
   return `fp_${(hash >>> 0).toString(36)}`;
 }
 
+export class CloseSourcesConflict extends Error {
+  constructor() {
+    super("Las fuentes del cierre cambiaron o no se pudieron verificar. Vuelve a revisar las cifras antes de cerrar.");
+    this.name = "CloseSourcesConflict";
+  }
+}
+
 /** The immutable versioned snapshot (Firestore rules demand id==body.id and
  * createdBy==uid — the #202 closes collection contract). */
 export function buildCloseSnapshot(input: {
@@ -177,6 +194,7 @@ export function buildCloseSnapshot(input: {
   uid: string;
   now: string;
   version: number;
+  reconciliationVerified?: boolean;
 }) {
   const { storeId, close, uid, now, version } = input;
   const id = closeDocId(storeId, close.month, version);
@@ -186,6 +204,11 @@ export function buildCloseSnapshot(input: {
     period: periodKey(close.month),
     version,
     monthLabel: close.monthLabel,
+    ...(close.settlement ? {
+      recognitionBasis: "settlement" as const,
+      reconciliationPending: !input.reconciliationVerified || close.coverage.unconfirmedCollections.length > 0
+        || (close.settlement.reconciliationNotes?.length ?? 0) > 0,
+    } : {}),
     totals: {
       salesCents: close.salesCents,
       costCents: close.costCents,
@@ -210,6 +233,8 @@ export type CloseSnapshotDoc = {
   period: string;
   version: number;
   monthLabel: string;
+  recognitionBasis?: "settlement";
+  reconciliationPending?: boolean;
   totals: {
     salesCents: number;
     costCents: number;

@@ -3,7 +3,7 @@ import { Badge, Button, Card, Money, Screen, ScreenHeader, SelectField, TextFiel
 import { useStore } from "../../app/StoreProvider";
 import { tiersForStore } from "../../lib/pricing";
 import { takeBandSimulatorPrefill } from "../../lib/bandSimulatorPrefill";
-import { parseAmount } from "../../lib/money";
+import { moneyToCents, parseAmount } from "../../lib/money";
 import { navigate } from "../../lib/router";
 import { simulateContribution, type VolumeSource } from "../../lib/contribution";
 
@@ -16,7 +16,7 @@ type Mode = "pieza" | "categoria" | "banda";
 
 function pesosInputToCents(raw: string): number | null {
   const parsed = parseAmount(raw);
-  return parsed !== undefined && parsed > 0 ? Math.round(parsed * 100) : null;
+  return parsed !== undefined && parsed > 0 ? moneyToCents(parsed) : null;
 }
 
 function centsPesos(cents: number | null): number | undefined {
@@ -54,12 +54,12 @@ export function ContributionSimulatorScreen() {
     const perPieceCents = (tierPackaging?.perPiece ?? []).reduce<number | null>((sum, line) => {
       const cost = materials.get(line.materialId)?.estimatedCost;
       if (sum == null || cost === undefined || !Number.isFinite(cost)) return null;
-      return sum + Math.round(cost * 100 * line.units);
+      return sum + moneyToCents(cost, line.units);
     }, 0);
     const perOrderCents = (tierPackaging?.perOrder ?? []).reduce<number | null>((sum, line) => {
       const cost = materials.get(line.materialId)?.estimatedCost;
       if (sum == null || cost === undefined || !Number.isFinite(cost)) return null;
-      return sum + Math.round(cost * 100 * line.units);
+      return sum + moneyToCents(cost, line.units);
     }, 0);
     return { perPieceCents, perOrderCents, perPieceIncomplete: (tierPackaging?.perPiece ?? []).length > 0 && perPieceCents == null };
   }, [activeStore?.packaging, tierId]);
@@ -70,7 +70,7 @@ export function ContributionSimulatorScreen() {
     ? state.products.find((p) => p.id === productId && p.storeId === activeStore.id) ?? null
     : null;
 
-  const productCostCents = product && product.cost !== undefined && Number.isFinite(product.cost) ? Math.round(product.cost * 100) : null;
+  const productCostCents = product && product.cost !== undefined && Number.isFinite(product.cost) ? moneyToCents(product.cost) : null;
   const autoVariableCostCents = mode === "pieza" && productCostCents != null && packagingCost.perPieceCents != null
     ? productCostCents + packagingCost.perPieceCents
     : null;
@@ -83,7 +83,7 @@ export function ContributionSimulatorScreen() {
     const rungs = tiers
       .map((tier) => ({ tierId: tier.id, label: tier.label, price: product.prices?.[tier.id] }))
       .filter((rung) => rung.price !== undefined && rung.price > 0)
-      .map((rung) => ({ label: rung.label, priceCents: Math.round(rung.price! * 100), tierId: rung.tierId }));
+      .map((rung) => ({ label: rung.label, priceCents: moneyToCents(rung.price!), tierId: rung.tierId }));
     const index = rungs.findIndex((rung) => rung.tierId === tierId);
     return rungs.length > 1 && index >= 0 ? { rungs, index } : null;
   }, [mode, product, tiers, tierId]);

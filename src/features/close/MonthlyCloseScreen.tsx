@@ -1,16 +1,21 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge, Button, Card, Screen, ScreenHeader, Sheet, TextField } from "../../design-system";
 import { navigate } from "../../lib/router";
 import {
   adoptCostBase,
   authorizeMonthlyClose,
   loadAdoptedCostBases,
+  loadCloseCore,
+  loadHistoricalFinancialAdjustments,
+  loadUndatedPaymentDateConfirmations,
+  loadSettlementCloseEvidence,
   loadCloseReconciliation,
+  loadCloseAdjustmentsForStore,
   loadStoreProfitDistributions,
   loadLatestClose,
   loadOrderPaymentsDocs,
+  confirmUndatedPaymentDate,
   saveCloseReconciliation,
-  type AdoptedCostBaseDoc,
 } from "../../app/firebase/firestoreData";
 import {
   closeReconciliationDocId,
@@ -24,12 +29,14 @@ import { parseAmount } from "../../lib/money";
 import { uid } from "../../lib/ids";
 import { formatDate, todayIso } from "../../lib/dates";
 import { cdmxMonthKey, cdmxToday, monthlyClose, type CloseMonth } from "../../lib/monthlyClose";
-import { pendingQueues, type Queue } from "../../lib/closeQueues";
-import { buildCloseSnapshot, closeStatus, collectionsSourcesFingerprint, nextCloseVersion, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
+import { pendingQueues, type Queue, type QueueRow } from "../../lib/closeQueues";
+import { buildCloseSnapshot, CloseSourcesConflict, closeStatus, collectionsSourcesFingerprint, nextCloseVersion, snapshotFingerprint } from "../../lib/closeAuthorization";
 import { Dialog } from "../../design-system/Dialog";
 import { useStore } from "../../app/StoreProvider";
-import { formatMoneyExact } from "../../lib/money";
-import type { OrderPayment } from "../../types";
+import { formatMoneyExact, moneyToCents } from "../../lib/money";
+import { setReturnOrigin } from "../../lib/returnOrigin";
+import { signedAmountCents } from "../orders/payments";
+import { readableReference, SalesBreakdown } from "./SalesBreakdown";
 
 // #129 (etapa de solo lectura) · #455 — composición contractual del dashboard
 // de cierre: una columna narrativa con protagonista de resultado, fórmula de
@@ -48,12 +55,20 @@ function shiftMonth(base: CloseMonth, offset: number): CloseMonth {
   return { year: Math.floor(zeroBased / 12), month: (zeroBased % 12) + 1 };
 }
 
-const MONTH_NAMES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
-
-function readableReference(reference: string, date?: string): string {
-  if (/^corte_(?:corr_)?/i.test(reference)) return date ? `Corte del ${formatDate(date)}` : "Corte del punto";
-  return reference;
+function monthOffsetForKey(key: string): number | null {
+  const match = /^(\d{4})-(\d{2})$/.exec(key);
+  if (!match) return null;
+  const current = cdmxCurrentMonth();
+  return (Number(match[1]) - current.year) * 12 + Number(match[2]) - current.month;
 }
+
+function monthLabelForKey(key: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(key);
+  if (!match) return "periodo sin determinar";
+  return `${MONTH_NAMES[Number(match[2]) - 1]} ${match[1]}`;
+}
+
+const MONTH_NAMES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 
 /** Signed, 2-decimal, es-MX — the formula's costs and expenses carry a minus. */
 function signedMoney(cents: number): string {
@@ -149,7 +164,7 @@ function FigureDetailSheet({
             <div className="flex items-baseline gap-2 shrink-0">
               <span className="tnum">{signedMoney(row.amountCents)}</span>
               {row.orderId && (
-                <Button size="sm" variant="ghost" className="px-2! py-0! min-h-0! text-xs!" onClick={() => navigate("/pedidos")}>
+                <Button size="sm" variant="ghost" className="px-2! py-0! min-h-0! text-xs!" onClick={() => navigate(`/pedidos/${encodeURIComponent(row.orderId!)}/ver`)}>
                   Ver
                 </Button>
               )}
@@ -190,17 +205,24 @@ function FigureDetailSheet({
  * hash feeds. Search + state/affectation filters + progressive load; the
  * counts never claim a false zero («desconocido» ≠ «no afecta»). */
 function QueueSheet({
-  open, onClose, title, queue,
+  open, onClose, title, queue, periodKey, evidenceHint, confirmablePaymentIds, onConfirmPaymentDate,
 }: {
   open: boolean;
   onClose: () => void;
   title: string;
   queue: Queue;
+  /** #629 r2: filters survive closing/reopening the SAME period's queue —
+   * the operator returns from an origin and finds her place, not row 1. */
+  periodKey: string;
+  /** #629 r2: the evidence-backed path this queue's rows resolve through. */
+  evidenceHint?: string;
+  confirmablePaymentIds?: ReadonlySet<string>;
+  onConfirmPaymentDate?: (row: QueueRow) => void;
 }) {
   const [query, setQuery] = useState("");
   const [affectation, setAffectation] = useState<"todas" | "desconocido">("todas");
   const [visible, setVisible] = useState(20);
-  useEffect(() => { setQuery(""); setAffectation("todas"); setVisible(20); }, [open]);
+  useEffect(() => { setQuery(""); setAffectation("todas"); setVisible(20); }, [periodKey]);
   const filtered = queue.rows.filter((row) => {
     if (affectation !== "todas" && row.affectsMonth !== affectation) return false;
     if (!query.trim()) return true;
@@ -208,18 +230,22 @@ function QueueSheet({
     return `${row.reference} ${row.customerName} ${row.productName ?? ""}`.toLowerCase().includes(needle);
   });
   return (
-    <Sheet open={open} onClose={onClose} title={title} contentClassName="max-w-2xl">
+    <Sheet open={open} onClose={onClose} title={title} contentClassName={queue.total <= 1 ? "max-w-lg" : "max-w-2xl"}>
       <p className="text-xs text-on-surface-soft">
         {queue.total} por revisar · {queue.mesDesconocido} con periodo por determinar (desconocido, no «fuera del mes»)
       </p>
-      <div className="mt-3 grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2">
-        <TextField label="Buscar por folio, clienta o producto" value={query} onChange={(event) => setQuery(event.target.value)} />
-        <div className="flex items-end">
-          <Button size="sm" variant={affectation === "desconocido" ? "secondary" : "ghost"} onClick={() => setAffectation((v) => (v === "desconocido" ? "todas" : "desconocido"))}>
-            Solo por determinar
-          </Button>
+      {(queue.total > 1 || (queue.mesDesconocido > 0 && queue.mesDesconocido < queue.total)) && (
+        <div className="mt-3 grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2">
+          {queue.total > 1 && <TextField label="Buscar por folio, clienta o producto" value={query} onChange={(event) => setQuery(event.target.value)} />}
+          {queue.mesDesconocido > 0 && queue.mesDesconocido < queue.total && (
+            <div className="flex items-end">
+              <Button size="sm" variant={affectation === "desconocido" ? "secondary" : "ghost"} onClick={() => setAffectation((v) => (v === "desconocido" ? "todas" : "desconocido"))}>
+                Solo por determinar
+              </Button>
+            </div>
+          )}
         </div>
-      </div>
+      )}
       <div className="mt-3 space-y-2 max-h-[50vh] overflow-y-auto">
         {filtered.slice(0, visible).map((row) => (
           <div key={`${row.orderId}-${row.paymentId ?? row.reference}`} className="flex flex-wrap items-baseline justify-between gap-2 border-b border-rule/60 pb-2">
@@ -233,9 +259,15 @@ function QueueSheet({
                 {typeof row.amountCents === "number" ? ` · ${formatMoneyExact(row.amountCents / 100)}` : ""}
               </p>
             </div>
-            <Button size="sm" variant="secondary" onClick={() => navigate(row.linkPath)}>
+            <Button size="sm" variant="secondary" onClick={() => {
+              if (row.orderId && row.linkPath.startsWith("/pedidos/")) setReturnOrigin(row.orderId, "/productos/cierre");
+              navigate(row.linkPath);
+            }}>
               {row.linkPath === "/productos" ? "Ver producto" : row.linkPath.startsWith("/pedidos/") ? "Ver este pedido" : "Ver pedido"}
             </Button>
+            {row.paymentId && confirmablePaymentIds?.has(`${row.orderId}__${row.paymentId}`) && onConfirmPaymentDate && (
+              <Button size="sm" onClick={() => onConfirmPaymentDate(row)}>Confirmar fecha con evidencia</Button>
+            )}
           </div>
         ))}
         {filtered.length > visible && (
@@ -245,11 +277,27 @@ function QueueSheet({
         )}
         {filtered.length === 0 && <p className="text-sm text-on-surface-soft">Sin registros con esos criterios.</p>}
       </div>
-      <p className="mt-3 text-xs text-ink-soft">
+      {evidenceHint && <p className="mt-3 text-xs text-ink-soft">{evidenceHint}</p>}
+      {queue.total > 1 && <p className="mt-1 text-xs text-ink-soft">
         Las correcciones se registran en la entidad de origen con evidencia; nada se inventa para «poner en verde».
-      </p>
+      </p>}
     </Sheet>
   );
+}
+
+
+// #629: the reviewed month survives the round trip to an origin and back —
+// session-scoped (a fresh session starts at the current month), never a
+// future month even if stale storage says so.
+const MONTH_OFFSET_KEY = "store-os.close.monthOffset";
+function restoredMonthOffset(): number {
+  try {
+    const raw = typeof sessionStorage === "undefined" ? null : sessionStorage.getItem(MONTH_OFFSET_KEY);
+    const value = Number(raw);
+    return Number.isSafeInteger(value) && value <= 0 ? value : 0;
+  } catch {
+    return 0;
+  }
 }
 
 /** #631: one personal card charge — date, amount, motive; stamped on add. */
@@ -275,7 +323,7 @@ function PersonalChargeForm({ onAdd }: { onAdd: (charge: PersonalCardCharge) => 
           onAdd({
             id: `pc_${uid()}`,
             date,
-            amountCents: Math.round(amount * 100),
+            amountCents: moneyToCents(amount),
             motive: motive.trim(),
             confirmedBy: "owner",
             confirmedAt: new Date().toISOString(),
@@ -314,7 +362,7 @@ function PriorTransferForm({ onAdd }: { onAdd: (transfer: PriorDistributionTrans
           onAdd({
             id: `tr_${uid()}`,
             date,
-            amountCents: Math.round(amount * 100),
+            amountCents: moneyToCents(amount),
             medium: "transfer",
             ...(distributionId.trim() ? { distributionId: distributionId.trim() } : {}),
             confirmedBy: "owner",
@@ -329,7 +377,37 @@ function PriorTransferForm({ onAdd }: { onAdd: (transfer: PriorDistributionTrans
       {error && <p role="alert" className="text-xs text-danger sm:col-span-4">{error}</p>}
     </div>
   );
+
 }
+
+async function loadCloseSources(storeId: string, period: string) {
+  const core = loadCloseCore(storeId);
+  const receipts = core.then(async ({ orders }) => {
+    const payments = await loadOrderPaymentsDocs(orders.map((order) => order.id), true);
+    for (const order of orders) {
+      const rows = payments[order.id];
+      if (!Array.isArray(rows) || rows.some((row) => row.orderId !== order.id || row.storeId !== storeId
+        || !Number.isFinite(row.amount) || !["payment", "adjustment"].includes(row.kind)
+        || (!!row.date && !/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(row.date)))) {
+        throw new CloseSourcesConflict();
+      }
+      if (typeof order.paymentsReceivedCents === "number"
+        && rows.reduce((sum, row) => sum + signedAmountCents(row.amount), 0) !== order.paymentsReceivedCents) {
+        throw new CloseSourcesConflict();
+      }
+    }
+    return payments;
+  });
+  const [financial, payments, bases, existing, reconciliation, adjustments, settlement, closeAdjustments, paymentDateConfirmations] = await Promise.allSettled([
+    core, receipts, loadAdoptedCostBases(storeId, true), loadLatestClose(storeId, period, true),
+    loadCloseReconciliation(storeId, period, true), loadHistoricalFinancialAdjustments(storeId, period), loadSettlementCloseEvidence(storeId),
+    loadCloseAdjustmentsForStore(storeId), loadUndatedPaymentDateConfirmations(storeId),
+  ]);
+  return { financial, payments, bases, existing, reconciliation, adjustments, settlement, closeAdjustments, paymentDateConfirmations };
+}
+
+type CloseSourceReads = Awaited<ReturnType<typeof loadCloseSources>>;
+const resultOf = <T,>(result?: PromiseSettledResult<T>) => result?.status === "fulfilled" ? result.value : undefined;
 
 export function MonthlyCloseScreen() {
 
@@ -337,83 +415,63 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   return `${storeId}__${productId}__${variantId ?? "-"}`;
 }
   const { state, activeStore, stateStatus, draftOwnerId } = useStore();
-  const [offset, setOffset] = useState(0);
+  const [offset, setOffset] = useState(restoredMonthOffset);
   // #456: which figure's drilldown sheet is open (null = none).
   const [detail, setDetail] = useState<null | "sales" | "costs" | "expenses" | "margin" | "result" | "collections">(null);
   // #457: which review QUEUE is open (null = none).
   const [queue, setQueue] = useState<null | "pedidos" | "cobros" | "costo">(null);
   // #458: the period's AUTHORIZED snapshot (null = not closed) + confirm dialog.
-  const [existingClose, setExistingClose] = useState<(CloseSnapshotDoc & { id: string }) | null>(null);
-  const [confirmClose, setConfirmClose] = useState(false);
+  const [reviewed, setReviewed] = useState<string | null>(null);
+  const latestReview = useRef<string | null>(null);
   const [authorizing, setAuthorizing] = useState(false);
   const [closeError, setCloseError] = useState<string | null>(null);
-  const [paymentsByOrder, setPaymentsByOrder] = useState<Record<string, OrderPayment[]>>({});
-  const [loadingPayments, setLoadingPayments] = useState(true);
-  // #129: a failed cobros load must SAY so — silent $0 would read as "no hay
-  // cobros" and mislead the preview.
-  const [paymentsFailed, setPaymentsFailed] = useState(false);
-
+  const [retry, setRetry] = useState(0);
   const month = useMemo(() => shiftMonth(cdmxCurrentMonth(), offset), [offset]);
-  const storeOrders = useMemo(
-    () => state.orders.filter((order) => order.storeId === activeStore?.id),
-    [state.orders, activeStore?.id]
-  );
-  // Cobros on demand: only orders with delivery evidence or a pending legacy
-  // anticipo can contribute dated cobros — the preview's own reads (no listener).
-  const paymentOrderIds = useMemo(
-    () => storeOrders
-      .filter((order) => (order.deliveries?.length ?? 0) > 0 || order.deposit > 0 || (order.paymentsReceivedCents ?? 0) > 0)
-      .map((order) => order.id),
-    [storeOrders]
-  );
-
   useEffect(() => {
-    let alive = true;
-    setLoadingPayments(true);
-    loadOrderPaymentsDocs(paymentOrderIds)
-      .then((loaded) => {
-        if (alive) {
-          setPaymentsByOrder(loaded);
-          setPaymentsFailed(false);
-        }
-      })
-      .catch(() => {
-        if (alive) {
-          setPaymentsByOrder({});
-          setPaymentsFailed(true);
-        }
-      })
-      .finally(() => {
-        if (alive) setLoadingPayments(false);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [paymentOrderIds.join(",")]);
-
+    try {
+      sessionStorage.setItem(MONTH_OFFSET_KEY, String(offset));
+    } catch {
+      // Private-mode storage may be unavailable; month navigation still works.
+    }
+  }, [offset]);
   const periodKey = `${month.year}-${String(month.month).padStart(2, "0")}`;
   const activeStoreId = activeStore?.id ?? "";
+  // The shared provider may replace its arrays after unrelated writes. Only
+  // changed records for this store invalidate this review's financial reads.
+  const liveSources = useMemo(() => JSON.stringify([
+    state.orders, state.expenses, state.products, state.points, state.pointOperations,
+  ].map((records) => (records ?? []).filter((row) => row.storeId === activeStoreId))), [
+    activeStoreId, state.orders, state.expenses, state.products, state.points, state.pointOperations,
+  ]);
+  const request = useMemo(() => ({ activeStoreId, periodKey, stateStatus, retry, liveSources }), [
+    activeStoreId, periodKey, stateStatus, retry, liveSources,
+  ]);
+  const [loaded, setLoaded] = useState<{ request: typeof request; sources: CloseSourceReads }>();
+  const sources = loaded?.request === request ? loaded.sources : undefined;
   useEffect(() => {
+    if (!request.activeStoreId || request.stateStatus !== "ready") return;
     let alive = true;
-    if (!activeStoreId) return;
-    loadLatestClose(activeStoreId, periodKey)
-      .then((snapshot) => { if (alive) setExistingClose(snapshot); })
-      .catch(() => { if (alive) setExistingClose(null); });
+    void loadCloseSources(request.activeStoreId, request.periodKey).then((reads) => {
+      if (alive) setLoaded({ request, sources: reads });
+    });
     return () => { alive = false; };
-  }, [activeStoreId, periodKey]);
-
-  // #630 r2: the store's ADOPTED (frozen) transition bases — loaded once per
-  // store; a recognized line seals its base the FIRST time it adopts so a
-  // later catalog edit never rewrites the historical utility.
-  const [adoptedBases, setAdoptedBases] = useState<Array<AdoptedCostBaseDoc & { id: string }>>([]);
-  useEffect(() => {
-    let alive = true;
-    if (!activeStoreId) return;
-    loadAdoptedCostBases(activeStoreId)
-      .then((bases) => { if (alive) setAdoptedBases(bases); })
-      .catch(() => { if (alive) setAdoptedBases([]); });
-    return () => { alive = false; };
-  }, [activeStoreId]);
+  }, [request]);
+  const financial = resultOf(sources?.financial);
+  const storeOrders = financial?.orders ?? [];
+  const existingClose = resultOf(sources?.existing);
+  const adoptedBases = resultOf(sources?.bases) ?? [];
+  const adjustmentsFailed = sources?.closeAdjustments.status === "rejected";
+  const pendingAdjustments = (resultOf(sources?.closeAdjustments) ?? []).filter((entry) =>
+    entry.kind === "pending" && (!entry.appliesTo || entry.appliesTo === periodKey)
+  );
+  const pendingOriginAdjustments = (resultOf(sources?.closeAdjustments) ?? []).filter((entry) =>
+    entry.kind === "pending" && existingClose?.id === entry.originCloseId
+  );
+  const paymentsFailed = sources?.financial.status === "fulfilled" && sources.payments.status === "rejected";
+  const sourcesIssue = paymentsFailed ? "No se pudieron verificar todos los cobros del periodo."
+    : stateStatus === "error" || (sources && Object.values(sources).some((source) => source.status === "rejected"))
+    ? "No se pudieron verificar todas las fuentes financieras del periodo."
+    : !sources ? "Las fuentes financieras del periodo todavía se están cargando." : undefined;
 
   // #631: the period's collections reconciliation — Fer's observed totals per
   // medium plus personal-card/prior-distribution annotations (owner writes).
@@ -425,78 +483,116 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   const [priorTransfers, setPriorTransfers] = useState<PriorDistributionTransfer[]>([]);
   const [savingRecon, setSavingRecon] = useState(false);
   const [reconSaveError, setReconSaveError] = useState<string | null>(null);
-  const [reconLoadedId, setReconLoadedId] = useState<string | null>(null);
+  const [reconLoadedId, setReconLoadedId] = useState<typeof request | null>(null);
   const [distributions, setDistributions] = useState<ProfitDistributionDoc[]>([]);
+  const [distributionsLoaded, setDistributionsLoaded] = useState(false);
+  const [distributionsFailed, setDistributionsFailed] = useState(false);
   useEffect(() => {
     let alive = true;
     if (!activeStoreId) return;
+    setDistributions([]);
+    setDistributionsLoaded(false);
+    setDistributionsFailed(false);
     loadStoreProfitDistributions(activeStoreId)
-      .then((docs) => { if (alive) setDistributions(docs); })
-      .catch(() => { if (alive) setDistributions([]); });
-    return () => { alive = false; };
-  }, [activeStoreId]);
-  useEffect(() => {
-    let alive = true;
-    const identity = `${activeStoreId}__${periodKey}`;
-    if (!activeStoreId) return;
-    setReconError(false);
-    setReconciliation(null);
-    setObservedCashText("");
-    setObservedTransferText("");
-    setPersonalCharges([]);
-    setPriorTransfers([]);
-    setReconLoadedId(null);
-    loadCloseReconciliation(activeStoreId, periodKey)
-      .then((doc_) => {
+      .then((docs) => {
         if (!alive) return;
-        setReconciliation(doc_);
-        setObservedCashText(typeof doc_?.observed?.cashCents === "number" ? String(doc_.observed.cashCents / 100) : "");
-        setObservedTransferText(typeof doc_?.observed?.transferCents === "number" ? String(doc_.observed.transferCents / 100) : "");
-        setPersonalCharges(doc_?.personalCardCharges ?? []);
-        setPriorTransfers(doc_?.priorDistributionTransfers ?? []);
-        setReconLoadedId(identity);
+        setDistributions(docs);
+        setDistributionsLoaded(true);
+        setDistributionsFailed(false);
       })
       .catch(() => {
         if (!alive) return;
-        setReconError(true);
-        setReconLoadedId(identity);
+        setDistributionsLoaded(false);
+        setDistributionsFailed(true);
       });
     return () => { alive = false; };
-  }, [activeStoreId, periodKey]);
+  }, [activeStoreId]);
+  useEffect(() => {
+    const reconciliationRead = sources?.reconciliation;
+    const doc_ = resultOf(reconciliationRead);
+    setReconError(reconciliationRead?.status === "rejected");
+    setReconciliation(doc_ ?? null);
+    setObservedCashText(typeof doc_?.observed?.cashCents === "number" ? String(doc_.observed.cashCents / 100) : "");
+    setObservedTransferText(typeof doc_?.observed?.transferCents === "number" ? String(doc_.observed.transferCents / 100) : "");
+    setPersonalCharges(doc_?.personalCardCharges ?? []);
+    setPriorTransfers(doc_?.priorDistributionTransfers ?? []);
+    setReconLoadedId(reconciliationRead?.status === "fulfilled" ? request : null);
+  }, [sources?.reconciliation, request]);
 
-  if (!activeStore) return null;
-  const close = monthlyClose({
-    storeId: activeStore.id,
-    month,
-    orders: storeOrders,
-    paymentsByOrder,
-    expenses: state.expenses,
-    customers: state.customers ?? [],
-    // #524: physical points' cortes/cobros fold into the month by their own
-    // effective/real dates, with their channel subtotal.
-    pointOperations: state.pointOperations,
-    points: state.points,
-    // #630: catalog cost + registration date — ONLY to resolve the transition
-    // base of merchandise registered before the historical-cost policy.
-    products: state.products,
-    // #630 r2: frozen bases govern over the live catalog.
-    adoptedCostBases: adoptedBases.map((base) => ({ productId: base.productId, variantId: base.variantId ?? undefined, unitCost: base.unitCost })),
-  });
-
-  // #455: skeleton of stable structure while anything is still loading — a
-  // dash placeholder, never a $0 with a definitive look (#406 lesson).
-  const loading = stateStatus !== "ready" || loadingPayments;
+  const computeClose = (reads: CloseSourceReads | undefined) => {
+    const core = resultOf(reads?.financial);
+    return monthlyClose({
+      storeId: activeStoreId, month,
+      orders: core?.orders ?? [],
+      historicalAdjustments: resultOf(reads?.adjustments),
+      paymentDateConfirmations: resultOf(reads?.paymentDateConfirmations),
+      settlementEvidence: resultOf(reads?.settlement),
+      paymentsByOrder: resultOf(reads?.payments) ?? {},
+      expenses: core?.expenses ?? [], customers: state.customers ?? [],
+      pointOperations: core?.pointOperations, points: core?.points, products: core?.products,
+      adoptedCostBases: (resultOf(reads?.bases) ?? []).map((base) => ({ ...base, variantId: base.variantId ?? undefined })),
+    });
+  };
+  const close = computeClose(sources);
+  const paymentDateConfirmations = resultOf(sources?.paymentDateConfirmations) ?? [];
+  const loading = !sources || !financial || sources.bases.status === "rejected" || sources.settlement.status === "rejected"
+    || sources.paymentDateConfirmations.status === "rejected";
   const monthName = `${MONTH_NAMES[month.month - 1]} ${month.year}`;
   const isCurrentMonth = offset === 0;
 
   const c = close.coverage;
   const queues = pendingQueues({
-    storeId: activeStore.id,
+    storeId: activeStoreId,
     month,
     coverage: c,
     orders: storeOrders,
     customers: state.customers ?? [],
   });
+  const paymentRecords = resultOf(sources?.payments) ?? {};
+  const confirmablePaymentIds = !loading && !paymentsFailed ? new Set(c.unconfirmedCollections.flatMap((entry) => {
+    if (entry.convertedOrder || entry.paymentId === "anticipo_sin_recibo") return [];
+    const source = paymentRecords[entry.orderId]?.find((payment) => payment.id === entry.paymentId);
+    return source?.kind === "payment" && !source.date ? [`${entry.orderId}__${entry.paymentId}`] : [];
+  })) : new Set<string>();
+  const openDateConfirmation = (row: QueueRow) => {
+    setDateConfirmationRow(row);
+    setDateConfirmation("");
+    setDateEvidenceRef("");
+    setDateConfirmationError(null);
+  };
+  const saveDateConfirmation = async () => {
+    if (!dateConfirmationRow?.paymentId || !activeStoreId || !isOwner) return;
+    const payment = paymentRecords[dateConfirmationRow.orderId]?.find((entry) => entry.id === dateConfirmationRow.paymentId);
+    if (!payment || payment.kind !== "payment" || payment.date) {
+      setDateConfirmationError("El recibo cambió o ya tiene fecha. Actualiza la preparación y vuelve a revisar.");
+      return;
+    }
+    if (!dateConfirmation || !dateEvidenceRef.trim()) {
+      setDateConfirmationError("Registra la fecha respaldada y una referencia de evidencia.");
+      return;
+    }
+    setDateConfirmationSaving(true);
+    setDateConfirmationError(null);
+    try {
+      const previous = paymentDateConfirmations.find((entry) =>
+        entry.orderId === dateConfirmationRow.orderId && entry.paymentId === dateConfirmationRow.paymentId
+      );
+      await confirmUndatedPaymentDate({
+        storeId: activeStoreId,
+        orderId: dateConfirmationRow.orderId,
+        paymentId: dateConfirmationRow.paymentId,
+        date: dateConfirmation,
+        evidenceRef: dateEvidenceRef.trim(),
+        expectedRevision: previous?.revision ?? 0,
+      });
+      setDateConfirmationRow(null);
+      setRetry((attempt) => attempt + 1);
+    } catch (error) {
+      setDateConfirmationError(error instanceof Error ? error.message : "No se pudo confirmar la fecha del cobro.");
+    } finally {
+      setDateConfirmationSaving(false);
+    }
+  };
   // Grouped pendings: one row per CAUSE with a count and a human explanation —
   // never a feed of individual hashes.
   const pendings: Array<{ count: number; label: string; explanation: string; actionLabel?: string; onOpen?: () => void }> = [];
@@ -505,15 +601,8 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       count: c.deliveredWithoutDate.length,
       label: c.deliveredWithoutDate.length === 1 ? "pedido entregado sin fecha verificable" : "pedidos entregados sin fecha verificable",
       explanation: "No podemos determinar a qué mes pertenecen sus ventas.",
+      actionLabel: "Revisar pedidos",
       onOpen: () => setQueue("pedidos"),
-    });
-  }
-  if (c.unconfirmedCollections.length > 0) {
-    pendings.push({
-      count: c.unconfirmedCollections.length,
-      label: c.unconfirmedCollections.length === 1 ? "cobro sin fecha" : "cobros sin fecha",
-      explanation: "No sabemos en qué periodo debe reconocerse cada entrada de dinero.",
-      onOpen: () => setQueue("cobros"),
     });
   }
   if (c.linesWithoutCost.length > 0) {
@@ -522,6 +611,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       count: pieces,
       label: pieces === 1 ? "producto vendido sin costo conocido" : "productos vendidos sin costo conocido",
       explanation: "Puede afectar la utilidad.",
+      actionLabel: "Revisar costo",
       onOpen: () => setQueue("costo"),
     });
   }
@@ -536,8 +626,10 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   if (c.unreadableData.length > 0) {
     pendings.push({
       count: c.unreadableData.length,
-      label: c.unreadableData.length === 1 ? "pedido con datos no interpretables" : "pedidos con datos no interpretables",
-      explanation: "Un dato dañado impide leer este pedido; no se rompe el periodo.",
+      label: close.settlement
+        ? c.unreadableData.length === 1 ? "partida pendiente de verificar" : "partidas pendientes de verificar"
+        : c.unreadableData.length === 1 ? "pedido con datos no interpretables" : "pedidos con datos no interpretables",
+      explanation: close.settlement ? "Incluye pendientes de liquidación o conciliación." : "Un dato dañado impide leer este pedido; no se rompe el periodo.",
     });
   }
   // #630 r2: seal every UNSEEN adopted dimension the close just used —
@@ -548,7 +640,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     .sort()
     .join(";");
   useEffect(() => {
-    if (loading || !activeStoreId || !inheritedSignature) return;
+    if (loading || sourcesIssue || !activeStoreId || !inheritedSignature) return;
     let alive = true;
     (async () => {
       for (const line of close.coverage.linesWithInheritedCost) {
@@ -566,7 +658,12 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             adoptedAt: new Date().toISOString(),
             adoptedBy: draftOwnerId ?? "",
           });
-          if (alive) setAdoptedBases((prev) => (prev.some((base) => base.id === sealed.id) ? prev : [...prev, sealed]));
+          if (alive) setLoaded((prev) => {
+            if (!prev || prev.request !== request || prev.sources.bases.status !== "fulfilled") return prev;
+            const value = prev.sources.bases.value;
+            if (value.some((base) => base.id === sealed.id)) return prev;
+            return { ...prev, sources: { ...prev.sources, bases: { status: "fulfilled", value: [...value, sealed] } } };
+          });
         } catch {
           // Best-effort seal: retry on the next computation.
         }
@@ -574,7 +671,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     })();
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeStoreId, inheritedSignature, loading]);
+  }, [request, inheritedSignature, loading, sourcesIssue]);
 
   // #630: transition bases are INFORMATIONAL — the merchandise predates the
   // historical-cost policy, so no captured cost is ever coming. One note with
@@ -597,7 +694,9 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   // saved doc stores the fingerprint of the cobros it cotejó; a mismatch (or
   // a pre-fix doc without one) reads as INVALIDADA, never as «Guardada».
   const sourcesFingerprint = collectionsSourcesFingerprint(close);
-  const reconciliationStale = !!reconciliation && reconciliation.sourceFingerprint !== sourcesFingerprint;
+  const verifiedReconciliation = reconLoadedId === request
+    ? reconciliation : resultOf(sources?.reconciliation);
+  const reconciliationStale = !!verifiedReconciliation && verifiedReconciliation.sourceFingerprint !== sourcesFingerprint;
 
   // #458 r2: CDMX date (never the UTC slice — the UTC day rolls 6h early)
   // and the store's activation date: a mid-month activation makes the period
@@ -607,12 +706,80 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     today: cdmxToday(),
     close,
     existing: existingClose ?? undefined,
-    activationDate: activeStore.createdAt?.slice(0, 10),
+    activationDate: activeStore?.createdAt?.slice(0, 10),
+    paymentsFailed,
+    adjustmentsFailed,
     // #631 r2: a saved reconciliation over OTHER sources is stale — the
     // period cannot be declared íntegro on top of a dead verification.
     reconciliationStale,
+    sourcesIssue,
   });
-  const isOwner = !!activeStore.ownerUid && activeStore.ownerUid === draftOwnerId;
+  const isOwner = !!activeStore?.ownerUid && activeStore.ownerUid === draftOwnerId;
+  const [dateConfirmationRow, setDateConfirmationRow] = useState<QueueRow | null>(null);
+  const [dateConfirmation, setDateConfirmation] = useState("");
+  const [dateEvidenceRef, setDateEvidenceRef] = useState("");
+  const [dateConfirmationSaving, setDateConfirmationSaving] = useState(false);
+  const [dateConfirmationError, setDateConfirmationError] = useState<string | null>(null);
+  const canPrepareReconciliation = isOwner || (!!draftOwnerId && (activeStore?.memberUids ?? []).includes(draftOwnerId));
+  const reviewFingerprint = (calculation: typeof close, verification: CloseReconciliationDoc | null | undefined) =>
+    JSON.stringify([activeStoreId, periodKey, draftOwnerId, calculation, verification ?? null]);
+  const readyReview = official.canClose && isOwner ? reviewFingerprint(close, verifiedReconciliation) : null;
+  const confirmClose = reviewed !== null && reviewed === readyReview;
+  useLayoutEffect(() => {
+    latestReview.current = confirmClose ? reviewed : null;
+    return () => { latestReview.current = null; };
+  }, [confirmClose, reviewed]);
+  useEffect(() => {
+    if (reviewed === null || reviewed === readyReview) return;
+    setReviewed(null);
+    setCloseError(new CloseSourcesConflict().message);
+  }, [reviewed, readyReview]);
+
+  async function confirmAuthorization() {
+    if (!confirmClose || !reviewed || !draftOwnerId || authorizing) return;
+    const isCurrent = () => latestReview.current === reviewed;
+    setAuthorizing(true);
+    setCloseError(null);
+    try {
+      const fresh = await loadCloseSources(activeStoreId, periodKey);
+      if (Object.values(fresh).some((source) => source.status !== "fulfilled")) throw new CloseSourcesConflict();
+      const core = resultOf(fresh.financial);
+      if (!core) throw new CloseSourcesConflict();
+      const recalculated = computeClose(fresh);
+      const verification = resultOf(fresh.reconciliation);
+      const eligible = closeStatus({
+        month, today: cdmxToday(), close: recalculated,
+        existing: resultOf(fresh.existing) ?? undefined,
+        activationDate: activeStore?.createdAt?.slice(0, 10),
+        paymentsFailed: fresh.payments.status === "rejected",
+        adjustmentsFailed: fresh.closeAdjustments.status === "rejected",
+        reconciliationStale: !!verification && verification.sourceFingerprint !== collectionsSourcesFingerprint(recalculated),
+      });
+      if (!isCurrent() || !eligible.canClose || reviewFingerprint(recalculated, verification) !== reviewed) {
+        throw new CloseSourcesConflict();
+      }
+      const snapshot = buildCloseSnapshot({
+        storeId: activeStoreId, close: recalculated, uid: draftOwnerId,
+        now: new Date().toISOString(), version: nextCloseVersion(resultOf(fresh.existing)?.version),
+        reconciliationVerified: !!verification && verification.sourceFingerprint === collectionsSourcesFingerprint(recalculated),
+      });
+      await authorizeMonthlyClose(snapshot, core.pointOperations, isCurrent);
+      setReviewed(null);
+      setRetry((attempt) => attempt + 1);
+    } catch (error: unknown) {
+      if (error instanceof Error && (error.name === "PointCloseConflict" || error.name === "CloseSourcesConflict")) {
+        setReviewed(null);
+        setCloseError(error.message);
+        setRetry((attempt) => attempt + 1);
+      } else {
+        setCloseError("No se pudo autorizar el cierre. Revisa tu conexión; si persiste, verifica que eres la dueña de la tienda.");
+      }
+    } finally {
+      setAuthorizing(false);
+    }
+  }
+
+  if (!activeStore) return null;
   // Actor display: the owner reads as «la dueña» (platform users are not in
   // the store's state); any other actor keeps its UID (auditable).
   const ownerName = existingClose?.authorizedByUid === activeStore.ownerUid ? "la dueña" : existingClose?.authorizedByUid ?? "";
@@ -623,16 +790,20 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   const reconciliationView = reconcileCollections({
     registered: close.collectionsByMedium,
     observed: {
-      ...(observedCash != null ? { cashCents: Math.round(observedCash * 100) } : {}),
-      ...(observedTransfer != null ? { transferCents: Math.round(observedTransfer * 100) } : {}),
+      ...(observedCash != null ? { cashCents: moneyToCents(observedCash) } : {}),
+      ...(observedTransfer != null ? { transferCents: moneyToCents(observedTransfer) } : {}),
     },
     personalCardCharges: personalCharges,
     priorDistributionTransfers: priorTransfers,
-    distributions,
+    distributions: distributions.filter((doc_) => doc_.storeId === activeStoreId),
   });
+  const sealedPeriodDistributions = existingClose
+    ? distributions.filter((doc_) => doc_.storeId === activeStoreId && doc_.period === periodKey && doc_.closeId === existingClose.id)
+    : [];
+  const sealedPeriodDistributedCents = sealedPeriodDistributions.reduce((sum, distribution) => sum + distribution.authorizedAmountCents, 0);
 
   async function saveReconciliation() {
-    if (!activeStore || !isOwner) return;
+    if (!activeStore || !canPrepareReconciliation || sourcesIssue || !distributionsLoaded || distributionsFailed) return;
     setSavingRecon(true);
     setReconSaveError(null);
     const cash = parseAmount(observedCashText) ?? null;
@@ -643,7 +814,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         storeId: activeStore.id,
         period: periodKey,
         ...(cash !== null || transfer !== null
-          ? { observed: { ...(cash !== null ? { cashCents: Math.round(cash * 100) } : {}), ...(transfer !== null ? { transferCents: Math.round(transfer * 100) } : {}) } }
+          ? { observed: { ...(cash !== null ? { cashCents: moneyToCents(cash) } : {}), ...(transfer !== null ? { transferCents: moneyToCents(transfer) } : {}) } }
           : {}),
         ...(personalCharges.length > 0 ? { personalCardCharges: personalCharges } : {}),
         ...(priorTransfers.length > 0 ? { priorDistributionTransfers: priorTransfers } : {}),
@@ -653,7 +824,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         updatedAt: new Date().toISOString(),
       });
       setReconciliation(saved);
-      setReconLoadedId(`${activeStore.id}__${periodKey}`);
+      setReconLoadedId(request);
     } catch (error) {
       setReconSaveError(error instanceof Error ? error.message : "No se pudo guardar la conciliación.");
     } finally {
@@ -672,14 +843,16 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     <Screen>
       <ScreenHeader
         title="Cierre mensual"
-        subtitle={`${monthName} · ${isCurrentMonth ? "Periodo en curso · " : existingClose ? "Cerrado · importes de la versión sellada" : "Vista preliminar"}`}
+        subtitle={`${monthName} · ${isCurrentMonth ? `Periodo en curso · Corte al ${formatDate(cdmxToday())} (CDMX)` : existingClose ? "Cerrado · importes de la versión sellada" : "Vista preliminar"}`}
         action={
           <div className="flex items-center gap-1" aria-label="Cambio de mes">
             <Button variant="ghost" aria-label="Mes anterior" className="min-w-10" onClick={() => setOffset((v) => v - 1)}>‹</Button>
             <Button variant="ghost" aria-label="Mes siguiente" className="min-w-10" disabled={offset >= 0} onClick={() => setOffset((v) => Math.min(0, v + 1))}>›</Button>
           </div>
         }
-        badge={pendings.length > 0 ? <Badge tone="warning">En revisión</Badge> : undefined}
+        badge={existingClose ? undefined : <Badge tone={loading ? "neutral" : official.preparation === "requiere_atencion" ? "warning" : "success"}>
+          {loading ? "Información no disponible" : official.preparation === "requiere_atencion" ? "Requiere atención" : close.settlement && (close.settlement.advanceCents > 0 || close.settlement.receivablesCents > 0) ? "Seguimiento pendiente" : "Periodo al día"}
+        </Badge>}
       />
 
       <div className="mx-auto max-w-5xl space-y-4">
@@ -700,19 +873,50 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           </p>
         </Card>
 
-        {/* The 5-row formula — aligned, tabular, subtotals as separators. */}
-        {!loading && close.salesCents === 0 && close.expensesCents === 0 && close.collectionsCents === 0 ? (
+        {/* #629 (PO 30-nov): legacy delivered orders promised to THIS month —
+            their would-be figures read APART from the verified result, origin
+            «promesa». Never counted, never presented as fact. */}
+        {!loading && close.estimatedLegacyDeliveries.rows.length > 0 && (
           <Card>
-            <p className="text-sm text-on-surface-soft">Todavía no hay entregas verificadas en este periodo.</p>
+            <p className="text-xs font-semibold tracking-wide text-on-surface-soft flex flex-wrap items-center gap-2">
+              {close.settlement ? "REFERENCIA ESTIMADA DE PEDIDOS HEREDADOS" : "IMPACTO ESTIMADO DE PEDIDOS HEREDADOS"} <Badge>Referencia: fecha prometida</Badge>
+            </p>
+            <p className="tnum text-2xl leading-tight mt-1 text-ink">
+              {close.estimatedLegacyDeliveries.salesCents === null
+                ? close.settlement ? "valor por confirmar" : "ventas por confirmar"
+                : signedMoney(close.estimatedLegacyDeliveries.salesCents)}
+            </p>
+            <p className="text-sm text-on-surface-soft mt-1">
+              {close.estimatedLegacyDeliveries.rows.length === 1
+                ? "1 pedido entregado antes de la evidencia de entregas"
+                : `${close.estimatedLegacyDeliveries.rows.length} pedidos entregados antes de la evidencia de entregas`}
+              {" con fecha prometida en este mes."}
+              {close.settlement
+                ? " El importe superior es una referencia de entrega: no se reconoce como venta ni determina el mes comercial; la venta se reconoce al liquidarse totalmente el pedido."
+                : " El importe superior es una venta estimada, fuera del resultado verificado; la evidencia real determina su tratamiento según la política vigente."}
+              {" Costo estimado: "}
+              {close.estimatedLegacyDeliveries.costCents === null ? "pendiente de costo" : signedMoney(close.estimatedLegacyDeliveries.costCents)}.
+            </p>
+          </Card>
+        )}
+
+        {/* The 5-row formula — aligned, tabular, subtotals as separators. */}
+        {!loading && !paymentsFailed && close.salesCents === 0 && close.expensesCents === 0 && close.collectionsCents === 0 ? (
+          <Card>
+            <p className="text-sm text-on-surface-soft">{close.settlement
+              ? "Todavía no hay ventas reconocidas por liquidación total en este periodo."
+              : "Todavía no hay entregas verificadas en este periodo."}</p>
           </Card>
         ) : (
           <Card>
             <h3 className="text-sm font-semibold text-ink">¿Cómo llegamos a este resultado?</h3>
             {!loading && close.salesCents === 0 && (
-              <p className="text-xs text-on-surface-soft mt-1">Todavía no hay entregas verificadas en este periodo.</p>
+              <p className="text-xs text-on-surface-soft mt-1">{close.settlement
+                ? "Todavía no hay ventas reconocidas por liquidación total en este periodo."
+                : "Todavía no hay entregas verificadas en este periodo."}</p>
             )}
             <div className="mt-2">
-              <FormulaRow label="Ventas de productos entregados" cents={loading ? null : close.salesCents} onOpen={() => setDetail("sales")} />
+              <FormulaRow label={close.settlement ? "Ventas de pedidos liquidados y puntos" : "Ventas de productos entregados"} cents={loading ? null : close.salesCents} onOpen={() => setDetail("sales")} />
               {close.salesByChannel.map((channel) =>
                 channel.channel === "puntos_fisicos" && channel.totalCents > 0 ? (
                   <FormulaRow key={channel.channel} label={`· ${channel.label}`} cents={loading ? null : channel.totalCents} onOpen={() => setDetail("sales")} />
@@ -734,11 +938,34 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           </Card>
         )}
 
+        {close.settlement && !loading && (
+          <Card>
+            <FormulaRow label="Anticipos en pedidos por liquidar" cents={close.settlement.advanceCents} />
+            <FormulaRow label="Cuentas por cobrar acreditadas" cents={close.settlement.receivablesCents} />
+            {close.settlement.refundExposureCents > 0 && (
+              <FormulaRow label="Cobros de cancelaciones por conciliar" cents={close.settlement.refundExposureCents} />
+            )}
+            {close.settlement.equipmentCents > 0 && (
+              <FormulaRow label="Equipo incluido en gastos" cents={close.settlement.equipmentCents} />
+            )}
+            {close.settlement.packagingPurchasesCents > 0 && (
+              <FormulaRow label="Compras de empaque incluidas en gastos" cents={close.settlement.packagingPurchasesCents} />
+            )}
+            {close.settlement.pendingExpensesCents > 0 && (
+              <FormulaRow label="Gastos pendientes de acreditar" cents={close.settlement.pendingExpensesCents} />
+            )}
+          </Card>
+        )}
+
+        {close.settlement?.reconciliationNotes?.map((item) => (
+          <p key={item.reference} className="text-sm text-on-surface-soft">{item.reason}</p>
+        ))}
+
         {/* Collections: a DIFFERENT flow — money received in the period, never
             an extra profit line inside the formula. */}
         <Card>
           <div className="flex items-baseline justify-between gap-3">
-            <Button variant="ghost" onClick={() => setDetail("collections")} className="px-0! py-0! min-h-0! text-left text-sm! font-semibold! text-ink hover:underline!">
+            <Button variant="ghost" disabled={loading || paymentsFailed} onClick={() => setDetail("collections")} className="px-0! py-0! min-h-0! text-left text-sm! font-semibold! text-ink hover:underline!">
               Dinero recibido durante {MONTH_NAMES[month.month - 1]}
             </Button>
             <span className="text-xs rounded-full border border-edge px-2 py-0.5 text-on-surface-soft">Por fecha de cobro</span>
@@ -752,7 +979,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           </p>
           {/* #456: groups reconcile the origin of the money; the sales≠collections
               gap is a DATES difference, never an invented profit or loss. */}
-          {close.collectionGroups.length > 0 && (
+          {!loading && !paymentsFailed && close.collectionGroups.length > 0 && (
             <div className="mt-3">
               {close.collectionGroups.map((group) => (
                 <div key={group.group} className="flex items-baseline justify-between gap-3 text-sm border-b border-rule/60 py-1">
@@ -763,8 +990,9 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                 </div>
               ))}
               <p className="text-xs text-on-surface-soft mt-2">
-                Ventas y cobros se agrupan por fechas distintas: la venta cuenta al entregarse; el cobro, al entrar el dinero.
-                La diferencia entre ambas cifras no es una ganancia ni un faltante.
+                {close.settlement
+                  ? "La venta se reconoce cuando el pedido queda liquidado por completo; el cobro se registra en su fecha real."
+                  : "Ventas y cobros se agrupan por sus fechas efectivas. La diferencia entre ambas cifras no es una ganancia ni un faltante."}
               </p>
             </div>
           )}
@@ -773,8 +1001,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         {/* #631: guided collections reconciliation — registered vs observed per
             medium. A difference STAYS a difference; personal card charges and
             prior-distribution transfers annotate without inventing moves. */}
-        {!loading && (
-          <Card>
+        <Card>
             <h3 className="text-sm font-semibold text-ink">Conciliación de cobros</h3>
             <p className="text-xs text-on-surface-soft mt-0.5">
               Contrasta lo registrado con lo que observaste en tu estado de cuenta o arqueo, por medio. Una diferencia queda pendiente: no se clasifica sola.
@@ -785,10 +1012,10 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                 <div key={row.medium} className="flex flex-wrap items-end justify-between gap-2 border-b border-rule/60 pb-2 last:border-0">
                   <div>
                     <p className="text-sm text-ink">{row.label}</p>
-                    <p className="text-xs text-on-surface-soft">Registrado: <span className="tnum">{formatMoneyExact(row.registeredCents / 100)}</span></p>
+                    <p className="text-xs text-on-surface-soft">Registrado: <span className="tnum">{loading || paymentsFailed ? "—" : formatMoneyExact(row.registeredCents / 100)}</span></p>
                   </div>
                   <div className="flex items-end gap-2">
-                    {isOwner ? (
+                    {canPrepareReconciliation ? (
                       <div className="w-36">
                         <TextField
                           label={`Observado (${row.label.toLowerCase()})`}
@@ -804,13 +1031,26 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                       </p>
                     )}
                     <span className="pb-2 text-xs">
-                      {row.status === "cuadra" && <Badge tone="success">{row.attributedCents > 0 ? `cuadra · ${signedMoney(row.attributedCents)} de repartos previos` : "cuadra"}</Badge>}
-                      {row.status === "diferencia_pendiente" && <Badge tone="warning">diferencia {signedMoney(row.differenceCents ?? 0)}{row.attributedCents > 0 ? ` · ${signedMoney(row.attributedCents)} de repartos previos` : ""}</Badge>}
+                      {!loading && !paymentsFailed && distributionsLoaded && !distributionsFailed && row.status === "cuadra" && <Badge tone="success">{row.attributedCents > 0 ? `cuadra · ${signedMoney(row.attributedCents)} de repartos previos` : "cuadra"}</Badge>}
+                      {!loading && !paymentsFailed && distributionsLoaded && !distributionsFailed && row.status === "diferencia_pendiente" && <Badge tone="warning">diferencia {signedMoney(row.differenceCents ?? 0)}{row.attributedCents > 0 ? ` · ${signedMoney(row.attributedCents)} de repartos previos` : ""}</Badge>}
+                      {!distributionsLoaded && <Badge>Verificando repartos previos…</Badge>}
                       {row.status === "sin_cotejar" && <Badge>sin cotejar</Badge>}
                     </span>
                   </div>
                 </div>
               ))}
+              {!canPrepareReconciliation && (
+                <div className="mt-2 rounded-md bg-surface-muted p-3 text-xs text-on-surface-soft">
+                  <p>Tu cuenta no figura como integrante de esta tienda. La conciliación la puede preparar la dueña o una persona integrante.</p>
+                  <p className="mt-1">Pide a la dueña que invite tu cuenta desde Configuración de tienda, sección Miembros.</p>
+                  <p className="mt-1">El cierre oficial y el reparto siguen reservados a la dueña.</p>
+                </div>
+              )}
+              {distributionsFailed && (
+                <p role="alert" className="text-xs text-danger">
+                  No se pudieron verificar repartos previos; la conciliación no se puede dar por confirmada ni guardar.
+                </p>
+              )}
               {close.collectionsByMedium.undatedCents > 0 && (
                 <p className="text-xs text-on-surface-soft">
                   Cobros «Fecha por confirmar» por {formatMoneyExact(close.collectionsByMedium.undatedCents / 100)} quedan fuera del cotejo hasta registrar su fecha.
@@ -818,17 +1058,17 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
               )}
               {(close.collectionsByMedium.adjustmentsCents ?? 0) !== 0 && (
                 <p className="text-xs text-on-surface-soft">
-                  Ajustes correctivos sin medio por {signedMoney(close.collectionsByMedium.adjustmentsCents)} participan en el total registrado.
+                  Cobros o ajustes sin medio confirmado por {signedMoney(close.collectionsByMedium.adjustmentsCents)} participan en el total registrado.
                 </p>
               )}
               {reconciliationView.notes
-                .filter((note) => note.includes("reparto") || note.includes("ajustes correctivos sin medio"))
+                .filter((note) => note.includes("reparto") || note.includes("sin medio confirmado"))
                 .map((note) => (
                   <p key={note} className="text-xs text-on-surface-soft">{note}</p>
                 ))}
             </div>
 
-            {isOwner && (
+            {canPrepareReconciliation && (
               <div className="mt-3 space-y-2">
                 <p className="text-sm font-semibold text-ink">Cargo personal de la tarjeta</p>
                 <PersonalChargeForm onAdd={(charge) => setPersonalCharges((prev) => [...prev, charge])} />
@@ -854,12 +1094,12 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
               </div>
             )}
 
-            {isOwner && (
+            {canPrepareReconciliation && (
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <Button
                   size="sm"
                   variant="secondary"
-                  disabled={savingRecon || reconLoadedId !== `${activeStoreId}__${periodKey}`}
+                  disabled={savingRecon || !!sourcesIssue || !distributionsLoaded || distributionsFailed || reconLoadedId !== request}
                   onClick={saveReconciliation}
                 >
                   {savingRecon ? "Guardando…" : "Guardar conciliación"}
@@ -876,15 +1116,25 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
               </div>
             )}
           </Card>
-        )}
 
+
+        {sources && sourcesIssue && !paymentsFailed && (
+          <Card><p role="alert">{sourcesIssue}</p><Button onClick={() => setRetry((attempt) => attempt + 1)}>Reintentar fuentes</Button></Card>
+        )}
         {paymentsFailed && (
           <Card className="bg-terracotta-soft/60! ring-terracotta/20">
             <p className="text-sm font-semibold text-terracotta">No se pudieron cargar los cobros.</p>
             <p className="text-xs text-on-surface-soft">
               Ventas y gastos no dependen de ellos; los cobros de este mes quedan como no disponibles.
-              Revisa tu conexión y vuelve a entrar.
+              Revisa tu conexión e inténtalo de nuevo.
             </p>
+            <Button onClick={() => setRetry((attempt) => attempt + 1)}>Reintentar fuentes</Button>
+          </Card>
+        )}
+        {adjustmentsFailed && (
+          <Card className="bg-terracotta-soft/60! ring-terracotta/20">
+            <p className="text-sm font-semibold text-terracotta">No se pudieron verificar los ajustes pendientes.</p>
+            <p className="text-xs text-on-surface-soft">Vuelve a entrar antes de confirmar el cierre de este periodo.</p>
           </Card>
         )}
 
@@ -896,10 +1146,23 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             (piezas registradas antes de la política de costos históricos). El detalle de costos muestra la base adoptada.
           </p>
         )}
-        {/* Grouped pendings: one row per cause. No empty warning container. */}
-        {pendings.length > 0 ? (
+        {c.unconfirmedCollections.length > 0 && (
           <Card>
-            <h3 className="text-sm font-semibold text-ink">⚠ Hay información pendiente de revisar</h3>
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-ink">Cobros sin periodo confirmado</h3>
+                <p className="text-xs text-on-surface-soft">
+                  {c.unconfirmedCollections.length} {c.unconfirmedCollections.length === 1 ? "cobro conserva" : "cobros conservan"} su importe y origen fuera de los totales por periodo. No se asignan a ningún periodo hasta contar con evidencia verificable; revisa su impacto antes de cerrar o repartir.
+                </p>
+              </div>
+              <Button size="sm" variant="secondary" onClick={() => setQueue("cobros")}>Revisar cobros</Button>
+            </div>
+          </Card>
+        )}
+        {/* Grouped pendings: one row per cause. No empty warning container. */}
+        {!existingClose && pendings.length > 0 ? (
+          <Card>
+            <h3 className="text-sm font-semibold text-ink">{isCurrentMonth ? "Preparación del periodo" : "Información que requiere revisión"}</h3>
             <div className="mt-2 space-y-2">
               {pendings.map((pending) => (
                 <div key={pending.label} className="flex flex-wrap items-baseline justify-between gap-2">
@@ -908,6 +1171,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                       {pending.count} {pending.label}
                     </p>
                     <p className="text-xs text-on-surface-soft">{pending.explanation}</p>
+                    {isCurrentMonth && pending.onOpen && <Badge tone="warning">Requiere atención</Badge>}
                   </div>
                   {pending.onOpen && (
                     <Button size="sm" variant="secondary" onClick={pending.onOpen}>
@@ -919,9 +1183,37 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             </div>
           </Card>
         ) : (
-          !loading && storeOrders.length > 0 && (
+          !existingClose && !loading && storeOrders.length > 0 && (
             <p className="text-sm text-on-surface-soft px-1">Sin pendientes detectados para este periodo.</p>
           )
+        )}
+
+        {pendingAdjustments.length > 0 && (
+          <Card>
+            <h3 className="text-sm font-semibold text-ink">Correcciones pendientes</h3>
+            <div className="mt-2 space-y-2">
+              {pendingAdjustments.map((adjustment) => {
+                const originPeriod = /__(\d{4}-\d{2})__v\d+$/.exec(adjustment.originCloseId)?.[1];
+                const originOffset = originPeriod ? monthOffsetForKey(originPeriod) : null;
+                return (
+                  <div key={adjustment.id} className="flex flex-wrap items-baseline justify-between gap-2">
+                    <div>
+                      <p className="text-sm text-ink">Ajuste pendiente de aplicar · {signedMoney(adjustment.differenceCents)}</p>
+                      <p className="text-xs text-on-surface-soft">
+                        {adjustment.appliesTo ? `Previsto para ${monthLabelForKey(adjustment.appliesTo)}.` : "Sin periodo de aplicación asignado."}
+                        {" "}No modifica resultados ni cierres hasta su confirmación en un periodo abierto.
+                      </p>
+                    </div>
+                    {originPeriod && originOffset !== null && (
+                      <Button size="sm" variant="secondary" onClick={() => setOffset(originOffset)}>
+                        Ver cierre de {monthLabelForKey(originPeriod)}
+                      </Button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </Card>
         )}
 
         {/* #458: Revisión antes de cerrar — the formal act, owner-only. */}
@@ -954,44 +1246,79 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                 <span className="tnum">{formatMoneyExact((existingClose.totals.operatingResultCents ?? 0) / 100)}</span>
               </div>
             </div>
+            {distributionsLoaded ? (
+              sealedPeriodDistributions.length > 0 ? (
+                <p className="text-sm mt-2">
+                  Reparto autorizado: <span className="tnum font-semibold">{formatMoneyExact(sealedPeriodDistributedCents / 100)}</span>
+                  {sealedPeriodDistributions.length > 1 ? ` · ${sealedPeriodDistributions.length} autorizaciones` : ""}.
+                </p>
+              ) : (
+                <p className="text-xs text-on-surface-soft mt-2">No hay un reparto autorizado ligado a esta versión del cierre.</p>
+              )
+            ) : distributionsFailed ? (
+              <p role="alert" className="text-xs text-danger mt-2">No se pudo verificar si esta versión del cierre tiene un reparto autorizado.</p>
+            ) : null}
             {/* Divergence: later edits recalculate a DIFFERENT live figure —
                 visible, never silently overriding the sealed version. */}
-            {typeof existingClose.totals.operatingResultCents === "number" &&
-              existingClose.totals.operatingResultCents !== close.operatingResultCents && (
+            {(typeof existingClose.fingerprint === "string"
+              ? existingClose.fingerprint !== snapshotFingerprint(close)
+              : Object.entries({
+                  salesCents: close.salesCents,
+                  costCents: close.costCents,
+                  expensesCents: close.expensesCents,
+                  operatingResultCents: close.operatingResultCents,
+                  collectionsCents: close.collectionsCents,
+                }).some(([key, live]) => {
+                  const sealed = existingClose.totals[key as keyof typeof existingClose.totals];
+                  return typeof sealed === "number" && sealed !== live;
+                })) && (
                 <p className="text-xs text-warning mt-2">
-                  El recálculo actual ({formatMoneyExact(close.operatingResultCents / 100)}) difiere del periodo sellado:
-                  los datos cambiaron tras el cierre.
+                  Los datos actuales del periodo difieren de esta versión sellada. Revisa el impacto y registra una corrección
+                  nueva si corresponde (#202); este cierre y sus importes no se editan.
                 </p>
               )}
+            {pendingOriginAdjustments.length > 0 && (
+              <p className="text-xs text-warning mt-2">
+                {pendingOriginAdjustments.length === 1 ? "Hay una corrección" : `Hay ${pendingOriginAdjustments.length} correcciones`} pendiente(s)
+                {" "}de aplicar desde este periodo. La versión sellada sigue intacta.
+              </p>
+            )}
             <p className="text-xs text-on-surface-soft mt-1">
               Autorizado por {ownerName || "la dueña"} el {official.closedAt?.slice(0, 10)}. Los importes de esta versión son
               inmutables; correcciones posteriores generan una nueva versión (#202), nunca editan ésta.
             </p>
           </Card>
-        ) : official.state !== "en_curso" || existingClose === null ? (
+        ) : (
           <Card>
-            <h3 className="text-sm font-semibold text-ink">Revisión antes de cerrar</h3>
-            {official.state === "en_curso" ? (
-              <p className="text-xs text-on-surface-soft mt-1">El mes aún no termina — un cierre sólo puede autorizarse al finalizar el periodo.</p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-ink">{isCurrentMonth ? "Preparación para cierre" : "Revisión antes de cerrar"}</h3>
+              {!loading && <Badge tone={official.preparation === "requiere_atencion" ? "warning" : "success"}>
+                {official.preparation === "requiere_atencion" ? "Requiere atención" : close.settlement && (close.settlement.advanceCents > 0 || close.settlement.receivablesCents > 0) ? "Seguimiento pendiente" : "Periodo al día"}
+              </Badge>}
+            </div>
+            {loading ? (
+              <p role="status" className="text-xs text-on-surface-soft mt-1">La información financiera todavía no está disponible. No se confirma preparación ni se habilita el cierre.</p>
             ) : official.impediments.length > 0 ? (
               <div className="mt-2 space-y-1">
                 {official.impediments.map((impediment) => (
                   <div key={impediment.reason} className="flex flex-wrap items-baseline justify-between gap-2">
                     <p className="text-sm text-on-surface">· {impediment.reason}</p>
-                    {impediment.queue && (
-                      <Button size="sm" variant="ghost" className="px-0!" onClick={() => setQueue(impediment.queue!)}>
-                        Revisar {impediment.queue === "pedidos" ? "pedidos" : impediment.queue === "cobros" ? "cobros" : "costo"}
-                      </Button>
-                    )}
                   </div>
                 ))}
               </div>
+            ) : isCurrentMonth ? (
+              <p className="text-xs text-on-surface-soft mt-1">
+                {close.settlement && (close.settlement.advanceCents > 0 || close.settlement.receivablesCents > 0)
+                  ? "Anticipos y saldos pendientes son seguimiento normal. Si el mes terminara hoy, las validaciones actuales no muestran impedimentos financieros."
+                  : "Si el mes terminara hoy, las validaciones actuales no muestran impedimentos financieros."}
+                {" "}El cierre oficial sólo se habilita al concluir el periodo.
+              </p>
             ) : isOwner ? (
               <div className="mt-2">
                 <p className="text-xs text-on-surface-soft">
                   Periodo íntegro y verificado. Cerrar fija una versión del periodo; no autoriza ni realiza un reparto.
                 </p>
-                <Button className="mt-2" onClick={() => setConfirmClose(true)}>Cerrar {close.monthLabel}</Button>
+                <Button className="mt-2" onClick={() => setReviewed(readyReview)}>Cerrar {close.monthLabel}</Button>
               </div>
             ) : (
               <p className="text-xs text-on-surface-soft mt-1">
@@ -1002,43 +1329,18 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                 confirmation while it stays open, on the card once it closed. */}
             {closeError && !confirmClose && <p role="alert" className="text-xs text-danger mt-2">{closeError}</p>}
           </Card>
-        ) : null}
+        )}
 
         <Dialog
           open={confirmClose}
           title={`Confirmar cierre de ${close.monthLabel}`}
-          onClose={() => setConfirmClose(false)}
+          onClose={() => setReviewed(null)}
           footer={
             <div className="flex justify-end gap-2">
-              <Button variant="secondary" onClick={() => setConfirmClose(false)}>Cancelar</Button>
+              <Button variant="secondary" onClick={() => setReviewed(null)}>Cancelar</Button>
               <Button
-                disabled={authorizing}
-                onClick={() => {
-                  setAuthorizing(true);
-                  setCloseError(null);
-                  const snapshot = buildCloseSnapshot({
-                    storeId: activeStore.id,
-                    close,
-                    uid: draftOwnerId,
-                    now: new Date().toISOString(),
-                    version: nextCloseVersion(existingClose?.version),
-                  });
-                  authorizeMonthlyClose(snapshot, state.pointOperations)
-                    .then(() => {
-                      setConfirmClose(false);
-                      return loadLatestClose(activeStore.id, periodKey);
-                    })
-                    .then((latest) => setExistingClose(latest))
-                    .catch((error: unknown) => {
-                      if (error instanceof Error && error.name === "PointCloseConflict") {
-                        setConfirmClose(false);
-                        setCloseError(error.message);
-                      } else {
-                        setCloseError("No se pudo autorizar el cierre. Revisa tu conexión; si persiste, verifica que eres la dueña de la tienda.");
-                      }
-                    })
-                    .finally(() => setAuthorizing(false));
-                }}
+                disabled={authorizing || !confirmClose}
+                onClick={() => void confirmAuthorization()}
               >
                 {authorizing ? "Autorizando…" : "Confirmar cierre"}
               </Button>
@@ -1059,18 +1361,21 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         </Dialog>
 
         <p className="text-xs text-ink-soft px-1">
-          Vista preliminar: ventas al confirmar entrega de cada pieza, cobros en su fecha real, gastos contados una sola vez.
+          Vista preliminar: {close.settlement ? "ventas reconocidas al liquidar totalmente el pedido" : "ventas según la política de reconocimiento de la tienda"}; cobros en su fecha real, gastos contados una sola vez.
           El cierre oficial y los repartos quedan para su etapa operativa.
         </p>
       </div>
 
       {/* #456 drilldowns — the same-task detail for every figure. */}
-      <FigureDetailSheet
+      <Sheet
         open={detail === "sales"} onClose={() => setDetail(null)}
         title={`¿De dónde salen estas ${formatMoneyExact(close.salesCents / 100)}?`}
-        concept="Ventas de productos entregados" period={monthName}
-        rows={close.details.sales}
-      />
+      >
+        <SalesBreakdown
+          rows={close.details.sales}
+          subtitle={`${close.settlement ? "Ventas de pedidos liquidados y puntos" : "Ventas de productos entregados"} · ${monthName} · hora Centro de México`}
+        />
+      </Sheet>
       <FigureDetailSheet
         open={detail === "costs"} onClose={() => setDetail(null)}
         title={`¿De dónde salen estos ${formatMoneyExact(close.costCents / 100)}?`}
@@ -1096,12 +1401,56 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         rows={[...close.details.sales, ...close.details.costs, ...close.details.expenses]} kindFilter
       />
       {/* #457 review queues — same task, filtered and searchable. */}
-      <QueueSheet open={queue === "pedidos"} onClose={() => setQueue(null)} title="Pedidos entregados sin fecha" queue={queues.pedidosSinFecha} />
-      <QueueSheet open={queue === "cobros"} onClose={() => setQueue(null)} title="Cobros sin fecha" queue={queues.cobrosSinFecha} />
-      <QueueSheet open={queue === "costo"} onClose={() => setQueue(null)} title="Productos sin costo" queue={queues.sinCosto} />
+      <QueueSheet
+        open={queue === "pedidos"}
+        onClose={() => setQueue(null)}
+        title="Pedidos entregados sin fecha"
+        queue={queues.pedidosSinFecha}
+        periodKey={periodKey}
+        evidenceHint="Confirma qué piezas se entregaron y su fecha real (hoy o anterior) desde la consulta del pedido. Esa evidencia resuelve la excepción en su periodo."
+      />
+      <QueueSheet
+        open={queue === "cobros"}
+        onClose={() => setQueue(null)}
+        title="Cobros sin fecha"
+        queue={queues.cobrosSinFecha}
+        periodKey={periodKey}
+        confirmablePaymentIds={isOwner ? confirmablePaymentIds : undefined}
+        onConfirmPaymentDate={isOwner ? openDateConfirmation : undefined}
+        evidenceHint={!isOwner ? "Solo la dueña puede confirmar la fecha con evidencia. Pídele que la registre desde esta cola; la membresía permite preparar la conciliación, no alterar evidencia de cobro." : undefined}
+      />
+      <QueueSheet open={queue === "costo"} onClose={() => setQueue(null)} title="Productos sin costo" queue={queues.sinCosto} periodKey={periodKey} />
+
+      <Dialog
+        open={!!dateConfirmationRow}
+        title="Confirmar fecha del cobro"
+        onClose={() => setDateConfirmationRow(null)}
+        footer={(
+          <div className="flex justify-end gap-2">
+            <Button variant="secondary" disabled={dateConfirmationSaving} onClick={() => setDateConfirmationRow(null)}>Cancelar</Button>
+            <Button disabled={dateConfirmationSaving} onClick={() => void saveDateConfirmation()}>
+              {dateConfirmationSaving ? "Guardando…" : "Guardar fecha confirmada"}
+            </Button>
+          </div>
+        )}
+      >
+        <p className="text-sm text-on-surface">
+          {dateConfirmationRow?.reference} · {dateConfirmationRow?.amountCents === undefined
+            ? "importe desconocido"
+            : formatMoneyExact(dateConfirmationRow.amountCents / 100)}
+        </p>
+        <p className="text-xs text-on-surface-soft mt-2">
+          Captura la fecha que sustenta el comprobante. Se conserva el recibo y su importe; no se infiere la fecha por entrega ni se cambia el medio de pago.
+        </p>
+        <div className="mt-3 space-y-2">
+          <TextField label="Fecha del cobro según evidencia" type="date" value={dateConfirmation} onChange={(event) => setDateConfirmation(event.target.value)} />
+          <TextField label="Referencia de evidencia" placeholder="Folio o descripción breve" value={dateEvidenceRef} onChange={(event) => setDateEvidenceRef(event.target.value)} />
+        </div>
+        {dateConfirmationError && <p role="alert" className="text-sm text-danger mt-2">{dateConfirmationError}</p>}
+      </Dialog>
 
       <FigureDetailSheet
-        open={detail === "collections"} onClose={() => setDetail(null)}
+        open={detail === "collections" && !loading && !paymentsFailed} onClose={() => setDetail(null)}
         title={paymentsFailed ? "Cobros no disponibles" : `¿De dónde salen estos ${formatMoneyExact(close.collectionsCents / 100)}?`}
         concept="Dinero recibido durante el mes" period={monthName}
         rows={close.details.collections}

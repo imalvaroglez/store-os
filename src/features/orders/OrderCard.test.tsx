@@ -10,10 +10,10 @@ import type { Order, OrderPayment, Purchase } from "../../types";
 const { state, activeStore, holder } = vi.hoisted(() => ({
   state: { customers: [{ id: "c1", storeId: "s1", name: "Sofía" }], products: [], purchases: [] as Purchase[], expenses: [] },
   activeStore: { name: "Olivia" } as { name: string; packaging?: unknown },
-  holder: { upsertOrder: vi.fn(), registerOrderPayment: vi.fn(), payments: [] as OrderPayment[] },
+  holder: { upsertOrder: vi.fn(), registerOrderPayment: vi.fn(), registerDelivery: vi.fn(), payments: [] as OrderPayment[] },
 }));
 vi.mock("../../app/StoreProvider", () => ({
-  useStore: () => ({ upsertOrder: holder.upsertOrder, registerOrderPayment: holder.registerOrderPayment, activeStore, state, payments: holder.payments, loadOrderPayments: async () => {} }),
+  useStore: () => ({ upsertOrder: holder.upsertOrder, registerOrderPayment: holder.registerOrderPayment, registerDelivery: holder.registerDelivery, activeStore, state, payments: holder.payments, loadOrderPayments: async () => {} }),
 }));
 const order: Order = { id: "o1", storeId: "s1", customerId: "c1", items: [{ productName: "Anillo", quantity: 1, unitPrice: 1.25, subtotal: 1.25 }], deposit: 0, orderStatus: "asked", paymentStatus: "unpaid", createdAt: "2026-01-01", updatedAt: "" };
 
@@ -249,6 +249,7 @@ describe("estimated profit on the order card", () => {
     };
     render(<ToastProvider><OrderCard order={cancelled} onEdit={() => {}} /></ToastProvider>);
 
+    expect(screen.getByText("Total recibido").parentElement).toHaveTextContent("$75.00");
     expect(screen.getByText("Por devolver").parentElement).toHaveTextContent("$75.00");
     expect(screen.queryByText("Recibido")).toBeNull();
     expect(screen.queryByText("Saldo")).toBeNull();
@@ -426,6 +427,9 @@ describe("entregar con evidencia (#333)", () => {
     const legacyDelivered: Order = { ...order, items: [{ productId: "p1", productName: "Anillo", quantity: 1, unitPrice: 100, subtotal: 100 }], orderStatus: "delivered" };
     const second = render(<ToastProvider><OrderCard order={legacyDelivered} onEdit={() => {}} /></ToastProvider>);
     expect(screen.getByText("Fecha de entrega por confirmar.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Completar evidencia de entrega" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Completar evidencia de entrega" }));
+    expect(screen.getByRole("dialog", { name: /Entrega del pedido/ })).toBeTruthy();
     second.unmount();
   });
 });

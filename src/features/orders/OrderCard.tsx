@@ -270,9 +270,14 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
           })()}
         </div>
         {status === "cancelled" ? (
+          <>
+          <StatRow label="Total recibido">
+            <Money exact amount={(planView?.receivedCents ?? Math.round(totals.paid * 100)) / 100} />
+          </StatRow>
           <StatRow label="Por devolver">
             <Money exact amount={Math.max(0, (planView?.receivedCents ?? Math.round(totals.paid * 100)) - incidentsRefundExecutedCents(order.incidents) - creditFieldCents(order, "creditConsumedCents")) / 100} />
           </StatRow>
+          </>
         ) : planView ? (
           <>
             <StatRow label="Recibido"><Money exact amount={planView.receivedCents / 100} /></StatRow>
@@ -389,7 +394,14 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
         <p className="text-xs text-ink-soft">{deliveryProgressLabel(order)}</p>
       )}
       {status === "delivered" && !effectiveDeliveryDate(order) && (order.deliveries ?? []).length === 0 && (
-        <p className="text-xs text-on-surface-soft">Fecha de entrega por confirmar.</p>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-on-surface-soft">Fecha de entrega por confirmar.</p>
+          {!order.convertedToPointId && items.some((item) => item.productId) && (
+            <Button size="sm" variant="secondary" onClick={() => setDeliveryOpen(true)}>
+              Completar evidencia de entrega
+            </Button>
+          )}
+        </div>
       )}
     </Card>
     <Sheet open={ticketOpen} onClose={() => setTicketOpen(false)} title="Detalle para compartir">
