@@ -1,6 +1,7 @@
 import { moneyToCents, parseAmount, formatMoneyExact } from "../../lib/money";
 import { legacyPurchaseTicket } from "../../lib/purchases";
-import { purchaseTicketTotals, purchaseTotals, type Purchase } from "../../types";
+import { purchaseTicketTotals, purchaseTotals, type Product, type Purchase } from "../../types";
+import { isVariantProduct, variantHasSizes } from "../../lib/variants";
 
 export type PurchaseReviewIssue = {
   ticketId: string;
@@ -11,7 +12,7 @@ export type PurchaseReviewIssue = {
 export const ticketAmountKey = (ticketId: string, field: string) => `ticket:${ticketId}:${field}`;
 
 /** UI diagnostics only; readiness and receipt still use the canonical rules. */
-export function purchaseReviewIssues(purchase: Purchase, drafts: Record<string, string>): PurchaseReviewIssue[] {
+export function purchaseReviewIssues(purchase: Purchase, drafts: Record<string, string>, products: Product[] = []): PurchaseReviewIssue[] {
   const issues: PurchaseReviewIssue[] = [];
   const tickets = purchase.tickets ?? [legacyPurchaseTicket(purchase)];
   for (const ticket of tickets) {
@@ -40,6 +41,15 @@ export function purchaseReviewIssues(purchase: Purchase, drafts: Record<string, 
       }
       if (!line.productId) {
         issues.push({ ticketId: ticket.id, target: `link:${line.lineId}`, message: `${name}: vincula o crea el producto.` });
+      }
+      const product = products.find((item) => item.id === line.productId);
+      if (product && isVariantProduct(product)) {
+        const variant = product.variants?.find((item) => item.id === line.variantId);
+        if (!variant) {
+          issues.push({ ticketId: ticket.id, target: `variant:${line.lineId}`, message: `${name}: elige el color comprado.` });
+        } else if (variantHasSizes(variant) && !variant.sizes?.some((size) => size.id === line.variantSizeId)) {
+          issues.push({ ticketId: ticket.id, target: `size:${line.lineId}`, message: `${name}: elige la talla comprada de ese color.` });
+        }
       }
     }
     const totals = purchase.tickets ? purchaseTicketTotals(purchase, ticket.id) : purchaseTotals(purchase);

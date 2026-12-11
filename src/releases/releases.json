@@ -1,5 +1,23 @@
 [
   {
+    "version": "1.33.0",
+    "date": "2026.12.11",
+    "title": "Avisos accionables al ampliar pedidos y liberación más confiable",
+    "notes": [
+      "Al agregar piezas a un pedido pagado por partes, si no hay existencia suficiente el aviso dice qué renglón, producto, color y talla la necesitan y cuánto falta; y solo confirma que tu captura quedó en este dispositivo cuando de verdad se guardó.",
+      "Las liberaciones diarias arrancan en cuanto la revisión completa de la app termina en verde (a partir de las 06:00), sin esperar al horario fijo.",
+      "Más revisiones automáticas del ciclo del dinero antes de cada liberación: las suites obligatorias se validan contra un manifiesto."
+    ]
+  },
+  {
+    "version": "1.32.1",
+    "date": "2026.12.09",
+    "title": "Recepción de compras por color y talla",
+    "notes": [
+      "En una compra vinculada a productos por color o talla, la selección vacía queda visible y permite completar la variante exacta antes de recibir la mercancía."
+    ]
+  },
+  {
     "version": "1.32.0",
     "date": "2026.12.09",
     "title": "Dinero protegido al centavo y pedidos convertidos que quedan en historial",

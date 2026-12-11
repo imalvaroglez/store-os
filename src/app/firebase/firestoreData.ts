@@ -1112,14 +1112,14 @@ export class OrderEvidenceDeletionError extends Error {
   }
 }
 
-/**
- * Stock shortage on the canonical shelf. NOTE (PO 2026-11-03 R8): order saves
- * do NOT hard-block on shelf quantity — plan orders reserve at creation exactly
- * like ordinary ones, and the shelf may go negative (the UI surfaces the
- * existence). Retained for callers that pre-validate.
- */
+/** An edit would expand a money-backed installment reservation past canonical stock. */
 export class InsufficientStockError extends Error {
-  constructor(public readonly shortages: { productId: string; missing: number }[]) {
+  constructor(public readonly shortages: {
+    productId: string;
+    variantId?: string;
+    variantSizeId?: string;
+    missing: number;
+  }[]) {
     super("No hay existencias suficientes para apartar las piezas de este pedido. Surte inventario y vuelve a intentar.");
     this.name = "InsufficientStockError";
   }
@@ -1510,7 +1510,11 @@ export async function saveOrderWithStockTx(
       if (next.installmentsReservedAt && vDelta.delta < 0) {
         const current = typeof variant.quantityOnHand === "number" ? variant.quantityOnHand : 0;
         if (current + vDelta.delta < 0) {
-          throw new InsufficientStockError([{ productId: vDelta.productId, missing: -(current + vDelta.delta) }]);
+          throw new InsufficientStockError([{
+            productId: vDelta.productId,
+            variantId: vDelta.variantId,
+            missing: -(current + vDelta.delta),
+          }]);
         }
       }
       let working = variants!;
@@ -1557,7 +1561,12 @@ export async function saveOrderWithStockTx(
       if (next.installmentsReservedAt && cDelta.delta < 0) {
         const current = typeof size.quantityOnHand === "number" ? size.quantityOnHand : 0;
         if (current + cDelta.delta < 0) {
-          throw new InsufficientStockError([{ productId: cDelta.productId, missing: -(current + cDelta.delta) }]);
+          throw new InsufficientStockError([{
+            productId: cDelta.productId,
+            variantId: cDelta.variantId,
+            variantSizeId: cDelta.sizeId,
+            missing: -(current + cDelta.delta),
+          }]);
         }
       }
       const working = (variantWrites.get(cDelta.productId) ?? variants!) as ProductVariant[];

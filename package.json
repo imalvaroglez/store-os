@@ -1,7 +1,7 @@
 {
   "name": "store-os",
   "private": true,
-  "version": "1.32.0",
+  "version": "1.33.0",
   "type": "module",
   "description": "A lightweight operating system for small stores. Cloud-first PWA.",
   "engines": {
@@ -15,7 +15,7 @@
     "prepreview": "node scripts/check-env.cjs --local",
     "preview": "vite preview",
     "pretest": "npm ci --prefix functions --ignore-scripts --no-audit --no-fund",
-    "test": "vitest run --exclude src/app/firebase/firestore.rules.test.ts && npm run test:backup && npm run test:preflight",
+    "test": "node --test scripts/rules-test-manifest.test.mjs scripts/test-rules-runner.test.mjs scripts/ci-required-gates.test.mjs && vitest run --exclude src/app/firebase/firestore.rules.test.ts && npm run test:backup && npm run test:preflight",
     "test:watch": "vitest",
     "test:rules": "bash scripts/test-rules.sh",
     "e2e": "playwright test",
