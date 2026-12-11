@@ -5,13 +5,13 @@ export function evaluateCiRequiredGates(input) {
   let gateState = "required";
   if (!input || input.envSelect !== "success") errors.push(`env-select=${input?.envSelect ?? "missing"}`);
 
-  const reuseSev1 =
+  const reuseCi =
     input?.event === "workflow_dispatch" &&
     input.releaseProduction === "true" &&
-    input.sev1Reuse === "true";
+    (input.sev1Reuse === "true" || input.releaseReuse === "true");
   if (input?.appChanged === "true") {
-    if (reuseSev1) {
-      if (input.sev1Verify !== "success") errors.push(`sev1-verify=${input.sev1Verify ?? "missing"}`);
+    if (reuseCi) {
+      if (input.releaseCiVerify !== "success") errors.push(`release-ci-verify=${input.releaseCiVerify ?? "missing"}`);
       for (const name of ["build-test", "rules-and-e2e"]) {
         const value = name === "build-test" ? input.buildTest : input.rulesAndE2e;
         if (value !== "skipped") errors.push(`${name}=${value ?? "missing"} (expected skipped after verified reuse)`);
@@ -43,7 +43,7 @@ export function evaluateCiRequiredGates(input) {
     `- Gate state: ${gateState}`,
     `- build-test=${input?.buildTest ?? "missing"}`,
     `- rules-and-e2e=${input?.rulesAndE2e ?? "missing"}`,
-    ...(reuseSev1 ? [`- sev1-verify=${input?.sev1Verify ?? "missing"}`] : []),
+    ...(reuseCi ? [`- release-ci-verify=${input?.releaseCiVerify ?? "missing"}`] : []),
     ...(errors.length ? ["", "Blocking results:", ...errors.map((error) => `- ${error}`)] : []),
   ].join("\n");
   return { status, gateState, errors, summary };
@@ -60,9 +60,10 @@ if (process.argv[1] && process.argv[1].endsWith("ci-required-gates.mjs")) {
     appChanged: process.env.CI_APP_CHANGED,
     buildTest: process.env.CI_BUILD_TEST,
     rulesAndE2e: process.env.CI_RULES_AND_E2E,
-    sev1Verify: process.env.CI_SEV1_VERIFY,
+    releaseCiVerify: process.env.CI_RELEASE_CI_VERIFY,
     releaseProduction: process.env.CI_RELEASE_PRODUCTION,
     sev1Reuse: process.env.CI_SEV1_REUSE,
+    releaseReuse: process.env.CI_RELEASE_REUSE,
   });
   console.log(result.summary);
   if (outputPath) await writeFile(outputPath, result.summary);

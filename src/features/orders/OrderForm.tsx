@@ -27,7 +27,7 @@ import { attributeProjectedShortageToLines, orderWillHoldPieces, stockDimensionK
 import { formatOrderUnitPrice, orderAmountCents } from "../../lib/orderMoney";
 import { itemsProfitBreakdown } from "../../lib/saleProfit";
 import { uid } from "../../lib/ids";
-import { CreditCoverageError, CreditCustomerChangeError, DeliveryWithBalanceError, OrderAlreadySavedError, StaleOrderError } from "../../app/firebase/firestoreData";
+import { CreditCoverageError, CreditCustomerChangeError, DeliveryWithBalanceError, InsufficientStockError, OrderAlreadySavedError, StaleOrderError } from "../../app/firebase/firestoreData";
 import { IncidentEvidenceError, incidentClosedNoChange } from "./incidents";
 import { DeliveryEvidenceError, deliveredByDimension, deliveryEvidenceError, pendingDeliveries } from "../../lib/deliveries";
 import { orderDraftKey, loadOrderDraft, saveOrderDraft, clearOrderDraft, type OrderDraftSnapshot } from "./orderDraft";
@@ -105,6 +105,14 @@ function lineDimensionFields(
 
 function numberFromText(value: string): number {
   return Math.max(0, parseAmount(value) ?? 0);
+}
+
+function safePersistenceErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== "object" || !("code" in error)) return undefined;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" && /^[A-Za-z][A-Za-z0-9_-]*(?:\/[A-Za-z][A-Za-z0-9_-]*)?$/.test(code)
+    ? code
+    : undefined;
 }
 
 function quantityFromText(value: string): number | null {
@@ -957,9 +965,45 @@ export function OrderForm({
         setPendingDeliveryCents(error.balanceCents);
         return;
       }
+      if (error instanceof InsufficientStockError) {
+        const shortages = error.shortages.map((shortage) => {
+          const lineIndex = next.items.findIndex((item) =>
+            item.productId === shortage.productId &&
+            (shortage.variantId ? item.variantId === shortage.variantId : !item.variantId) &&
+            (shortage.variantSizeId ? item.variantSizeId === shortage.variantSizeId : !item.variantSizeId)
+          );
+          const line = lineIndex >= 0 ? next.items[lineIndex] : undefined;
+          const product = products.find((candidate) => candidate.id === shortage.productId);
+          const variant = shortage.variantId
+            ? product?.variants?.find((candidate) => candidate.id === shortage.variantId)
+            : undefined;
+          const size = shortage.variantSizeId
+            ? variant?.sizes?.find((candidate) => candidate.id === shortage.variantSizeId)
+            : undefined;
+          const dimension = [
+            line?.variantColor ?? variant?.color,
+            line?.variantSize ?? size?.size,
+          ].filter(Boolean).join(" · ");
+          const name = line?.productName || product?.name || "producto";
+          const label = lineIndex >= 0
+            ? `artículo ${lineIndex + 1} (${name}${dimension ? ` · ${dimension}` : ""})`
+            : `${name}${dimension ? ` · ${dimension}` : ""}`;
+          const pieces = shortage.missing === 1 ? "1 pieza" : `${shortage.missing} piezas`;
+          return `${label}: falta${shortage.missing === 1 ? "" : "n"} ${pieces}`;
+        });
+        const captureStatus = draftSaved.current
+          ? "Tu captura quedó guardada en este dispositivo."
+          : "No se pudo guardar el borrador en este dispositivo. Mantén esta pantalla abierta y vuelve a intentar.";
+        toast.error(`No hay existencias suficientes para ampliar la reserva de este pedido: ${shortages.join("; ")}. Surte inventario y vuelve a guardar. ${captureStatus}`);
+        return;
+      }
       // The capture is NOT lost: it lives on as a local draft (persisted by the
       // effect above) and will be offered again on the next visit.
-      toast.error(draftSaved.current ? "No se pudo guardar el pedido. Tu captura quedó como borrador en este dispositivo." : "No se pudo guardar el pedido ni conservar el borrador. Mantén esta pantalla abierta y vuelve a intentar.");
+      const baseMessage = draftSaved.current
+        ? "No se pudo guardar el pedido. Tu captura quedó como borrador en este dispositivo."
+        : "No se pudo guardar el pedido ni conservar el borrador. Mantén esta pantalla abierta y vuelve a intentar.";
+      const errorCode = safePersistenceErrorCode(error);
+      toast.error(errorCode ? `${baseMessage} Referencia técnica: ${errorCode}.` : baseMessage);
     } finally {
       savingRef.current = false;
       setSaving(false);

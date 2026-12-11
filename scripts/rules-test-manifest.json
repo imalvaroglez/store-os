@@ -82,6 +82,11 @@
       "required": true
     },
     {
+      "file": "src/app/firebase/paymentDateConfirmations.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
       "file": "src/app/firebase/staleWrites.emulator.test.ts",
       "runner": "firestore",
       "required": true
