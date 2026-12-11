@@ -21,6 +21,7 @@ const baseClose = (over: Partial<MonthlyClose> = {}): MonthlyClose => ({
   },
   details: { sales: [], costs: [], expenses: [], collections: [], excludedCollections: [] },
   collectionGroups: [], costCoverage: { partialByMissingCost: false },
+  estimatedLegacyDeliveries: { rows: [], salesCents: null, costCents: null },
   collectionsByMedium: { cashCents: 35000, transferCents: 0, undatedCents: 0, adjustmentsCents: 0 },
   salesByChannel: [
     { channel: "pedidos", label: "Pedidos entregados", totalCents: 50000 },
@@ -33,8 +34,19 @@ describe("closeStatus (#458)", () => {
   it("mes en curso: Periodo en curso, sin CTA aunque los números cuadren", () => {
     const status = closeStatus({ month: NOV, today: "2026-11-15", close: baseClose() });
     expect(status.state).toBe("en_curso");
+    expect(status.preparation).toBe("al_dia");
     expect(status.canClose).toBe(false);
-    expect(status.impediments.map((i) => i.reason)).toContain("El mes aún no termina");
+    expect(status.impediments).toEqual([]);
+  });
+
+  it("mes abierto muestra impedimentos del preflight sin permitir cierre anticipado", () => {
+    const close = baseClose();
+    close.coverage.linesWithoutCost = [{ orderId: "o2", reference: "#B", productName: "Aro", quantity: 1 }];
+    const status = closeStatus({ month: { year: 2026, month: 12 }, today: "2026-12-08", close: { ...close, month: { year: 2026, month: 12 } } });
+    expect(status.state).toBe("en_curso");
+    expect(status.preparation).toBe("requiere_atencion");
+    expect(status.canClose).toBe(false);
+    expect(status.impediments.map((item) => item.reason)).toContain("Hay un costo desconocido que podría afectar diciembre");
   });
 
   it("1 de diciembre (CDMX) habilita el preflight para noviembre", () => {
@@ -61,7 +73,21 @@ describe("closeStatus (#458)", () => {
     close.coverage.unconfirmedCollections = [{ orderId: "o3", reference: "#C", paymentId: "p", amountCents: 17000 }];
     const status = closeStatus({ month: NOV, today: "2026-12-01", close });
     expect(status.canClose).toBe(false);
-    expect(status.impediments.map((i) => i.reason)).toContain("Hay cobros sin fecha que podrían pertenecer a noviembre");
+    expect(status.impediments.map((i) => i.reason)).toContain("Hay cobros sin periodo confirmado; revisa su impacto antes de cerrar o repartir");
+  });
+
+  it("cobros no disponibles por falla de carga impiden declarar integro el periodo", () => {
+    const status = closeStatus({ month: NOV, today: "2026-12-01", close: baseClose(), paymentsFailed: true });
+    expect(status.state).toBe("en_revision");
+    expect(status.canClose).toBe(false);
+    expect(status.impediments.map((i) => i.reason)).toContain("No se pudieron verificar los cobros del periodo");
+  });
+
+  it("no cierra con integridad cuando no se pudieron leer ajustes inmutables", () => {
+    const status = closeStatus({ month: NOV, today: "2026-12-01", close: baseClose(), adjustmentsFailed: true });
+    expect(status.state).toBe("en_revision");
+    expect(status.canClose).toBe(false);
+    expect(status.impediments.map((i) => i.reason)).toContain("No se pudieron verificar las correcciones pendientes del periodo");
   });
 
   it("mes YA cerrado: estado Cerrado — la versión autorizada manda", () => {

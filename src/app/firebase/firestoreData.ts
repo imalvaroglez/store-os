@@ -17,7 +17,9 @@ import {
   orderBy,
   query,
   runTransaction,
+  serverTimestamp,
   setDoc,
+  Timestamp,
   type DocumentData,
   type Transaction,
   type Unsubscribe,
@@ -55,9 +57,10 @@ import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../feature
 import { DeliveryEvidenceError, deliveryEvidenceError, deliveryValidationError, orderFullyDelivered } from "../../lib/deliveries";
 import { buildManualPriceEvents, priceChangeEvent, type PriceChangeEvent, type RuleChangeEvent } from "../../lib/priceDiagnostics";
 import { buildCloseSnapshot, CloseSourcesConflict, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
-import type { HistoricalFinancialAdjustment } from "../../lib/monthlyClose";
+import { paymentDateConfirmationDocId, type HistoricalFinancialAdjustment, type UndatedPaymentDateConfirmation } from "../../lib/monthlyClose";
 import { validPeriod, type SettlementCloseEvidence } from "../../lib/orderSettlement";
 import { buildProfitDistributionDoc, type ProfitDistributionDoc } from "../../lib/profitDistribution";
+import type { CloseAdjustmentDoc } from "../../lib/closeAdjustments";
 import {
   INHERITED_DEPOSIT_PAYMENT_ID,
   docReceivedCents,
@@ -586,6 +589,13 @@ export async function loadClosesForStore(storeId: string): Promise<Array<CloseSn
     .sort((a, b) => (a.period < b.period ? -1 : a.period > b.period ? 1 : (a.version ?? 0) - (b.version ?? 0)));
 }
 
+/** #202: read the store-scoped, append-only correction trail for close review. */
+export async function loadCloseAdjustmentsForStore(storeId: string): Promise<CloseAdjustmentDoc[]> {
+  const { db } = getFirebase();
+  const snap = await getDocs(query(collection(db, "closeAdjustments"), where("storeId", "==", storeId)));
+  return snap.docs.map((entry) => ({ ...(entry.data() as CloseAdjustmentDoc), id: entry.id }));
+}
+
 /** #459: the period's authorized profit distributions (history + cap). */
 /** #631 r2: ALL of the store's repartos (any period) — resolving a
  * prior-distribution transfer needs the period it pays out, not just the
@@ -796,6 +806,122 @@ export async function loadHistoricalFinancialAdjustments(storeId: string, period
       throw new CloseSourcesConflict();
     }
     return [data as HistoricalFinancialAdjustment];
+  });
+}
+
+/** Read the sparse, append-only owner confirmations that resolve dates for
+ * existing undated order receipts. Any malformed or broken revision chain
+ * fails the financial source closed. */
+export async function loadUndatedPaymentDateConfirmations(storeId: string): Promise<UndatedPaymentDateConfirmation[]> {
+  const { db } = getFirebase();
+  const snapshot = await getDocsFromServer(query(collection(db, "paymentDateConfirmations"), where("storeId", "==", storeId)));
+  if (snapshot.metadata.hasPendingWrites) throw new CloseSourcesConflict();
+  const groups = new Map<string, UndatedPaymentDateConfirmation[]>();
+  for (const document of snapshot.docs) {
+    const data = document.data() as Record<string, unknown>;
+    const createdAt = data.createdAt instanceof Timestamp ? data.createdAt.toDate().toISOString() : data.createdAt;
+    const row = { ...data, createdAt, id: document.id } as UndatedPaymentDateConfirmation;
+    const key = `${row.orderId}__${row.paymentId}`;
+    const rows = groups.get(key) ?? [];
+    rows.push(row);
+    groups.set(key, rows);
+  }
+  const isDateOnly = (value: unknown): value is string => {
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const [year, month, day] = value.split("-").map(Number);
+    const date = new Date(Date.UTC(year, month - 1, day));
+    return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+  };
+  const latest: UndatedPaymentDateConfirmation[] = [];
+  for (const rows of groups.values()) {
+    rows.sort((a, b) => a.revision - b.revision);
+    for (const [index, row] of rows.entries()) {
+      const expectedRevision = index + 1;
+      const previousId = expectedRevision === 1 ? null
+        : paymentDateConfirmationDocId(storeId, row.orderId, row.paymentId, expectedRevision - 1);
+      if (row.id !== paymentDateConfirmationDocId(storeId, row.orderId, row.paymentId, expectedRevision)
+        || row.storeId !== storeId || row.kind !== "payment_date_confirmation"
+        || row.revision !== expectedRevision || row.supersedes !== previousId
+        || typeof row.orderId !== "string" || !row.orderId || typeof row.paymentId !== "string" || !row.paymentId
+        || !Number.isSafeInteger(row.amountCents) || row.amountCents <= 0
+        || !["cash", "transfer", "unknown"].includes(row.method)
+        || !isDateOnly(row.date) || typeof row.evidenceRef !== "string" || !row.evidenceRef.trim() || row.evidenceRef.length > 200
+        || typeof row.createdBy !== "string" || !row.createdBy.trim()
+        || typeof row.createdAt !== "string" || !Number.isFinite(Date.parse(row.createdAt))) {
+        throw new CloseSourcesConflict();
+      }
+      if (index > 0) {
+        const previous = rows[index - 1];
+        if (previous.amountCents !== row.amountCents || previous.method !== row.method) throw new CloseSourcesConflict();
+      }
+    }
+    latest.push(rows[rows.length - 1]);
+  }
+  return latest;
+}
+
+/** Append an owner-confirmed date without editing the original immutable receipt. */
+export async function confirmUndatedPaymentDate(input: {
+  storeId: string;
+  orderId: string;
+  paymentId: string;
+  date: string;
+  evidenceRef: string;
+  expectedRevision: number;
+}): Promise<void> {
+  const { db, auth } = getFirebase();
+  const actor = auth.currentUser?.uid;
+  if (!actor) throw new Error("Inicia sesión para confirmar la fecha del cobro.");
+  const dateParts = /^\d{4}-\d{2}-\d{2}$/.test(input.date) ? input.date.split("-").map(Number) : [];
+  const calendarDate = dateParts.length === 3 ? new Date(Date.UTC(dateParts[0], dateParts[1] - 1, dateParts[2])) : undefined;
+  const validDate = !!calendarDate && calendarDate.getUTCFullYear() === dateParts[0]
+    && calendarDate.getUTCMonth() === dateParts[1] - 1 && calendarDate.getUTCDate() === dateParts[2];
+  if (!validDate || !input.evidenceRef.trim() || input.evidenceRef.length > 200
+    || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0) {
+    throw new Error("Revisa la fecha y la referencia de evidencia.");
+  }
+  const revision = input.expectedRevision + 1;
+  const id = paymentDateConfirmationDocId(input.storeId, input.orderId, input.paymentId, revision);
+  const confirmationRef = doc(db, "paymentDateConfirmations", id);
+  const previousRef = input.expectedRevision > 0
+    ? doc(db, "paymentDateConfirmations", paymentDateConfirmationDocId(input.storeId, input.orderId, input.paymentId, input.expectedRevision))
+    : undefined;
+  const paymentRef = doc(db, "orders", input.orderId, "payments", input.paymentId);
+  await runTransaction(db, async (transaction) => {
+    const orderSnapshot = await transaction.get(doc(db, "orders", input.orderId));
+    const paymentSnapshot = await transaction.get(paymentRef);
+    const previousSnapshot = previousRef ? await transaction.get(previousRef) : undefined;
+    const existingSnapshot = await transaction.get(confirmationRef);
+    if (!orderSnapshot.exists() || orderSnapshot.data().storeId !== input.storeId
+      || !paymentSnapshot.exists() || existingSnapshot.exists()) {
+      if (existingSnapshot.exists()) {
+        const existing = existingSnapshot.data();
+        if (existing.date === input.date && existing.evidenceRef === input.evidenceRef.trim() && existing.createdBy === actor) return;
+      }
+      throw new CloseSourcesConflict();
+    }
+    const payment = paymentSnapshot.data();
+    const amountCents = signedAmountCents(payment.amount);
+    if (payment.storeId !== input.storeId || payment.orderId !== input.orderId || payment.kind !== "payment"
+      || payment.date || !Number.isSafeInteger(amountCents) || amountCents <= 0
+      || (payment.amountCents !== undefined && payment.amountCents !== amountCents)
+      || !["cash", "transfer", "unknown"].includes(payment.method)) {
+      throw new CloseSourcesConflict();
+    }
+    let supersedes: string | null = null;
+    if (previousRef) {
+      if (!previousSnapshot?.exists() || previousSnapshot.data().revision !== input.expectedRevision
+        || previousSnapshot.data().storeId !== input.storeId || previousSnapshot.data().orderId !== input.orderId
+        || previousSnapshot.data().paymentId !== input.paymentId || previousSnapshot.data().amountCents !== amountCents
+        || previousSnapshot.data().method !== payment.method) throw new CloseSourcesConflict();
+      supersedes = previousRef.id;
+    }
+    const record = {
+      id, storeId: input.storeId, kind: "payment_date_confirmation", orderId: input.orderId, paymentId: input.paymentId,
+      amountCents, method: payment.method, date: input.date, evidenceRef: input.evidenceRef.trim(),
+      revision, supersedes, createdAt: serverTimestamp(), createdBy: actor,
+    };
+    transaction.set(confirmationRef, record as unknown as Record<string, unknown>);
   });
 }
 
