@@ -16,10 +16,13 @@ contención, y pausa de features nuevas mientras exista daño activo.
 
 - **Contención específica del flujo inseguro** si es más rápida que un release
   (p. ej. deshabilitar el paso afectado). Preferible cuando existe.
-- **Rollback de Vercel** solo como contención de la APP: un rollback NO revierte
-  Firestore, reglas ni operaciones monetarias — cualquier reparación de datos es
-  un cambio separado, exacto y autorizado. La versión inmediatamente anterior
-  puede contener el mismo defecto: no presumirla segura.
+- **Rollback de Vercel** solo como contención de la APP y después de aplicar el
+  [procedimiento de recuperación parcial](partial-release-recovery.md): reconcilia
+  los cinco componentes, demuestra que el destino es compatible y reversible, y
+  obtiene autorización explícita del PO antes del despacho guardado por CI. No
+  se infiere que la versión inmediatamente anterior sea segura. Este rollback
+  NO revierte Firestore, reglas ni operaciones monetarias; cualquier reparación
+  de datos es un cambio separado, exacto y autorizado.
 - Respaldos: verificar el backup reciente ANTES de cualquier reparación.
 
 ## 3. El hotfix y su release
@@ -33,8 +36,8 @@ contención, y pausa de features nuevas mientras exista daño activo.
 3. Comprueba que el parche es compatible con las reglas, índices y esquema que ya están en producción. Si necesita cambiar alguno, usa el flujo de CI correspondiente. No leas ni escribas datos de producción desde desarrollo.
 4. **No publiques producción desde una estación local.** Sigue la ruta de GitHub Actions descrita en [el runbook de release](runbook-release-window.md); para Sev-1, despacha desde la punta de `main` con `release_production=true` y `sev1_reuse_ci=true` únicamente cuando el SHA exacto ya tenga build y suites obligatorias exitosos. El flujo conserva sus guards de release, despliegue de reglas, paridad y verificación. No ejecutes `firebase deploy`, `vercel deploy --prod` ni `vercel promote` localmente.
 
-Si un Sev-1 deja componentes en SHAs distintos, conserva el run y usa el [procedimiento de recuperación parcial](partial-release-recovery.md). Es diagnóstico y orientación; no autoriza mutaciones, excepciones ni restauraciones.
-5. Comprueba la versión en el dominio público y pide a la operadora que reintente su tarea conservando el borrador. Si la comprobación falla, vuelve al despliegue previo identificado y registra el resultado.
+Si un Sev-1 deja componentes en SHAs distintos, falla la comprobación posterior o la evidencia es desconocida/contradictoria, conserva el run, aplica **HOLD** y sigue el [procedimiento de recuperación parcial](partial-release-recovery.md). Ese procedimiento exige inventario fresco por componente, registro de las acciones previas y sus efectos, y nueva evaluación de compatibilidad e idempotencia; toda incógnita mantiene el HOLD. Es diagnóstico y evaluación de elegibilidad, no autorización de mutaciones, excepciones ni restauraciones.
+5. Comprueba la versión en el dominio público y pide a la operadora que reintente su tarea conservando el borrador solo después de reconciliar y validar el estado. Si la comprobación falla, aplica **HOLD**: no vuelvas al despliegue previo directamente. Usa el [procedimiento de recuperación parcial](partial-release-recovery.md); prueba incompatibilidad y reversibilidad para elegir rollback, prepara una reversión revisada en un PR hacia `main`, obtiene autorización explícita del PO y completa CI y los gates ordinarios de Release antes de cualquier despacho. Si compatibilidad, efectos previos o reversibilidad siguen desconocidos, no ejecutes el rollback y conserva el HOLD.
 6. Registra commit, versión, despliegue y evidencia. Abre o actualiza el PR que incorpora el parche a `main`. Incorpóralo antes de cualquier otra publicación que pudiera retirar la corrección. La integración sigue las revisiones del repositorio.
 
 Ejemplo: #391, versión 1.15.3. Se reprodujo el rechazo al sustituir colores de una ficha borrada, se publicó sobre la 1.15.1 y la operadora pudo guardar el pedido existente.
