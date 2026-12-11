@@ -1,5 +1,6 @@
 import type { Order, OrderIncident, OrderPayment } from "../types";
 import { incidentSaleAdjustmentCents, orderAmountCents } from "./orderMoney";
+import { moneyToCents } from "./money";
 import { creditFieldCents, effectiveOrderStatus, orderItems } from "./orders";
 
 export type SettlementProof =
@@ -74,7 +75,7 @@ export function orderSettlement(order: Order, payments: OrderPayment[], period: 
       continue;
     }
     paymentIds.add(row.id);
-    const cents = Math.round(Math.abs(row.amount) * 100) * Math.sign(row.amount);
+    const cents = moneyToCents(row.amount);
     if (!Number.isSafeInteger(cents) || (row.amountCents !== undefined && row.amountCents !== cents) ||
       (row.kind === "payment" ? cents <= 0 : row.kind !== "adjustment" || cents === 0)) {
       unverified = true;

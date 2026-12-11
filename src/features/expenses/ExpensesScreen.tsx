@@ -22,7 +22,7 @@ import {
 } from "../../design-system";
 import { formatDate } from "../../lib/dates";
 import { uid } from "../../lib/ids";
-import { sanitizeMoneyInput, formatMoneyExact } from "../../lib/money";
+import { moneyToCents, sanitizeMoneyInput, formatMoneyExact } from "../../lib/money";
 import { lastPaymentMethodUsed, PURCHASE_PAYMENT_METHOD_LABEL } from "../financial/position";
 import type { PurchasePaymentMethod } from "../../types";
 import { orderAmountCents } from "../../lib/orderMoney";
@@ -254,7 +254,7 @@ export function ExpensesScreen() {
               onChange={(e) => setQuantityText(e.target.value.replace(/[^0-9]/g, ""))}
               hint={amountText && Number(quantityText) > 0
                   ? (() => {
-                      const total = Math.round(Number(amountText) * 100);
+                      const total = moneyToCents(Number(amountText));
                       const units = Math.round(Number(quantityText));
                       if (units <= 0) return undefined;
                       const unitCost = Math.floor(total / units);
@@ -408,7 +408,7 @@ function AssignSheet({ expense, purchases, orders, onClose, onAssign }: {
     return (order?.items ?? []).map((item) => ({ lineId: item.lineId ?? "", name: item.productName, quantity: item.quantity, unitPriceCents: orderAmountCents(item.unitPrice) }));
   }, [kind, purchaseId, orderId, openPurchases, storeOrders]);
 
-  const amountCents = Math.round(Number(amountText) * 100);
+  const amountCents = moneyToCents(Number(amountText));
   const plan = mode === "units" || mode === "value" ? planAllocation(amountCents, targetLines, mode) : [];
 
   const valid = Number.isFinite(amountCents) && amountCents > 0 && amountCents <= pending

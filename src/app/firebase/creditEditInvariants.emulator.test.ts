@@ -154,26 +154,33 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("credit edit invariants wi
     expect(after?.revision).toBe(2); // nothing was written
   });
 
-  it("#524/#716: a converted order is read-only to direct SDK saves", async () => {
+  it("#524/#563/#716: converted orders are read-only to SDK saves with Puntos de venta guidance", async () => {
+    // OrderForm builds its payload WITHOUT convertedToPointId; the full-document
+    // write used to wipe the link, returning the order to «Falta cobrar».
+    // #563 tightened the contract further: a converted order is history, so
+    // the ordinary save (which the editor no longer offers) fails closed and
+    // the link keeps pointing at its point, untouched.
     const ref = doc(holder.db, "orders/inv366-o7");
     const before = (await getDoc(ref)).data();
     await expect(
       saveOrderWithStockTx({ uid: "inv366-user" } as never, asOrder("inv366-o7", [line("o7-a", 1000)]), 1, "mut-524-a")
-    ).rejects.toThrow();
-    expect((await getDoc(ref)).data()).toEqual(before);
+    ).rejects.toThrow(/se administra en Puntos de venta/);
+    const after = (await getDoc(ref)).data();
+    expect(after).toEqual(before);
+    expect(after?.convertedToPointId).toBe("inv366-point");
+    expect(after?.revision).toBe(1); // nothing moved
   });
 
-  it("#524: only the conversion callable can add or change the point link", async () => {
+  it("#524/#563: a save cannot move a converted order to another point", async () => {
+    // A payload claiming ANOTHER point cannot move a converted order: the
+    // save rejects outright (the rules repeat the lock on the field).
     const ref = doc(holder.db, "orders/inv366-o9");
     const before = (await getDoc(ref)).data();
     await expect(
       saveOrderWithStockTx(
-        { uid: "inv366-user" } as never,
-        asOrder("inv366-o9", [line("o9-a", 900)], { convertedToPointId: "another-point" }),
-        1,
-        "mut-524-b",
+        { uid: "inv366-user" } as never, asOrder("inv366-o9", [line("o9-a", 900)], { convertedToPointId: "another-point" }), 1, "mut-524-b"
       )
-    ).rejects.toThrow();
+    ).rejects.toThrow(/se administra en Puntos de venta/);
     expect((await getDoc(ref)).data()).toEqual(before);
     // An ordinary order stays ordinary: the doc never had a link to carry.
     await saveOrderWithStockTx(

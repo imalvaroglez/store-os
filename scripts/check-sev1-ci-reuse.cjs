@@ -1,9 +1,7 @@
 #!/usr/bin/env node
-// #227 — Sev 1 same-SHA CI reuse guard. A Sev-1 release dispatch may skip the
-// ~12-minute suites ONLY when the exact commit being dispatched already passed
-// them on a push to main. This script FAILS CLOSED: any missing evidence, any
-// mismatch, any doubt → exit 1 → no deploy (deploy/deploy-rules gate on this
-// job's success).
+// #227/#317 — same-SHA CI reuse guard. A release dispatch may skip the suites
+// ONLY when the exact current main commit already passed them on a push to
+// main. This script FAILS CLOSED: missing evidence or mismatch → no deploy.
 //
 // What it proves before allowing reuse:
 //   1. --sha is a full 40-char commit id.
@@ -231,5 +229,5 @@ if (process.argv.includes("--self-test")) {
 }
 
 main().catch((error) => {
-  failWith(`Fallo la verificación Sev-1: ${error && error.message ? error.message : error}`);
+  failWith(`Fallo la verificación de reuso de CI: ${error && error.message ? error.message : error}`);
 });
