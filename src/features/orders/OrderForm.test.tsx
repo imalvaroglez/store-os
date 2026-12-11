@@ -3,6 +3,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../design-system";
+import { InsufficientStockError } from "../../app/firebase/firestoreData";
 import { OrderForm } from "./OrderForm";
 import * as incidentDiagnostics from "../../app/firebase/incidentDiagnostics";
 import type { Order, Purchase } from "../../types";
@@ -329,6 +330,132 @@ describe("retrying a new order after an interruption", () => {
     expect(screen.getByDisplayValue("Anillo")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("button", { name: "Guardar pedido" })).toBeEnabled());
     rendered.unmount();
+  });
+
+  it("adds only a sanitized persistence code to a failed-save message", async () => {
+    localStorage.clear();
+    mockUpsertOrder.mockReset().mockRejectedValueOnce(Object.assign(new Error("private error detail"), { code: "firestore/permission-denied" }));
+    const order = { id: "failed-save-code", storeId: "store_olivia", customerId: "customer_1", items: [{ productName: "Anillo", quantity: 1, unitPrice: 50, subtotal: 50 }], deposit: 0, orderStatus: "asked" as const, paymentStatus: "unpaid" as const, schemaVersion: 2, createdAt: "2026-01-01", updatedAt: "2026-01-01" };
+    render(<ToastProvider><OrderForm order={order} isNew onDone={() => {}} /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
+    expect(await screen.findByText(/Referencia técnica: firestore\/permission-denied/)).toBeInTheDocument();
+    expect(screen.queryByText("private error detail")).toBeNull();
+    expect(screen.getByText(/borrador en este dispositivo/)).toBeInTheDocument();
+  });
+});
+
+describe("availability rejection while recovering an order draft", () => {
+  it("explains the exact out-of-stock line and keeps the recovered capture", async () => {
+    localStorage.clear();
+    const previousProducts = state.products;
+    const freshProduct = {
+      ...previousProducts[0],
+      id: "newly_added_783",
+      name: "Anillo nuevo",
+      sku: "QA-783-NEW",
+      quantityOnHand: 0,
+      prices: { t_retail: 120, t_girly: 90 },
+    } as typeof previousProducts[number];
+    state.products = [...previousProducts, freshProduct];
+    mockUpsertOrder.mockReset().mockRejectedValueOnce(
+      new InsufficientStockError([{ productId: freshProduct.id, missing: 1 }])
+    );
+
+    const order = {
+      id: "recovered-availability-783",
+      storeId: "store_olivia",
+      customerId: "customer_1",
+      items: [{ lineId: "old-line", productId: previousProducts[0].id, productName: previousProducts[0].name, quantity: 1, unitPrice: 100, subtotal: 100 }],
+      deposit: 0,
+      orderStatus: "asked" as const,
+      paymentStatus: "unpaid" as const,
+      schemaVersion: 2,
+      revision: 3,
+      installments: { count: 2, frequency: "monthly", firstDueDate: "2026-12-20", agreedAt: "2026-12-01T10:00:00.000Z", agreedBy: "uid_test" },
+      installmentsReservedAt: "2026-12-01T10:00:00.000Z",
+      createdAt: "2026-12-01T10:00:00.000Z",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+    } as unknown as Order;
+    const { orderDraftKey, saveOrderDraft } = await import("./orderDraft");
+    const key = orderDraftKey(order.storeId, order.id, false, "uid_test");
+    saveOrderDraft(key, {
+      orderUpdatedAt: order.updatedAt,
+      expectedRevision: order.revision,
+      savedAt: "2026-12-09T10:00:00.000Z",
+      customerId: "customer_1",
+      customerQuery: "Cliente Olivia",
+      lines: [
+        { key: "old-line", lineId: "old-line", productId: previousProducts[0].id, productName: previousProducts[0].name, productQuery: previousProducts[0].name, quantity: 1, quantityText: "1", unitPrice: 100, unitPriceText: "100", costText: "" },
+        { key: "fresh-line", productId: freshProduct.id, productName: freshProduct.name, productQuery: freshProduct.name, quantity: 1, quantityText: "1", unitPrice: 120, unitPriceText: "120", costText: "" },
+      ],
+      deposit: "0",
+      promisedDate: "",
+      orderStatus: "asked",
+      notes: "Conservar mientras se surte la pieza",
+      installmentsOn: true,
+      cuotasText: "2",
+      frequency: "monthly",
+      firstDueDate: "2026-12-20",
+    });
+
+    const onDone = vi.fn();
+    try {
+      render(<ToastProvider><OrderForm order={order} onDone={onDone} /></ToastProvider>);
+      expect(screen.getByText("Borrador recuperado")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
+
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(/artículo 2 \(Anillo nuevo\)/i);
+      expect(alert).toHaveTextContent(/falta 1 pieza/i);
+      expect(alert).toHaveTextContent(/Tu captura quedó guardada en este dispositivo/i);
+      expect(alert).not.toHaveTextContent(/No se pudo guardar el pedido/i);
+      expect(onDone).not.toHaveBeenCalled();
+      expect(JSON.parse(localStorage.getItem(key) ?? "{}")).toMatchObject({
+        notes: "Conservar mientras se surte la pieza",
+        lines: expect.arrayContaining([expect.objectContaining({ productId: freshProduct.id })]),
+      });
+    } finally {
+      state.products = previousProducts;
+      mockUpsertOrder.mockReset().mockResolvedValue(undefined);
+      localStorage.clear();
+    }
+  });
+
+  it("does not claim an unavailable local write preserved the capture", async () => {
+    localStorage.clear();
+    mockUpsertOrder.mockReset().mockRejectedValueOnce(
+      new InsufficientStockError([{ productId: "prod_olivia_1", missing: 1 }])
+    );
+    const order = {
+      id: "storage-failure-783",
+      storeId: "store_olivia",
+      customerId: "customer_1",
+      items: [{ lineId: "line-1", productId: "prod_olivia_1", productName: "Arete dorado", quantity: 1, unitPrice: 100, subtotal: 100 }],
+      deposit: 20,
+      orderStatus: "asked" as const,
+      paymentStatus: "partial" as const,
+      schemaVersion: 2,
+      installments: { count: 2, frequency: "monthly" as const, firstDueDate: "2026-12-20", agreedAt: "2026-12-01T10:00:00.000Z", agreedBy: "uid_test" },
+      installmentsReservedAt: "2026-12-01T10:00:00.000Z",
+      createdAt: "2026-12-01T10:00:00.000Z",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+    } as unknown as Order;
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Quota exceeded", "QuotaExceededError");
+    });
+
+    try {
+      render(<ToastProvider><OrderForm order={order} onDone={() => {}} /></ToastProvider>);
+      fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(/No hay existencias suficientes/i);
+      expect(alert).not.toHaveTextContent(/captura quedó guardada en este dispositivo/i);
+      expect(alert).toHaveTextContent(/Mantén esta pantalla abierta y vuelve a intentar/i);
+    } finally {
+      setItem.mockRestore();
+      mockUpsertOrder.mockReset().mockResolvedValue(undefined);
+      localStorage.clear();
+    }
   });
 });
 

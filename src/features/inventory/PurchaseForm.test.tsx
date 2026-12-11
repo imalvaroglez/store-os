@@ -707,26 +707,84 @@ describe("#461 talla comprada — combinación exacta en compras", () => {
     });
   };
 
-  it("elegir el color con tallas ofrece SOLO sus tallas y guarda la combinación exacta", () => {
+  it("una compra recuperada sin selección muestra estado vacío y recibe la combinación exacta", async () => {
     openSized();
-    fireEvent.change(screen.getByLabelText("Color comprado", { exact: false }), { target: { value: "v_gold" } });
-    const talla = screen.getByLabelText("Talla comprada", { exact: false });
+    const color = screen.getByLabelText("Color comprado", { exact: false }) as HTMLSelectElement;
+    expect(color.value).toBe("");
+    expect(within(color).getByRole("option", { name: "Elige un color" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Recibir mercancía" })).toBeDisabled();
+    fireEvent.change(color, { target: { value: "v_gold" } });
+    const talla = screen.getByLabelText("Talla comprada", { exact: false }) as HTMLSelectElement;
+    expect(talla.value).toBe("");
+    expect(within(talla).getByRole("option", { name: "Elige una talla" })).toBeInTheDocument();
     expect(within(talla as HTMLElement).queryByRole("option", { name: "8" })).toBeNull(); // Plateado · 8 no existe
     fireEvent.change(talla, { target: { value: "s7" } });
-    fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
-    void waitFor(() => expect(upsertPurchase).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole("button", { name: "Recibir mercancía" }));
+    await waitFor(() => expect(receivePurchase).toHaveBeenCalledOnce());
     expect(upsertPurchase.mock.calls[0][0].lines[0]).toMatchObject({ variantId: "v_gold", variantSizeId: "s7" });
+    expect(receivePurchase.mock.calls[0][0].lines[0]).toMatchObject({ variantId: "v_gold", variantSizeId: "s7" });
   });
 
-  it("cambiar de color limpia la talla (la talla pertenece al color elegido)", () => {
+  it("cambiar de color limpia la talla (la talla pertenece al color elegido)", async () => {
     openSized();
     fireEvent.change(screen.getByLabelText("Color comprado", { exact: false }), { target: { value: "v_gold" } });
     fireEvent.change(screen.getByLabelText("Talla comprada", { exact: false }), { target: { value: "s6" } });
     fireEvent.change(screen.getByLabelText("Color comprado", { exact: false }), { target: { value: "v_silver" } });
     expect(screen.queryByLabelText("Talla comprada", { exact: false })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
-    void waitFor(() => expect(upsertPurchase).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole("button", { name: "Recibir mercancía" }));
+    await waitFor(() => expect(receivePurchase).toHaveBeenCalledOnce());
     expect(upsertPurchase.mock.calls[0][0].lines[0]).toMatchObject({ variantId: "v_silver", variantSizeId: undefined });
+    expect(receivePurchase.mock.calls[0][0].lines[0]).toMatchObject({ variantId: "v_silver", variantSizeId: undefined });
+  });
+
+  it("dos tickets exigen corregir cada color y reciben las variantes registradas", async () => {
+    open({
+      ...purchase(),
+      tickets: [{ id: "a", folio: "A", totalConfirmed: 100 }, { id: "b", folio: "B", totalConfirmed: 200 }],
+      lines: [
+        { lineId: "line-a", ticketId: "a", productId: "sol", name: "Anillo A", quantity: 1, unitCost: 100 },
+        { lineId: "line-b", ticketId: "b", productId: "sol", name: "Anillo B", quantity: 2, unitCost: 100 },
+      ],
+      subtotal: 300,
+      totalConfirmed: 300,
+    });
+    expect(screen.getByRole("button", { name: "Recibir mercancía" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Color comprado", { exact: false }), { target: { value: "v_silver" } });
+    fireEvent.click(screen.getByRole("tab", { name: /#B/ }));
+    const hiddenTicketColor = screen.getByLabelText("Color comprado", { exact: false }) as HTMLSelectElement;
+    expect(hiddenTicketColor.value).toBe("");
+    expect(screen.getByRole("button", { name: "Recibir mercancía" })).toBeDisabled();
+    fireEvent.change(hiddenTicketColor, { target: { value: "v_silver" } });
+    fireEvent.click(screen.getByRole("button", { name: "Recibir mercancía" }));
+    await waitFor(() => expect(receivePurchase).toHaveBeenCalledOnce());
+    expect(receivePurchase.mock.calls[0][0].lines.map((line: Purchase["lines"][number]) => [line.ticketId, line.variantId]))
+      .toEqual([["a", "v_silver"], ["b", "v_silver"]]);
+  });
+});
+
+describe("#785 selector de color para producto de una sola variante", () => {
+  it("no muestra el primer color como elegido y permite recibir tras confirmarlo", async () => {
+    const singleColor = {
+      id: "single", storeId: "olivia", name: "Pulsera simple", cost: 40, createdAt: "", updatedAt: "",
+      variants: [{ id: "silver-only", color: "Silver", sku: "PUL-S", cost: 40, quantityOnHand: 0, photos: [], createdAt: "", updatedAt: "" }],
+    };
+    state.products.push(singleColor as never);
+    try {
+      open({
+        ...purchase(),
+        lines: [{ lineId: "single-line", productId: "single", name: "Pulsera simple", quantity: 4, unitCost: 16.45 }],
+      });
+      const color = screen.getByLabelText("Color comprado", { exact: false }) as HTMLSelectElement;
+      expect(color.value).toBe("");
+      expect(within(color).getByRole("option", { name: "Elige un color" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Recibir mercancía" })).toBeDisabled();
+      fireEvent.change(color, { target: { value: "silver-only" } });
+      fireEvent.click(screen.getByRole("button", { name: "Recibir mercancía" }));
+      await waitFor(() => expect(receivePurchase).toHaveBeenCalledOnce());
+      expect(receivePurchase.mock.calls[0][0].lines[0]).toMatchObject({ productId: "single", variantId: "silver-only" });
+    } finally {
+      state.products.splice(state.products.indexOf(singleColor as never), 1);
+    }
   });
 });
 

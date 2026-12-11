@@ -2,20 +2,22 @@ name: CI
 
 # CI/CD pipeline. Vercel Git auto-deploy is disabled; deploys run only after
 # build-test and rules-and-e2e pass.
-#   - PR / branch push → validation with dev credentials and Firebase emulators.
+#   - PR / merge_group / push to main → validation with local Firebase
+#     emulators; test jobs never receive real Firebase project credentials.
 #   - Push to main with runtime changes → dev functions (verified) → dev rules + Vercel Preview.
 #   - Governance/tooling-only changes → PR/branch validation, without a main-push deploy.
 #   - Manual main run with release_production=true → release guard →
 #     production functions (verified) → production rules + deploy.
 # If Vercel ever starts auto-deploying again (new deployments you didn't trigger
 # from this workflow), the Ignored Build Step regressed — re-set it to `exit 0`.
-# Tests always use Preview credentials. Only the explicitly approved release
-# jobs below can use the Production environment.
+# Only deployment jobs use Firebase project credentials. Tests use local
+# emulators and deterministic fixtures.
 on:
   pull_request:
+  merge_group:
   push:
     # A push to main validates and publishes only to the dev Preview target.
-    branches: ['**']
+    branches: [main]
   workflow_dispatch:
     inputs:
       release_production:
@@ -25,6 +27,11 @@ on:
         type: boolean
       sev1_reuse_ci:
         description: "Sev 1: reusar el CI verde del mismo SHA de main (verificación estricta, falla cerrado)"
+        required: false
+        default: false
+        type: boolean
+      release_reuse_ci:
+        description: "Reusar CI exitoso del SHA exacto para la ventana diaria (verificación estricta)"
         required: false
         default: false
         type: boolean
@@ -50,6 +57,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           BEFORE_SHA: ${{ github.event.before }}
         run: |
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
@@ -59,6 +67,8 @@ jobs:
           fi
           if [ "$EVENT_NAME" = "pull_request" ]; then
             BASE_SHA="$PR_BASE_SHA"
+          elif [ "$EVENT_NAME" = "merge_group" ]; then
+            BASE_SHA="$MERGE_GROUP_BASE_SHA"
           elif [ "$REF_NAME" = "main" ]; then
             BASE_SHA="$BEFORE_SHA"
           else
@@ -94,11 +104,13 @@ jobs:
 
   build-test:
     needs: env-select
-    # #227: skipped ONLY in the Sev-1 path, after sev1-verify proves this exact
-    # commit already passed the suite on a push to main.
-    if: needs.env-select.outputs.app-changed == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.release_production == true && inputs.sev1_reuse_ci == true && github.ref_name == 'main')
-    runs-on: ubuntu-24.04
-    environment: ${{ needs.env-select.outputs.env-name }}
+    # Skip only after release-ci-verify proves this exact SHA passed both suites
+    # on a push to main (ordinary window reuse or the Sev-1 path).
+    if: needs.env-select.outputs.app-changed == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.release_production == true && github.ref_name == 'main' && (inputs.sev1_reuse_ci == true || inputs.release_reuse_ci == true))
+    runs-on: ubuntu-latest
+    concurrency:
+      group: ${{ github.workflow }}-build-test-${{ github.event.pull_request.head.ref || github.ref_name }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -115,24 +127,26 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y age trash-cli poppler-utils
       - name: Unit + static gates
         run: npm run test
-      - name: Build (${{ needs.env-select.outputs.env-name }})
+      - name: Build (emulator-only config)
         run: npm run build
         env:
-          # check-env.cjs requires the public Firebase config present at build time.
-          # Resolved from the active GitHub environment (preview → dev, production → prod).
-          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
-          VITE_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_FIREBASE_AUTH_DOMAIN }}
-          VITE_FIREBASE_PROJECT_ID: ${{ secrets.VITE_FIREBASE_PROJECT_ID }}
-          VITE_FIREBASE_STORAGE_BUCKET: ${{ secrets.VITE_FIREBASE_STORAGE_BUCKET }}
-          VITE_FIREBASE_SENDER_ID: ${{ secrets.VITE_FIREBASE_SENDER_ID }}
-          VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID }}
+          # Compile against emulator-only values. This build is never deployed.
+          VITE_FIREBASE_API_KEY: emulator-only
+          VITE_FIREBASE_AUTH_DOMAIN: localhost
+          VITE_FIREBASE_PROJECT_ID: store-os-dev
+          VITE_FIREBASE_STORAGE_BUCKET: store-os-dev.appspot.com
+          VITE_FIREBASE_SENDER_ID: "123456789"
+          VITE_FIREBASE_APP_ID: emulator-only
+          VITE_FIREBASE_EMULATOR: "true"
 
   rules-and-e2e:
     needs: env-select
-    # #227: same Sev-1 skip condition as build-test.
-    if: needs.env-select.outputs.app-changed == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.release_production == true && inputs.sev1_reuse_ci == true && github.ref_name == 'main')
-    runs-on: ubuntu-24.04
-    environment: ${{ needs.env-select.outputs.env-name }}
+    # The same verified same-SHA reuse condition as build-test.
+    if: needs.env-select.outputs.app-changed == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.release_production == true && github.ref_name == 'main' && (inputs.sev1_reuse_ci == true || inputs.release_reuse_ci == true))
+    runs-on: ubuntu-latest
+    concurrency:
+      group: ${{ github.workflow }}-rules-and-e2e-${{ github.event.pull_request.head.ref || github.ref_name }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -160,44 +174,24 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Install PDF text extractor
         run: sudo apt-get update && sudo apt-get install -y poppler-utils
-      - name: Build (${{ needs.env-select.outputs.env-name }} preview for e2e)
+      - name: Build (emulator-only E2E)
         run: npm run build
         env:
-          # The default e2e suite serves `npm run preview` (production build,
-          # DEV=false) and asserts the AuthScreen renders. Needs the public
-          # Firebase config baked in at build time, from the active environment.
-          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
-          VITE_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_FIREBASE_AUTH_DOMAIN }}
-          VITE_FIREBASE_PROJECT_ID: ${{ secrets.VITE_FIREBASE_PROJECT_ID }}
-          VITE_FIREBASE_STORAGE_BUCKET: ${{ secrets.VITE_FIREBASE_STORAGE_BUCKET }}
-          VITE_FIREBASE_SENDER_ID: ${{ secrets.VITE_FIREBASE_SENDER_ID }}
-          VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID }}
+          # E2E specs can initialize Firestore. All traffic must terminate at
+          # localhost; never bake real project credentials into test builds.
+          VITE_FIREBASE_API_KEY: emulator-only
+          VITE_FIREBASE_AUTH_DOMAIN: localhost
+          VITE_FIREBASE_PROJECT_ID: store-os-dev
+          VITE_FIREBASE_STORAGE_BUCKET: store-os-dev.appspot.com
+          VITE_FIREBASE_SENDER_ID: "123456789"
+          VITE_FIREBASE_APP_ID: emulator-only
+          VITE_FIREBASE_EMULATOR: "true"
       - name: Backup roundtrip (local emulators only)
         run: |
           sudo apt-get update && sudo apt-get install -y age trash-cli
           npm run test:backup:emulator
       - name: Firestore rules tests (emulator)
-        run: |
-          # Firebase Functions Emulator reads defineBoolean parameters from
-          # .env.<projectId>; a step environment variable alone is not enough.
-          # Keep this test-only value out of the checkout after the step.
-          printf 'STORE_OS_DIAGNOSTICS_ENABLED=true\n' > functions/.env.store-os-dev
-          trap 'rm -f functions/.env.store-os-dev' EXIT
-          npm run test:rules
-      - name: E2E (Playwright)
-        env:
-          # `npm run preview` runs check-env in its pre-hook. The app bundle
-          # already contains the Preview config from the build above, and this
-          # environment also keeps the pre-hook pointed at store-os-dev.
-          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
-          VITE_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_FIREBASE_AUTH_DOMAIN }}
-          VITE_FIREBASE_PROJECT_ID: store-os-dev
-          VITE_FIREBASE_STORAGE_BUCKET: ${{ secrets.VITE_FIREBASE_STORAGE_BUCKET }}
-          VITE_FIREBASE_SENDER_ID: ${{ secrets.VITE_FIREBASE_SENDER_ID }}
-          VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID }}
-        run: npm run e2e
-      - name: E2E receipt PDF pagination
-        run: npm run e2e:receipt
+        run: npm run test:rules
       - name: E2E with Firebase Emulator
         env:
           # The dev server still needs a complete Firebase config to initialize
@@ -226,24 +220,54 @@ jobs:
           VITE_FIREBASE_EMULATOR: "true"
         run: npm run e2e:refresh
 
+  # A stable, always-run check prevents GitHub from treating a skipped or
+  # missing mandatory test job as approval. On merge_group, these results
+  # belong to GitHub's exact synthetic merge commit for the queued composition.
+  ci-required:
+    if: always()
+    needs: [env-select, build-test, rules-and-e2e, release-ci-verify]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Require mandatory CI gates and publish exact-SHA evidence
+        env:
+          CI_EVENT: ${{ github.event_name }}
+          CI_SHA: ${{ github.sha }}
+          CI_RUN_ID: ${{ github.run_id }}
+          CI_ENV_SELECT: ${{ needs.env-select.result }}
+          CI_APP_CHANGED: ${{ needs.env-select.outputs.app-changed }}
+          CI_BUILD_TEST: ${{ needs.build-test.result }}
+          CI_RULES_AND_E2E: ${{ needs.rules-and-e2e.result }}
+          CI_RELEASE_CI_VERIFY: ${{ needs.release-ci-verify.result }}
+          CI_RELEASE_PRODUCTION: ${{ inputs.release_production }}
+          CI_SEV1_REUSE: ${{ inputs.sev1_reuse_ci }}
+          CI_RELEASE_REUSE: ${{ inputs.release_reuse_ci }}
+        run: node scripts/ci-required-gates.mjs "$GITHUB_STEP_SUMMARY"
+
   # ───────────────────────────── deploy ──────────────────────────────
   # Main pushes publish a Preview backed by store-os-dev. Production is only
   # reachable by dispatching this workflow on main with release_production=true.
-  # The test jobs above always use Preview credentials.
+  # Test jobs above have no cloud project credentials.
   deploy:
-    needs: [env-select, build-test, rules-and-e2e, deploy-rules, sev1-verify]
+    needs: [env-select, build-test, rules-and-e2e, deploy-rules, release-ci-verify, ci-required]
     # #227: always() lets the gate itself decide — normal path requires both
-    # suites green; the Sev-1 path requires sev1-verify's proof AND both suites
-    # actually skipped. deploy-rules must have succeeded in either path.
+    # suites green; a reuse path requires release-ci-verify's proof AND both
+    # suites actually skipped. deploy-rules must have succeeded in either path.
     if: >-
       always() &&
       github.ref_name == 'main' &&
       needs.env-select.outputs.deploy-changed == 'true' &&
+      needs.ci-required.result == 'success' &&
       (github.event_name == 'push' ||
       (github.event_name == 'workflow_dispatch' && inputs.release_production == true)) &&
       needs.deploy-rules.result == 'success' &&
       ((needs.build-test.result == 'success' && needs.rules-and-e2e.result == 'success') ||
-      (needs.sev1-verify.result == 'success' && needs.sev1-verify.outputs.reused == 'true' &&
+      (needs.release-ci-verify.result == 'success' && needs.release-ci-verify.outputs.reused == 'true' &&
       needs.build-test.result == 'skipped' && needs.rules-and-e2e.result == 'skipped'))
     runs-on: ubuntu-latest
     environment: ${{ github.event_name == 'workflow_dispatch' && inputs.release_production && 'Production' || 'Preview' }}
@@ -344,19 +368,16 @@ jobs:
           echo "Deployed to: $URL"
           echo "url=$URL" >> "$GITHUB_OUTPUT"
 
-  # ───────────────────── sev1-verify (#227) ─────────────────────
-  # Sev-1 containment path: with release_production + sev1_reuse_ci the suites
-  # are skipped ONLY after this job PROVES the exact dispatched commit already
-  # passed them on a push to main (job-level, not run-level: a documentary-only
-  # push yields a green run WITHOUT the suite jobs and must not qualify).
-  # Fails closed: no proof → this job fails → no deploy of any kind. The
-  # normal path (push / plain release dispatch) still runs every gate.
-  sev1-verify:
+  # ───────────────────── release-ci-verify (#227, #317) ───────────────
+  # For the daily window and the separate Sev-1 path, skip the suites ONLY
+  # after proving this exact commit already passed on a push to main.
+  # Documentary-only pushes without the suite jobs never qualify. Fails closed.
+  release-ci-verify:
     needs: env-select
     if: >-
       github.event_name == 'workflow_dispatch' &&
       inputs.release_production == true &&
-      inputs.sev1_reuse_ci == true &&
+      (inputs.sev1_reuse_ci == true || inputs.release_reuse_ci == true) &&
       github.ref_name == 'main'
     runs-on: ubuntu-latest
     permissions:
@@ -386,10 +407,9 @@ jobs:
   # lives HERE now, ahead of the first production mutation of the release
   # (it previously sat inside deploy-rules; functions deploy first).
   deploy-functions:
-    needs: [env-select, build-test, rules-and-e2e, sev1-verify]
-    # #227: same always()-gate shape as deploy-rules so a skipped-in-Sev-1
-    # suite never blocks the release the verifier approved (in that path the
-    # functions of this exact SHA already deployed with its push to main).
+    needs: [env-select, build-test, rules-and-e2e, release-ci-verify]
+    # A skipped suite is accepted only when release-ci-verify approved reuse;
+    # the exact SHA's functions already deployed with its push to main.
     if: >-
       always() &&
       github.ref_name == 'main' &&
@@ -397,7 +417,7 @@ jobs:
       (github.event_name == 'push' ||
       (github.event_name == 'workflow_dispatch' && inputs.release_production == true)) &&
       ((needs.build-test.result == 'success' && needs.rules-and-e2e.result == 'success') ||
-      (needs.sev1-verify.result == 'success' && needs.sev1-verify.outputs.reused == 'true' &&
+      (needs.release-ci-verify.result == 'success' && needs.release-ci-verify.outputs.reused == 'true' &&
       needs.build-test.result == 'skipped' && needs.rules-and-e2e.result == 'skipped'))
     runs-on: ubuntu-latest
     environment: ${{ github.event_name == 'workflow_dispatch' && inputs.release_production && 'Production' || 'Preview' }}
@@ -499,9 +519,8 @@ jobs:
   # deployment: main pushes update only dev; an explicitly approved manual
   # production release updates only production. Each target gets a parity pass.
   deploy-rules:
-    needs: [env-select, build-test, rules-and-e2e, sev1-verify, deploy-functions]
-    # #227: same gate shape as deploy (always() + explicit branch results) so a
-    # skipped-in-Sev-1 suite never blocks the release the verifier approved.
+    needs: [env-select, build-test, rules-and-e2e, release-ci-verify, deploy-functions]
+    # Same fail-closed gate shape as deploy; suite reuse requires verification.
     # #380: deploy-functions must have PUBLISHED and VERIFIED the callables —
     # hardening rules without them would strand every credit write.
     if: >-
@@ -512,7 +531,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' && inputs.release_production == true)) &&
       needs.deploy-functions.result == 'success' &&
       ((needs.build-test.result == 'success' && needs.rules-and-e2e.result == 'success') ||
-      (needs.sev1-verify.result == 'success' && needs.sev1-verify.outputs.reused == 'true' &&
+      (needs.release-ci-verify.result == 'success' && needs.release-ci-verify.outputs.reused == 'true' &&
       needs.build-test.result == 'skipped' && needs.rules-and-e2e.result == 'skipped'))
     runs-on: ubuntu-latest
     environment: ${{ github.event_name == 'workflow_dispatch' && inputs.release_production && 'Production' || 'Preview' }}

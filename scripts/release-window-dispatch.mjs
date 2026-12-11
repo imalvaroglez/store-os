@@ -4,6 +4,7 @@
 // credentials, no real dispatch). Invoked by the workflow as:
 //   node scripts/release-window-dispatch.mjs
 // Env: GH_TOKEN (passthrough), FROZEN_SHA (the frozen candidate),
+//      RELEASE_REUSE_CI=true only after the exact-SHA verifier approved reuse,
 //      GITHUB_OUTPUT / GITHUB_STEP_SUMMARY (Actions files),
 //      RELEASE_WINDOW_POLL_SECONDS (default 10) and
 //      RELEASE_WINDOW_POLL_ATTEMPTS (default 30) — test knobs only.
@@ -64,7 +65,9 @@ function main() {
 
   // 1) Dispatch by BRANCH (ci.yml deploy jobs require ref_name == 'main');
   //    the freeze is verified below against the run the URL resolves to.
-  const dispatch = gh(["workflow", "run", "ci.yml", "--ref", "main", "-f", "release_production=true"]);
+  const dispatchArgs = ["workflow", "run", "ci.yml", "--ref", "main", "-f", "release_production=true"];
+  if (process.env.RELEASE_REUSE_CI === "true") dispatchArgs.push("-f", "release_reuse_ci=true");
+  const dispatch = gh(dispatchArgs);
   if (dispatch.status !== 0) {
     failClosed(`El despacho de ci.yml falló: ${dispatch.stderr || dispatch.stdout}`);
   }
