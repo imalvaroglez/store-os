@@ -22,7 +22,13 @@ export function evaluateReleaseReviewGate(pullRequests: ReleasePullRequest[]): {
   blockers: string[];
 };
 
-export function isNonProductReleasePull(files: Array<string | { filename?: string }>): boolean;
+export function isNonProductReleasePull(files: Array<string | { filename?: string; status?: string }>): boolean;
+
+export function financialClassesFromReview(body: string): string[];
+
+export function dedupeMergedPulls<T extends { number: number }>(entries: T[]): T[];
+
+export function changedFilesFromNameStatus(output: string): Array<{ status: string; filename: string }>;
 
 export function linkedIssueNumbers(body: string): number[];
 

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { evaluateReleaseReviewGate, financialClassForPullData, isNonProductReleasePull, linkedIssueNumbers, type ReleasePullRequest } from "../../scripts/release-review-gate.mjs";
+import { changedFilesFromNameStatus, dedupeMergedPulls, evaluateReleaseReviewGate, financialClassForPullData, financialClassesFromReview, isNonProductReleasePull, linkedIssueNumbers, type ReleasePullRequest } from "../../scripts/release-review-gate.mjs";
 
 const headSha = "a".repeat(40);
 let nextReviewId = 1;
@@ -43,6 +43,28 @@ describe("release review gate", () => {
     expect(isNonProductReleasePull(["package.json", "src/releases/releases.json"])).toBe(true);
     expect(isNonProductReleasePull(["src/app/firebase/firestoreData.ts", "LOOPS.md"])).toBe(false);
     expect(isNonProductReleasePull([])).toBe(false);
+  });
+
+  it("trata cada marcador financiero como una evidencia independiente", () => {
+    expect(financialClassesFromReview("Store-OS-Financial-Class: F3\nStore-OS-Financial-Class: F3")).toEqual(["F3", "F3"]);
+    expect(financialClassesFromReview("Store-OS-Financial-Class: F3\n\nStore-OS-Financial-Class: F2")).toEqual(["F3", "F2"]);
+  });
+
+  it("conserva la fusión más reciente si una PR aparece más de una vez en el lote", () => {
+    const recent = { number: 900, mergeSha: "new-merge", headSha: "new-head" };
+    const old = { number: 900, mergeSha: "old-merge", headSha: "old-head" };
+    expect(dedupeMergedPulls([recent, old])).toEqual([recent]);
+  });
+
+  it("no exime un renombre de código hacia docs como cambio solo documental", () => {
+    const files = changedFilesFromNameStatus("R100\0src/critical.ts\0docs/critical.md\0M\0docs/runbook.md\0");
+    expect(files).toEqual([
+      { status: "R100", filename: "src/critical.ts" },
+      { status: "R100", filename: "docs/critical.md" },
+      { status: "M", filename: "docs/runbook.md" },
+    ]);
+    expect(isNonProductReleasePull(files)).toBe(false);
+    expect(isNonProductReleasePull([{ status: "modified", filename: "docs/runbook.md" }])).toBe(true);
   });
 
   it("lee todas las historias citadas en la línea Refs", () => {
@@ -231,5 +253,20 @@ describe("release review gate", () => {
       review("release", "release-reviewer", "APPROVED"),
     ];
     expect(evaluateReleaseReviewGate([candidate({ financialClass: "F3", reviews })])).toEqual({ eligible: true, blockers: [] });
+  });
+
+  it.each([
+    "Store-OS-Financial: APPROVED\nStore-OS-Financial-Class: F3\nStore-OS-Financial-Class: F3\nStore-OS-Session: 00000000-0000-4000-8000-000000000043",
+    "Store-OS-Financial: APPROVED\nStore-OS-Financial-Class: F3\nStore-OS-Financial-Class: F2\nStore-OS-Session: 00000000-0000-4000-8000-000000000043",
+  ])("rechaza dictámenes financieros con marcadores duplicados o discordantes", (financialBody) => {
+    const reviews = [
+      review("code", "code-reviewer", "APPROVED"),
+      review("ux", "ux-reviewer", "APPROVED"),
+      { ...review("financial", "financial-reviewer", "APPROVED"), body: financialBody },
+      review("release", "release-reviewer", "APPROVED"),
+    ];
+    const result = evaluateReleaseReviewGate([candidate({ financialClass: "F3", reviews })]);
+    expect(result.eligible).toBe(false);
+    expect(result.blockers).toContain("PR #900: falta dictamen de Integridad Financiera aprobado en el head SHA actual para F3");
   });
 });

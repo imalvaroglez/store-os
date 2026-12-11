@@ -13,7 +13,7 @@ const ROLE_MARKERS = Object.freeze({
 const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REVIEW_SESSION_MARKER = /(?:^|\n)\s*Store-OS-Session:\s*([0-9a-f-]{36})\s*(?:\n|$)/i;
 const DEVELOPMENT_SESSION_MARKER = /(?:^|\n)\s*Store-OS-Development-Session:\s*([0-9a-f-]{36})\s*(?:\n|$)/i;
-const FINANCIAL_CLASS_MARKER = /(?:^|\n)\s*Store-OS-Financial-Class:\s*(F2|F3)\s*(?:\n|$)/gi;
+const FINANCIAL_CLASS_MARKER = /(?:^|\n)[ \t]*Store-OS-Financial-Class:[ \t]*(F2|F3)[ \t]*(?=\r?\n|$)/gi;
 const UX_NOT_APPLICABLE_JUSTIFICATION = /(?:^|\n)[ \t]*Justificación:[ \t]*([^\r\n]+)[ \t]*(?:\n|$)/i;
 const FINANCIAL_RANK = Object.freeze({ F0: 0, F1: 1, F2: 2, F3: 3 });
 const RELEASE_METADATA_FILES = new Set(["package.json", "package-lock.json", "src/releases/releases.json"]);
@@ -23,6 +23,32 @@ export function isNonProductReleasePull(files) {
     const path = String(file.filename ?? file);
     return path.startsWith("docs/") || path.endsWith(".md") || RELEASE_METADATA_FILES.has(path);
   });
+}
+
+export function financialClassesFromReview(body) {
+  return [...String(body ?? "").matchAll(FINANCIAL_CLASS_MARKER)].map((match) => match[1].toUpperCase());
+}
+
+export function dedupeMergedPulls(entries) {
+  const latestByNumber = new Map();
+  // `git log` emits newest first; keep the first merge encountered for each PR.
+  for (const entry of entries) if (!latestByNumber.has(entry.number)) latestByNumber.set(entry.number, entry);
+  return [...latestByNumber.values()];
+}
+
+export function changedFilesFromNameStatus(output) {
+  const tokens = String(output).split("\0").filter(Boolean);
+  const files = [];
+  for (let index = 0; index < tokens.length;) {
+    const status = tokens[index++];
+    const pathCount = /^[RC]/.test(status) ? 2 : 1;
+    for (let pathIndex = 0; pathIndex < pathCount; pathIndex += 1) {
+      const filename = tokens[index++];
+      if (!filename) throw new Error(`salida name-status incompleta para ${status}`);
+      files.push({ status, filename });
+    }
+  }
+  return files;
 }
 
 export function linkedIssueNumbers(body) {
@@ -90,7 +116,7 @@ export function evaluateReleaseReviewGate(pullRequests) {
         .map((review) => ({
           review,
           marker: String(review.body ?? "").match(ROLE_MARKERS[role]),
-          financialClasses: [...String(review.body ?? "").matchAll(FINANCIAL_CLASS_MARKER)].map((match) => match[1].toUpperCase()),
+          financialClasses: financialClassesFromReview(review.body),
         }))
         .filter(({ marker, financialClasses }) => marker && (role !== "financial" || (financialClasses.length === 1 && financialClasses[0] === String(financialClass).toUpperCase())))
         .sort((a, b) => String(a.review.submittedAt ?? "").localeCompare(String(b.review.submittedAt ?? "")));
@@ -172,12 +198,12 @@ function mergedPulls(range) {
   }
   const directCommits = execFileSync("git", ["log", "--first-parent", "--no-merges", "--format=%H %s", range], { encoding: "utf8" }).trim();
   if (directCommits) fail("el lote contiene commits de main sin un merge de PR verificable.");
-  return [...new Map(entries.map((entry) => [entry.number, entry])).values()];
+  return dedupeMergedPulls(entries);
 }
 
 function filesChangedByMerge(mergeSha) {
-  const output = execFileSync("git", ["diff", "--name-only", `${mergeSha}^1`, mergeSha], { encoding: "utf8" });
-  return output.split("\n").filter(Boolean);
+  const output = execFileSync("git", ["diff", "--name-status", "--find-renames", "-z", `${mergeSha}^1`, mergeSha], { encoding: "utf8" });
+  return changedFilesFromNameStatus(output);
 }
 
 async function issueSnapshot(repository, pullEntries) {
