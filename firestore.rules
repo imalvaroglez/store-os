@@ -342,7 +342,7 @@ service cloud.firestore {
         && ((('amountCents' in get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data)
               && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data.amountCents == request.resource.data.amountCents)
             || (!('amountCents' in get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data)
-              && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data.amount * 100 == request.resource.data.amountCents))
+              && receiptCents(get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data.amount) == request.resource.data.amountCents))
         && ((request.resource.data.revision == 1 && request.resource.data.supersedes == null)
           || (request.resource.data.revision > 1
             && request.resource.data.supersedes is string

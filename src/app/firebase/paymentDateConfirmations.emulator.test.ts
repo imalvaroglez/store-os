@@ -17,6 +17,9 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#629 fechas de cobro conf
       await setDoc(doc(fs, "orders/order-undated/payments/pay-undated"), {
         storeId: "olivia", orderId: "order-undated", kind: "payment", method: "cash", amount: 170, amountCents: 17000,
       });
+      await setDoc(doc(fs, "orders/order-undated/payments/pay-legacy"), {
+        storeId: "olivia", orderId: "order-undated", kind: "payment", method: "cash", amount: 155.55,
+      });
     });
   });
   afterAll(async () => { await env?.cleanup(); });
@@ -48,6 +51,18 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#629 fechas de cobro conf
     await expect(setDoc(doc(member, "paymentDateConfirmations/olivia__order-undated__pay-undated__r2"), confirmation({
       id: "olivia__order-undated__pay-undated__r2", revision: 2,
       supersedes: "olivia__order-undated__pay-undated__r1", createdBy: "member-uid",
+    }))).rejects.toThrow();
+  });
+
+  it("confirma cobros legacy de centavos no representables en float y rechaza una diferencia", async () => {
+    const owner = env.authenticatedContext("owner-uid").firestore();
+    const id = "olivia__order-undated__pay-legacy__r1";
+    const matching = confirmation({ id, paymentId: "pay-legacy", amountCents: 15555 });
+    await setDoc(doc(owner, `paymentDateConfirmations/${id}`), matching);
+
+    const wrongId = "olivia__order-undated__pay-legacy__wrong-amount";
+    await expect(setDoc(doc(owner, `paymentDateConfirmations/${wrongId}`), confirmation({
+      ...matching, id: wrongId, amountCents: 15556,
     }))).rejects.toThrow();
   });
 
