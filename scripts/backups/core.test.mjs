@@ -14,6 +14,7 @@ import { capture, restore, remapFields, validateTarget, validateUsers, EMULATORS
 import { startSupervisor, stopSupervisor, supervisedCommand, cleanupStaleWorkspaces } from './supervisor.mjs';
 import { launchAgent } from './install.mjs';
 import { checkRecoveryIdentity, hasVerifiedBackup, recoveryKeyProof, verificationEnvironment, verifyCandidate, verificationReceiptFailure } from './verification.mjs';
+import { createClassicTestIdentity } from './test-helpers.mjs';
 import { clearVerificationFailure, migrateVerificationFailure, notificationDecision, parseArgs, preflight, pruneTolerant, runBackup, safeCode, status, verificationRetryBlocked } from './cli.mjs';
 
 async function workspace(t) { const dir = await mkdtemp(path.join(os.tmpdir(), 'store-os-backup-test-')); t.after(() => trash(dir)); return dir; }
@@ -68,12 +69,11 @@ test('real age roundtrip verifies integrity and rejects wrong key or truncated c
   await json(path.join(data, 'firestore.json'), [{ path: 'a/b', fields: {} }]);
   await mkdir(path.join(data, 'objects')); await writeFile(path.join(data, 'objects', 'a'.repeat(64)), 'photo');
   await manifest(data, { projectId: DEV, counts: { documents: 1 } });
-  const key = path.join(dir, 'identity'); await command('age-keygen', ['-o', key]);
-  const recipient = execFileSync('age-keygen', ['-y', key], { encoding: 'utf8' }).trim();
+  const { identity: key, recipient } = await createClassicTestIdentity(path.join(dir, 'identity'));
   const output = path.join(dir, 'backup.age'); await encryptDirectory(data, output, recipient);
   assert(!(await readFile(output)).includes(Buffer.from('firestore')));
   assert.equal((await decryptArchive(output, path.join(dir, 'restored'), key)).counts.documents, 1);
-  const wrong = path.join(dir, 'wrong'); await command('age-keygen', ['-o', wrong]);
+  const { identity: wrong } = await createClassicTestIdentity(path.join(dir, 'wrong'));
   await assert.rejects(decryptArchive(output, path.join(dir, 'wrong-out'), wrong));
   await writeFile(output, (await readFile(output)).subarray(0, 100));
   await assert.rejects(decryptArchive(output, path.join(dir, 'truncated'), key));
@@ -106,7 +106,7 @@ test('failed capture preserves last successful backup, cleans staging and releas
   const last = { lastSuccess: '2026-11-01T03:00:00Z', ownedArchives: ['prior.age'] }; await json(path.join(home, 'state.json'), last);
   const config = { projectId: DEV, bucket: `${DEV}.firebasestorage.app`, home, destination, notifications: false, recipient: 'test', firebase: process.execPath, age: execFileSync('/usr/bin/which', ['age'], { encoding: 'utf8' }).trim() };
   const fake = { settings: async () => ({}), documents: async () => [], users: async () => [], authConfig: async () => ({ hashConfig: {} }), files: async () => [] };
-  const recoveryKey = path.join(dir, 'recovery-key'); await command('age-keygen', ['-o', recoveryKey]); config.recipient = execFileSync('age-keygen', ['-y', recoveryKey], { encoding: 'utf8' }).trim(); await checkRecoveryIdentity(config, recoveryKey);
+  const { identity: recoveryKey, recipient } = await createClassicTestIdentity(path.join(dir, 'recovery-key')); config.recipient = recipient; await checkRecoveryIdentity(config, recoveryKey);
   await preflight(config, fake); config.reviewedPreflightSha256 = await fileHash(path.join(home, 'preflight.json')); config.maxDocuments = 10; config.maxStorageBytes = 100; config.maxFirestoreReads = 100; config.maxDailyFirestoreReads = 200;
   const original = Object.fromEntries(Object.keys(EMULATORS).map(k => [k, process.env[k]])); Object.assign(process.env, EMULATORS);
   try { await assert.rejects(runBackup(config, async () => ({ ...fake, documents: async () => { throw new Error('private account'); }, close: async () => {} })), /private account/); }
@@ -130,7 +130,7 @@ test('budget failures suspend repeated scans; transient retries are bounded per 
   const dir = await workspace(t); const home = path.join(dir, 'home'); await mkdir(home);
   const config = { projectId: DEV, bucket: `${DEV}.firebasestorage.app`, home, destination: path.join(dir, 'cloud'), recipient: 'fixture', firebase: process.execPath, age: execFileSync('/usr/bin/which', ['age'], { encoding: 'utf8' }).trim(), notifications: false, maxDocuments: 0, maxStorageBytes: 0, maxFirestoreReads: 10, maxDailyFirestoreReads: 20 };
   const fake = { settings: async () => ({}), documents: async () => [], users: async () => [], authConfig: async () => ({ hashConfig: {} }), files: async () => [], close: async () => {} };
-  const recoveryKey = path.join(dir, 'recovery-key'); await command('age-keygen', ['-o', recoveryKey]); config.recipient = execFileSync('age-keygen', ['-y', recoveryKey], { encoding: 'utf8' }).trim(); await checkRecoveryIdentity(config, recoveryKey);
+  const { identity: recoveryKey, recipient } = await createClassicTestIdentity(path.join(dir, 'recovery-key')); config.recipient = recipient; await checkRecoveryIdentity(config, recoveryKey);
   await preflight(config, fake); config.reviewedPreflightSha256 = await fileHash(path.join(home, 'preflight.json'));
   const original = Object.fromEntries(Object.keys(EMULATORS).map(k => [k, process.env[k]])); Object.assign(process.env, EMULATORS);
   try {
@@ -238,8 +238,8 @@ test('a failed manual recovery suspends again and the schedule never retries it'
   const dir = await workspace(t); const home = path.join(dir, 'home'); await mkdir(home);
   const now = new Date('2026-11-18T18:00:00Z');
   const noop = path.join(dir, 'noop-verifier'); await writeFile(noop, '#!/bin/sh\nexit 0\n'); await chmod(noop, 0o700);
-  const recoveryKey = path.join(dir, 'recovery-key'); await command('age-keygen', ['-o', recoveryKey]);
-  const config = { projectId: DEV, bucket: `${DEV}.firebasestorage.app`, home, destination: path.join(dir, 'cloud'), recipient: execFileSync('age-keygen', ['-y', recoveryKey], { encoding: 'utf8' }).trim(), firebase: noop, age: execFileSync('/usr/bin/which', ['age'], { encoding: 'utf8' }).trim(), notifications: false, maxDocuments: 0, maxStorageBytes: 0, maxFirestoreReads: 10, maxDailyFirestoreReads: 20 };
+  const { identity: recoveryKey, recipient } = await createClassicTestIdentity(path.join(dir, 'recovery-key'));
+  const config = { projectId: DEV, bucket: `${DEV}.firebasestorage.app`, home, destination: path.join(dir, 'cloud'), recipient, firebase: noop, age: execFileSync('/usr/bin/which', ['age'], { encoding: 'utf8' }).trim(), notifications: false, maxDocuments: 0, maxStorageBytes: 0, maxFirestoreReads: 10, maxDailyFirestoreReads: 20 };
   const fake = { settings: async () => ({}), documents: async () => [], users: async () => [], authConfig: async () => ({ hashConfig: {} }), files: async () => [], close: async () => {} };
   await preflight(config, fake); config.reviewedPreflightSha256 = await fileHash(path.join(home, 'preflight.json'));
   await json(path.join(home, 'recovery-key-proof.json'), { version: 1, projectId: DEV, recipient: config.recipient, verifiedAt: now.toISOString() });
