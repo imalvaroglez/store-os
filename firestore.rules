@@ -296,6 +296,66 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // #629: an owner may add append-only evidence for the real date of an
+    // existing undated receipt. It cannot change money, method, or the receipt.
+    match /paymentDateConfirmations/{id} {
+      // The client transaction reads its deterministic target before the
+      // first confirmation exists. Scope that missing-doc read to the store
+      // prefix in the id; existing documents remain scoped by stored storeId.
+      allow get: if (resource == null && canOperateStore(id.split('__')[0]))
+        || canOperateStore(resource.data.storeId);
+      allow list: if canOperateStore(resource.data.storeId);
+      allow create: if isOwner(request.resource.data.storeId)
+        && request.resource.data.keys().hasOnly([
+          'id', 'storeId', 'kind', 'orderId', 'paymentId', 'amountCents', 'method',
+          'date', 'evidenceRef', 'revision', 'supersedes', 'createdAt', 'createdBy'
+        ])
+        && request.resource.data.keys().hasAll([
+          'id', 'storeId', 'kind', 'orderId', 'paymentId', 'amountCents', 'method',
+          'date', 'evidenceRef', 'revision', 'supersedes', 'createdAt', 'createdBy'
+        ])
+        && request.resource.data.id == id
+        && request.resource.data.kind == 'payment_date_confirmation'
+        && request.resource.data.orderId is string && request.resource.data.orderId.size() > 0
+        && request.resource.data.paymentId is string && request.resource.data.paymentId.size() > 0
+        && request.resource.data.amountCents is int && request.resource.data.amountCents > 0
+        && request.resource.data.amountCents <= 9007199254740991
+        && request.resource.data.method in ['cash', 'transfer', 'unknown']
+        && request.resource.data.date is string
+        // Validate Gregorian calendar days, including the leap-year rule;
+        // shape-only validation would admit dates such as February 31.
+        && request.resource.data.date.matches('^(?:[0-9]{4}-(?:(?:01|03|05|07|08|10|12)-(?:0[1-9]|[12][0-9]|3[01])|(?:04|06|09|11)-(?:0[1-9]|[12][0-9]|30)|02-(?:0[1-9]|1[0-9]|2[0-8]))|(?:[0-9]{2}(?:0[48]|[2468][048]|[13579][26])|(?:0[48]|[2468][048]|[13579][26])00)-02-29)$')
+        && request.resource.data.evidenceRef is string
+        && request.resource.data.evidenceRef.size() > 0
+        && request.resource.data.evidenceRef.size() <= 200
+        && request.resource.data.revision is int && request.resource.data.revision > 0
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.createdBy == request.auth.uid
+        && exists(/databases/$(database)/documents/orders/$(request.resource.data.orderId))
+        && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.storeId == request.resource.data.storeId
+        && exists(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId))
+        && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data.storeId == request.resource.data.storeId
+        && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data.orderId == request.resource.data.orderId
+        && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data.kind == 'payment'
+        && !('date' in get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data)
+        && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data.method == request.resource.data.method
+        && ((('amountCents' in get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data)
+              && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data.amountCents == request.resource.data.amountCents)
+            || (!('amountCents' in get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data)
+              && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data.amount * 100 == request.resource.data.amountCents))
+        && ((request.resource.data.revision == 1 && request.resource.data.supersedes == null)
+          || (request.resource.data.revision > 1
+            && request.resource.data.supersedes is string
+            && exists(/databases/$(database)/documents/paymentDateConfirmations/$(request.resource.data.supersedes))
+            && get(/databases/$(database)/documents/paymentDateConfirmations/$(request.resource.data.supersedes)).data.storeId == request.resource.data.storeId
+            && get(/databases/$(database)/documents/paymentDateConfirmations/$(request.resource.data.supersedes)).data.orderId == request.resource.data.orderId
+            && get(/databases/$(database)/documents/paymentDateConfirmations/$(request.resource.data.supersedes)).data.paymentId == request.resource.data.paymentId
+            && get(/databases/$(database)/documents/paymentDateConfirmations/$(request.resource.data.supersedes)).data.amountCents == request.resource.data.amountCents
+            && get(/databases/$(database)/documents/paymentDateConfirmations/$(request.resource.data.supersedes)).data.method == request.resource.data.method
+            && get(/databases/$(database)/documents/paymentDateConfirmations/$(request.resource.data.supersedes)).data.revision == request.resource.data.revision - 1));
+      allow update, delete: if false;
+    }
+
     // #630: adopted transition cost bases — the FROZEN catalog cost that
     // governed when a recognized line of pre-policy merchandise first adopted
     // it. Create-only by the store's own operators; immutable afterwards
@@ -318,18 +378,18 @@ service cloud.firestore {
 
     // #631: the period's collections reconciliation — Fer's observed totals
     // per medium plus personal-card-charge and prior-distribution-transfer
-    // annotations. Members read; only the OWNER writes (money evidence), and
-    // the doc is editable while the period lives with client-side
+    // annotations. Members may prepare and save reconciliation evidence; the
+    // separate official close remains owner-only. The doc is editable while the period lives with client-side
     // revision-based optimistic concurrency (delete keeps evidence honest:
     // a reconciliation is superseded by saving, never erased).
     match /closeReconciliations/{id} {
       allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
       allow list: if canOperateStore(resource.data.storeId);
-      allow create: if isOwner(request.resource.data.storeId)
+      allow create: if isMember(request.resource.data.storeId)
         && request.resource.data.id == id
         && request.resource.data.updatedBy == request.auth.uid;
-      allow update: if isOwner(resource.data.storeId)
-        && isOwner(request.resource.data.storeId)
+      allow update: if isMember(resource.data.storeId)
+        && isMember(request.resource.data.storeId)
         && request.resource.data.updatedBy == request.auth.uid;
       allow delete: if false;
     }
