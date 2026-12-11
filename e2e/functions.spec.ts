@@ -307,7 +307,7 @@ test("@functions #616 la corrección conserva una nota propia y rechaza más de 
   expect(blankReplacement.observations).toBeUndefined();
 });
 
-test("@functions #583 corte cobrado → failed-precondition, nada cambia", async () => {
+test("@functions #601 corte cobrado conserva cobros y concilia el nuevo neto", async () => {
   const auth = admin!;
   const storeId = "s583_paid";
   const pointId = "s583_paid__mostrador";
@@ -332,10 +332,13 @@ test("@functions #583 corte cobrado → failed-precondition, nada cambia", async
     lines: [{ productId: `prod_${storeId}`, markedPriceCents: 68000, soldQty: 2 }],
     writeOffs: [],
   }, auth.token);
-  expect(res.status).toBe(400);
-  const body = await res.json();
-  expect(body.error?.message).toMatch(/ya cobrado/i);
-  expect(await consumedQtyOf(cut.corteId, auth.token)).toBe(3);
+  expect(res.ok, await res.clone().text()).toBe(true);
+  const body = (await res.json()).result;
+  expect(body.corrected).toBe(true);
+  const replacement = await readDoc(`pointOperations/${body.corteId}`, auth.token);
+  expect(replacement).toMatchObject({ amountReceivedCents: 163200, remainingDueCents: 0, creditAvailableCents: 54400 });
+  expect((replacement.totals as { netCents: number }).netCents).toBe(108800);
+  expect(await consumedQtyOf(body.corteId, auth.token)).toBe(2);
 });
 
 // Pieces still available on the entry a corte drew from (what the operator sees).
@@ -390,7 +393,7 @@ for (const action of ["reduce", "annul"] as const) {
   });
 }
 
-test("@functions #583 mes con cierre autorizado → failed-precondition", async () => {
+test("@functions #601 corrige físicamente tras cierre y deja ajuste financiero pendiente", async () => {
   const auth = admin!;
   const storeId = "s583_sealed";
   const pointId = "s583_sealed__mostrador";
@@ -402,6 +405,7 @@ test("@functions #583 mes con cierre autorizado → failed-precondition", async 
     id: "close583", storeId, period: "2026-11", createdBy: auth.uid, pointRevision: revision.revision,
   });
 
+  const closeBefore = await readDoc("closes/close583", auth.token);
   const res = await callCut("correctPointCut", {
     storeId,
     pointId,
@@ -411,13 +415,17 @@ test("@functions #583 mes con cierre autorizado → failed-precondition", async 
     lines: [{ productId: `prod_${storeId}`, markedPriceCents: 68000, soldQty: 2 }],
     writeOffs: [],
   }, auth.token);
-  expect(res.status).toBe(400);
-  const body = await res.json();
-  expect(body.error?.message).toMatch(/mes cerrado/i);
-  expect(await consumedQtyOf(cut.corteId, auth.token)).toBe(3);
+  expect(res.ok, await res.clone().text()).toBe(true);
+  const result = (await res.json()).result;
+  expect(result).toMatchObject({ corrected: true, financialAdjustmentPending: true });
+  const closeAfter = await readDoc("closes/close583", auth.token);
+  expect(closeAfter).toEqual(closeBefore);
+  const correction = await readDoc(`pointOperations/${result.adjustmentId}`, auth.token);
+  expect(correction.financialAdjustment).toMatchObject({ sourcePeriod: "2026-11", status: "pending" });
+  expect(await consumedQtyOf(result.corteId, auth.token)).toBe(2);
 });
 
-test("@functions #594 solo una revisión gana la carrera entre cierre y corrección", async () => {
+test("@functions #601 carrera cierre/corrección conserva el cierre y registra la reposición una vez", async () => {
   const auth = admin!;
   const storeId = "s594_close_race";
   const pointId = `${storeId}__mostrador`;
@@ -435,8 +443,15 @@ test("@functions #594 solo una revisión gana la carrera entre cierre y correcci
   ]);
   expect(corrected.status).toBe("fulfilled");
   if (corrected.status !== "fulfilled") throw corrected.reason;
-  expect(corrected.value.ok).toBe(close.status === "rejected");
-  expect(await consumedQtyOf(cut.corteId, auth.token)).toBe(corrected.value.ok ? 2 : 3);
+  expect(corrected.value.ok, await corrected.value.clone().text()).toBe(true);
+  const result = (await corrected.value.json()).result;
+  expect(result).toMatchObject({ corrected: true, financialAdjustmentPending: true });
+  expect(close.status).toBe("fulfilled");
+  expect(await consumedQtyOf(result.corteId, auth.token)).toBe(2);
+  const closeDoc = await readDoc("closes/close594race", auth.token);
+  expect(closeDoc.pointRevision).toBe(version.revision);
+  const correction = await readDoc(`pointOperations/${result.adjustmentId}`, auth.token);
+  expect(correction.financialAdjustment).toMatchObject({ status: "pending", sourcePeriod: "2026-11" });
 });
 
 test("@functions #583 stock insuficiente en la corrección → failed-precondition con la línea exacta", async () => {
