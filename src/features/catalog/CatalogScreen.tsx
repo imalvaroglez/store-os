@@ -205,7 +205,7 @@ function ProductCard({
   const unassigned = (product.variants ?? []).reduce((sum, variant) => sum + unassignedPieces(variant), 0);
 
   return (
-    <Card onClick={onEdit} className="p-4 sm:p-5">
+    <Card onClick={onEdit} keyboardActionLabel={`Editar ${product.name}`} className="p-4 sm:p-5">
       <div className="flex gap-4">
         <ProductImage src={primaryThumb(product)} alt={product.name} size="thumb" />
         <div className="flex-1 min-w-0">

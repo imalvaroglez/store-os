@@ -1011,7 +1011,7 @@ export function OrderForm({
   }
 
   return (
-    <div className="space-y-6 pb-8">
+    <div className="mx-auto w-full max-w-5xl space-y-6 pb-8">
       <fieldset disabled={saving} className="space-y-6">
       {conflictingDraft && (
         <div className="rounded-lg bg-warning/10 p-3 space-y-3">
@@ -1037,6 +1037,7 @@ export function OrderForm({
         </div>
       )}
       <div className="space-y-2">
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2 max-w-4xl">
         <SearchSelect
           label="Cliente"
           placeholder="Busca por nombre o teléfono"
@@ -1057,6 +1058,7 @@ export function OrderForm({
           }}
         />
         <Button variant="ghost" size="sm" onClick={() => setNewCustomerOpen(true)}>+ Nuevo cliente</Button>
+        </div>
         {isTiered && selectedCustomer && !missingTier && <p className="text-sm text-ink-soft" aria-live="polite">Precio para este pedido: <strong className="text-ink">{tiers.find((tier) => tier.id === currentTier)?.label ?? "Precio de la tienda"}</strong>. Se aplica a los productos nuevos; los precios ajustados a mano se conservan.</p>}
         {missingTier && <p className="text-danger">El nivel de precio de esta clienta ya no está disponible. Elige uno para este pedido.</p>}
         {isTiered && assignedTier && !tiers.some((tier) => tier.id === assignedTier) && (
@@ -1213,6 +1215,7 @@ export function OrderForm({
                 const chosenSize = selected?.sizes?.find((s) => s.id === line.variantSizeId);
                 const soldWithoutSize = lineSoldWithoutSize(order, line);
                 return (
+<div className="max-w-2xl">
                   <>
                     <SelectField
                       label="Color"
@@ -1251,6 +1254,7 @@ export function OrderForm({
                       </p>
                     )}
                   </>
+                </div>
                 );
               })()}
               {/* #467: the badge marks a price Fer actually TYPED — a manual
@@ -1377,7 +1381,7 @@ export function OrderForm({
           )}
         </Card>
       )}
-      <div className="grid grid-cols-2 gap-2">
+      <div className={`grid grid-cols-1 gap-3 max-w-4xl ${installmentsOn ? "sm:grid-cols-2" : "sm:grid-cols-2 lg:grid-cols-3"}`}>
         {!installmentsOn && (
           <TextField
             label="Anticipo"
@@ -1391,6 +1395,7 @@ export function OrderForm({
           />
         )}
         <TextField label="Fecha prometida" type="date" value={promisedDate} onChange={(event) => setPromisedDate(event.target.value)} />
+        <SelectField label="Estado del pedido" value={orderStatus} onChange={setOrderStatus} options={STATUS_OPTIONS} />
       </div>
       {hasPaymentEvidence &&
         order.inheritedDepositMaterialized !== true &&
@@ -1408,10 +1413,9 @@ export function OrderForm({
             />
           </div>
         )}
-      <SelectField label="Estado del pedido" value={orderStatus} onChange={setOrderStatus} options={STATUS_OPTIONS} />
       <TextArea label="Notas" value={notes} onChange={(event) => setNotes(event.target.value)} />
 
-    <div role="group" aria-label="Resumen detallado del pedido" className="md:sticky md:bottom-3 z-10 rounded-xl border border-edge bg-paper/95 p-4 shadow-lift backdrop-blur-sm">
+      <div role="group" aria-label="Resumen detallado del pedido" className="rounded-xl border border-edge bg-paper/95 p-4 shadow-lift">
         <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:grid-cols-3 lg:grid-cols-5">
           <StatRow label="Piezas">{draftPieces ?? "—"}</StatRow>
           <StatRow label="Total">{totals ? <Money exact amount={totals.estimatedTotal} /> : "—"}</StatRow>
@@ -1453,7 +1457,7 @@ export function OrderForm({
           sticks above the bottom nav while the form scrolls (md: the row stays
           in its natural place at the end).
         */}
-        <div ref={actionBarRef} className="fixed inset-x-0 bottom-[var(--bottom-nav-height,4.75rem)] md:static md:inset-auto z-20 mt-4 mb-0 border-t border-edge bg-paper/95 backdrop-blur-sm px-4 py-2.5 shadow-lift md:border-0 md:bg-transparent md:px-0 md:py-0 md:shadow-none md:backdrop-blur-none" aria-label="Acciones del pedido">
+        <div ref={actionBarRef} role="group" aria-label="Acciones del pedido" className="fixed inset-x-0 bottom-[var(--bottom-nav-height,4.75rem)] md:static md:inset-auto z-20 mt-4 mb-0 border-t border-edge bg-paper/95 backdrop-blur-sm px-4 py-2.5 shadow-lift md:border-0 md:bg-transparent md:px-0 md:py-0 md:shadow-none md:backdrop-blur-none">
           <div className="flex flex-col gap-2 md:flex-row md:items-center md:gap-3">
             <div role="group" aria-label="Resumen del pedido" className="space-y-0.5 text-xs md:hidden">
               <p className="flex justify-between gap-2"><span>Piezas {draftPieces ?? "—"}</span>{" "}<span className="flex justify-between gap-1"><span>Total</span>{" "}{totals ? <Money exact amount={totals.estimatedTotal} /> : "—"}</span></p>
@@ -1461,10 +1465,10 @@ export function OrderForm({
             </div>
             <div className="flex w-full gap-3 md:flex-1">
               {onCancel && <Button variant="ghost" full onClick={onCancel}>Cancelar</Button>}
-              <Button full size="lg" onClick={submit} disabled={saving || !!conflictingDraft || !customerId || lines.length === 0 || lines.some((line) => quantityFromText(line.quantityText) == null) || !totals}>Guardar pedido</Button>
+              <Button full size="lg" aria-describedby={!customerId ? "order-save-reason" : undefined} onClick={submit} disabled={saving || !!conflictingDraft || !customerId || lines.length === 0 || lines.some((line) => quantityFromText(line.quantityText) == null) || !totals}>Guardar pedido</Button>
             </div>
             {!customerId && (
-              <p className="text-xs text-on-surface-soft -mt-2">Elige o crea una clienta para poder guardar.</p>
+              <p id="order-save-reason" className="text-xs text-on-surface-soft">Elige o crea una clienta para poder guardar.</p>
             )}
           </div>
         </div>

@@ -6,6 +6,7 @@ test("functions mode includes future spec files in Foundation without widening n
   const newCallableSpec = "e2e/new-callable-flow.spec.ts";
   assert.ok(routing, "shared E2E routing rules must exist");
   assert.equal(routing.getFirebaseTestMatch().test(newCallableSpec), false);
+  assert.equal(routing.getFirebaseTestMatch().test("e2e/card-keyboard.spec.ts"), true);
   assert.equal(routing.getFoundationTestMatch().test(newCallableSpec), false);
   assert.equal(routing.getFirebaseTestMatch({ includeAllSpecs: true }).test(newCallableSpec), true);
   assert.equal(routing.getFoundationTestMatch({ includeAllSpecs: true }).test(newCallableSpec), true);

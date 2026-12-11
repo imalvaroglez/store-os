@@ -7,6 +7,27 @@ import { InsufficientStockError } from "../../app/firebase/firestoreData";
 import { OrderForm } from "./OrderForm";
 import type { Order, Purchase } from "../../types";
 
+describe("OrderForm geometría segura (#667)", () => {
+  it("mantiene el resumen en el flujo y explica junto a las acciones por qué no se puede guardar", () => {
+    const order = {
+      id: "layout-order", storeId: "store_olivia", customerId: "", items: [], deposit: 0,
+      orderStatus: "asked" as const, paymentStatus: "unpaid" as const, schemaVersion: 2,
+      createdAt: "", updatedAt: "",
+    };
+    const { container } = render(<ToastProvider><OrderForm order={order} isNew onDone={() => {}} /></ToastProvider>);
+    expect(container.querySelector(".sticky.bottom-3")).toBeNull();
+    const actions = container.querySelector('[aria-label="Acciones del pedido"]');
+    expect(actions?.textContent).toContain("Elige o crea una clienta para poder guardar.");
+    const saveReason = screen.getByText("Elige o crea una clienta para poder guardar.");
+    expect(saveReason.closest("[aria-label='Acciones del pedido']")).toBe(actions);
+    expect(saveReason.className).not.toContain("sr-only");
+    expect(screen.getByRole("button", { name: "Guardar pedido" }).getAttribute("aria-describedby")).toBe("order-save-reason");
+    expect(screen.getByRole("button", { name: "Guardar pedido" }).className).toContain("w-full");
+    expect(screen.getByLabelText("Estado del pedido").closest("div.max-w-4xl")?.className).toContain("lg:grid-cols-3");
+    expect(screen.getByRole("button", { name: "+ Nuevo cliente" }).parentElement?.className).toContain("grid-cols-[minmax(0,1fr)_auto]");
+  });
+});
+
 const { mockUpsertOrder, activeStore, state } = vi.hoisted(() => ({
   mockUpsertOrder: vi.fn().mockResolvedValue(undefined),
   activeStore: {
