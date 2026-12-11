@@ -184,3 +184,75 @@ test("metadata collector distinguishes new candidate callables from deployed cal
   assert.deepEqual(evidence.activeCallables, ["savePointIdentity"]);
   assert.equal(evidence.callables.newCallable.probe, "required-after-deploy");
 });
+
+test("removed callable resources require an explicit retained disposition", () => {
+  const source = `export const savePointIdentity = onCall(() => {});`;
+  const baseContract = {
+    project: expected.project, sha: expected.sha, callables: ["savePointIdentity"],
+    inventoryCallables: ["savePointIdentity"], requiredApis: expected.requiredApis,
+    preflightRequiredApis: expected.requiredApis,
+    generation: "GEN_2", runtime: "nodejs22", effectiveOptions: { region: "us-east1", maxInstances: 3 },
+    callableInvoker: { role: "roles/run.invoker", member: "allUsers" },
+    environmentExceptions: [],
+  };
+  const inventory = ["savePointIdentity", "retiredCallable"].map((name) => ({
+    name: `projects/${expected.project}/locations/us-east1/functions/${name}`,
+    environment: "GEN_2", buildConfig: { runtime: "nodejs22" },
+    serviceConfig: {
+      service: `projects/p/locations/us-east1/services/${name}`,
+      uri: `https://us-east1-${expected.project}.cloudfunctions.net/${name}`, maxInstanceCount: 3,
+    },
+  }));
+  const read = (args) => {
+    if (args[0] === "services") return expected.requiredApis.join("\n");
+    if (args[0] === "functions") return inventory;
+    if (args[0] === "run") return { bindings: [{ role: "roles/run.invoker", members: ["allUsers"] }] };
+    throw new Error("unexpected command");
+  };
+
+  const undisposed = collectPreflightEvidence({
+    project: expected.project, sha: expected.sha,
+    contract: { ...baseContract, retainedFunctions: [] }, source, read,
+  });
+  assert.equal(undisposed.result.ok, false);
+  assert.ok(undisposed.result.failures.includes("unexpected-existing-resource:retiredCallable"));
+
+  const retained = collectPreflightEvidence({
+    project: expected.project, sha: expected.sha,
+    contract: { ...baseContract, retainedFunctions: [{ name: "retiredCallable", reason: "Preserve existing resource." }] },
+    source, read,
+  });
+  assert.equal(retained.result.ok, true);
+  assert.deepEqual(retained.evidence.retained, ["retiredCallable"]);
+});
+
+test("a failing preflight exits before the mutator in a local gate simulation", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { mkdtemp, readFile, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const temp = await mkdtemp(join(tmpdir(), "store-os-preflight-gate-"));
+  const marker = join(temp, "mutator-started");
+  try {
+    const gate = spawnSync(process.execPath, ["scripts/run-production-preflight.mjs"], {
+      cwd: process.cwd(), encoding: "utf8", env: {
+        ...process.env,
+        PREFLIGHT_PROJECT: expected.project,
+        PREFLIGHT_SHA: "b".repeat(40),
+        GITHUB_STEP_SUMMARY: join(temp, "summary.md"),
+      },
+    });
+    assert.notEqual(gate.status, 0, "invalid candidate SHA must fail preflight");
+    if (gate.status === 0) await writeFile(marker, "mutation started");
+    await assert.rejects(readFile(marker));
+    const workflow = await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+    const deployFunctions = workflow.split("  deploy-functions:\n")[1].split("\n  # ")[0];
+    const preflightPosition = deployFunctions.indexOf("Production callable preflight (read-only, fail-closed)");
+    const firstMutationPosition = deployFunctions.indexOf("firebase deploy --only functions:");
+    assert.ok(preflightPosition >= 0 && firstMutationPosition > preflightPosition);
+    const preflightStep = deployFunctions.split("- name: Production callable preflight (read-only, fail-closed)")[1].split("\n      - name:")[0];
+    assert.doesNotMatch(preflightStep, /continue-on-error: true/);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
