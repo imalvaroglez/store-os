@@ -747,6 +747,31 @@ describe("#785 selector de color para producto de una sola variante", () => {
   });
 });
 
+describe("#790 variante obsoleta tras desactivar venta por color", () => {
+  it("explica cómo corregirla y bloquea la recepción hasta revincular el producto", async () => {
+    const value = purchase();
+    value.lines[0] = { ...value.lines[0], productId: "ring", variantId: "color-retired", name: "Anillo" } as never;
+    open(value);
+
+    fireEvent.click(screen.getByRole("tab", { name: "Revisión general" }));
+    expect(screen.getByText(/Anillo: el producto ya no se vende por color/)).toBeVisible();
+    expect(screen.getByText(/Vuelve a vincular el producto/)).toBeVisible();
+    expect(screen.queryByText("Completo")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Recibir mercancía" })).toBeDisabled();
+    expect(receivePurchase).not.toHaveBeenCalled();
+
+    const productSearch = screen.getByRole("combobox", { name: "Producto en Store OS" });
+    fireEvent.focus(productSearch);
+    fireEvent.change(productSearch, { target: { value: "Anillo" } });
+    fireEvent.click(screen.getByRole("option", { name: /Anillo/ }));
+    expect(screen.getByRole("button", { name: "Recibir mercancía" })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Recibir mercancía" }));
+    await waitFor(() => expect(receivePurchase).toHaveBeenCalledOnce());
+    expect(receivePurchase.mock.calls[0][0].lines[0]).toMatchObject({ productId: "ring", variantId: undefined });
+  });
+});
+
 describe("#558 — forma de pago por ticket de surtido", () => {
   function multiTicketPurchase(): Purchase {
     return {
