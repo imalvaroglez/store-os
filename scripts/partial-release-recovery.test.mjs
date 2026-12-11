@@ -25,3 +25,20 @@ test("holds when component evidence is missing", () => {
   delete scenario.evidence.components.functions;
   assert.equal(classifyRecovery(scenario.evidence).path, "hold-inventory-incomplete");
 });
+
+test("a prior partial attempt cannot authorize a retry without fresh inventory and effect reconciliation", () => {
+  const scenario = structuredClone(scenarios.find(({ id }) => id === "after-functions"));
+  scenario.evidence.priorAttempt = { evidenceRef: "synthetic-prior-run" };
+  assert.equal(classifyRecovery(scenario.evidence).path, "hold-retry-evidence-incomplete");
+
+  scenario.evidence.retryEvidence = {
+    freshInventory: true,
+    inventoryRef: "synthetic-fresh-inventory",
+    priorAttemptRef: "synthetic-prior-run",
+    priorActionsRecorded: true,
+    effectsObserved: true,
+    compatibilityStatus: "compatible",
+    idempotencyStatus: "safe",
+  };
+  assert.equal(classifyRecovery(scenario.evidence).path, "forward-fix-pending-po-approval");
+});

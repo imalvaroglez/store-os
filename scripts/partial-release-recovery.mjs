@@ -11,6 +11,16 @@ export function classifyRecovery(evidence) {
   if (!evidence || typeof evidence !== "object" || Array.isArray(evidence)) {
     return hold("hold-inventory-incomplete", "missing or malformed evidence");
   }
+  if (evidence.priorAttempt && (!evidence.retryEvidence
+    || evidence.retryEvidence.freshInventory !== true
+    || !evidence.retryEvidence.inventoryRef
+    || !evidence.retryEvidence.priorAttemptRef
+    || evidence.retryEvidence.priorActionsRecorded !== true
+    || evidence.retryEvidence.effectsObserved !== true
+    || !["compatible", "incompatible"].includes(evidence.retryEvidence.compatibilityStatus)
+    || !["safe", "unsafe"].includes(evidence.retryEvidence.idempotencyStatus))) {
+    return hold("hold-retry-evidence-incomplete", "a retry requires fresh inventory, recorded prior actions and effects, and reassessed compatibility and idempotency");
+  }
   if (!SHA.test(evidence.candidateSha ?? "") || !SHA.test(evidence.previousSha ?? "")
     || evidence.candidateSha === evidence.previousSha || !evidence.releaseWindow) {
     return hold("hold-inventory-incomplete", "candidate, previous SHA, or release window is invalid");
