@@ -72,6 +72,11 @@
       "required": true
     },
     {
+      "file": "src/app/firebase/publicCatalogSegments.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
       "file": "src/app/firebase/financialRules.emulator.test.ts",
       "runner": "firestore",
       "required": true
