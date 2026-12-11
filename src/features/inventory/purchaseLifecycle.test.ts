@@ -224,7 +224,7 @@ describe("receivePurchase idempotency (stock math)", () => {
     const u = updates.get("a")!;
     expect(u.quantityOnHand).toBe(10); // 5 + 3 + 2
     // weighted: (5*50 + 5*100)/10 = 75
-    expect(u.cost).toBeCloseTo(75, 5);
+    expect(u.cost).toBe(75);
   });
 
   it("applying the SAME updates twice from the original snapshot is what guards prevent", () => {

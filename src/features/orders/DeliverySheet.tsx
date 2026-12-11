@@ -4,13 +4,14 @@ import { Badge, Button, Dialog, Money, Sheet, StatRow, TextField, useToast } fro
 import { useStore } from "../../app/StoreProvider";
 import { pendingDeliveries, pendingDeliveryPieces, deliveryValidationError } from "../../lib/deliveries";
 import { stockDimensionKey } from "../../lib/inventory";
-import { orderItems, orderTotals } from "../../lib/orders";
+import { orderItems, orderReference, orderTotals } from "../../lib/orders";
 import { variantHasSizes } from "../../lib/variants";
 import { todayIso, formatDate } from "../../lib/dates";
 import { uid } from "../../lib/ids";
 import { sanitizeIntegerInput } from "../../lib/money";
 import { DeliveryWithBalanceError } from "../../app/firebase/firestoreData";
 import { formatMoneyExact } from "../../lib/money";
+import { navigate } from "../../lib/router";
 
 // #333: registering WHAT was handed to the clienta — one append-only event
 // per entrega with its EFFECTIVE date (a late capture keeps the real date and
@@ -19,6 +20,9 @@ import { formatMoneyExact } from "../../lib/money";
 // uncovered saldo demands the operator's explicit confirmation (#165/#168).
 export function DeliverySheet({ order, open, onClose }: { order: Order; open: boolean; onClose: () => void }) {
   const { registerDelivery, state } = useStore();
+  const customerName = order.customerName || state.customers.find((customer) =>
+    customer.id === order.customerId && customer.storeId === order.storeId
+  )?.name || "Sin cliente";
   const toast = useToast();
   const pending = pendingDeliveries(order);
   const totals = orderTotals(order);
@@ -108,16 +112,24 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
   }
 
   return (
-    <Sheet open={open} onClose={onClose} title="Entrega del pedido" className="md:!w-full md:!max-w-2xl">
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title={order.convertedToPointId ? "Historial de entregas" : `Entrega del pedido #${orderReference(order.id)} · ${customerName}`}
+      className="md:!w-full md:!max-w-2xl"
+    >
       <div className="space-y-4">
         <div className="grid grid-cols-3 gap-3">
           <StatRow label="Piezas del pedido">{orderedPieces}</StatRow>
           <StatRow label="Entregadas">{orderedPieces - pendingPieces}</StatRow>
-          <StatRow label="Pendientes" tone={pendingPieces > 0 ? "danger" : "success"}>{pendingPieces}</StatRow>
+          <StatRow
+            label={order.convertedToPointId ? "Pendientes al convertir" : "Pendientes"}
+            tone={order.convertedToPointId ? "default" : pendingPieces > 0 ? "danger" : "success"}
+          >{pendingPieces}</StatRow>
         </div>
         <div className="grid grid-cols-2 gap-3">
           <StatRow label="Total">{<Money exact amount={totals.estimatedTotal} />}</StatRow>
-          <StatRow label="Saldo" tone={totals.balance > 0 ? "danger" : "success"}>{<Money exact amount={Math.abs(totals.balance)} />}</StatRow>
+          <StatRow label={order.convertedToPointId ? "Saldo histórico" : "Saldo"} tone={order.convertedToPointId ? "default" : totals.balance > 0 ? "danger" : "success"}>{<Money exact amount={Math.abs(totals.balance)} />}</StatRow>
         </div>
         {(order.deliveries ?? []).length > 0 && (
           <ul className="divide-y divide-edge" aria-label="Entregas registradas">
@@ -134,7 +146,10 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
             ))}
           </ul>
         )}
-        {pending.length > 0 && (
+        {/* #563: a converted order's delivery evidence is history — the
+            sheet consults; registering new deliveries belongs to the
+            merchandise's real whereabouts (the point), not this pedido. */}
+        {!order.convertedToPointId && pending.length > 0 && (
           <>
             <div className="space-y-3 rounded-xl bg-surface p-3 ring-1 ring-edge">
               {pending.map((line) => (
@@ -164,15 +179,22 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
                 La fecha es la del día en que la clienta recibió las piezas; si registras tarde, escribe la fecha real.
               </p>
             </div>
-            {/* #667: full-width keeps the comfortable mobile target; on desktop
-                the action sizes to its content instead of stretching across the
-                whole sheet. */}
+            {/* #667: keep the comfortable mobile target and size the action to its
+                label on desktop instead of stretching it across the sheet. */}
             <div className="flex justify-end">
               <Button full className="sm:w-auto" disabled={saving} onClick={() => void submit()}>
                 {saving ? "Registrando…" : "Registrar entrega"}
               </Button>
             </div>
           </>
+        )}
+        {order.convertedToPointId && (
+          <div className="space-y-2">
+            <p className="text-sm text-on-surface-soft">
+              Este conteo y el saldo son históricos del pedido al convertirse; las ventas y entregas posteriores de la mercancía se administran en Puntos de venta.
+            </p>
+            <Button full variant="ghost" onClick={() => { onClose(); navigate("/ventas/puntos"); }}>Ir a Puntos de venta</Button>
+          </div>
         )}
         <Dialog
           open={balanceConfirmCents !== null}
@@ -204,6 +226,7 @@ export function deliveryProgressLabel(order: Order): string | null {
     .reduce((sum, item) => sum + item.quantity, 0);
   const pending = pendingDeliveryPieces(order);
   if (ordered === 0 || (order.deliveries ?? []).length === 0) return null;
+  if (order.convertedToPointId) return `Historial al convertir: ${ordered - pending} de ${ordered} piezas entregadas`;
   if (pending === 0) return "Entregado por completo";
   return `Entregadas ${ordered - pending} de ${ordered} piezas`;
 }

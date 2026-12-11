@@ -21,13 +21,13 @@ import { defaultTier, tiersForStore } from "../../lib/pricing";
 import { combinationSku, isVariantProduct, variantHasSizes, variantStock } from "../../lib/variants";
 import { lineNeedsSize, lineSoldWithoutSize } from "../../lib/inventory";
 import { variantEffectivePrice } from "../../lib/variantPrice";
-import { formatMoney, parseAmount, sanitizeDecimalInput, sanitizeIntegerInput } from "../../lib/money";
+import { formatMoney, moneyToCents, parseAmount, sanitizeDecimalInput, sanitizeIntegerInput } from "../../lib/money";
 import { effectiveOrderStatus, orderItems, orderReference, orderTotals, paymentStatusForOrder, tierWarning } from "../../lib/orders";
 import { attributeProjectedShortageToLines, orderWillHoldPieces, stockDimensionKey } from "../../lib/inventory";
 import { formatOrderUnitPrice, orderAmountCents } from "../../lib/orderMoney";
 import { itemsProfitBreakdown } from "../../lib/saleProfit";
 import { uid } from "../../lib/ids";
-import { CreditCoverageError, CreditCustomerChangeError, DeliveryWithBalanceError, OrderAlreadySavedError, StaleOrderError } from "../../app/firebase/firestoreData";
+import { CreditCoverageError, CreditCustomerChangeError, DeliveryWithBalanceError, InsufficientStockError, OrderAlreadySavedError, StaleOrderError } from "../../app/firebase/firestoreData";
 import { IncidentEvidenceError, incidentClosedNoChange } from "./incidents";
 import { DeliveryEvidenceError, deliveredByDimension, deliveryEvidenceError, pendingDeliveries } from "../../lib/deliveries";
 import { orderDraftKey, loadOrderDraft, saveOrderDraft, clearOrderDraft, type OrderDraftSnapshot } from "./orderDraft";
@@ -105,6 +105,14 @@ function lineDimensionFields(
 
 function numberFromText(value: string): number {
   return Math.max(0, parseAmount(value) ?? 0);
+}
+
+function safePersistenceErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== "object" || !("code" in error)) return undefined;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" && /^[A-Za-z][A-Za-z0-9_-]*(?:\/[A-Za-z][A-Za-z0-9_-]*)?$/.test(code)
+    ? code
+    : undefined;
 }
 
 function quantityFromText(value: string): number | null {
@@ -898,7 +906,9 @@ export function OrderForm({
       onDone();
     } catch (error) {
       if (error instanceof StaleOrderError) {
-        toast.error(error.message);
+        toast.error(error.current?.convertedToPointId
+          ? "El pedido se convirtió en surtido de un punto de venta. Tu captura se conservó; el cobro se administra en Puntos de venta."
+          : error.message);
         // #552: the canonical current version travels in the error — offer it
         // read-only so she can reconcile WITHOUT losing her capture. The edit
         // stays blocked (never auto-adopts a foreign revision).
@@ -955,9 +965,45 @@ export function OrderForm({
         setPendingDeliveryCents(error.balanceCents);
         return;
       }
+      if (error instanceof InsufficientStockError) {
+        const shortages = error.shortages.map((shortage) => {
+          const lineIndex = next.items.findIndex((item) =>
+            item.productId === shortage.productId &&
+            (shortage.variantId ? item.variantId === shortage.variantId : !item.variantId) &&
+            (shortage.variantSizeId ? item.variantSizeId === shortage.variantSizeId : !item.variantSizeId)
+          );
+          const line = lineIndex >= 0 ? next.items[lineIndex] : undefined;
+          const product = products.find((candidate) => candidate.id === shortage.productId);
+          const variant = shortage.variantId
+            ? product?.variants?.find((candidate) => candidate.id === shortage.variantId)
+            : undefined;
+          const size = shortage.variantSizeId
+            ? variant?.sizes?.find((candidate) => candidate.id === shortage.variantSizeId)
+            : undefined;
+          const dimension = [
+            line?.variantColor ?? variant?.color,
+            line?.variantSize ?? size?.size,
+          ].filter(Boolean).join(" · ");
+          const name = line?.productName || product?.name || "producto";
+          const label = lineIndex >= 0
+            ? `artículo ${lineIndex + 1} (${name}${dimension ? ` · ${dimension}` : ""})`
+            : `${name}${dimension ? ` · ${dimension}` : ""}`;
+          const pieces = shortage.missing === 1 ? "1 pieza" : `${shortage.missing} piezas`;
+          return `${label}: falta${shortage.missing === 1 ? "" : "n"} ${pieces}`;
+        });
+        const captureStatus = draftSaved.current
+          ? "Tu captura quedó guardada en este dispositivo."
+          : "No se pudo guardar el borrador en este dispositivo. Mantén esta pantalla abierta y vuelve a intentar.";
+        toast.error(`No hay existencias suficientes para ampliar la reserva de este pedido: ${shortages.join("; ")}. Surte inventario y vuelve a guardar. ${captureStatus}`);
+        return;
+      }
       // The capture is NOT lost: it lives on as a local draft (persisted by the
       // effect above) and will be offered again on the next visit.
-      toast.error(draftSaved.current ? "No se pudo guardar el pedido. Tu captura quedó como borrador en este dispositivo." : "No se pudo guardar el pedido ni conservar el borrador. Mantén esta pantalla abierta y vuelve a intentar.");
+      const baseMessage = draftSaved.current
+        ? "No se pudo guardar el pedido. Tu captura quedó como borrador en este dispositivo."
+        : "No se pudo guardar el pedido ni conservar el borrador. Mantén esta pantalla abierta y vuelve a intentar.";
+      const errorCode = safePersistenceErrorCode(error);
+      toast.error(errorCode ? `${baseMessage} Referencia técnica: ${errorCode}.` : baseMessage);
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -1392,8 +1438,8 @@ export function OrderForm({
           storeId={order.storeId}
           customerId={customerId ?? undefined}
           currentOrderId={restoredDraft?.orderId ?? order.id}
-          currentPendingCents={totals ? Math.round(totals.balance * 100) : 0}
-          currentCreditCents={totals ? Math.round(totals.availableCredit * 100) : 0}
+          currentPendingCents={totals ? moneyToCents(totals.balance) : 0}
+          currentCreditCents={totals ? moneyToCents(totals.availableCredit) : 0}
           pendingSync
           onVisitOrder={(orderId) => navigate(`/pedidos/${orderId}`)}
         />
@@ -1490,11 +1536,18 @@ export function OrderForm({
       {savedVersion && (
         <Dialog
           open
-          title={savedVersion.kind === "already-saved" ? "Este pedido ya está guardado" : "Versión vigente del pedido"}
+          title={savedVersion.kind === "already-saved"
+            ? "Este pedido ya está guardado"
+            : savedVersion.order.convertedToPointId ? "Pedido convertido a surtido" : "Versión vigente del pedido"}
           onClose={() => setSavedVersion(null)}
           footer={
             savedVersion.kind === "already-saved" ? (
               <Button variant="ghost" onClick={() => setSavedVersion(null)}>Seguir con mi captura</Button>
+            ) : savedVersion.order.convertedToPointId ? (
+              <div className="flex w-full flex-col gap-2">
+                <Button full onClick={() => { setSavedVersion(null); navigate("/ventas/puntos"); }}>Ir a Puntos de venta</Button>
+                <Button full variant="secondary" onClick={() => setSavedVersion(null)}>Conservar captura abierta</Button>
+              </div>
             ) : undefined
           }
         >
@@ -1502,7 +1555,9 @@ export function OrderForm({
             <p className="text-sm text-on-surface-soft">
               {savedVersion.kind === "already-saved"
                 ? "Tu captura anterior ya quedó guardada como este pedido. No se creó un duplicado ni se descartó tu captura nueva: al volver a guardar, la versión guardada tomará tus cambios."
-                : "Tu captura parte de una revisión anterior; esta es la versión vigente del pedido. Tu captura sigue abierta en el formulario."}
+                : savedVersion.order.convertedToPointId
+                  ? "El pedido se convirtió en surtido después de que abriste esta captura. Se conserva sin aplicar; la mercancía y su cobro se administran en Puntos de venta."
+                  : "Tu captura parte de una revisión anterior; esta es la versión vigente del pedido. Tu captura sigue abierta en el formulario."}
             </p>
             <p className="text-sm text-on-surface-soft">
               {orderReference(savedVersion.order.id)} · {savedVersion.order.customerName ?? savedVersion.order.customerId ?? "clienta"} ·{" "}

@@ -11,6 +11,7 @@ import {
 import { applyPurchaseLines, weightedAverageCost, type ProductStockUpdate } from "./inventory";
 import { isVariantProduct, variantHasSizes } from "./variants";
 import type { ProductVariant } from "../types";
+import { orderAmountCents } from "./orderMoney";
 
 /** #124: per-color reception result — the variant array replaces the doc's. */
 export type VariantReceptionUpdate = { productId: string; variants: ProductVariant[] };
@@ -24,12 +25,12 @@ export function legacyPurchaseTicket(purchase: Purchase): PurchaseTicket {
   };
 }
 
-function cents(amount: number): number {
-  const value = Math.round(amount * 100);
-  if (!Number.isFinite(amount) || amount < 0 || !Number.isSafeInteger(value)) {
+function cents(amount: number, quantity = 1): number {
+  try {
+    return orderAmountCents(amount, quantity);
+  } catch {
     throw new Error("Revisa los importes de la compra: deben ser cantidades válidas y positivas o cero.");
   }
-  return value;
 }
 
 /** Exact largest-remainder allocation; stable line IDs resolve equal remainders. */
@@ -64,7 +65,7 @@ export function purchaseCostAllocation(purchase: Purchase): PurchaseCostAllocati
     if (!line.lineId || !ticketIds.has(ticketId) || !Number.isSafeInteger(line.quantity) || line.quantity <= 0) {
       throw new Error("Revisa el ticket y la cantidad de cada producto.");
     }
-    return { lineId: line.lineId, merchandiseCents: cents(line.quantity * line.unitCost), supplierAdjustmentCents: 0, sourcingExpenseCents: 0, totalCents: 0 };
+    return { lineId: line.lineId, merchandiseCents: cents(line.unitCost, line.quantity), supplierAdjustmentCents: 0, sourcingExpenseCents: 0, totalCents: 0 };
   });
   for (const ticket of tickets) {
     const indices = purchase.lines.map((line, index) => ({ line, index }))
@@ -208,6 +209,12 @@ function splitVariantLines(
   // #124/H2 runs BEFORE any early return: a colorless line on a design sold
   // by color strands invisible stock even when the WHOLE purchase is colorless.
   for (const line of lines) {
+    if (!Number.isSafeInteger(line.quantity) || line.quantity <= 0) {
+      throw new Error("Revisa la cantidad de cada producto antes de recibir.");
+    }
+    if (line.unitCost == null || !Number.isFinite(line.unitCost) || line.unitCost < 0) {
+      throw new Error(`El costo de ${line.name || "un producto"} es desconocido; complétalo antes de recibir.`);
+    }
     const product = byId.get(line.productId);
     if (product && !line.variantId && isVariantProduct(product)) {
       throw new Error(`Elige el color comprado de ${product.name}: se vende por color y la existencia va por color.`);
@@ -225,19 +232,14 @@ function splitVariantLines(
   if (!hasVariantLine) return costAllocations ? { stockUpdates, costAllocations } : { stockUpdates };
   const perVariant = new Map<string, { quantity: number; cents: number }>();
   const perProductNonVariant = new Map<string, { quantity: number; cents: number }>();
-  const unitCostOf = (line: Purchase["lines"][number]) =>
-    line.unitCost != null && Number.isFinite(line.unitCost) && line.unitCost > 0
-      ? line.unitCost
-      : undefined;
   // #124/H3: LANDED cost first — the ticket's discounts/taxes/shipping are
   // part of the real cost of each color (PO decision 2); the raw line price
   // is only the fallback when no allocation exists (legacy costing).
   lines.forEach((line, index) => {
-    const landedUnit = costAllocations ? costAllocations[index].totalCents / 100 / (line.quantity || 1) : undefined;
-    const unit = landedUnit ?? unitCostOf(line) ?? 0;
+    const lineCostCents = costAllocations?.[index].totalCents ?? orderAmountCents(line.unitCost!, line.quantity);
     if (!line.variantId) {
       const current = perProductNonVariant.get(line.productId) ?? { quantity: 0, cents: 0 };
-      perProductNonVariant.set(line.productId, { quantity: current.quantity + line.quantity, cents: current.cents + Math.round(unit * 100) * line.quantity });
+      perProductNonVariant.set(line.productId, { quantity: current.quantity + line.quantity, cents: current.cents + lineCostCents });
       return;
     }
     // #461: the shelf is the exact combination (color × talla) when the
@@ -246,7 +248,7 @@ function splitVariantLines(
       ? `${line.productId}:${line.variantId}:${line.variantSizeId}`
       : `${line.productId}:${line.variantId}`;
     const current = perVariant.get(key) ?? { quantity: 0, cents: 0 };
-    perVariant.set(key, { quantity: current.quantity + line.quantity, cents: current.cents + Math.round(unit * 100) * line.quantity });
+    perVariant.set(key, { quantity: current.quantity + line.quantity, cents: current.cents + lineCostCents });
   });
   // Rebuild product-level updates from the non-variant lines only.
   // #124/H2: a line WITHOUT color on a design sold by color would strand
