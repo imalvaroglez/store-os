@@ -1,6 +1,13 @@
 {
   "schemaVersion": 1,
   "projects": ["store-os-dev", "store-os-f7cf8"],
+  "preflightRequiredApis": [
+    "cloudfunctions.googleapis.com",
+    "run.googleapis.com",
+    "cloudbuild.googleapis.com",
+    "artifactregistry.googleapis.com",
+    "serviceusage.googleapis.com"
+  ],
   "runtime": "nodejs22",
   "generation": "GEN_2",
   "region": "us-east1",
@@ -9,6 +16,26 @@
     "member": "allUsers",
     "required": true
   },
+  "deployerRequiredPermissions": [
+    "cloudbuild.builds.get",
+    "cloudbuild.builds.list",
+    "cloudbuild.operations.get",
+    "cloudbuild.operations.list",
+    "cloudbuild.locations.get",
+    "cloudbuild.locations.list",
+    "cloudfunctions.functions.create",
+    "cloudfunctions.functions.get",
+    "cloudfunctions.functions.list",
+    "cloudfunctions.functions.update",
+    "cloudfunctions.operations.get",
+    "cloudfunctions.operations.list",
+    "run.services.create",
+    "run.services.update",
+    "run.services.get",
+    "run.services.setIamPolicy",
+    "eventarc.triggers.create",
+    "serviceusage.services.use"
+  ],
   "sourceOptions": {
     "region": "us-east1",
     "maxInstances": 3,

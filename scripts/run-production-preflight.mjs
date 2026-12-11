@@ -1,0 +1,103 @@
+#!/usr/bin/env node
+import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { collectPreflightEvidence, getDeploymentServiceAccounts } from "./preflight-cloud-functions.mjs";
+import { collectDeploymentPermissionEvidence } from "./firebase-deploy-iam.mjs";
+import { assertNoCustomRuntimeServiceAccount } from "./preflight-cloud-functions-core.mjs";
+
+const PROJECT = process.env.PREFLIGHT_PROJECT || "";
+const SHA = process.env.PREFLIGHT_SHA || "";
+const OUTPUT = process.env.GITHUB_STEP_SUMMARY || "/dev/stdout";
+const CONTRACT = JSON.parse(readFileSync(new URL("./functions-contract.json", import.meta.url), "utf8"));
+const ENTRY_SOURCE = readFileSync(new URL("../functions/src/index.mjs", import.meta.url), "utf8");
+
+function sourceCallableNames() {
+  const declarations = [...ENTRY_SOURCE.matchAll(/^export\s*\{([^}]+)\}\s*from\s*["']([^"']+)["'];?\s*$/gm)];
+  const names = [];
+  for (const [, exportList, module] of declarations) {
+    const moduleSource = readFileSync(new URL(`../functions/src/${module}`, import.meta.url), "utf8");
+    assertNoCustomRuntimeServiceAccount(moduleSource);
+    for (const item of exportList.split(",")) {
+      const parts = item.trim().split(/\s+as\s+/);
+      if (parts.length > 2 || !parts.every((part) => /^[A-Za-z][A-Za-z0-9_]*$/.test(part))) throw new Error("candidate-export-syntax-unsupported");
+      const name = parts.at(-1);
+      const declaration = new RegExp(`^export\\s+const\\s+${parts[0]}\\s*=\\s*onCall\\(`, "m");
+      if (!declaration.test(moduleSource)) throw new Error(`candidate-callable-source-mismatch:${name}`);
+      names.push(name);
+    }
+  }
+  const sorted = [...names].sort();
+  if (JSON.stringify(sorted) !== JSON.stringify([...CONTRACT.callables].sort())) throw new Error("candidate-callable-contract-mismatch");
+  return sorted;
+}
+
+function run(command) {
+  const output = execFileSync(command[0], command.slice(1), {
+    encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 90_000,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  return output;
+}
+
+function readJson(command) { return JSON.parse(run(command)); }
+
+async function getFirebaseDeployAccessToken(refreshToken) {
+  const globalRoot = run(["npm", "root", "-g"]).trim();
+  const firebaseRequire = createRequire(join(globalRoot, "firebase-tools", "package.json"));
+  const auth = firebaseRequire("./lib/auth");
+  const scopes = firebaseRequire("./lib/scopes");
+  const credentials = await auth.getAccessToken(refreshToken, [scopes.CLOUD_PLATFORM]);
+  if (typeof credentials?.access_token !== "string") throw new Error("firebase-deploy-token-unavailable");
+  return credentials.access_token;
+}
+
+async function main() {
+  const checkoutSha = run(["git", "rev-parse", "HEAD"]).trim();
+  if (SHA !== checkoutSha) throw new Error("candidate-sha-does-not-match-checkout");
+  if (!process.env.FIREBASE_TOKEN) throw new Error("firebase-deploy-token-unavailable");
+  const inventory = readJson(["gcloud", "functions", "list", "--regions=-", "--project", PROJECT, "--format=json"]);
+  const projectNumber = readJson(["gcloud", "projects", "describe", PROJECT, "--format=json"]).projectNumber;
+  const defaultBuildIdentity = readJson(["gcloud", "builds", "get-default-service-account", "--project", PROJECT, "--format=json"]);
+  const buildServiceAccount = defaultBuildIdentity?.serviceAccount?.split("/").at(-1);
+  if (!buildServiceAccount) throw new Error("build-service-account-unavailable");
+  const serviceAccounts = getDeploymentServiceAccounts({
+    project: PROJECT, projectNumber, callables: CONTRACT.callables, inventory, buildServiceAccount,
+  });
+  const deploymentPermissions = await collectDeploymentPermissionEvidence({
+    project: PROJECT,
+    refreshToken: process.env.FIREBASE_TOKEN,
+    serviceAccounts,
+    getAccessToken: getFirebaseDeployAccessToken,
+  });
+  const { evidence, result, runtimeCount } = collectPreflightEvidence({
+    project: PROJECT, sha: SHA, contract: CONTRACT, sourceCallables: sourceCallableNames(),
+    inventorySnapshot: inventory, deploymentPermissions,
+    read: (args) => {
+      const command = ["gcloud", ...args];
+      if (args[0] === "services") return run(command);
+      return readJson(command);
+    },
+  });
+  const summary = [
+    `## Preflight de funciones (${PROJECT})`,
+    `- SHA candidato: \`${SHA}\``,
+    `- Inventario, APIs, runtime, región, IAM invoker y permisos del actor Firebase deploy: ${result.ok ? "verificados" : "revisar fallos"}`,
+    `- Configuración de runtime verificada para ${runtimeCount} callable(s); los valores no se imprimen.`,
+    "- Probe callable predeploy: pendiente después del deploy; no se invocan callables en este job.",
+    "- Funciones nuevas: el probe postdeploy existente corre antes de deploy-rules.",
+    result.ok ? "- Resultado: **APROBADO**" : `- Resultado: **BLOQUEADO** (${result.failures.join(", ")})`,
+    "",
+  ].join("\n");
+  if (OUTPUT === "/dev/stdout") process.stdout.write(summary);
+  else writeFileSync(OUTPUT, readFileSync(OUTPUT, "utf8") + summary);
+  if (!result.ok) process.exitCode = 1;
+  void evidence;
+}
+
+try { await main(); } catch (error) {
+  const safeMessage = String(error?.message || error).replace(/[^A-Za-z0-9_.:-]/g, " ").slice(0, 180);
+  process.stderr.write(`Preflight bloqueado: ${safeMessage}\n`);
+  process.exitCode = 1;
+}

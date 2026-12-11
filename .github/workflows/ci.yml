@@ -427,13 +427,40 @@ jobs:
       functions-before: ${{ steps.before.outputs.snapshot }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Release guard — versión incrementada y con notas (solo producción)
         run: node scripts/check-release.cjs --probe-url https://store-os-alpha.vercel.app
         # (guard moved from deploy-rules: functions are now the FIRST
         # production mutation of a release, so the choke point moved with it)
         if: github.event_name == 'workflow_dispatch' && inputs.release_production == true
+      - name: Authenticate Google metadata reads (production only)
+        if: github.event_name == 'workflow_dispatch' && inputs.release_production == true
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_PROD_SERVICE_ACCOUNT_JSON }}
+          project_id: store-os-f7cf8
+          create_credentials_file: true
+          export_environment_variables: true
+      - name: Install gcloud for production preflight
+        if: github.event_name == 'workflow_dispatch' && inputs.release_production == true
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: store-os-f7cf8
+      - name: Install Firebase CLI for deploy-identity preflight
+        if: github.event_name == 'workflow_dispatch' && inputs.release_production == true
+        run: npm install --global firebase-tools@15.37.0
+      - name: Production callable preflight (read-only, fail-closed)
+        if: github.event_name == 'workflow_dispatch' && inputs.release_production == true
+        env:
+          PREFLIGHT_PROJECT: store-os-f7cf8
+          PREFLIGHT_SHA: ${{ github.sha }}
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+        run: node scripts/run-production-preflight.mjs
       - name: Install Firebase CLI
-        run: npm i -g firebase-tools@15.37.0
+        if: github.event_name != 'workflow_dispatch' || inputs.release_production != true
+        run: npm install --global firebase-tools@15.37.0
       - name: Snapshot active function bundle hashes before changes
         id: before
         continue-on-error: true
@@ -492,17 +519,22 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.release_production }}" = "true" ]; then
             P=store-os-f7cf8
           fi
-          for fn in applyCredit releaseCredit convertOrderToFirstSurtido savePointIdentity stockPointFromWarehouse withdrawFromPoint registerPointCut registerPointCutPayment annulPointCut correctPointCut deliverPointExhibitors confirmPointExhibitorCost withdrawPointExhibitors managePointOperationIntent; do
+          CALLABLES="$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("scripts/functions-contract.json", "utf8")).callables.join(" "))')"
+          for fn in $CALLABLES; do
             URL="https://us-east1-${P}.cloudfunctions.net/${fn}"
-            CODE="$(curl -s -o /tmp/fn-body -w '%{http_code}' -X POST "$URL" \
+            CODE="$(curl -sS --max-time 20 -o /tmp/fn-body -w '%{http_code}' -X POST "$URL" \
               -H 'Content-Type: application/json' -d '{}')"
             case "$CODE" in
-              400|401|403)
-                if ! grep -qE 'UNAUTHENTICATED|INVALID_ARGUMENT|PERMISSION_DENIED' /tmp/fn-body; then
-                  echo "::error::$fn en $P: HTTP $CODE sin cuerpo de error Firebase: $(head -c 200 /tmp/fn-body)"
+              400|401)
+                if ! node -e 'let raw="";process.stdin.on("data",c=>raw+=c);process.stdin.on("end",()=>{try{const v=JSON.parse(raw);const s=v?.error?.status;process.exit(s==="UNAUTHENTICATED"||s==="INVALID_ARGUMENT"?0:1)}catch{process.exit(1)}})' < /tmp/fn-body; then
+                  echo "::error::$fn en $P: HTTP $CODE sin respuesta callable Firebase reconocida"
                   exit 1
                 fi
                 echo "✓ $fn responde en $P (HTTP $CODE; rechaza el sondeo sin sesión, como debe)"
+                ;;
+              403)
+                echo "::error::$fn en $P: HTTP 403 de infraestructura; no acredita una respuesta callable"
+                exit 1
                 ;;
               *)
                 echo "::error::$fn en $P respondió HTTP $CODE — las reglas no deben endurecerse: $(head -c 200 /tmp/fn-body)"
