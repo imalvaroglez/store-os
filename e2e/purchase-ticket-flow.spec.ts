@@ -124,8 +124,16 @@ test("product save handles photo presence across simple/color and draft/publishe
     await page.getByLabel("Estado de publicación").selectOption(scenario.status);
 
     if (scenario.kind === "color") {
-      await page.getByRole("checkbox", { name: /Se vende por color/ }).check();
-      await page.getByLabel("Color", { exact: true }).fill("Dorado");
+      // #749 product form: a new ficha has no «Se vende por color» checkbox —
+      // colors are opted in by materializing the first one from the design.
+      await page.getByRole("button", { name: "Agregar otro color", exact: true }).click();
+      const colorFields = page.getByLabel("Color", { exact: true });
+      await expect(colorFields).toHaveCount(2);
+      await colorFields.first().fill("Dorado");
+      // The conversion seeds a second, empty color — a nameless color never
+      // saves, so drop it instead of naming it.
+      await page.getByRole("button", { name: "Quitar color (sin nombre)" }).click();
+      await expect(colorFields).toHaveCount(1);
     }
 
     if (scenario.status === "published") {
