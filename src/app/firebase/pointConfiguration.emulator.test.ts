@@ -68,7 +68,12 @@ async function registerCut(app: FirebaseApp, pointId: string, intentId: string, 
 /** Read/write outside the rules, only to SEED evidence the way the trusted
  * operations would have left it; assertions always go through callables. */
 async function seed<T>(fn: (fs: Firestore) => Promise<T>): Promise<T> {
-  return await (env.withSecurityRulesDisabled as any)(async (ctx: any) => await fn(ctx.firestore()));
+  // withSecurityRulesDisabled resolves void — capture the callback's value.
+  let result: T | undefined;
+  await (env.withSecurityRulesDisabled as any)(async (ctx: any) => {
+    result = await fn(ctx.firestore());
+  });
+  return result as T;
 }
 
 describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#670 desactivar y reactivar un punto (callables)", () => {
@@ -123,7 +128,13 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#670 desactivar y reactiv
   beforeAll(async () => {
     env = await initializeTestEnvironment({
       projectId: "store-os-dev",
-      firestore: { rules: readFileSync("firestore.rules", "utf8") },
+      // rules-unit-testing does not honor FIRESTORE_EMULATOR_HOST on its own;
+      // without an explicit host a parallel local session seeds a foreign 8080.
+      firestore: {
+        rules: readFileSync("firestore.rules", "utf8"),
+        host: process.env.FIRESTORE_EMULATOR_HOST?.split(":")[0] ?? "127.0.0.1",
+        port: Number(process.env.FIRESTORE_EMULATOR_HOST?.split(":")[1] ?? 8080),
+      },
     });
     operator = await emulatedClientApp(`cfg-op-${Date.now()}`);
     outsider = await emulatedClientApp(`cfg-out-${Date.now()}`);

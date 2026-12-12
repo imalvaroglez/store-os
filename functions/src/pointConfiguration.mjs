@@ -131,15 +131,18 @@ export const configurePoint = onCall(
     const platformAdmin = PLATFORM_ADMIN_EMAILS.has(email) && req.auth.token.email_verified === true;
 
     async function readMembership(tx) {
+      // #670: the point↔store pairing is checked FIRST — a caller naming a
+      // store they do not belong to learns nothing about it (not-found), and
+      // only then does membership gate the store's own points.
+      const current = await tx.get(point);
+      if (!current.exists || (current.get("storeId") ?? "") !== storeId) {
+        throw new HttpsError("not-found", "No se encontró el punto de venta de esta tienda.");
+      }
       const membership = await tx.get(store);
       if (!membership.exists || (!platformAdmin &&
         membership.get("ownerUid") !== req.auth.uid &&
         !(membership.get("memberUids") ?? []).includes(req.auth.uid))) {
         throw new HttpsError("permission-denied", "No tienes acceso a esta tienda.");
-      }
-      const current = await tx.get(point);
-      if (!current.exists || (current.get("storeId") ?? "") !== storeId) {
-        throw new HttpsError("not-found", "No se encontró el punto de venta de esta tienda.");
       }
       return current;
     }

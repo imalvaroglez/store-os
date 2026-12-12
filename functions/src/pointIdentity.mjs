@@ -195,6 +195,9 @@ export const savePointIdentity = onCall(
             ...(priceTierId ? { priceTierId } : {}),
           }),
           id: point.id, name: effectiveName, updatedAt,
+          // #670: reactivate reports the flag it just wrote, never the
+          // pre-transaction snapshot (current.active === false).
+          active: true,
         };
       }, { maxAttempts: 1 });
     });
