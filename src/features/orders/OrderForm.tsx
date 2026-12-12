@@ -17,7 +17,7 @@ import {
   useToast,
 } from "../../design-system";
 import { customersForStore } from "../../lib/selectors";
-import { defaultTier, tiersForStore } from "../../lib/pricing";
+import { defaultTier, orderTierRecommendation, tiersForStore, type CartQtyLine } from "../../lib/pricing";
 import { combinationSku, isVariantProduct, variantHasSizes, variantStock } from "../../lib/variants";
 import { lineNeedsSize, lineSoldWithoutSize } from "../../lib/inventory";
 import { variantEffectivePrice } from "../../lib/variantPrice";
@@ -299,6 +299,9 @@ export function OrderForm({
   // manually-priced lines keep their price (priceSource === "manual").
   const [pendingCustomer, setPendingCustomer] = useState<Customer | null>(null);
   const [orderTierOverride, setOrderTierOverride] = useState("");
+  // #701: a rejected tier recommendation stays hidden while the commercial
+  // condition holds; it returns when the condition is lost and regained.
+  const [dismissedTierRec, setDismissedTierRec] = useState<string | null>(null);
   const selectedCustomer = customers.find((customer) => customer.id === customerId);
   const assignedTier = selectedCustomer?.assignedPriceTierId;
   const missingTier = isTiered && !!assignedTier && !tiers.some((tier) => tier.id === assignedTier) && !orderTierOverride;
@@ -330,6 +333,7 @@ export function OrderForm({
       return { ...line, priceTier: isTiered ? tier : undefined, unitPriceText: price == null ? "" : String(price), unitPrice: price ?? 0 };
     }));
     setOrderTierOverride("");
+    setDismissedTierRec(null); // #701: a new customer reevaluates the recommendation.
     setCustomerId(customer.id);
     setCustomerQuery(customer.name);
     setPendingCustomer(null);
@@ -348,6 +352,14 @@ export function OrderForm({
       const price = effectiveLinePrice(products.find((product) => product.id === line.productId), line, tier);
       return { ...line, priceTier: tier, unitPriceText: price == null ? "" : String(price), unitPrice: price ?? 0 };
     }));
+  }
+
+  // #701: apply a content-qualified tier to every automatic line in one
+  // coherent action (same repricing rule as applyCustomer/resolveMissingTier).
+  // Manual prices survive; lines without the tier's price go «Por confirmar».
+  function applyRecommendedTier(tierId: string) {
+    resolveMissingTier(tierId);
+    setDismissedTierRec(null);
   }
 
   // OLI-012 (#93): category review mode with per-line focus recovery.
@@ -427,6 +439,41 @@ export function OrderForm({
     }
     return pieces;
   }, [lines]);
+  // #701: content-qualified tier recommendation from the SHARED qualification
+  // rules of the public cart (tierQualifies via orderTierRecommendation) — the
+  // draft's lines reduced to what qualification needs. Recommendation only:
+  // prices never change without the operator's explicit confirmation.
+  const tierRecommendation = useMemo(() => {
+    if (!isTiered) return null;
+    const cartLines: CartQtyLine[] = lines.flatMap((line) => {
+      const quantity = quantityFromText(line.quantityText);
+      const product = line.productId ? products.find((item) => item.id === line.productId) : undefined;
+      if (quantity == null || !product) return [];
+      const unitPrices: Record<string, number> = {};
+      for (const tier of tiers) {
+        const price = effectiveLinePrice(product, line, tier.id);
+        if (price != null) unitPrices[tier.id] = price;
+      }
+      return [{ qty: quantity, unitPrices }];
+    });
+    return orderTierRecommendation(tiers, cartLines, currentTier);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- effectiveLinePrice is a stable pure helper.
+  }, [isTiered, lines, products, tiers, currentTier]);
+  const recommendedTier = tierRecommendation ? tiers.find((tier) => tier.id === tierRecommendation.tierId) : undefined;
+  const recommendationKey = tierRecommendation && recommendedTier ? `${tierRecommendation.direction}:${tierRecommendation.tierId}` : null;
+  // Losing the condition clears the dismissal, so regaining it re-offers.
+  useEffect(() => {
+    if (!recommendationKey) setDismissedTierRec(null);
+  }, [recommendationKey]);
+  const showTierRecommendation = !!(tierRecommendation && recommendedTier && dismissedTierRec !== recommendationKey);
+  // Lines that would stay «Por confirmar» after applying: the banner must say
+  // so BEFORE the operator confirms (never a silent partial mass application).
+  const recommendationMissingPrices = useMemo(() => {
+    if (!showTierRecommendation || !recommendedTier) return 0;
+    return lines.filter((line) => line.priceSource === "automatic" && line.productId
+      && effectiveLinePrice(products.find((item) => item.id === line.productId), line, recommendedTier.id) == null).length;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- effectiveLinePrice is a stable pure helper.
+  }, [showTierRecommendation, recommendedTier, lines, products]);
   // #309 + #325: per-line shortage from the SHARED canonical derivation —
   // PROJECTED onto the draft in progress. The SAVED order's holds return to
   // the shelf first, and the gate uses the DRAFT's lifecycle state: a draft
@@ -1058,6 +1105,21 @@ export function OrderForm({
         />
         <Button variant="ghost" size="sm" onClick={() => setNewCustomerOpen(true)}>+ Nuevo cliente</Button>
         {isTiered && selectedCustomer && !missingTier && <p className="text-sm text-ink-soft" aria-live="polite">Precio para este pedido: <strong className="text-ink">{tiers.find((tier) => tier.id === currentTier)?.label ?? "Precio de la tienda"}</strong>. Se aplica a los productos nuevos; los precios ajustados a mano se conservan.</p>}
+        {showTierRecommendation && recommendedTier && (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg bg-warning/10 p-3" role="status">
+            <p className="text-sm text-ink">
+              {tierRecommendation!.direction === "upgrade"
+                ? <>Este pedido ya califica para precio <strong>{recommendedTier.label}</strong>. ¿Deseas aplicarlo a todas las piezas?</>
+                : <>Este pedido ya no cumple el mínimo para precio <strong>{tiers.find((tier) => tier.id === currentTier)?.label}</strong>. ¿Deseas cambiar a <strong>{recommendedTier.label}</strong>?</>}
+              {recommendationMissingPrices > 0 && <> {recommendationMissingPrices === 1 ? "1 línea quedará" : `${recommendationMissingPrices} líneas quedarán`} «Por confirmar» por falta de precio en ese nivel.</>}
+              {" "}Los precios ajustados a mano se conservan.
+            </p>
+            <Button variant="ghost" size="sm" onClick={() => applyRecommendedTier(recommendedTier.id)}>
+              {tierRecommendation!.direction === "upgrade" ? `Aplicar precio ${recommendedTier.label}` : `Cambiar a ${recommendedTier.label}`}
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => recommendationKey && setDismissedTierRec(recommendationKey)}>Conservar precios actuales</Button>
+          </div>
+        )}
         {missingTier && <p className="text-danger">El nivel de precio de esta clienta ya no está disponible. Elige uno para este pedido.</p>}
         {isTiered && assignedTier && !tiers.some((tier) => tier.id === assignedTier) && (
           <SelectField label="Nivel de precio para el pedido" value={orderTierOverride} onChange={resolveMissingTier} options={[{ value: "", label: "Selecciona un nivel" }, ...tiers.map((tier) => ({ value: tier.id, label: tier.label }))]} />
