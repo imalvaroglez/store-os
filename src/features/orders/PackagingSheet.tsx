@@ -79,6 +79,11 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
       if (consumed[line.materialId]) continue;
       const units = Math.round(Number(unitsByMaterial[line.materialId] ?? "0"));
       if (units <= 0) continue;
+      // QA14 (F3): an ambiguous retry after a state refresh must never
+      // re-charge what the transaction already committed for this order —
+      // prepView is derived from the refreshed expenses, so a line whose
+      // committed units already cover the captured amount is skipped.
+      if (alreadyConsumed(line) >= units) continue;
       const expense = expenseFor(line);
       if (!expense) {
         newProblems[line.materialId] = "sin suministro vinculado (solo estimado)";
@@ -120,10 +125,14 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
     }
   }
 
-  const pendingEstimateTotal = prepView.lines.reduce(
-    (sum, line) => sum + line.pendingUnits * (line.unitEstimateCents !== null ? line.unitEstimateCents / 100 : 0),
-    0
-  );
+  // QA14: the estimate follows the EDITABLE units, not the suggestion — the
+  // operator must see the cost of what they actually captured.
+  const pendingEstimateTotal = suggestion.lines.reduce((sum, line) => {
+    const units = Math.round(Number(unitsByMaterial[line.materialId] ?? "0"));
+    const unitEstimateCents = prepView.lines.find((l) => l.materialId === line.materialId)
+      ?.unitEstimateCents ?? null;
+    return sum + (unitEstimateCents !== null ? (units * unitEstimateCents) / 100 : 0);
+  }, 0);
 
   return (
     <Sheet open onClose={onClose} title={`Empaques del pedido #${orderReference(order.id)} · ${customerName}`}>

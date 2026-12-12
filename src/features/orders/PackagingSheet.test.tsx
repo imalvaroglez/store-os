@@ -241,4 +241,52 @@ describe("PackagingSheet preparación una-confirmación (#427)", () => {
     expect(screen.getByText(/Costo real al confirmar/i)).toBeTruthy();
     expect(screen.getByText(/puede variar un centavo/i)).toBeTruthy();
   });
+
+  // QA14 bloqueante 2 — el estimado debe seguir las unidades EDITABLES, no la
+  // sugerencia: con 1 centavo por unidad y 3 capturadas, ≈ $0.03.
+  it("el estimado sigue las unidades capturadas, no la sugerencia", () => {
+    state.expenses.push({ ...supplyExpense("exp_bolsas", 600, "Bolsas"), amount: 6 }); // $0.06/600 = 1¢ c/u
+    state.expenses.push(supplyExpense("exp_rosa", 10, "Bolsas rosa"));
+    render(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>);
+    const units = screen.getAllByDisplayValue("1")[0] as HTMLInputElement; // bolsa perPiece (primera línea)
+    fireEvent.change(units, { target: { value: "3" } });
+    // Total con lo capturado: bolsa 3×$0.01 + rosa $1.50 + moño est. $0.43 = $1.96
+    // (con la sugerencia fija sería $1.94: el defecto reportado por QA14).
+    const estimate = screen.getByText((_, el) => el?.tagName === "P" && Boolean(el.textContent?.includes("Costo real al confirmar")));
+    expect(estimate.textContent).toContain("$1.96");
+  });
+
+  // QA14 bloqueante 1 (F3) — reintento ambiguo con estado refrescado: la
+  // primera unidad quedó comprometida en el suministro pero la respuesta se
+  // perdió; tras el refresco, confirmar de nuevo NO debe volver a cargarla.
+  it("reintento tras resultado ambiguo con estado refrescado NO cobra dos veces", async () => {
+    const expense = supplyExpense("exp_bolsas", 100, "Bolsas");
+    state.expenses.push(expense);
+    state.expenses.push(supplyExpense("exp_rosa", 10, "Bolsas rosa"));
+    // La transacción comprometió la unidad y la respuesta se perdió.
+    mocks.consumeSupply.mockImplementationOnce((_exp, payload) => {
+      const committed = {
+        ...expense,
+        supply: {
+          ...expense.supply!,
+          consumptions: [
+            ...expense.supply!.consumptions,
+            { id: payload.id, at: "2026-12-12T00:00:00.000Z", by: "uid_fer", quantity: payload.quantity, orderId: payload.orderId, materialId: payload.materialId },
+          ],
+        },
+      };
+      mocks.state = { ...mocks.state!, expenses: mocks.state!.expenses.map((e) => (e.id === expense.id ? committed : e)) };
+      return Promise.reject(new Error("timeout"));
+    });
+    const view = render(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar preparación" }));
+    expect(await screen.findByText(/no se pudieron consumir/)).toBeTruthy();
+    // El store refresca el estado (moño sin vincular sigue como problema).
+    view.rerender(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>);
+    const bolsasCalls = () => mocks.consumeSupply.mock.calls.filter((c) => c[1].materialId === "m_bolsa");
+    expect(bolsasCalls()).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar preparación" }));
+    await screen.findByText("Confirmar preparación");
+    expect(bolsasCalls()).toHaveLength(1); // la bolsa comprometida NO se vuelve a cargar
+  });
 });
