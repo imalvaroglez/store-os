@@ -268,6 +268,70 @@ describe("#455 estados del contrato", () => {
     expect(screen.getByText("−$200.00")).toBeTruthy();
   });
 
+  it("el héroe usa el signo del importe sellado aunque el recálculo tenga signo opuesto", async () => {
+    const losingRecalculation: Order = {
+      ...contractOrder,
+      items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 300, subtotal: 300, cost: 500 }],
+    };
+    mocks.state.orders = [losingRecalculation];
+    mocks.loadLatestClose.mockImplementation(async (storeId, period) => ({
+      id: `${storeId}__${period}__v1`, storeId, period, version: 1,
+      authorizedByUid: "u_owner", authorizedAt: "2026-12-01T10:00:00.000Z",
+      coverageComplete: true,
+      totals: { salesCents: 50000, costCents: 0, expensesCents: 0, operatingResultCents: 50000, collectionsCents: 0 },
+    }));
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+
+    await waitFor(() => expect(screen.getByText("GANANCIA OPERATIVA ESTIMADA")).toBeTruthy());
+    const heroAmount = screen.getAllByText("$500.00")[0];
+    expect(heroAmount.className).toContain("text-success");
+  });
+
+  it("oculta el monto del héroe si falla la lectura del sello y la estimación es incompleta", async () => {
+    mocks.state.orders = [{
+      ...contractOrder,
+      items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 500, subtotal: 500 }],
+    }];
+    mocks.loadLatestClose.mockReset().mockRejectedValue(new Error("offline"));
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+
+    await waitFor(() => expect(screen.getByText(/No se pudieron verificar todas las fuentes financieras/i)).toBeTruthy());
+    const unavailable = screen.getByText("RESULTADO NO DISPONIBLE");
+    const heroCard = unavailable.parentElement;
+    expect(heroCard?.querySelector("p.tnum")?.textContent).toBe("—");
+    expect(heroCard?.querySelector(".text-success, .text-danger")).toBeNull();
+    expect(screen.getByText("Estimación incompleta")).toBeTruthy();
+    expect(screen.getByText("No se mostró el resultado porque no se pudo verificar la versión sellada.")).toBeTruthy();
+  });
+
+  it.each([
+    ["cobertura incompleta", false, {}],
+    ["falta un total obligatorio", true, { salesCents: 50000, costCents: 0, expensesCents: 0, operatingResultCents: 50000 }],
+    ["centavos no enteros", true, { salesCents: 50000, costCents: 0.5, expensesCents: 0, operatingResultCents: 49999.5, collectionsCents: 0 }],
+    ["resultado no reconciliado", true, { salesCents: 50000, costCents: 0, expensesCents: 0, operatingResultCents: 49000, collectionsCents: 0 }],
+  ])("no presenta como sellado un snapshot con %s", async (_reason, coverageComplete, totals) => {
+    mocks.state.orders = [{
+      ...contractOrder,
+      items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 500, subtotal: 500 }],
+    }];
+    mocks.loadLatestClose.mockResolvedValue({
+      id: "s1__2026-12__v1", storeId: "s1", period: "2026-12", version: 1,
+      authorizedByUid: "u_owner", authorizedAt: "2026-12-01T10:00:00.000Z",
+      coverageComplete, totals,
+    });
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+
+    await waitFor(() => expect(screen.getByText("RESULTADO NO DISPONIBLE")).toBeTruthy());
+    const hero = screen.getByText("RESULTADO NO DISPONIBLE").parentElement;
+    expect(hero?.querySelector("p.tnum")?.textContent).toBe("—");
+    expect(hero?.querySelector(".text-success, .text-danger")).toBeNull();
+    expect(screen.getByText("No se mostró el resultado porque la versión sellada está incompleta.")).toBeTruthy();
+    expect(screen.getByText("Cierre anterior incompleto")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Ir a reparto de utilidades" })).toBeNull();
+    const incompleteClose = screen.getByText("Cierre anterior incompleto").parentElement;
+    expect(incompleteClose?.querySelector(".tnum")).toBeNull();
+  });
+
   it("sin pendientes: estado sobrio, sin contenedor de advertencia vacío", async () => {
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     await waitFor(() => expect(screen.getByText("Ventas de productos entregados")).toBeTruthy());
@@ -470,7 +534,8 @@ describe("#458 — cierre oficial", () => {
       return Promise.resolve({
         id: "s1__previous__v7", storeId: "s1", period, version: 7,
         authorizedByUid: "u_owner", authorizedAt: "2026-12-01T10:00:00.000Z",
-        totals: { salesCents: 123456, costCents: 10000, expensesCents: 0, operatingResultCents: 113456 },
+        coverageComplete: true,
+        totals: { salesCents: 123456, costCents: 10000, expensesCents: 0, operatingResultCents: 113456, collectionsCents: 0 },
       });
     });
 
@@ -512,7 +577,8 @@ describe("#458 — cierre oficial", () => {
     resolveStoreAClose({
       id: "s1__previous__v7", storeId: "s1", period: "previous", version: 7,
       authorizedByUid: "u_owner", authorizedAt: "2026-12-01T10:00:00.000Z",
-      totals: { salesCents: 123456, costCents: 10000, expensesCents: 0, operatingResultCents: 113456 },
+      coverageComplete: true,
+      totals: { salesCents: 123456, costCents: 10000, expensesCents: 0, operatingResultCents: 113456, collectionsCents: 0 },
     });
 
     await waitFor(() => expect(mocks.loadCloseCore).toHaveBeenCalledWith("s2"));
@@ -540,7 +606,8 @@ describe("#458 — cierre oficial", () => {
     const sealedSnapshot = {
       id: "s1__oct__v1", storeId: "s1", period: "2026-10", version: 1,
       authorizedByUid: "u_owner", authorizedAt: "2026-12-01T10:00:00.000Z",
-      totals: { operatingResultCents: 0 },
+      coverageComplete: true,
+      totals: { salesCents: 0, costCents: 0, expensesCents: 0, operatingResultCents: 0, collectionsCents: 0 },
     };
     mocks.loadLatestClose.mockResolvedValueOnce(null).mockResolvedValue(sealedSnapshot);
     fireEvent.click(screen.getByRole("button", { name: "Confirmar cierre" }));
@@ -570,7 +637,8 @@ describe("#458 — cierre oficial", () => {
     mocks.loadLatestClose.mockReset().mockResolvedValue({
       id: "s1__prev__v1", storeId: "s1", period: "2026-10", version: 1,
       authorizedByUid: "u_owner", authorizedAt: "2026-11-02T10:00:00.000Z",
-      totals: { operatingResultCents: 25000 },
+      coverageComplete: true,
+      totals: { salesCents: 25000, costCents: 0, expensesCents: 0, operatingResultCents: 25000, collectionsCents: 0 },
     });
     cleanup();
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
@@ -954,6 +1022,7 @@ describe("#458 r2 — sellados y divergencia", () => {
     mocks.loadLatestClose.mockReset().mockResolvedValue({
       id: "s1__prev__v1", storeId: "s1", period: "prev", version: 1,
       authorizedByUid: "u_owner", authorizedAt: "2026-12-02T10:00:00.000Z",
+      coverageComplete: true,
       totals: { salesCents: 100000, costCents: 40000, expensesCents: 10000, operatingResultCents: 50000, collectionsCents: 0 },
     });
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
@@ -969,6 +1038,7 @@ describe("#458 r2 — sellados y divergencia", () => {
     mocks.loadLatestClose.mockReset().mockResolvedValue({
       id: "s1__prev__v1", storeId: "s1", period: "prev", version: 1,
       authorizedByUid: "u_owner", authorizedAt: "2026-12-02T10:00:00.000Z",
+      coverageComplete: true,
       totals: { salesCents: 100000, costCents: 40000, expensesCents: 10000, operatingResultCents: 50000, collectionsCents: 0 },
     });
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
