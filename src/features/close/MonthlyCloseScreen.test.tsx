@@ -1014,6 +1014,28 @@ describe("#631 — conciliación de cobros por medio", () => {
     expect(saved.revision).toBe(0);
   });
 
+  // Devolución Testing 12-dic (Mayor, F3): las reglas permiten preparar la
+  // conciliación a una integrante (isMember) y la UI le habilita captura y
+  // «Guardar conciliación»; el guardado NO puede retornar en silencio por
+  // exigir isOwner — el trabajo de la integrante se pierde con creencia de
+  // éxito. La guarda debe seguir a canPrepareReconciliation.
+  it("una integrante guarda la conciliación que capturó (sin devolución silenciosa)", async () => {
+    mocks.activeStore.ownerUid = "u_owner";
+    mocks.activeStore.memberUids = ["u_owner", "u_member"];
+    mocks.draftOwnerId = "u_member";
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await waitFor(() => expect(screen.getByText("Conciliación de cobros")).toBeTruthy());
+
+    const efectivo = screen.getByLabelText("Observado (efectivo)");
+    fireEvent.change(efectivo, { target: { value: "300" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar conciliación" }));
+
+    await waitFor(() => expect(mocks.saveCloseReconciliation).toHaveBeenCalledTimes(1));
+    const saved = mocks.saveCloseReconciliation.mock.calls[0][0] as { observed?: { cashCents?: number }; updatedBy?: string };
+    expect(saved.observed).toEqual({ cashCents: 30000 });
+    expect(saved.updatedBy).toBe("u_member");
+  });
+
   it("explica al operador sin permiso de conciliación cómo solicitar acceso sin confundirlo con autorizar el cierre", async () => {
     (mocks.activeStore as { ownerUid?: string; memberUids?: string[] }).ownerUid = "u_owner";
     (mocks.activeStore as { memberUids?: string[] }).memberUids = ["u_owner"];

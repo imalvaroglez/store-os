@@ -855,7 +855,10 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   const sealedPeriodDistributedCents = sealedPeriodDistributions.reduce((sum, distribution) => sum + distribution.authorizedAmountCents, 0);
 
   async function saveReconciliation() {
-    if (!activeStore || !isOwner || sourcesIssue || !distributionsLoaded || distributionsFailed || reconLoadedId !== request) return;
+    // Devolución Testing 12-dic (Mayor, F3): the save guard follows the same
+    // permission the rules and the capture UI grant (owner OR member) — a
+    // member's reconciliation must persist, never return silently as if saved.
+    if (!activeStore || !canPrepareReconciliation || sourcesIssue || !distributionsLoaded || distributionsFailed || reconLoadedId !== request) return;
     setReconSaveError(null);
     const cash = parseAmount(observedCashText) ?? null;
     const transfer = parseAmount(observedTransferText) ?? null;
