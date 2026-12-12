@@ -27,7 +27,7 @@ import { uid } from "../../lib/ids";
 import { formatDate, todayIso } from "../../lib/dates";
 import { cdmxMonthKey, cdmxToday, monthlyClose, type CloseMonth } from "../../lib/monthlyClose";
 import { pendingQueues, type Queue } from "../../lib/closeQueues";
-import { buildCloseSnapshot, CloseSourcesConflict, closeStatus, collectionsSourcesFingerprint, nextCloseVersion } from "../../lib/closeAuthorization";
+import { buildCloseSnapshot, CloseSourcesConflict, closeStatus, collectionsSourcesFingerprint, nextCloseVersion, type ExistingClose } from "../../lib/closeAuthorization";
 import { Dialog } from "../../design-system/Dialog";
 import { useStore } from "../../app/StoreProvider";
 import { formatMoneyExact, moneyToCents } from "../../lib/money";
@@ -57,6 +57,15 @@ function shiftMonth(base: CloseMonth, offset: number): CloseMonth {
 }
 
 const MONTH_NAMES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+
+function hasCompleteSealedTotals(close: ExistingClose | null | undefined): boolean {
+  const totals = close?.totals;
+  if (!close || !totals || close.coverageComplete !== true) return false;
+  const { salesCents, costCents, expensesCents, operatingResultCents, collectionsCents } = totals;
+  const values = [salesCents, costCents, expensesCents, operatingResultCents, collectionsCents];
+  return values.every((value) => typeof value === "number" && Number.isSafeInteger(value))
+    && operatingResultCents === salesCents! - costCents! - expensesCents!;
+}
 
 /** Signed, 2-decimal, es-MX — the formula's costs and expenses carry a minus. */
 function signedMoney(cents: number): string {
@@ -835,12 +844,11 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
 
   const resultCents = close.operatingResultCents;
   const sealedCloseReadFailed = sources?.existing.status === "rejected";
-  const sealedCloseResultAvailable = existingClose?.coverageComplete === true
-    && Number.isFinite(existingClose.totals?.operatingResultCents);
+  const sealedCloseResultAvailable = hasCompleteSealedTotals(existingClose);
   const sealedCloseResultUnavailable = sealedCloseReadFailed
     || (existingClose != null && !sealedCloseResultAvailable);
   const displayedResultCents = sealedCloseResultAvailable
-    ? existingClose.totals.operatingResultCents
+    ? existingClose!.totals.operatingResultCents!
     : resultCents;
   // #455 r2 (revisión): a partial estimate is indeterminate — even a positive
   // result gets the NEUTRAL tone while a cost is missing.
@@ -855,7 +863,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     <Screen>
       <ScreenHeader
         title="Cierre mensual"
-        subtitle={`${monthName} · ${isCurrentMonth ? "Periodo en curso · " : existingClose ? "Cerrado · importes de la versión sellada" : "Vista preliminar"}`}
+        subtitle={`${monthName} · ${isCurrentMonth ? "Periodo en curso · " : existingClose ? (hasCompleteSealedTotals(existingClose) ? "Cerrado · importes de la versión sellada" : "Cierre registrado · versión incompleta") : "Vista preliminar"}`}
         action={
           <div className="flex items-center gap-1" aria-label="Cambio de mes">
             <Button variant="ghost" aria-label="Mes anterior" className="min-w-10" onClick={() => setOffset((v) => v - 1)}>‹</Button>
@@ -1219,7 +1227,14 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         )}
 
         {/* #458: Revisión antes de cerrar — the formal act, owner-only. */}
-        {official.state === "cerrado" && existingClose ? (
+        {official.state === "cerrado" && existingClose && !hasCompleteSealedTotals(existingClose) ? (
+          <Card>
+            <h3 className="text-sm font-semibold text-ink">Cierre anterior incompleto</h3>
+            <p className="text-sm text-on-surface-soft mt-1">
+              La versión {existingClose.version} no contiene cobertura y totales verificables; no se muestran importes ni se habilita el reparto.
+            </p>
+          </Card>
+        ) : official.state === "cerrado" && existingClose ? (
           <Card>
             <div className="flex items-baseline justify-between gap-3">
               <h3 className="text-sm font-semibold text-ink">
@@ -1233,19 +1248,19 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             <div className="mt-2 space-y-1">
               <div className="flex items-baseline justify-between text-sm">
                 <span className="text-on-surface-soft">Ventas selladas</span>
-                <span className="tnum">{formatMoneyExact((existingClose.totals.salesCents ?? 0) / 100)}</span>
+                <span className="tnum">{formatMoneyExact(existingClose.totals.salesCents! / 100)}</span>
               </div>
               <div className="flex items-baseline justify-between text-sm">
                 <span className="text-on-surface-soft">Costo sellado</span>
-                <span className="tnum">{formatMoneyExact((existingClose.totals.costCents ?? 0) / 100)}</span>
+                <span className="tnum">{formatMoneyExact(existingClose.totals.costCents! / 100)}</span>
               </div>
               <div className="flex items-baseline justify-between text-sm">
                 <span className="text-on-surface-soft">Gastos sellados</span>
-                <span className="tnum">{formatMoneyExact((existingClose.totals.expensesCents ?? 0) / 100)}</span>
+                <span className="tnum">{formatMoneyExact(existingClose.totals.expensesCents! / 100)}</span>
               </div>
               <div className="flex items-baseline justify-between text-sm font-semibold border-t border-rule pt-1">
                 <span className="text-ink">Resultado sellado</span>
-                <span className="tnum">{formatMoneyExact((existingClose.totals.operatingResultCents ?? 0) / 100)}</span>
+                <span className="tnum">{formatMoneyExact(existingClose.totals.operatingResultCents! / 100)}</span>
               </div>
             </div>
             {/* Divergence: later edits recalculate a DIFFERENT live figure —
