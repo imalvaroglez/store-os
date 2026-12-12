@@ -10,7 +10,6 @@ import { DEV, command, decryptArchive, fileHash, json, readJson } from './core.m
 import { capture, connect, restore, validateTarget, EMULATORS } from './cloud.mjs';
 import { checkRecoveryIdentity } from './verification.mjs';
 import { preflight, runBackup } from './cli.mjs';
-import { createClassicTestIdentity } from './test-helpers.mjs';
 
 test('complete encrypted backup restores raw Firestore, orphan descendants, Auth and Storage on fresh emulators', async t => {
   Object.assign(process.env, EMULATORS);
@@ -42,8 +41,8 @@ test('complete encrypted backup restores raw Firestore, orphan descendants, Auth
   await client.bucket.file('folder/photo.txt').save(Buffer.from('sample photo'), { metadata: { contentType: 'text/plain', cacheControl: 'private, max-age=60', customTime: '2026-11-03T12:00:00Z', metadata: { storeId: 'fixture' } } });
   const compressed = gzipSync(Buffer.from('compressed fixture'));
   await client.bucket.file('folder/compressed.txt.gz').save(compressed, { metadata: { contentType: 'text/plain', contentEncoding: 'gzip' } });
-  const { identity: key, recipient } = await createClassicTestIdentity(path.join(root, 'identity'));
-  config.recipient = recipient;
+  const key = path.join(root, 'identity'); await command('age-keygen', ['-o', key]);
+  config.recipient = execFileSync('age-keygen', ['-y', key], { encoding: 'utf8' }).trim();
   await assert.rejects(client.documents({ maxDocuments: 2, maxReads: 2000 }), /DOCUMENT_LIMIT/);
   await assert.rejects(client.documents({ maxReads: 1 }), /FIRESTORE_READ_LIMIT/);
   await checkRecoveryIdentity(config, key);

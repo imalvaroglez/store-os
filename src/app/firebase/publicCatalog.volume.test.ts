@@ -128,18 +128,17 @@ function resetMeter() {
 }
 
 function utf8(value: string): number { return new TextEncoder().encode(value).byteLength; }
-function valueBytes(value: unknown): number {
-  if (value === null || typeof value === "boolean") return 1;
-  if (typeof value === "number") return 8;
-  if (typeof value === "string") return utf8(value) + 1;
-  if (Array.isArray(value)) return value.reduce((sum, item) => sum + valueBytes(item), 0);
-  if (typeof value === "object") return Object.entries(value as Record<string, unknown>)
-    .reduce((sum, [key, item]) => sum + utf8(key) + valueBytes(item), 0);
-  return 0;
-}
 function documentBytes(path: string, data: unknown): number {
-  return utf8(path) + 32 + valueBytes(data);
+  return utf8(JSON.stringify({ path, data }));
 }
+
+describe("#547 byte accounting", () => {
+  it("counts the actual UTF-8 serialized document payload including Unicode", () => {
+    expect(documentBytes("publicCatalogs/año", { name: "Diseño artesanal" })).toBe(
+      Buffer.byteLength('{"path":"publicCatalogs/año","data":{"name":"Diseño artesanal"}}', "utf8"),
+    );
+  });
+});
 
 function syntheticProduct(storeId: string, index: number, mix: typeof mixes[number]): Product {
   const base: Product = {
@@ -325,15 +324,23 @@ describe.skipIf(!enabled)("#547 volumen de catálogo (opt-in; emulator only)", (
           products: count,
           full,
           incremental,
-          storage: { peakDocumentBytes: peakStorageBytes, finalDocumentBytes: final.final, finalDocumentCount: final.documentCount, fullPhaseDocumentCount: fullFinal.documentCount },
+          storage: {
+            peakEmulatorSerializedJsonBytes: peakStorageBytes,
+            finalEmulatorSerializedJsonBytes: final.final,
+            finalDocumentCount: final.documentCount,
+            fullPhaseDocumentCount: fullFinal.documentCount,
+            byteMethod: "UTF-8 JSON serialization of actual emulator snapshot paths and data; not physical Firestore storage/index overhead",
+          },
           opens100: {
             ...transfer,
-            applicationDocumentReads: transfer.requests,
+            observedApplicationDocumentGets: transfer.requests,
             ruleManifestReadsDerivedFromObservedSegmentGets: transfer.segmentRequests,
-            totalDocumentReadsIncludingDerivedRuleManifestReads: transfer.requests + transfer.segmentRequests,
+            observedEmulatorDocumentGetsPlusDerivedManifestReads: transfer.requests + transfer.segmentRequests,
+            byteMethod: "response body bytes observed from local Firestore Emulator; not production network egress",
           },
           fullDurationMs,
           incrementalDurationMs,
+          operationCountsMethod: "Firestore client SDK document gets, query result documents, commits, and deletes observed by test instrumentation; Firestore Security Rules dependent reads are excluded unless explicitly derived",
         });
       }
     }
