@@ -337,4 +337,32 @@ describe("PackagingSheet preparación una-confirmación (#427)", () => {
     expect(estimate.textContent).toContain("No disponible");
     expect(estimate.textContent).not.toContain("$0.00");
   });
+
+  // Devolución Testing r4 (F3/UX) — un material sin lote vinculado es solo
+  // planeación: el texto previo a confirmar NO puede prometer que «el cargo
+  // real saldrá del suministro» para él; debe declarar que no genera cargo.
+  it("material sin suministro vinculado: el panel declara que no genera cargo al confirmar", () => {
+    state.expenses.push(supplyExpense("exp_bolsas", 600, "Bolsas"));
+    state.stores[0].packaging!.materials = [
+      { id: "m_bolsa", name: "Bolsa transparente", estimatedCost: 0.5, supplyExpenseId: "exp_bolsas" },
+      { id: "m_caja", name: "Caja sin costo", estimatedCost: undefined, supplyExpenseId: undefined },
+    ];
+    state.stores[0].packaging!.byTier = {
+      t_iconic: { perPiece: [{ materialId: "m_bolsa", units: 1 }], perOrder: [{ materialId: "m_caja", units: 1 }] },
+    };
+    render(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>);
+    const estimate = screen.getByText((_, el) => el?.tagName === "P" && Boolean(el.textContent?.includes("Costo real al confirmar")));
+    expect(estimate.textContent).not.toContain("el cargo real saldrá del suministro al confirmar");
+    expect(estimate.textContent).toContain("no generan cargo al confirmar");
+  });
+
+  // Variante con estimado conocido pero un material capturado sin vínculo:
+  // la aclaración de planeación debe aparecer también en la rama conocida.
+  it("estimado conocido + material sin vínculo: también aclara que ese material no genera cargo", () => {
+    state.expenses.push(supplyExpense("exp_bolsas", 100, "Bolsas"));
+    state.expenses.push(supplyExpense("exp_rosa", 10, "Bolsas rosa"));
+    render(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>); // moño sin vincular
+    const estimate = screen.getByText((_, el) => el?.tagName === "P" && Boolean(el.textContent?.includes("Costo real al confirmar")));
+    expect(estimate.textContent).toContain("no generan cargo al confirmar");
+  });
 });

@@ -160,6 +160,16 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
     { total: 0, known: true }
   );
 
+  // Devolución Testing r4 (F3/UX): a captured material without a linked
+  // supply is planning-only — the panel must say it never charges, instead
+  // of promising a supply charge the flow does not execute.
+  const unlinkedCaptured = suggestion.lines.some((line) => {
+    const units = Math.round(Number(unitsByMaterial[line.materialId] ?? "0"));
+    if (units <= 0) return false;
+    if (line.units > 0 && alreadyConsumed(line) >= line.units) return false;
+    return !expenseFor(line);
+  });
+
   return (
     <Sheet open onClose={onClose} title={`Empaques del pedido #${orderReference(order.id)} · ${customerName}`}>
       <div className="space-y-4">
@@ -241,7 +251,10 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                     ? <>Costo real al confirmar ≈ {formatMoneyExact(pendingEstimate.total)} — puede variar un centavo por el
                       reparto del lote.</>
                     : <>Costo real al confirmar: No disponible — al menos un material capturado no tiene costo
-                      verificable; el cargo real saldrá del suministro al confirmar.</>}{" "}
+                      verificable.</>}{" "}
+                  {unlinkedCaptured
+                    ? <>Los materiales sin suministro vinculado son solo planeación: no generan cargo al confirmar. </>
+                    : null}
                   Se descuenta de los suministros y el pedido carga el costo exacto como gasto de
                   venta: reduce la ganancia del pedido, nunca su total ni el saldo de la clienta.
                 </p>
