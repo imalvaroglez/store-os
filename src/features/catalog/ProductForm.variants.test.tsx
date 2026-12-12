@@ -106,6 +106,7 @@ describe("ProductForm #124 — editor de colores", () => {
         onDone={() => {}}
       />
     );
+    fireEvent.change(screen.getByLabelText("Color / acabado"), { target: { value: "Dorado" } });
     agregarPrimerColorSinTalla();
     const cost = screen.getAllByLabelText(/Costo del color/)[0] as HTMLInputElement;
     fireEvent.change(cost, { target: { value: "" } });
@@ -128,6 +129,7 @@ describe("ProductForm #124 — editor de colores", () => {
 
   it("no guarda un costo negativo para una variante", async () => {
     render(<ProductForm product={{ ...design, status: "draft", cost: 0 }} onDone={() => {}} />);
+    fireEvent.change(screen.getByLabelText("Color / acabado"), { target: { value: "Dorado" } });
     agregarPrimerColorSinTalla();
     const cost = screen.getAllByLabelText(/Costo del color/)[0] as HTMLInputElement;
     fireEvent.change(cost, { target: { value: "-26.25" } });
@@ -177,6 +179,30 @@ describe("ProductForm #124 — editor de colores", () => {
     await waitFor(() => expect(mocks.upsertProduct).not.toHaveBeenCalled());
     // El error de validación aparece con el nombre del color.
     expect((await screen.findAllByText(/Dorado necesita al menos una foto|necesita su clave|color neces/i)).length).toBeGreaterThan(0);
+  });
+
+  // #749 (devolución QA 12-dic): el GUARDADO de borrador también señala un
+  // color sin nombre y un duplicado real de color — no sólo la publicación.
+  it("un color sin nombre bloquea el guardado en borrador", async () => {
+    render(<ProductForm product={{ ...design, status: "draft", cost: 0 }} onDone={() => {}} />);
+    // Primer color materializado (costo capturado) pero SIN nombre: la
+    // «variante fantasma» que QA vio persistir en silencio.
+    agregarPrimerColorSinTalla();
+    fireEvent.change(screen.getAllByLabelText(/Costo del color/)[0], { target: { value: "10" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar producto" }));
+    expect(await screen.findByText(/Cada variedad necesita su color/i)).toBeTruthy();
+    expect(mocks.upsertProduct).not.toHaveBeenCalled();
+  });
+
+  it("un duplicado real de color bloquea el guardado en borrador", async () => {
+    render(<ProductForm product={{ ...design, status: "draft", cost: 80 }} onDone={() => {}} />);
+    fireEvent.change(screen.getByLabelText("Color / acabado"), { target: { value: "Dorado" } });
+    fireEvent.click(screen.getByRole("button", { name: "Agregar otro color" }));
+    const colors = screen.getAllByLabelText("Color");
+    fireEvent.change(colors[1], { target: { value: "dorado" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar producto" }));
+    expect(await screen.findByText(/Cada color debe tener un nombre distinto/i)).toBeTruthy();
+    expect(mocks.upsertProduct).not.toHaveBeenCalled();
   });
 
   it("colores duplicados bloquean la publicación", async () => {

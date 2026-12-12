@@ -46,6 +46,22 @@ export function variantPublishError(product: Pick<Product, "sku" | "variants">):
   return null;
 }
 
+/** Save-time validation for color names (#749, devolución QA 12-dic): a DRAFT
+ * save also signals a color without a name and a real duplicate color — the
+ * same name gates publishing enforces, minus the photo/clave publish
+ * requirements. Sizes already validate on every save (combinationPublishError);
+ * colors must not lag behind. */
+export function variantSaveError(product: Pick<Product, "variants">): string | null {
+  for (const variant of product.variants ?? []) {
+    if (!variant.color.trim()) return "Cada variedad necesita su color.";
+  }
+  const colors = (product.variants ?? []).map((v) => v.color.trim().toLowerCase());
+  if (new Set(colors).size !== colors.length) {
+    return "Cada color debe tener un nombre distinto.";
+  }
+  return null;
+}
+
 /** Aggregate stock of a product: per-variant sum for designs, the product's
  * own quantityOnHand otherwise (null = untracked). */
 export function totalStock(product: Pick<Product, "variants" | "quantityOnHand">): number | null {

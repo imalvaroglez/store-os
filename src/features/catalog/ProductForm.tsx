@@ -44,6 +44,7 @@ import {
   suggestSkuSuffix,
   variantHasSizes,
   variantPublishError,
+  variantSaveError,
   variantSku as buildVariantSku,
   variantStock,
 } from "../../lib/variants";
@@ -581,6 +582,10 @@ export function ProductForm({
     if (variantsEnabled) {
       // Structural first (duplicate sizes, clave clashes), then the
       // per-combination data gate (confirmed cost).
+      // #749 (devolución QA 12-dic): color names validate on EVERY save too —
+      // a real duplicate or a nameless color never slips into a draft.
+      const colorsError = variantSaveError({ variants: finalVariants });
+      if (colorsError) return fail(colorsError);
       const sizesError = combinationPublishError({ sku: draft.sku, variants: finalVariants });
       if (sizesError) return fail(sizesError);
       for (const variant of finalVariants) {
