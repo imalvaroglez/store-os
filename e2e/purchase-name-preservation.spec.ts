@@ -35,7 +35,7 @@ test("#690: los nombres editados de altas nuevas persisten tras guardar, reabrir
   await ensureStoreActive(page, "Joyería");
   await page.getByRole("heading", { name: "Ticket 690 — nombres", exact: true }).click();
 
-  const product = page.getByLabel("Producto", { exact: true });
+  const product = page.getByLabel(/^Producto(?: del ticket)?$/);
   await expect(product).toHaveCount(4);
 
   // La operadora edita el nombre comercial de cada alta (acentos y espacios)
