@@ -64,7 +64,7 @@ function guardLookup(lookup, channel) {
   return guarded;
 }
 function guardOptions(options, channel) {
-  if (!options || typeof options !== 'object' || options.path || options.socket
+  if (!options || typeof options !== 'object' || options.socket
     || (options.port == null && options.host == null && options.hostname == null)) return options;
   return { ...options, lookup: guardLookup(options.lookup ?? dns.lookup, channel) };
 }
@@ -76,7 +76,7 @@ function guardArguments(args, channel) {
   if (guarded[1] && typeof guarded[1] === 'object' && !(guarded[1] instanceof URL)) {
     const target = guarded[0] instanceof URL ? guarded[0]
       : typeof guarded[0] === 'string' ? new URL(guarded[0], 'http://127.0.0.1') : null;
-    const options = target && !guarded[1].path && !guarded[1].socket
+    const options = target && !guarded[1].socket
       ? { hostname: target.hostname, port: target.port || (target.protocol === 'https:' ? 443 : 80), ...guarded[1] }
       : guarded[1];
     guarded[1] = guardOptions(options, channel);
