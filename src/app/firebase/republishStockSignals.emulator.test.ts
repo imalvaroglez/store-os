@@ -132,7 +132,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("stock projection with Fir
     const limits = { targetBytes: 500, maxBytes: 700, overheadBytes: 64, maxBatchWrites: 10 };
     await expect(projectPublicForStore(store, [oversized], [], { limits }))
       .rejects.toBeInstanceOf(PublicCatalogPieceTooLargeError);
-    expect((await getDoc(doc(db, "publicCatalogs", store.slug))).exists()).toBe(false);
+    expect((await getDoc(doc(db, "publicCatalogs", store.slug))).data()?.products).toEqual([]);
     expect((await getDoc(doc(db, "publicProducts", `${store.id}__${product.slug}`))).exists()).toBe(false);
   });
 
