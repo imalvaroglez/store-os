@@ -894,10 +894,12 @@ describe("#524 corte en la ficha: captura, resumen vivo y cobro diferido", () =>
     state.pointEntries = [
       { ...ISSUE_ENTRY, id: "pe-eligible-2", quantity: 2, entryDate: "2026-11-01" },
       { ...ISSUE_ENTRY, id: "pe-future-5", quantity: 5, entryDate: "2027-01-05" },
+      { ...ISSUE_ENTRY, id: "pe-other-product-10", productId: "p2", productName: "Otro producto", quantity: 10, entryDate: "2026-11-01" },
+      { ...ISSUE_ENTRY, id: "pe-other-variant-10", variantId: "v-other", variantSizeId: "s-other", quantity: 10, entryDate: "2026-11-01" },
     ];
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
-    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.click(screen.getAllByLabelText("Seleccionar Reloj Citizen")[0]);
     fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "4" } });
     fireEvent.click(screen.getAllByRole("button", { name: "Detalles" })[0]);
     fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
