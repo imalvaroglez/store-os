@@ -13,7 +13,7 @@ const ROLE_MARKERS = Object.freeze({
 const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REVIEW_SESSION_MARKER = /(?:^|\n)\s*Store-OS-Session:\s*([0-9a-f-]{36})\s*(?:\n|$)/i;
 const DEVELOPMENT_SESSION_MARKER = /(?:^|\n)\s*Store-OS-Development-Session:\s*([0-9a-f-]{36})\s*(?:\n|$)/i;
-const FINANCIAL_CLASS_MARKER = /(?:^|\n)[ \t]*Store-OS-Financial-Class:[ \t]*(F2|F3)[ \t]*(?=\r?\n|$)/gi;
+const FINANCIAL_CLASS_MARKER = /(?:^|\n)[ \t]*Store-OS-Financial-Class:[ \t]*(F[0-3])[ \t]*(?=\r?\n|$)/gi;
 const UX_NOT_APPLICABLE_JUSTIFICATION = /(?:^|\n)[ \t]*Justificación:[ \t]*([^\r\n]+)[ \t]*(?:\n|$)/i;
 const FINANCIAL_RANK = Object.freeze({ F0: 0, F1: 1, F2: 2, F3: 3 });
 const RELEASE_METADATA_FILES = new Set(["package.json", "package-lock.json", "src/releases/releases.json"]);

@@ -48,6 +48,7 @@ describe("release review gate", () => {
   it("trata cada marcador financiero como una evidencia independiente", () => {
     expect(financialClassesFromReview("Store-OS-Financial-Class: F3\nStore-OS-Financial-Class: F3")).toEqual(["F3", "F3"]);
     expect(financialClassesFromReview("Store-OS-Financial-Class: F3\n\nStore-OS-Financial-Class: F2")).toEqual(["F3", "F2"]);
+    expect(financialClassesFromReview("Store-OS-Financial-Class: F0\nStore-OS-Financial-Class: F1")).toEqual(["F0", "F1"]);
   });
 
   it("conserva la fusión más reciente si una PR aparece más de una vez en el lote", () => {
@@ -291,4 +292,20 @@ describe("release review gate", () => {
     expect(result.eligible).toBe(false);
     expect(result.blockers).toContain("PR #900: falta dictamen de Integridad Financiera aprobado en el head SHA actual para F3");
   });
+
+  it.each([["F2", "F0"], ["F3", "F1"]] as const)(
+    "falla cerrado si una review financiera mezcla %s con %s",
+    (declaredClass, conflictingClass) => {
+      const financialBody = `Store-OS-Financial: APPROVED\nStore-OS-Financial-Class: ${declaredClass}\nStore-OS-Financial-Class: ${conflictingClass}\nStore-OS-Session: 00000000-0000-4000-8000-000000000043`;
+      const reviews = [
+        review("code", "code-reviewer", "APPROVED"),
+        review("ux", "ux-reviewer", "APPROVED"),
+        { ...review("financial", "financial-reviewer", "APPROVED"), body: financialBody },
+        review("release", "release-reviewer", "APPROVED"),
+      ];
+      const result = evaluateReleaseReviewGate([candidate({ financialClass: declaredClass, reviews })]);
+      expect(result.eligible).toBe(false);
+      expect(result.blockers).toContain(`PR #900: falta dictamen de Integridad Financiera aprobado en el head SHA actual para ${declaredClass}`);
+    },
+  );
 });
