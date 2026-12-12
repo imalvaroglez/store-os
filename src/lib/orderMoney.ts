@@ -140,23 +140,34 @@ export function incidentsRefundCommittedCents(incidents: OrderIncident[] | undef
     const resolution = incident.resolution;
     if (!resolution) return sum;
     let committed = 0;
-    if (typeof resolution.refundOwedCents === "number") {
-      committed += Math.max(0, resolution.refundOwedCents);
-    } else if (resolution.kind === "refund") {
-      // Legacy transition.
-      committed += incidentCentsOf(resolution.refundUnitPriceCents) * incidentQuantity(incident);
-    }
     // #742: agreed-as-credit reserves the window agree→confirm; the
     // confirmation releases it (the saldo a favor becomes real).
-    if (typeof resolution.creditPendingCents === "number"
-      && !(incident.events ?? []).some((saved) => saved.kind === "confirmed")) {
-      committed += Math.max(0, resolution.creditPendingCents);
+    const unconfirmedCreditReservationCents = typeof resolution.creditPendingCents === "number"
+      && !(incident.events ?? []).some((saved) => saved.kind === "confirmed")
+      ? Math.max(0, resolution.creditPendingCents)
+      : 0;
+    if (typeof resolution.refundOwedCents === "number") {
+      committed += Math.max(0, resolution.refundOwedCents);
+    } else if (resolution.kind === "refund" && unconfirmedCreditReservationCents === 0) {
+      // Legacy transition — suppressed while a reservation speaks for the
+      // incident (the reservation is the authoritative residual).
+      committed += incidentCentsOf(resolution.refundUnitPriceCents) * incidentQuantity(incident);
     }
+    committed += unconfirmedCreditReservationCents;
     return sum + committed;
   }, 0);
 }
 
-/** Amount of an incident refund already handed back, in exact cents. */
+/** Amount of an incident refund already handed back, in exact cents. Only the
+ * refundExecutedCents actually recorded on events count (#742 Testing r6 B2):
+ * committed − pending minted "Devuelto" money out of an unconfirmed credit
+ * reservation and made "Por devolver" contradict the server cap. */
 export function incidentsRefundExecutedCents(incidents: OrderIncident[] | undefined | null): number {
-  return Math.max(0, incidentsRefundCommittedCents(incidents) - incidentsRefundPendingCents(incidents));
+  return (incidents ?? []).reduce((sum, incident) => {
+    // #560: closed with no change — nothing was ever owed nor handed back.
+    if (incidentClosedNoChange(incident)) return sum;
+    return sum + (incident.events ?? [])
+      .filter((event) => event.kind === "confirmed" || event.kind === "refund_executed")
+      .reduce((partial, event) => partial + incidentCentsOf(event.detail?.refundExecutedCents), 0);
+  }, 0);
 }

@@ -26,13 +26,23 @@ function creditConsumedOf(order: Order): number {
 }
 
 /** Σ refunds already committed by OTHER incidents on this order (new model +
- * legacy synthetic-transition fields), exact cents. */
+ * legacy synthetic-transition fields), exact cents. Mirrors the trusted
+ * callable's incidentsRefundCommittedCents (functions/src/creditMath.mjs):
+ * a sibling's UNCONFIRMED credit reservation is money already spoken for
+ * (#742 Testing r6 B1 — omitting it inflated the restitution cap). */
 function otherRefundsCommittedCents(order: Order, incident: OrderIncident): number {
   return (order.incidents ?? [])
     .filter((existing) => existing.id !== incident.id && existing.resolution)
     .reduce((sum, existing) => {
       const resolution = existing.resolution!;
-      if (typeof resolution.refundOwedCents === "number") return sum + Math.max(0, resolution.refundOwedCents);
+      const unconfirmedCreditReservationCents = typeof resolution.creditPendingCents === "number"
+        && !(existing.events ?? []).some((saved) => saved.kind === "confirmed")
+        ? Math.max(0, resolution.creditPendingCents)
+        : 0;
+      if (typeof resolution.refundOwedCents === "number") {
+        return sum + Math.max(0, resolution.refundOwedCents) + unconfirmedCreditReservationCents;
+      }
+      if (unconfirmedCreditReservationCents > 0) return sum + unconfirmedCreditReservationCents;
       // Legacy transition: unit price × quantity (pre-reconcile writes).
       return sum + Math.max(0, (resolution.refundUnitPriceCents ?? 0)) * Math.max(1, Math.round(existing.quantity || 1));
     }, 0);
