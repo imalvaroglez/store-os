@@ -1,6 +1,6 @@
 # Store OS — Lean SDLC
 
-Este Lean SDLC rige el **desarrollo del producto**. La issue contiene el contrato y el [tablero Store OS](https://github.com/users/imalvaroglez/projects/1) registra su estado.
+Este Lean SDLC rige el **desarrollo del producto**. La issue contiene el contrato y su etiqueta `status:*` es el estado operativo canónico ([modelo de estados](docs/STATUS-MODEL.md), PO 2026-12-12); el [tablero Store OS](https://github.com/users/imalvaroglez/projects/1) es una representación derivada sincronizada por el reconciliador único. Las transiciones se ejecutan por REST con `scripts/issue-status.mjs`, sin depender de GraphQL.
 
 Durante la etapa de consolidación (PO, 2026-12-08), una funcionalidad nueva sólo se admite con solicitud explícita de Fer y aprobación del PO registradas en la issue; se prioriza terminar el trabajo existente, la integridad financiera, los defectos y la UI/UX. Ver [AGENTS.md](AGENTS.md).
 
