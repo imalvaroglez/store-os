@@ -10,7 +10,6 @@ import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { DEV, PROD, command, decryptArchive, encryptDirectory, fileHash, exists, json, manifest, readJson } from './core.mjs';
 import { connect, EMULATORS, validateTarget } from './cloud.mjs';
-import { createClassicTestIdentity } from './test-helpers.mjs';
 
 const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url));
 const password = 'SyntheticRecovery123!';
@@ -88,9 +87,9 @@ test('operator CLI creates a usable backup and safely rejects damaged recovery a
   const recoveryHome = path.join(root, 'recovery-home'); await mkdir(recoveryHome);
   const recoveryConfig = path.join(root, 'recovery-config.json');
   await json(recoveryConfig, { ...config, home: recoveryHome });
-  const { identity: key, recipient } = await createClassicTestIdentity(path.join(root, 'identity'));
-  const { identity: wrongKey } = await createClassicTestIdentity(path.join(root, 'wrong-identity'));
-  config.recipient = recipient;
+  const key = path.join(root, 'identity'); await command('age-keygen', ['-o', key]);
+  const wrongKey = path.join(root, 'wrong-identity'); await command('age-keygen', ['-o', wrongKey]);
+  config.recipient = execFileSync('age-keygen', ['-y', key], { encoding: 'utf8' }).trim();
   const profiles = [
     { uid: 'operator-a', email: 'operator-a@example.test', displayName: 'Operadora de prueba', emailVerified: true, password },
     { uid: 'operator-b', email: 'operator-b@example.test', emailVerified: true, password },
