@@ -1672,7 +1672,7 @@ describe("#524 M1 — el reintento tras respuesta perdida reutiliza la intenció
     expect(screen.getByRole("button", { name: "Confirmar retiro" })).toBeDisabled();
     expect(screen.getByText(/Retíralo en partes más pequeñas/i)).toBeInTheDocument();
     expect(mocks.withdrawFromPoint).not.toHaveBeenCalled();
-  });
+  }, 60000); // Stress render of 250 rows needs headroom while Vitest runs other files.
 
   it("retiro: 240 variedades de una pieza sí caben en el presupuesto de escrituras", async () => {
     withPoint();

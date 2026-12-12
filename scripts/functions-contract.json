@@ -45,6 +45,7 @@
     "refundCancelledOrder",
     "applyOrderIncidentFinancialEvent",
     "ensureOrderIncidentCommitmentSnapshot",
+    "releaseIncidentCreditReservation",
     "convertOrderToFirstSurtido",
     "savePointIdentity",
     "authorizeProfitDistribution",

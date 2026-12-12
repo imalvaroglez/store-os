@@ -139,12 +139,20 @@ export function incidentsRefundCommittedCents(incidents: OrderIncident[] | undef
     if (incidentClosedNoChange(incident)) return sum;
     const resolution = incident.resolution;
     if (!resolution) return sum;
+    let committed = 0;
     if (typeof resolution.refundOwedCents === "number") {
-      return sum + Math.max(0, resolution.refundOwedCents);
+      committed += Math.max(0, resolution.refundOwedCents);
+    } else if (resolution.kind === "refund") {
+      // Legacy transition.
+      committed += incidentCentsOf(resolution.refundUnitPriceCents) * incidentQuantity(incident);
     }
-    // Legacy transition.
-    if (resolution.kind !== "refund") return sum;
-    return sum + incidentCentsOf(resolution.refundUnitPriceCents) * incidentQuantity(incident);
+    // #742: agreed-as-credit reserves the window agree→confirm; the
+    // confirmation releases it (the saldo a favor becomes real).
+    if (typeof resolution.creditPendingCents === "number"
+      && !(incident.events ?? []).some((saved) => saved.kind === "confirmed")) {
+      committed += Math.max(0, resolution.creditPendingCents);
+    }
+    return sum + committed;
   }, 0);
 }
 
