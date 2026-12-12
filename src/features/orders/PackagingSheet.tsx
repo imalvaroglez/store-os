@@ -3,14 +3,22 @@
 // Execution reuses consumeSupplyTx via the store; each line's availability is
 // re-validated by the transaction itself, so a stale view can never
 // over-consume — it surfaces as a per-line problem instead.
+// #427 — preparation is ONE confirmation (no redundant second dialog); each
+// consumption carries materialId plus a deterministic order+material+attempt
+// id, so retrying after a partial or ambiguous failure dedupes in the
+// transaction instead of charging twice.
 import { useMemo, useState } from "react";
 import { useStore } from "../../app/StoreProvider";
-import { Button, Dialog, Sheet, TextField, useToast } from "../../design-system";
+import { Button, Sheet, TextField, useToast } from "../../design-system";
 import { supplyAvailableQuantity, supplyAverageUnitCostCents } from "../../lib/expenses";
 import { formatMoneyExact } from "../../lib/money";
-import { uid } from "../../lib/ids";
 import { orderReference } from "../../lib/orders";
-import { suggestOrderPackaging, type PackagingSuggestionLine } from "../../lib/packaging";
+import {
+  packagingPrepView,
+  prepConsumptionId,
+  suggestOrderPackaging,
+  type PackagingSuggestionLine,
+} from "../../lib/packaging";
 import type { Order } from "../../types";
 
 export function PackagingSheet({ order, onClose }: { order: Order; onClose: () => void }) {
@@ -19,7 +27,6 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
     customer.id === order.customerId && customer.storeId === order.storeId
   )?.name || "Sin cliente";
   const toast = useToast();
-  const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [consumed, setConsumed] = useState<Record<string, boolean>>({});
   const [problems, setProblems] = useState<Record<string, string>>({});
@@ -35,22 +42,21 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
       }),
     [order, activeStore, customerTier]
   );
-  // Review F4 / adversarial H1: what this order already consumed (from the
-  // append-only consumption evidence), so a reopen or a retry after a partial
-  // failure NEVER re-charges what is already on the order.
-  const consumedForOrder = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const expense of state.expenses) {
-      if (expense.storeId !== order.storeId || !expense.supply) continue;
-      for (const consumption of expense.supply.consumptions ?? []) {
-        if (consumption.orderId !== order.id) continue;
-        map.set(expense.id, (map.get(expense.id) ?? 0) + Math.max(0, Math.round(Number(consumption.quantity) || 0)));
-      }
-    }
-    return map;
-  }, [state.expenses, order.id, order.storeId]);
+  // #427 — canonical preparation view: per-material attribution of what this
+  // order already consumed (review F4 / adversarial H1), so a reopen or a
+  // retry after a partial failure NEVER re-charges what is already on the order.
+  const prepView = useMemo(
+    () =>
+      packagingPrepView({
+        order,
+        packaging: activeStore?.packaging,
+        expenses: state.expenses,
+        fallbackTier: customerTier ?? activeStore?.defaultTierId,
+      }),
+    [order, activeStore, customerTier, state.expenses]
+  );
   const alreadyConsumed = (line: PackagingSuggestionLine) =>
-    (line.supplyExpenseId ? consumedForOrder.get(line.supplyExpenseId) ?? 0 : 0);
+    prepView.lines.find((l) => l.materialId === line.materialId)?.alreadyUnits ?? 0;
   const [unitsByMaterial, setUnitsByMaterial] = useState<Record<string, string>>(() =>
     Object.fromEntries(
       suggestion.lines.map((line) => [line.materialId, String(Math.max(0, line.units - alreadyConsumed(line)))])
@@ -86,7 +92,17 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
       try {
         // The transaction re-validates against the fresh doc: a stale view
         // throws "Solo quedan N disponibles" instead of over-consuming.
-        await consumeSupply(expense, { id: uid("sup"), quantity: units, orderId: order.id });
+        // #427: stable id + materialId — an ambiguous retry dedupes by id
+        // inside consumeSupplyTx instead of charging twice.
+        const attempt = (expense.supply?.consumptions ?? []).filter(
+          (c) => c.orderId === order.id && c.materialId === line.materialId
+        ).length;
+        await consumeSupply(expense, {
+          id: prepConsumptionId(order.id, line.materialId, attempt),
+          quantity: units,
+          orderId: order.id,
+          materialId: line.materialId,
+        });
         newConsumed[line.materialId] = true;
         okCount += 1;
       } catch (error) {
@@ -96,7 +112,6 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
     setConsumed(newConsumed);
     setProblems(newProblems);
     setBusy(false);
-    setConfirming(false);
     if (Object.keys(newProblems).length === 0) {
       toast.success(okCount > 0 ? `Consumo registrado: ${okCount} material(es) cargados al pedido.` : "Nada que consumir.");
       onClose();
@@ -104,6 +119,11 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
       toast.error("Algunos materiales no se pudieron consumir — revisa la lista.");
     }
   }
+
+  const pendingEstimateTotal = prepView.lines.reduce(
+    (sum, line) => sum + line.pendingUnits * (line.unitEstimateCents !== null ? line.unitEstimateCents / 100 : 0),
+    0
+  );
 
   return (
     <Sheet open onClose={onClose} title={`Empaques del pedido #${orderReference(order.id)} · ${customerName}`}>
@@ -125,7 +145,7 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
           <>
             <p className="text-sm text-on-surface-soft">
               Sugerencia según el nivel de cada línea y el set por pedido del nivel dominante. Ajusta
-              unidades antes de consumir; el cargo real sale de cada suministro vinculado.
+              unidades antes de confirmar; el cargo real sale de cada suministro vinculado.
             </p>
             <ul className="space-y-2">
               {suggestion.lines.map((line) => {
@@ -151,20 +171,20 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                     </div>
                     <div className="flex flex-wrap items-end gap-2">
                       {!order.convertedToPointId && (
-                      <div className="w-28">
-                        <TextField
-                          label="Unidades"
-                          inputMode="numeric"
-                          disabled={busy || consumed[line.materialId] || fullyConsumed}
-                          value={unitsByMaterial[line.materialId] ?? "0"}
-                          onChange={(e) =>
-                            setUnitsByMaterial((current) => ({
-                              ...current,
-                              [line.materialId]: e.target.value.replace(/[^\d]/g, ""),
-                            }))
-                          }
-                        />
-                      </div>
+                        <div className="w-28">
+                          <TextField
+                            label="Unidades"
+                            inputMode="numeric"
+                            disabled={busy || consumed[line.materialId] || fullyConsumed}
+                            value={unitsByMaterial[line.materialId] ?? "0"}
+                            onChange={(e) =>
+                              setUnitsByMaterial((current) => ({
+                                ...current,
+                                [line.materialId]: e.target.value.replace(/[^\d]/g, ""),
+                              }))
+                            }
+                          />
+                        </div>
                       )}
                       <p className="pb-2 text-xs text-on-surface-soft">
                         {already > 0 ? `ya consumidos ${already} · ` : ""}
@@ -180,29 +200,22 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
               })}
             </ul>
             {!order.convertedToPointId && (
-              <Button full disabled={busy} onClick={() => setConfirming(true)}>
-                {busy ? "Consumiendo…" : "Consumir materiales"}
-              </Button>
+              <div className="space-y-2">
+                <p className="text-sm text-on-surface-soft">
+                  Costo real al confirmar ≈ {formatMoneyExact(pendingEstimateTotal)} — puede variar un centavo por el
+                  reparto del lote. Se descuenta de los suministros y el pedido carga el costo exacto como gasto de
+                  venta: reduce la ganancia del pedido, nunca su total ni el saldo de la clienta.
+                </p>
+                {/* #427: ONE confirmation — the button itself is the confirm;
+                    no redundant second dialog for an ordinary preparation. */}
+                <Button full disabled={busy} onClick={() => void run()}>
+                  {busy ? "Consumiendo…" : "Confirmar preparación"}
+                </Button>
+              </div>
             )}
           </>
         )}
       </div>
-      <Dialog
-        open={confirming}
-        title="Confirmar consumo"
-        onClose={() => setConfirming(false)}
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setConfirming(false)}>Cancelar</Button>
-            <Button disabled={busy} onClick={() => void run()}>Confirmar</Button>
-          </>
-        }
-      >
-        <p className="text-sm text-on-surface-soft">
-          Se descuentan de los suministros vinculados y el pedido carga el costo exacto como gasto de
-          venta — reduce la ganancia del pedido, nunca su total ni el saldo de la clienta.
-        </p>
-      </Dialog>
     </Sheet>
   );
 }
