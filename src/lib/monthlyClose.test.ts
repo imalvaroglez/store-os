@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cdmxMonthKey, monthKeyOf, monthlyClose, type CloseInputs } from "./monthlyClose";
+import { cdmxMonthKey, cdmxToday, monthKeyOf, monthlyClose, type CloseInputs } from "./monthlyClose";
 import type { LooseExpense, Order, OrderIncident, OrderPayment, PointOperation } from "../types";
 
 // #129 (etapa lista): vista previa de cierre mensual — solo lectura.
@@ -1121,6 +1121,25 @@ describe("#631 — cobros por medio para la conciliación", () => {
     expect(dic.collectionsByMedium).toEqual({ cashCents: 17000, transferCents: 0, undatedCents: 0, adjustmentsCents: 0 });
     expect(dic.coverage.unconfirmedCollections).toEqual([]);
     expect(dic.details.collections[0]).toMatchObject({ date: "2026-12-04", sourceId: "pay_nodate", amountCents: 17000 });
+  });
+
+  it("no usa una confirmación con fecha futura y conserva el cobro como desconocido", () => {
+    const [year, month, day] = cdmxToday().split("-").map(Number);
+    const future = new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10);
+    const o = order({ id: "o1", orderStatus: "delivered", items: [], deliveries: [] });
+    const dic = monthlyClose(inputs({
+      month: { year, month }, orders: [o],
+      paymentsByOrder: { o1: [payment("pay_nodate", 170)] },
+      paymentDateConfirmations: [{
+        id: "s1__o1__pay_nodate__r1", storeId: "s1", kind: "payment_date_confirmation", orderId: "o1",
+        paymentId: "pay_nodate", amountCents: 17000, method: "cash", date: future, evidenceRef: "Comprobante futuro",
+        revision: 1, supersedes: null, createdAt: "2026-12-08T12:00:00.000Z", createdBy: "u_owner",
+      }],
+    }));
+    expect(dic.collectionsCents).toBe(0);
+    expect(dic.collectionsByMedium.undatedCents).toBe(17000);
+    expect(dic.coverage.unconfirmedCollections).toMatchObject([{ paymentId: "pay_nodate", amountCents: 17000 }]);
+    expect(dic.coverage.unreadableData).toHaveLength(1);
   });
 
   it("no usa una confirmación con importe distinto y mantiene el cobro desconocido", () => {

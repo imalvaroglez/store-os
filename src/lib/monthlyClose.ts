@@ -380,7 +380,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
         && confirmation.storeId === storeId
         && confirmation.id === expectedId
         && Number.isSafeInteger(confirmation.amountCents)
-        && isDateOnlyString(confirmation.date)
+        && isDateOnlyString(confirmation.date) && confirmation.date <= cdmxToday()
         && !!confirmation.evidenceRef?.trim()
         && Number.isSafeInteger(confirmation.revision) && confirmation.revision > 0
         && confirmation.supersedes === (confirmation.revision === 1

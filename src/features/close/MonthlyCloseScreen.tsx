@@ -37,6 +37,7 @@ import { formatMoneyExact, moneyToCents } from "../../lib/money";
 import { setReturnOrigin } from "../../lib/returnOrigin";
 import { signedAmountCents } from "../orders/payments";
 import { readableReference, SalesBreakdown } from "./SalesBreakdown";
+import { orderReference } from "../../lib/orders";
 
 // #129 (etapa de solo lectura) · #455 — composición contractual del dashboard
 // de cierre: una columna narrativa con protagonista de resultado, fórmula de
@@ -556,8 +557,11 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   })) : new Set<string>();
   const openDateConfirmation = (row: QueueRow) => {
     setDateConfirmationRow(row);
-    setDateConfirmation("");
-    setDateEvidenceRef("");
+    const previous = paymentDateConfirmations.find((entry) =>
+      entry.orderId === row.orderId && entry.paymentId === row.paymentId
+    );
+    setDateConfirmation(previous?.date ?? "");
+    setDateEvidenceRef(previous?.evidenceRef ?? "");
     setDateConfirmationError(null);
   };
   const saveDateConfirmation = async () => {
@@ -569,6 +573,10 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     }
     if (!dateConfirmation || !dateEvidenceRef.trim()) {
       setDateConfirmationError("Registra la fecha respaldada y una referencia de evidencia.");
+      return;
+    }
+    if (dateConfirmation > cdmxToday()) {
+      setDateConfirmationError("La fecha del cobro no puede ser posterior a hoy en CDMX.");
       return;
     }
     setDateConfirmationSaving(true);
@@ -720,6 +728,22 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   const [dateEvidenceRef, setDateEvidenceRef] = useState("");
   const [dateConfirmationSaving, setDateConfirmationSaving] = useState(false);
   const [dateConfirmationError, setDateConfirmationError] = useState<string | null>(null);
+  const correctablePaymentDates = !loading && !paymentsFailed && isOwner
+    ? paymentDateConfirmations.flatMap((confirmation) => {
+      if (confirmation.date.slice(0, 7) !== periodKey) return [];
+      const order = storeOrders.find((candidate) => candidate.id === confirmation.orderId);
+      const payment = paymentRecords[confirmation.orderId]?.find((candidate) => candidate.id === confirmation.paymentId);
+      if (!order || !payment || payment.kind !== "payment" || payment.date
+        || signedAmountCents(payment.amount) !== confirmation.amountCents || payment.method !== confirmation.method) return [];
+      const row: QueueRow = {
+        orderId: order.id, paymentId: payment.id, reference: orderReference(order.id),
+        customerName: state.customers?.find((customer) => customer.id === order.customerId)?.name ?? "Sin clienta",
+        concept: "Cobro con fecha confirmada", amountCents: confirmation.amountCents,
+        status: "revisado", affectsMonth: "si", linkPath: "/productos/pedidos",
+      };
+      return [{ confirmation, row }];
+    })
+    : [];
   const canPrepareReconciliation = isOwner || (!!draftOwnerId && (activeStore?.memberUids ?? []).includes(draftOwnerId));
   const reviewFingerprint = (calculation: typeof close, verification: CloseReconciliationDoc | null | undefined) =>
     JSON.stringify([activeStoreId, periodKey, draftOwnerId, calculation, verification ?? null]);
@@ -1159,6 +1183,22 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             </div>
           </Card>
         )}
+        {correctablePaymentDates.length > 0 && (
+          <Card>
+            <h3 className="text-sm font-semibold text-ink">Fechas confirmadas de cobro</h3>
+            <p className="mt-1 text-xs text-on-surface-soft">Si la evidencia requiere corregirse, agrega una revisión nueva; la confirmación anterior se conserva.</p>
+            <div className="mt-3 space-y-2">
+              {correctablePaymentDates.map(({ confirmation, row }) => (
+                <div key={confirmation.id} className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm text-ink">
+                    {row.reference} · {formatDate(confirmation.date)} · {formatMoneyExact(confirmation.amountCents / 100)}
+                  </p>
+                  <Button size="sm" variant="secondary" onClick={() => openDateConfirmation(row)}>Corregir fecha confirmada</Button>
+                </div>
+              ))}
+            </div>
+          </Card>
+        )}
         {/* Grouped pendings: one row per cause. No empty warning container. */}
         {!existingClose && pendings.length > 0 ? (
           <Card>
@@ -1443,7 +1483,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           Captura la fecha que sustenta el comprobante. Se conserva el recibo y su importe; no se infiere la fecha por entrega ni se cambia el medio de pago.
         </p>
         <div className="mt-3 space-y-2">
-          <TextField label="Fecha del cobro según evidencia" type="date" value={dateConfirmation} onChange={(event) => setDateConfirmation(event.target.value)} />
+          <TextField label="Fecha del cobro según evidencia" type="date" max={cdmxToday()} value={dateConfirmation} onChange={(event) => setDateConfirmation(event.target.value)} />
           <TextField label="Referencia de evidencia" placeholder="Folio o descripción breve" value={dateEvidenceRef} onChange={(event) => setDateEvidenceRef(event.target.value)} />
         </div>
         {dateConfirmationError && <p role="alert" className="text-sm text-danger mt-2">{dateConfirmationError}</p>}

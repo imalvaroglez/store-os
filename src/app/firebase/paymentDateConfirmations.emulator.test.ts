@@ -1,10 +1,13 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
 import { doc, getDoc, setDoc } from "firebase/firestore";
 import { readFileSync } from "node:fs";
 import { serverTimestamp } from "firebase/firestore";
 
 let env: RulesTestEnvironment;
+const firebase = vi.hoisted(() => ({ db: null as unknown, auth: { currentUser: { uid: "owner-uid" } } }));
+vi.mock("./config", () => ({ getFirebase: () => firebase }));
+import { confirmUndatedPaymentDate } from "./firestoreData";
 
 describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#629 fechas de cobro confirmadas (reglas)", () => {
   beforeAll(async () => {
@@ -20,6 +23,9 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#629 fechas de cobro conf
       await setDoc(doc(fs, "orders/order-undated/payments/pay-legacy"), {
         storeId: "olivia", orderId: "order-undated", kind: "payment", method: "cash", amount: 155.55,
       });
+      await setDoc(doc(fs, "orders/order-undated/payments/pay-transaction-date"), {
+        storeId: "olivia", orderId: "order-undated", kind: "payment", method: "cash", amount: 12.34,
+      });
     });
   });
   afterAll(async () => { await env?.cleanup(); });
@@ -33,6 +39,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#629 fechas de cobro conf
 
   it("allows same-store operators to read a missing confirmation before first write", async () => {
     const owner = env.authenticatedContext("owner-uid").firestore();
+    firebase.db = owner;
     const id = "olivia__order-undated__pay-undated__r1";
     expect((await getDoc(doc(owner, `paymentDateConfirmations/${id}`))).exists()).toBe(false);
 
@@ -77,5 +84,37 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#629 fechas de cobro conf
     await expect(writeNew("olivia__order-undated__pay-undated__non-leap-day", { date: "2026-02-29" })).rejects.toThrow();
     await expect(writeNew("olivia__order-undated__pay-undated__1900-leap-day", { date: "1900-02-29" })).rejects.toThrow();
     await writeNew("olivia__order-undated__pay-undated__2000-leap-day", { date: "2000-02-29" });
+  });
+
+  it("rechaza fechas futuras respecto al día actual de CDMX y acepta hoy", async () => {
+    const today = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Mexico_City", year: "numeric", month: "2-digit", day: "2-digit",
+    }).format(new Date());
+    const [year, month, day] = today.split("-").map(Number);
+    const tomorrow = new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10);
+    const owner = env.authenticatedContext("owner-uid").firestore();
+    const writeNew = (id: string, date: string) => setDoc(
+      doc(owner, `paymentDateConfirmations/${id}`), confirmation({ id, date }),
+    );
+
+    await writeNew("olivia__order-undated__pay-undated__today", today);
+    await expect(writeNew("olivia__order-undated__pay-undated__tomorrow", tomorrow)).rejects.toThrow();
+  });
+
+  it("la transacción cliente rechaza fecha futura sin crear confirmación", async () => {
+    const today = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Mexico_City", year: "numeric", month: "2-digit", day: "2-digit",
+    }).format(new Date());
+    const [year, month, day] = today.split("-").map(Number);
+    const tomorrow = new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10);
+    const db = env.authenticatedContext("owner-uid").firestore();
+    firebase.db = db;
+    const id = "olivia__order-undated__pay-transaction-date__r1";
+
+    await expect(confirmUndatedPaymentDate({
+      storeId: "olivia", orderId: "order-undated", paymentId: "pay-transaction-date",
+      date: tomorrow, evidenceRef: "folio 123", expectedRevision: 0,
+    })).rejects.toThrow();
+    expect((await getDoc(doc(db, `paymentDateConfirmations/${id}`))).exists()).toBe(false);
   });
 });

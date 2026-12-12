@@ -865,6 +865,28 @@ describe("#629 — preparación del mes y referencia estimada", () => {
     }));
   });
 
+  it("el formulario bloquea una fecha futura antes de confirmar", async () => {
+    mocks.activeStore.ownerUid = "u_owner";
+    mocks.activeStore.memberUids = ["u_owner", "u_member"];
+    mocks.loadOrderPaymentsDocs.mockResolvedValue({
+      o1: [{ ...payments.o1[0], id: "pay_undated", date: undefined, amount: 350 }],
+    });
+    const [year, month, day] = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Mexico_City", year: "numeric", month: "2-digit", day: "2-digit",
+    }).format(new Date()).split("-").map(Number);
+    const tomorrow = new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10);
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Revisar cobros" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Confirmar fecha con evidencia" }));
+    fireEvent.change(screen.getByLabelText("Fecha del cobro según evidencia"), { target: { value: tomorrow } });
+    fireEvent.change(screen.getByLabelText("Referencia de evidencia"), { target: { value: "Folio 84" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar fecha confirmada" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("La fecha del cobro no puede ser posterior a hoy en CDMX.");
+    expect(mocks.confirmUndatedPaymentDate).not.toHaveBeenCalled();
+  });
+
   it("un miembro ve la ruta para la dueña sin poder confirmar la fecha del cobro", async () => {
     mocks.activeStore.ownerUid = "u_owner";
     mocks.activeStore.memberUids = ["u_owner", "u_member"];
@@ -878,6 +900,33 @@ describe("#629 — preparación del mes y referencia estimada", () => {
     expect(await screen.findByText(/Solo la dueña puede confirmar la fecha con evidencia/i)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Confirmar fecha con evidencia" })).toBeNull();
     expect(mocks.confirmUndatedPaymentDate).not.toHaveBeenCalled();
+  });
+
+  it("la dueña puede corregir una fecha confirmada mediante una nueva revisión", async () => {
+    mocks.activeStore.ownerUid = "u_owner";
+    mocks.activeStore.memberUids = ["u_owner", "u_member"];
+    mocks.draftOwnerId = "u_owner";
+    mocks.state.orders = [{ ...contractOrder, paymentsReceivedCents: 35000 }];
+    const date = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Mexico_City", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+    mocks.loadOrderPaymentsDocs.mockResolvedValue({
+      o1: [{ ...payments.o1[0], id: "pay_undated", date: undefined, amount: 350 }],
+    });
+    mocks.loadUndatedPaymentDateConfirmations.mockResolvedValue([{
+      id: "s1__o1__pay_undated__r1", storeId: "s1", kind: "payment_date_confirmation", orderId: "o1",
+      paymentId: "pay_undated", amountCents: 35000, method: "cash", date, evidenceRef: "Folio anterior",
+      revision: 1, supersedes: null, createdAt: "2026-12-01T12:00:00.000Z", createdBy: "u_owner",
+    }]);
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Corregir fecha confirmada" }));
+    expect(screen.getByLabelText("Fecha del cobro según evidencia")).toHaveValue(date);
+    fireEvent.change(screen.getByLabelText("Fecha del cobro según evidencia"), { target: { value: date } });
+    fireEvent.change(screen.getByLabelText("Referencia de evidencia"), { target: { value: "Folio corregido" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar fecha confirmada" }));
+    await waitFor(() => expect(mocks.confirmUndatedPaymentDate).toHaveBeenCalledWith({
+      storeId: "s1", orderId: "o1", paymentId: "pay_undated", date,
+      evidenceRef: "Folio corregido", expectedRevision: 1,
+    }));
   });
 
   it("el heredado con promesa del mes muestra su impacto estimado APARTE del resultado verificado", async () => {

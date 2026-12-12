@@ -12,7 +12,7 @@ import type { AppState, Order, OrderPayment, Product } from "../../types";
 
 // Direct useStore mock: synchronous mount, no hydration race (#111 removed
 // browser-storage state; the cloud mount is async and these are view tests).
-const mocks = vi.hoisted(() => ({ state: null as null | AppState, stateStatus: "ready", upsertOrder: vi.fn(), loadOrderPayments: vi.fn(async () => {}), registerOrderPayment: vi.fn(), loadOrderPaymentsDocs: vi.fn(async () => ({} as Record<string, OrderPayment[]>)) }));
+const mocks = vi.hoisted(() => ({ state: null as null | AppState, stateStatus: "ready", upsertOrder: vi.fn(), loadOrderPayments: vi.fn(async () => {}), registerOrderPayment: vi.fn(), loadOrderPaymentsDocs: vi.fn(async () => ({} as Record<string, OrderPayment[]>)), loadUndatedPaymentDateConfirmations: vi.fn(async () => [] as Array<Record<string, unknown>>) }));
 // #539: the Home card navigates to the exact order — assert the destination.
 const { navigateMock } = vi.hoisted(() => ({ navigateMock: vi.fn() }));
 vi.mock("../../lib/router", async (importOriginal) => ({
@@ -22,6 +22,7 @@ vi.mock("../../lib/router", async (importOriginal) => ({
 vi.mock("../../app/firebase/firestoreData", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../app/firebase/firestoreData")>(),
   loadOrderPaymentsDocs: mocks.loadOrderPaymentsDocs,
+  loadUndatedPaymentDateConfirmations: mocks.loadUndatedPaymentDateConfirmations,
 }));
 vi.mock("../../app/StoreProvider", () => ({
   useStore: () => ({
@@ -77,6 +78,7 @@ beforeEach(() => {
   globalThis.localStorage?.clear();
   mocks.upsertOrder.mockReset().mockImplementation(async (order: Order) => order);
   mocks.loadOrderPaymentsDocs.mockReset().mockResolvedValue({});
+  mocks.loadUndatedPaymentDateConfirmations.mockReset().mockResolvedValue([]);
 });
 
 describe("HomeScreen alertas de existencias (FER-09)", () => {
@@ -471,7 +473,7 @@ describe("#455 r3 — el cierre visible desde Inicio", () => {
     expect(screen.getByRole("button", { name: "Cierre mensual" })).toBeTruthy();
   });
 
-  it("anticipa cobros sin fecha con conteo y acceso al periodo desde Inicio", async () => {
+  it("deja el cómputo de cobros por fecha en Cierre mensual sin lecturas duplicadas desde Inicio", () => {
     const state = fixtureState();
     const order = { ...(state.orders.find((item) => item.storeId === state.activeStoreId) as Order), paymentsReceivedCents: 12000 };
     state.orders = [order];
@@ -480,9 +482,9 @@ describe("#455 r3 — el cierre visible desde Inicio", () => {
       [order.id]: [{ id: "pay-missing-date", orderId: order.id, storeId: order.storeId, date: "", method: "cash", kind: "payment", amount: 120, createdAt: "", createdBy: "u1" }],
     });
     render(<ToastProvider><HomeScreen /></ToastProvider>);
-    expect(await screen.findByText(/1 cobro sin fecha/i)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Revisar pendientes" }));
-    expect(navigateMock).toHaveBeenCalledWith("/productos/cierre");
+    expect(mocks.loadOrderPaymentsDocs).not.toHaveBeenCalled();
+    expect(screen.queryByText(/cobro sin fecha/i)).toBeNull();
+    expect(screen.getByRole("button", { name: "Cierre mensual" })).toBeTruthy();
   });
 });
 

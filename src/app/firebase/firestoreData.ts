@@ -57,7 +57,7 @@ import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../feature
 import { DeliveryEvidenceError, deliveryEvidenceError, deliveryValidationError, orderFullyDelivered } from "../../lib/deliveries";
 import { buildManualPriceEvents, priceChangeEvent, type PriceChangeEvent, type RuleChangeEvent } from "../../lib/priceDiagnostics";
 import { buildCloseSnapshot, CloseSourcesConflict, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
-import { paymentDateConfirmationDocId, type HistoricalFinancialAdjustment, type UndatedPaymentDateConfirmation } from "../../lib/monthlyClose";
+import { cdmxToday, paymentDateConfirmationDocId, type HistoricalFinancialAdjustment, type UndatedPaymentDateConfirmation } from "../../lib/monthlyClose";
 import { validPeriod, type SettlementCloseEvidence } from "../../lib/orderSettlement";
 import { buildProfitDistributionDoc, type ProfitDistributionDoc } from "../../lib/profitDistribution";
 import type { CloseAdjustmentDoc } from "../../lib/closeAdjustments";
@@ -921,6 +921,9 @@ export async function confirmUndatedPaymentDate(input: {
       amountCents, method: payment.method, date: input.date, evidenceRef: input.evidenceRef.trim(),
       revision, supersedes, createdAt: serverTimestamp(), createdBy: actor,
     };
+    if (input.date > cdmxToday()) {
+      throw new Error("La fecha del cobro no puede ser posterior a hoy en CDMX.");
+    }
     transaction.set(confirmationRef, record as unknown as Record<string, unknown>);
   });
 }
