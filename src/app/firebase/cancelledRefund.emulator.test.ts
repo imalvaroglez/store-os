@@ -138,6 +138,45 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("devoluciones de pedidos c
     expect((await getDoc(orderRef)).data()?.paymentsReceivedCents).toBe(10000);
   });
 
+  it("rejects a cancelled order already converted to a point without changing money or receipts", async () => {
+    const orderId = `cancelled-converted-refund-${Date.now()}`;
+    const orderRef = doc(owner.db, `orders/${orderId}`);
+    const paymentRef = doc(owner.db, `orders/${orderId}/payments/refund-after-conversion`);
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), `orders/${orderId}`), {
+        storeId: "refund-store",
+        orderStatus: "cancelled",
+        convertedToPointId: "refund-store__point-1",
+        items: [],
+        deposit: 0,
+        inheritedDepositMaterialized: true,
+        paymentsReceivedCents: 10000,
+        creditConsumedCents: 0,
+        paymentsRevision: 4,
+        incidents: [],
+      });
+    });
+
+    await expect(callRefund({
+      storeId: "refund-store",
+      orderId,
+      paymentId: "refund-after-conversion",
+      amountCents: 5000,
+      method: "transfer",
+      date: todayInMexico(),
+      note: "Intento de devolución después de conversión",
+    })).rejects.toMatchObject({ code: "functions/failed-precondition" });
+
+    expect((await getDoc(orderRef)).data()).toMatchObject({
+      orderStatus: "cancelled",
+      convertedToPointId: "refund-store__point-1",
+      paymentsReceivedCents: 10000,
+      paymentsRevision: 4,
+    });
+    expect((await getDoc(orderRef)).data()?.lastPaymentId).toBeUndefined();
+    expect((await getDoc(paymentRef)).exists()).toBe(false);
+  });
+
   it("materializa el anticipo histórico parcial antes de permitir devolverlo", async () => {
     const orderId = `legacy-cancelled-refund-${Date.now()}`;
     await env.withSecurityRulesDisabled(async (ctx) => {

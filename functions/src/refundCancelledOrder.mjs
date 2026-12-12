@@ -181,6 +181,13 @@ export const refundCancelledOrder = onCall(
         return { paymentId: input.paymentId, alreadyRegistered: true };
       }
 
+      if (typeof order.convertedToPointId === "string" && order.convertedToPointId.length > 0) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Este pedido ya se convirtió en surtido de punto. No se puede registrar una devolución nueva desde el pedido cancelado.",
+        );
+      }
+
       const receivedCents = order.paymentsReceivedCents;
       const consumedCents = order.creditConsumedCents ?? 0;
       if (!Number.isSafeInteger(receivedCents) || receivedCents < 0
