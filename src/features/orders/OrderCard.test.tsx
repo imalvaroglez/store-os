@@ -465,3 +465,51 @@ describe("OrderCard — pedido convertido a punto de venta (#524)", () => {
     expect(screen.queryByText(/se administra en Puntos de venta/i)).toBeNull();
   });
 });
+
+// #806 — hydration instrumentation: a stale cached order doc (older write:
+// deposit present, accumulator absent, deposit not yet materialized) renders
+// its INTERMEDIATE received value before the server snapshot corrects it.
+// This is the demonstrated in-app mechanism behind the transient wrong
+// RECIBIDO; the pair (RECIBIDO $500 / SALDO $600) seen in QA is additionally
+// impossible from any single consistent doc (see issue analysis).
+describe("OrderCard hydration of stale cached money docs (#806)", () => {
+  const planOrder = (money: Partial<Order>): Order => ({
+    ...order,
+    items: [{ productName: "Collar Mar", quantity: 2, unitPrice: 450, subtotal: 900 }],
+    deposit: 500, // $500 anticipo (money units → orderAmountCents ×100)
+    installments: { count: 3, frequency: "monthly", firstDueDate: "2026-12-01" },
+    ...money,
+  });
+  it("renders the intermediate cached value before the server snapshot lands", () => {
+    // Local-cache doc (older write): deposit not yet materialized, no accumulator.
+    const cachedDoc = planOrder({});
+    const rendered = render(<ToastProvider><OrderCard order={cachedDoc} onEdit={() => {}} /></ToastProvider>);
+    // INTERMEDIATE value visible — the contract violation ("valores intermedios
+    // nunca rendericen"): $500 = inherited deposit, payments not yet landed.
+    expect(screen.getAllByText("$500.00").length).toBeGreaterThan(0);
+    // Server snapshot (money truth): the deposit was materialized as a payment
+    // plus a later cobro — accumulator 30000, materialized flag set.
+    const serverDoc = planOrder({ paymentsReceivedCents: 30000, inheritedDepositMaterialized: true });
+    rendered.rerender(<ToastProvider><OrderCard order={serverDoc} onEdit={() => {}} /></ToastProvider>);
+    expect(screen.getAllByText("$300.00").length).toBeGreaterThan(0);
+    expect(screen.queryByText("$500.00")).toBeNull();
+    rendered.unmount();
+  });
+  it("a consistent doc NEVER renders a recibido/saldo pair that fails to reconcile", () => {
+    // Property: for every doc state, RECIBIDO + SALDO == total − applied credit.
+    // The QA pair ($500/$600 against total $900) cannot come from the render
+    // layer — it requires two different doc versions in one paint.
+    for (const money of [
+      {},
+      { paymentsReceivedCents: 30000, inheritedDepositMaterialized: true },
+      { paymentsReceivedCents: 50000, inheritedDepositMaterialized: true },
+      { paymentsReceivedCents: 30000 },
+    ]) {
+      const rendered = render(<ToastProvider><OrderCard order={planOrder(money)} onEdit={() => {}} /></ToastProvider>);
+      const recibido = Number(screen.getAllByText(/\$[\d,]+\.\d\d/)[1].textContent!.replace(/[$,]/g, ""));
+      const saldo = Number(screen.getAllByText(/\$[\d,]+\.\d\d/)[2].textContent!.replace(/[$,]/g, ""));
+      expect(recibido + saldo).toBe(900);
+      rendered.unmount();
+    }
+  });
+});
