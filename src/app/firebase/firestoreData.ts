@@ -3214,6 +3214,20 @@ export async function projectPublicForStore(
         .map((product) => product.slug ?? product.id);
       throw new PublicCatalogConflictError(changedSlugs);
     }
+    // #547 (Code review r8): a concurrent publication's sweep can delete this
+    // attempt's staged segments between the readback verification and this
+    // transaction. The pointer must never flip to a manifest whose segments
+    // are gone — re-verify each staged segment here, inside the transaction
+    // (the rules allow a signed-in get of a missing segment to answer
+    // exists()==false cleanly). On failure the catch below cleans this
+    // attempt up and the operator republishes (fail closed, the previous
+    // version keeps serving).
+    const segmentSnaps = await Promise.all(
+      manifest.segments.map((meta) => tx.get(doc(db, "publicCatalogSegments", meta.id)))
+    );
+    if (segmentSnaps.some((snap) => !snap.exists())) {
+      throw new PublicCatalogConflictError([]);
+    }
     tx.set(doc(db, "publicStores", store.slug), {
       ...projectPublicStore(store),
       catalogVersion: version,
@@ -3243,8 +3257,12 @@ export async function projectPublicForStore(
         }
         const cleanup = writeBatch(db);
         let count = 0;
+        // #547 (Code review r8): only delete docs that still exist — a
+        // concurrent sweep may have already removed some candidates, and
+        // deleting a missing doc trips the rules' null resource.
+        const existing = new Set([...storedDetails.docs, ...storedSegments.docs].map((snapshot) => snapshot.id));
         for (const id of [...candidateDetailIds, ...candidateSegmentIds]) {
-          if (retained.has(id)) continue;
+          if (retained.has(id) || !existing.has(id)) continue;
           cleanup.delete(doc(db, candidateSegmentIds.has(id) ? "publicCatalogSegments" : "publicProducts", id));
           count++;
           if (count >= limits.maxBatchWrites) { await cleanup.commit(); count = 0; }
@@ -3259,6 +3277,10 @@ export async function projectPublicForStore(
 
   // 8. Keep only the active and immediately previous versions. This is the
   // rollback window; the next successful publication retires the older one.
+  // #547 (Code review r8): a concurrent publication's candidates caught by
+  // this sweep are NOT lost corruption — the activation transaction
+  // re-verifies every staged segment, so the losing publication fails closed
+  // (previous version keeps serving) and its same-version retry converges.
   onProgress("limpieza", 0, priorSegmentIds.length);
   const deletes = new Map<string, { collectionName: string; id: string }>();
   const retainedSegmentIds = new Set([...manifest.segments.map((meta) => meta.id), ...priorSegmentIds]);
