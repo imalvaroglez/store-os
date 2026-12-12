@@ -42,6 +42,9 @@
   "callables": [
     "applyCredit",
     "releaseCredit",
+    "refundCancelledOrder",
+    "applyOrderIncidentFinancialEvent",
+    "ensureOrderIncidentCommitmentSnapshot",
     "convertOrderToFirstSurtido",
     "savePointIdentity",
     "authorizeProfitDistribution",

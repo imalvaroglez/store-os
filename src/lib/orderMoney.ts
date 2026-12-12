@@ -147,3 +147,8 @@ export function incidentsRefundCommittedCents(incidents: OrderIncident[] | undef
     return sum + incidentCentsOf(resolution.refundUnitPriceCents) * incidentQuantity(incident);
   }, 0);
 }
+
+/** Amount of an incident refund already handed back, in exact cents. */
+export function incidentsRefundExecutedCents(incidents: OrderIncident[] | undefined | null): number {
+  return Math.max(0, incidentsRefundCommittedCents(incidents) - incidentsRefundPendingCents(incidents));
+}

@@ -38,7 +38,7 @@
     },
     {
       "file": "src/app/firebase/incidents.emulator.test.ts",
-      "runner": "firestore",
+      "runner": "functions",
       "required": true
     },
     {
@@ -224,6 +224,11 @@
     {
       "file": "src/app/firebase/financialLifecycle.emulator.test.ts",
       "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/cancelledRefund.emulator.test.ts",
+      "runner": "functions",
       "required": true
     },
     {

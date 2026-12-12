@@ -13,9 +13,9 @@ import {
   TextArea,
   useToast,
 } from "../../design-system";
-import { orderItems, orderReference, orderTotals, paymentStatusForOrder, effectiveOrderStatus } from "../../lib/orders";
+import { creditFieldCents, orderItems, orderReference, orderTotals, paymentStatusForOrder, effectiveOrderStatus } from "../../lib/orders";
 import { cdmxToday } from "../../lib/monthlyClose";
-import { incidentsSaleAdjustmentCents } from "../../lib/orderMoney";
+import { incidentsRefundExecutedCents, incidentsSaleAdjustmentCents } from "../../lib/orderMoney";
 import { shortageByDimension } from "../../lib/inventory";
 import { CONVERTED_ORDER_MESSAGE, ConvertedOrderError, StaleOrderError } from "../../app/firebase/firestoreData";
 import { orderLineLabel, orderTicketData, orderTicketText, receiptFileName } from "./orderTicket";
@@ -244,7 +244,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
         <span>{orderDate}</span>
       </div>
 
-      <div className="grid grid-cols-3 gap-3 mt-3 text-sm">
+      <div className={`grid ${status === "cancelled" ? "grid-cols-2" : "grid-cols-3"} gap-3 mt-3 text-sm`}>
         <div>
           <StatRow label="Total"><Money exact amount={totals.estimatedTotal} /></StatRow>
           {/* #455 r3 (UX): a confirmed posventa adjustment reconciles the card
@@ -270,7 +270,14 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
           })()}
         </div>
         {status === "cancelled" ? (
-          <StatRow label="Recibido"><Money exact amount={totals.paid} /></StatRow>
+          <>
+          <StatRow label="Total recibido">
+            <Money exact amount={(planView?.receivedCents ?? Math.round(totals.paid * 100)) / 100} />
+          </StatRow>
+          <StatRow label="Por devolver">
+            <Money exact amount={Math.max(0, (planView?.receivedCents ?? Math.round(totals.paid * 100)) - incidentsRefundExecutedCents(order.incidents) - creditFieldCents(order, "creditConsumedCents")) / 100} />
+          </StatRow>
+          </>
         ) : planView ? (
           <>
             <StatRow label="Recibido"><Money exact amount={planView.receivedCents / 100} /></StatRow>

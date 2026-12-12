@@ -25,7 +25,8 @@ import {
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
 import { readFileSync } from "node:fs";
 import type { AppUser } from "./auth";
-import type { Order, OrderCreditLedgerEntry, OrderIncident, OrderIncidentEvent } from "../../types";
+import type { OrderCreditLedgerEntry, OrderIncident, OrderIncidentEvent } from "../../types";
+import { migrateOrder } from "../../lib/orders";
 
 const holder = vi.hoisted(() => ({ db: null as any, app: null as any }));
 vi.mock("./config", () => ({
@@ -33,7 +34,7 @@ vi.mock("./config", () => ({
   isFirebaseConfigured: () => true,
   FIREBASE_EMULATOR_ENABLED: true,
 }));
-import { applyCustomerCreditTx, applyIncidentEventTx, releaseCustomerCreditTx, saveOrderWithStockTx } from "./firestoreData";
+import { applyCustomerCreditTx, applyIncidentEventTx, openIncidentTx, releaseCustomerCreditTx, saveOrderWithStockTx } from "./firestoreData";
 
 let env: RulesTestEnvironment;
 
@@ -318,9 +319,17 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("customer credit through t
       }));
     });
     await applyCustomerCreditTx({ entry: entry("ic1", 10000, "ic-origin"), orderId: "ic-dest", storeId: "credit-store" });
-    // The refund is agreed AFTER the compensation landed (a plain incidents
-    // update — the rules keep every credit key locked).
-    await updateDoc(doc(holder.db, "orders/ic-dest"), { incidents: [agreedRefund("inc-1")] });
+    // Open and agree the refund through the trusted incident transitions;
+    // the SDK cannot forge the protected incident reserve.
+    await openIncidentTx({
+      orderId: "ic-dest", storeId: "credit-store",
+      incident: { ...incidentDoc("inc-1"), lineId: "ic_L0" },
+    });
+    await applyIncidentEventTx({
+      orderId: "ic-dest", storeId: "credit-store", incidentId: "inc-1",
+      event: event("inc-1-agree", "resolution_agreed"),
+      resolution: { kind: "refund", destination: "credit_accepted" },
+    });
 
     const result = await applyIncidentEventTx({
       orderId: "ic-dest", storeId: "credit-store", incidentId: "inc-1", event: event("ic-conf-1", "confirmed"),
@@ -401,8 +410,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("customer credit through t
       applyIncidentEventTx({ orderId: "ic-dest-3", storeId: "credit-store", incidentId: "inc-3", event: event("ic-conf-3", "confirmed") })
     ).rejects.toThrow(/solo se restituyeron/i);
     // The incident itself stayed confirmed; the credit stayed untouched.
-    const dest = (await getDoc(doc(holder.db, "orders/ic-dest-3"))).data()!;
-    expect((dest.incidents as Order["incidents"])![0].events!.some((saved) => saved.kind === "confirmed")).toBe(true);
+    const dest = migrateOrder({ ...(await getDoc(doc(holder.db, "orders/ic-dest-3"))).data()!, id: "ic-dest-3" });
+    expect(dest.incidents![0].events!.some((saved) => saved.kind === "confirmed")).toBe(true);
     expect(dest.creditAppliedCents).toBe(10000);
   });
 

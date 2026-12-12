@@ -471,6 +471,15 @@ export type Order = {
    * derived money effects flow through customerCredit — never a second
    * balance). Absent = no incidents. */
   incidents?: OrderIncident[];
+  /** Server-owned, order-wide cash obligation reserved by agreed incidents.
+   * Client saves carry it verbatim; only trusted incident/refund transactions
+   * may create, increase, release, or reconcile it. */
+  incidentRefundCommittedCents?: number;
+  /** Server-owned per-incident reserve ledger used to reconcile closures. */
+  incidentRefundCommitments?: Record<string, number>;
+  /** Append-only incident event ledger. Incident terms remain in `incidents`; this
+   * ledger keeps client event appends separate so rules can freeze those terms. */
+  incidentEvents?: OrderIncidentEventRecord[];
   /** #184: direct sale-side charges on this order (loose expenses assigned
    * here and supply consumptions). Append-only evidence; reduces the order's
    * profit, never its sale total or the clienta's balance. */
@@ -760,6 +769,11 @@ export type OrderIncidentEvent = {
     | "closed_no_change";
   /** Event-specific evidence (amounts in exact cents, ids, motive). */
   detail?: Record<string, string | number>;
+};
+
+export type OrderIncidentEventRecord = {
+  incidentId: string;
+  event: OrderIncidentEvent;
 };
 
 export type OrderIncident = {

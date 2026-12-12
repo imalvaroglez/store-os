@@ -1,17 +1,20 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
-import { doc, getDoc, setDoc } from "firebase/firestore";
+import { initializeApp } from "firebase/app";
+import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from "firebase/auth";
+import { connectFirestoreEmulator, doc, getDoc, initializeFirestore, setDoc } from "firebase/firestore";
 import { readFileSync } from "node:fs";
 import type { Order, OrderIncident, OrderIncidentEvent } from "../../types";
+import { migrateOrder } from "../../lib/orders";
 
-const holder = vi.hoisted(() => ({ db: null as any }));
-vi.mock("./config", () => ({ getFirebase: () => ({ db: holder.db }) }));
+const holder = vi.hoisted(() => ({ app: null as any, db: null as any, operatorUid: "" as string, appOperatorUid: "" as string }));
+vi.mock("./config", () => ({ getFirebase: () => ({ app: holder.app, db: holder.db }), FIREBASE_EMULATOR_ENABLED: true }));
 import { openIncidentTx, applyIncidentEventTx } from "./firestoreData";
 
 let env: RulesTestEnvironment;
 
 const event = (id: string, kind: OrderIncidentEvent["kind"], detail?: Record<string, string | number>): OrderIncidentEvent => ({
-  id, kind, at: "2026-11-05T12:00:00.000Z", by: "inc-user", ...(detail ? { detail } : {}),
+  id, kind, at: "2026-11-05T12:00:00.000Z", by: holder.operatorUid, ...(detail ? { detail } : {}),
 });
 
 const incident = (id: string, extra: Partial<OrderIncident> = {}): OrderIncident => ({
@@ -27,9 +30,16 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("after-sales incident tran
       projectId: "store-os-dev",
       firestore: { rules: readFileSync("firestore.rules", "utf8") },
     });
+    const app = initializeApp({ projectId: "store-os-dev", apiKey: "demo-api-key", authDomain: "store-os-dev.firebaseapp.com" }, `incidents-${Date.now()}`);
+    const auth = getAuth(app);
+    connectAuthEmulator(auth, `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST ?? "127.0.0.1:9099"}`, { disableWarnings: true });
+    const operator = await createUserWithEmailAndPassword(auth, `incident-${Date.now()}@example.test`, "password123");
+    const db = initializeFirestore(app, { experimentalAutoDetectLongPolling: true });
+    const [fsHost, fsPort] = (process.env.FIRESTORE_EMULATOR_HOST ?? "127.0.0.1:8080").split(":");
+    connectFirestoreEmulator(db, fsHost, Number(fsPort));
     await env.withSecurityRulesDisabled(async (ctx) => {
-      await setDoc(doc(ctx.firestore(), "users/inc-user"), { role: "member" });
-      await setDoc(doc(ctx.firestore(), "adminStores/inc-store"), { ownerUid: "inc-user", memberUids: ["inc-user"] });
+      await setDoc(doc(ctx.firestore(), `users/${operator.user.uid}`), { role: "member" });
+      await setDoc(doc(ctx.firestore(), "adminStores/inc-store"), { ownerUid: operator.user.uid, memberUids: [operator.user.uid] });
       await setDoc(doc(ctx.firestore(), "adminStores/inc-foreign"), { ownerUid: "someone", memberUids: ["someone"] });
       await setDoc(doc(ctx.firestore(), "products/inc-product"), {
         storeId: "inc-store", name: "Anillo QA", sku: "QA-INC", category: "jewelry",
@@ -67,7 +77,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("after-sales incident tran
         createdAt: "2026-11-05T10:00:00Z", updatedAt: "2026-11-05T10:00:00Z",
       });
     });
-    holder.db = env.authenticatedContext("inc-user").firestore();
+    holder.app = app;
+    holder.db = db;
+    holder.operatorUid = operator.user.uid;
+    holder.appOperatorUid = operator.user.uid;
   });
   afterAll(async () => {
     await env?.cleanup();
@@ -76,7 +89,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("after-sales incident tran
   it("opens an incident (append-only) and is idempotent by incident id", async () => {
     await openIncidentTx({ orderId: "inc-order", storeId: "inc-store", incident: incident("inc-1") });
     await openIncidentTx({ orderId: "inc-order", storeId: "inc-store", incident: incident("inc-1") });
-    const order = (await getDoc(doc(holder.db, "orders/inc-order"))).data()!;
+    const order = migrateOrder({ ...(await getDoc(doc(holder.db, "orders/inc-order"))).data()!, id: "inc-order" });
     expect(order.incidents).toHaveLength(1);
   });
 
@@ -123,8 +136,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("after-sales incident tran
     await expect(
       applyIncidentEventTx({ orderId: "inc-order-2", storeId: "inc-store", incidentId: "inc-2", event: event("inc2-e2", "confirmed") })
     ).rejects.toThrow(/disponible/i);
-    const order = (await getDoc(doc(holder.db, "orders/inc-order-2"))).data()!;
-    expect(order.incidents[0].events).toHaveLength(2); // nothing was written
+    const order = migrateOrder({ ...(await getDoc(doc(holder.db, "orders/inc-order-2"))).data()!, id: "inc-order-2" });
+    expect(order.incidents![0].events).toHaveLength(2); // nothing was written
     const damaged = (await getDoc(doc(holder.db, "products/inc-product"))).data()!;
     expect(damaged.quantityQuarantined).toBe(1); // unchanged
   });
@@ -249,7 +262,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("after-sales incident tran
         event: event("rb-e1", "resolution_agreed"), resolution: { kind: "refund" as const, ...destination } }),
     ]);
     expect(results.every((r) => r.status === "fulfilled")).toBe(true);
-    const order = (await getDoc(doc(holder.db, "orders/inc-order-race"))).data()!;
+    const order = migrateOrder({ ...(await getDoc(doc(holder.db, "orders/inc-order-race"))).data()!, id: "inc-order-race" });
     const owed = (order.incidents ?? []).reduce((sum: number, incident: { resolution?: { refundOwedCents?: number } }) =>
       sum + Math.max(0, incident.resolution?.refundOwedCents ?? 0), 0);
     expect(owed).toBe(20000); // exacto: cada pieza $100, excedente total $200
@@ -291,8 +304,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("after-sales incident tran
       orderId: "inc-order-3", storeId: "inc-store", incidentId: "inc-3",
       event: event("inc3-e2", "confirmed", { refundExecutedCents: 12000 }),
     });
-    const order = (await getDoc(doc(holder.db, "orders/inc-order-3"))).data()!;
-    expect(order.incidents[0].events).toHaveLength(3);
+    const order = migrateOrder({ ...(await getDoc(doc(holder.db, "orders/inc-order-3"))).data()!, id: "inc-order-3" });
+    expect(order.incidents![0].events).toHaveLength(3);
     // Double settle aborts: nothing pending anymore.
     await expect(
       applyIncidentEventTx({ orderId: "inc-order-3", storeId: "inc-store", incidentId: "inc-3", event: event("inc3-e3", "refund_executed", { refundExecutedCents: 12000 }) })
@@ -337,9 +350,9 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("after-sales incident tran
       applyIncidentEventTx({ orderId: "inc-order-va", storeId: "inc-store", incidentId: "inc-c2", event: event("c2-e2", "confirmed") })
     ).rejects.toThrow(/color/i);
     const red = await designVariant("v-red");
-    const order = (await getDoc(doc(holder.db, "orders/inc-order-va"))).data()!;
+    const order = migrateOrder({ ...(await getDoc(doc(holder.db, "orders/inc-order-va"))).data()!, id: "inc-order-va" });
     expect(red.quantityOnHand).toBe(1); // untouched by the aborted confirm
-    expect(order.incidents.find((i: { id: string }) => i.id === "inc-c2").events).toHaveLength(2);
+    expect(order.incidents!.find((i: { id: string }) => i.id === "inc-c2")!.events).toHaveLength(2);
   });
 
   it("#364 la existencia del reemplazo se mide por color, no por diseño", async () => {
@@ -421,6 +434,9 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("posventa por combinación
     storeId: STORE, customerId: "clienta",
     items: [sizeLine(1, withSize)],
     deposit: 0, orderStatus: "confirmed", paymentsReceivedCents: 40000, inheritedDepositMaterialized: true,
+    // #689: the incident commitment snapshot invariant — present means the
+    // client path never needs the Admin callable for these fixtures.
+    incidentRefundCommittedCents: 0,
     createdAt: "2026-11-23T10:00:00Z", updatedAt: "2026-11-23T10:00:00Z",
   });
   const sizedIncident = (id: string, extra: Partial<OrderIncident> = {}): OrderIncident => ({
@@ -430,10 +446,16 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("posventa por combinación
   });
 
   async function seed() {
+    // These writes use an authenticatedContext SDK, so its uid signs event
+    // rows even though callable requests use the app's separate test user.
+    holder.operatorUid = "inc461-user";
     await envSizes.withSecurityRulesDisabled(async (ctx) => {
       const db = ctx.firestore();
       await setDoc(doc(db, "users/inc461-user"), { role: "member" });
-      await setDoc(doc(db, "adminStores/" + STORE), { ownerUid: "inc461-user", memberUids: ["inc461-user"] });
+      // #689: the app SDK stays signed in as the shared operator — the
+      // financial callable checks adminStores membership, so the fixture
+      // grants it instead of leaving the rules-context user as the only member.
+      await setDoc(doc(db, "adminStores/" + STORE), { ownerUid: "inc461-user", memberUids: ["inc461-user", holder.appOperatorUid].filter(Boolean) });
       await setDoc(doc(db, "products/" + PRODUCT), {
         storeId: STORE, name: "Anillo Sol", sku: "SOL", category: "jewelry", price: 400, cost: 100, status: "draft", createdAt: "", updatedAt: "",
         variants: [
@@ -460,7 +482,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("posventa por combinación
   });
   afterAll(async () => { await envSizes.cleanup(); });
 
-  const orderOf = async (id: string) => ((await getDoc(doc(holder.db, "orders", id))).data()) as Order & { incidents: OrderIncident[] };
+  const orderOf = async (id: string) => migrateOrder({ ...(await getDoc(doc(holder.db, "orders", id))).data()!, id }) as Order & { incidents: OrderIncident[] };
   const readShelves = async () => {
     const data = (await getDoc(doc(holder.db, "products/" + PRODUCT))).data()! as { quantityOnHand?: number; quantityQuarantined?: number; variants: any[] };
     const gold = data.variants.find((v) => v.id === "v_gold");
@@ -508,7 +530,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("posventa por combinación
     await seed();
     await agree("ord-sz-repl", "sz-3", "sz3", { kind: "replacement_with_difference" }, { productId: PRODUCT, productName: "Anillo Sol", variantId: "v_gold", variantColor: "Dorado", variantSizeId: "d5", variantSize: "5", unitPriceCents: 40000, unitCostCents: 10000, chargeDifference: false });
     // Se necesitan 3 de la talla 5 y sólo hay 2.
-    const order = (await getDoc(doc(holder.db, "orders/ord-sz-repl"))).data()!;
+    const order = await orderOf("ord-sz-repl");
     const incidents = order.incidents as OrderIncident[];
     incidents.find((i) => i.id === "sz-3")!.quantity = 3;
     await envSizes.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), "orders/ord-sz-repl"), { incidents }, { merge: true }));
