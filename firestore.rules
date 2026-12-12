@@ -923,7 +923,16 @@ service cloud.firestore {
           || (request.resource.data.kind == 'reimbursement_reversal'
             && request.resource.data.reverses is string
             && request.resource.data.reverses.matches('^\\S(.*\\S)?$')
-            && get(/databases/$(database)/documents/ownerLedgerEvents/$(request.resource.data.reverses)).data.storeId == request.resource.data.storeId))
+            // #652 (bloqueo F3 12-dic): a reversal is BOUND to its original —
+            // deterministic id (one reversal per original; a second collides
+            // with the existing doc and cannot be created), target must be a
+            // reimbursement of the same store and counterparty, and the amount
+            // may not exceed the original. Cash can never go negative.
+            && id == request.resource.data.reverses + '_rev'
+            && get(/databases/$(database)/documents/ownerLedgerEvents/$(request.resource.data.reverses)).data.storeId == request.resource.data.storeId
+            && get(/databases/$(database)/documents/ownerLedgerEvents/$(request.resource.data.reverses)).data.kind == 'reimbursement'
+            && get(/databases/$(database)/documents/ownerLedgerEvents/$(request.resource.data.reverses)).data.counterpartyId == request.resource.data.counterpartyId
+            && request.resource.data.amountCents <= get(/databases/$(database)/documents/ownerLedgerEvents/$(request.resource.data.reverses)).data.amountCents))
         && (!request.resource.data.keys().hasAny(['reverses'])
           || request.resource.data.reverses is string)
         && request.resource.data.createdAt is string

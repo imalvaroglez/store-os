@@ -94,10 +94,22 @@ export function OwnerReceivablesCard() {
     // originRef is required (a reversal carries `reverses` instead).
     if (!isReversal && !originRef.trim()) { toast.error("Vincula el origen del hecho (cargo, ticket, movimiento, compra)."); return; }
     if (isReversal && !reverses.trim()) { toast.error("Una corrección debe señalar el evento que corrige (id)."); return; }
+    // Bloqueo F3 12-dic: a reversal is bounded by its original BEFORE the
+    // write (the rules enforce it server-side too): same counterparty, target
+    // must be a reimbursement, amount within the original, one reversal per
+    // original (deterministic id — a second collides with the existing doc).
+    if (isReversal) {
+      const target = events.find((event) => event.id === reverses.trim());
+      if (!target) { toast.error("La corrección señala un evento que no existe en esta tienda."); return; }
+      if (target.kind !== "reimbursement") { toast.error("Solo un reembolso puede corregirse con este tipo de evento."); return; }
+      if (target.counterpartyId !== counterpartyId.trim()) { toast.error("La corrección conserva la contraparte del reembolso original."); return; }
+      if (moneyToCents(amount) > target.amountCents) { toast.error("La corrección no puede exceder el importe del reembolso original."); return; }
+      if (events.some((event) => event.id === `${reverses.trim()}_rev`)) { toast.error("Ese reembolso ya tiene una corrección registrada."); return; }
+    }
     setSaving(true);
     try {
       await saveOwnerLedgerEvent({
-        id: uid("ownev"),
+        id: isReversal ? `${reverses.trim()}_rev` : uid("ownev"),
         storeId,
         kind: kind as OwnerLedgerEvent["kind"],
         // The counterparty id is STABLE and private: display name rides in

@@ -62,12 +62,53 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#652 — reglas de cuenta
     await expect(setDoc(doc(holder.db, "ownerLedgerEvents/orph"), {
       ...validEvent("orph"), kind: "reimbursement_reversal", reverses: "no-existe",
     })).rejects.toThrow();
-    // Con el original presente, la reversión SÍ pasa (y conserva el original).
-    await setDoc(doc(holder.db, "ownerLedgerEvents/rb-src"), { ...validEvent("rb-src"), kind: "reimbursement" });
-    await setDoc(doc(holder.db, "ownerLedgerEvents/rev-ok"), {
-      ...validEvent("rev-ok"), kind: "reimbursement_reversal", reverses: "rb-src",
+    // Con el original presente, la reversión con id determinista SÍ pasa
+    // (y conserva el original).
+    await setDoc(doc(holder.db, "ownerLedgerEvents/rb-src"), { ...validEvent("rb-src"), kind: "reimbursement", amountCents: 20000 });
+    await setDoc(doc(holder.db, "ownerLedgerEvents/rb-src_rev"), {
+      ...validEvent("rb-src_rev"), kind: "reimbursement_reversal", reverses: "rb-src",
     });
-    expect((await getDoc(doc(holder.db, "ownerLedgerEvents/rev-ok"))).exists()).toBe(true);
+    expect((await getDoc(doc(holder.db, "ownerLedgerEvents/rb-src_rev"))).exists()).toBe(true);
+  });
+
+  // Devolución Testing 12-dic (bloqueo F3 07:19Z): el resultado prohibido —
+  // caja negativa vía reversión excesiva o mal vinculada — debe ser
+  // INALCANZABLE en servidor, no solo advertido.
+  it("una reversión mayor que el reembolso original se rechaza", async () => {
+    await setDoc(doc(holder.db, "ownerLedgerEvents/exc-src"), { ...validEvent("exc-src"), kind: "reimbursement", amountCents: 100 });
+    await expect(setDoc(doc(holder.db, "ownerLedgerEvents/exc-src_rev"), {
+      ...validEvent("exc-src_rev"), kind: "reimbursement_reversal", amountCents: 200, reverses: "exc-src",
+    })).rejects.toThrow();
+  });
+
+  it("una reversión de un tipo incompatible (cargo) se rechaza", async () => {
+    await setDoc(doc(holder.db, "ownerLedgerEvents/chg-src"), validEvent("chg-src"));
+    await expect(setDoc(doc(holder.db, "ownerLedgerEvents/chg-src_rev"), {
+      ...validEvent("chg-src_rev"), kind: "reimbursement_reversal", reverses: "chg-src",
+    })).rejects.toThrow();
+  });
+
+  it("una reversión que cambia de contraparte se rechaza", async () => {
+    await setDoc(doc(holder.db, "ownerLedgerEvents/cp-src"), { ...validEvent("cp-src"), kind: "reimbursement", counterpartyId: "fin-user" });
+    await expect(setDoc(doc(holder.db, "ownerLedgerEvents/cp-src_rev"), {
+      ...validEvent("cp-src_rev"), kind: "reimbursement_reversal", counterpartyId: "fer", reverses: "cp-src",
+    })).rejects.toThrow();
+  });
+
+  it("un id de reversión no determinista se rechaza (una corrección por original)", async () => {
+    await setDoc(doc(holder.db, "ownerLedgerEvents/det-src"), { ...validEvent("det-src"), kind: "reimbursement" });
+    await expect(setDoc(doc(holder.db, "ownerLedgerEvents/det-cualquiera"), {
+      ...validEvent("det-cualquiera"), kind: "reimbursement_reversal", reverses: "det-src",
+    })).rejects.toThrow();
+  });
+
+  it("una segunda reversión del mismo original es inalcanzable (id ocupado)", async () => {
+    await setDoc(doc(holder.db, "ownerLedgerEvents/once-src"), { ...validEvent("once-src"), kind: "reimbursement", amountCents: 10000 });
+    await setDoc(doc(holder.db, "ownerLedgerEvents/once-src_rev"), { ...validEvent("once-src_rev"), kind: "reimbursement_reversal", amountCents: 4000, reverses: "once-src" });
+    // Mismo id con contenido distinto: create sobre doc existente → denegado.
+    await expect(setDoc(doc(holder.db, "ownerLedgerEvents/once-src_rev"), {
+      ...validEvent("once-src_rev"), kind: "reimbursement_reversal", amountCents: 9999, reverses: "once-src",
+    })).rejects.toThrow();
   });
 
   it("fechas con forma válida pero inexistentes en el calendario se rechazan", async () => {

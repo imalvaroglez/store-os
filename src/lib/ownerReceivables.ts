@@ -176,12 +176,31 @@ export function ownerReceivables(input: OwnerReceivablesInput): OwnerReceivables
     }
   }
   let cashReversed = 0;
-  for (const reversal of reversals) {
+  // Devolución Testing 12-dic (bloqueo F3 07:19Z): a reversal is bounded by
+  // the REMAINDER of what it corrects — same store, same counterparty, target
+  // must be a reimbursement, and the sum of prior reversals of that target
+  // plus this one may not exceed the original amount. Anything else is
+  // rejected and surfaced: cash can never end up negative through a reversal.
+  const reversedSoFar = new Map<string, number>();
+  const boundedReversals = [...reversals].sort((a, b) =>
+    a.economicDate < b.economicDate ? -1 : a.economicDate > b.economicDate ? 1 : a.id < b.id ? -1 : 1);
+  const outOfBoundReversalIds: string[] = [];
+  for (const reversal of boundedReversals) {
     const target = unique.get(reversal.reverses ?? "");
     if (!target || target.storeId !== reversal.storeId) {
       orphanReversalIds.push(reversal.id);
       continue;
     }
+    if (
+      target.kind !== "reimbursement" ||
+      target.counterpartyId !== reversal.counterpartyId ||
+      reversal.amountCents <= 0 ||
+      (reversedSoFar.get(target.id) ?? 0) + reversal.amountCents > target.amountCents
+    ) {
+      outOfBoundReversalIds.push(reversal.id);
+      continue;
+    }
+    reversedSoFar.set(target.id, (reversedSoFar.get(target.id) ?? 0) + reversal.amountCents);
     // The reversal applies to the class of the movement it corrects, under
     // the REVERSAL's counterparty (the operator correcting their own books).
     const bucket = bump(reversal.counterpartyId, classOf(target));
@@ -196,6 +215,10 @@ export function ownerReceivables(input: OwnerReceivablesInput): OwnerReceivables
   if (orphanReversalIds.length > 0) {
     rejected.push(...orphanReversalIds);
     notes.push(`Reversiones sin evento original presente fueron rechazadas (${orphanReversalIds.join(", ")}): una corrección sin original crearía deuda sin revertir nada.`);
+  }
+  if (outOfBoundReversalIds.length > 0) {
+    rejected.push(...outOfBoundReversalIds);
+    notes.push(`Reversiones fuera de los límites del original fueron rechazadas (${outOfBoundReversalIds.join(", ")}): solo un reembolso puede revertirse, conservando su contraparte y sin exceder su remanente reversible.`);
   }
 
   const counterparties = [...byPartyClass.entries()].map(([key, bucket]) => {

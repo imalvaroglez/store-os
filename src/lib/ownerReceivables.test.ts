@@ -185,4 +185,52 @@ describe("ownerReceivables (#652)", () => {
     expect(owner.balanceCents).toBe(20000);
     expect(owner.movements).toHaveLength(3);
   });
+
+  // Devolución Testing 12-dic (bloqueo F3, hallazgo 07:19Z): una reversión
+  // nunca puede exceder el remanente reversible de su original, apuntar a un
+  // tipo incompatible ni cambiar de contraparte. El resultado prohibido debe
+  // ser inalcanzable, no solo advertido.
+  describe("reversión acotada al reembolso original", () => {
+    const charge = { ...baseEvent, id: "chg-1", amountCents: 30000 };
+    const reimbursement = { ...baseEvent, id: "rb-1", kind: "reimbursement" as const, amountCents: 10000, concept: "Reembolso" };
+
+    it("reversión mayor que el original se rechaza: la caja jamás queda negativa", () => {
+      const reversal = { ...baseEvent, id: "rb-1_rev", kind: "reimbursement_reversal" as const, amountCents: 20000, concept: "Corrección excesiva", reverses: "rb-1" };
+      const result = ownerReceivables({ storeId: "store-1", events: [charge, reimbursement, reversal] });
+      expect(result.rejectedEventIds).toContain("rb-1_rev");
+      expect(result.cashFromReimbursementsCents).toBe(10000);
+      expect(result.totalReceivableCents).toBe(20000);
+    });
+
+    it("la suma de reversiones previas limita el remanente (doble reversión)", () => {
+      const rev1 = { ...baseEvent, id: "rb-1_rev", kind: "reimbursement_reversal" as const, amountCents: 6000, concept: "Corrección 1", reverses: "rb-1" };
+      const rev2 = { ...baseEvent, id: "rb-1_rev2", kind: "reimbursement_reversal" as const, amountCents: 6000, concept: "Corrección 2", reverses: "rb-1" };
+      const result = ownerReceivables({ storeId: "store-1", events: [charge, reimbursement, rev1, rev2] });
+      expect(result.rejectedEventIds).toContain("rb-1_rev2");
+      expect(result.cashFromReimbursementsCents).toBe(4000);
+    });
+
+    it("el límite no depende del orden de llegada de las reversiones", () => {
+      const rev1 = { ...baseEvent, id: "rb-1_rev", kind: "reimbursement_reversal" as const, amountCents: 6000, concept: "Corrección 1", reverses: "rb-1" };
+      const rev2 = { ...baseEvent, id: "rb-1_rev2", kind: "reimbursement_reversal" as const, amountCents: 6000, concept: "Corrección 2", reverses: "rb-1" };
+      const a = ownerReceivables({ storeId: "store-1", events: [charge, reimbursement, rev1, rev2] });
+      const b = ownerReceivables({ storeId: "store-1", events: [rev2, rev1, reimbursement, charge] });
+      expect(b.cashFromReimbursementsCents).toBe(a.cashFromReimbursementsCents);
+      expect(b.rejectedEventIds).toEqual(a.rejectedEventIds);
+    });
+
+    it("revertir un tipo incompatible (cargo/adelanto) se rechaza", () => {
+      const reversal = { ...baseEvent, id: "chg-1_rev", kind: "reimbursement_reversal" as const, amountCents: 5000, concept: "Tipo incompatible", reverses: "chg-1" };
+      const result = ownerReceivables({ storeId: "store-1", events: [charge, reversal] });
+      expect(result.rejectedEventIds).toContain("chg-1_rev");
+      expect(result.totalReceivableCents).toBe(30000);
+    });
+
+    it("la reversión conserva la contraparte del original: cambiarla se rechaza", () => {
+      const reversal = { ...baseEvent, id: "rb-1_rev", kind: "reimbursement_reversal" as const, counterpartyId: "otra-parte", amountCents: 5000, concept: "Contraparte distinta", reverses: "rb-1" };
+      const result = ownerReceivables({ storeId: "store-1", events: [charge, reimbursement, reversal] });
+      expect(result.rejectedEventIds).toContain("rb-1_rev");
+      expect(result.counterparties.some((c) => c.counterpartyId === "otra-parte")).toBe(false);
+    });
+  });
 });
