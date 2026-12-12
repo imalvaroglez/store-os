@@ -202,6 +202,11 @@
       "required": true
     },
     {
+      "file": "src/app/firebase/profitDistributionCallable.emulator.test.ts",
+      "runner": "functions",
+      "required": true
+    },
+    {
       "file": "src/app/firebase/storage.rules.test.ts",
       "runner": "storage",
       "required": true

@@ -281,9 +281,10 @@ service cloud.firestore {
       // (same null-safe pattern as orders/products).
       allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
       allow list: if canOperateStore(resource.data.storeId);
-      allow create: if isOwner(request.resource.data.storeId)
-        && request.resource.data.id == id
-        && request.resource.data.createdBy == request.auth.uid;
+      // Financial authorization is revalidated against the current closed
+      // period and existing intents by the trusted callable. Never accept a
+      // client SDK create that can bypass the review flow or forge its limits.
+      allow create: if false;
       allow update, delete: if false;
     }
 
@@ -717,6 +718,61 @@ service cloud.firestore {
           && ('deliveredWithBalanceConfirmedBy' in after) == ('deliveredWithBalanceConfirmedBy' in before));
     }
 
+    // Incident terms contain the financial agreement and are never client
+    // editable. Clients may append one new incident plus its opening event;
+    // later operational events live in a separate append-only ledger.
+    function validIncidentEventAppend(before, after) {
+      let prev = before.get('incidentEvents', []);
+      let next = after.get('incidentEvents', []);
+      let row = next.size() > 0 ? next[next.size() - 1] : {};
+      let event = row.get('event', {});
+      return next is list && prev is list && next.size() == prev.size() + 1
+        && next.hasAll(prev)
+        && row.get('incidentId', '') is string && row.get('incidentId', '').size() > 0
+        && event.get('id', '') is string && event.get('id', '').size() > 0
+        && event.get('kind', '') in ['confirmed', 'repaired', 'provider_replacement', 'provider_compensation', 'written_off', 'returned_to_sale', 'refund_executed']
+        && event.get('at', '') is string && event.get('at', '').size() > 0
+        && event.get('by', '') == request.auth.uid;
+    }
+    function validIncidentOpenAppend(before, after) {
+      let prev = before.get('incidents', []);
+      let next = after.get('incidents', []);
+      let incident = next.size() > 0 ? next[next.size() - 1] : {};
+      let eventsBefore = before.get('incidentEvents', []);
+      let eventsAfter = after.get('incidentEvents', []);
+      let row = eventsAfter.size() > 0 ? eventsAfter[eventsAfter.size() - 1] : {};
+      let event = row.get('event', {});
+      return next is list && prev is list && next.size() == prev.size() + 1
+        && next.hasAll(prev)
+        && incident.get('id', '') is string && incident.get('id', '').size() > 0
+        && incident.keys().hasOnly(['id', 'lineId', 'productId', 'variantId', 'variantColor', 'variantSku', 'variantSizeId', 'variantSize', 'variantSizeSku', 'productName', 'quantity', 'reason', 'originalUnitPriceCents'])
+        && incident.get('productName', '') is string && incident.get('productName', '').size() > 0
+        && incident.get('quantity', 0) is int && incident.get('quantity', 0) > 0
+        && incident.get('reason', '') is string && incident.get('reason', '').size() > 0
+        && incident.get('originalUnitPriceCents', -1) is int
+        && incident.get('originalUnitPriceCents', -1) >= 0
+        && incident.get('originalUnitPriceCents', -1) <= 9007199254740991
+        && !('resolution' in incident) && !('replacement' in incident) && !('events' in incident)
+        && eventsBefore is list && eventsAfter is list && eventsAfter.size() == eventsBefore.size() + 1
+        && eventsAfter.hasAll(eventsBefore)
+        && row.get('incidentId', '') == incident.get('id', '')
+        && event.get('id', '') is string && event.get('id', '').size() > 0
+        && event.get('kind', '') == 'opened'
+        && event.keys().hasOnly(['id', 'kind', 'at', 'by'])
+        && event.get('at', '') is string && event.get('at', '').size() > 0
+        && event.get('by', '') == request.auth.uid;
+    }
+
+    function validOrderClientUpdate(id, before, after) {
+      let changed = after.diff(before).affectedKeys();
+      let incidentChanged = changed.hasAny(['incidents', 'incidentEvents']);
+      return incidentChanged
+        ? (changed.hasOnly(['incidents', 'incidentEvents', 'updatedAt'])
+          && (changed.hasAny(['incidents'])
+            ? validIncidentOpenAppend(before, after)
+            : validIncidentEventAppend(before, after)))
+        : validOrderNonIncidentUpdate(id, before, after);
+    }
     function orderClientFieldsAllowed(before, after) {
       let changed = after.diff(before).affectedKeys();
       return !('convertedToPointId' in before)
@@ -744,7 +800,7 @@ service cloud.firestore {
     }
     // Keep the full client update policy in a helper so its expression count
     // stays below Firestore's per-rule evaluation limit.
-    function validOrderClientUpdate(id, before, after) {
+    function validOrderNonIncidentUpdate(id, before, after) {
       return orderFinancialEvidenceUnchanged(before, after)
         || (
         // #380 prototype: saldo a favor moves ONLY through the trusted
@@ -834,7 +890,7 @@ service cloud.firestore {
       allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
       allow list: if canOperateStore(resource.data.storeId);
       allow create: if canOperateStore(request.resource.data.storeId)
-        && !request.resource.data.keys().hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision', 'depositCorrections', 'deliveries', 'convertedToPointId'])
+        && !request.resource.data.keys().hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision', 'depositCorrections', 'deliveries', 'convertedToPointId', 'incidents', 'incidentEvents'])
         // #380 (revisión r2, CRÍTICO): a fabricated create must not arrive
         // with credit either — cancellation would launder it into real,
         // spendable saldo a favor. Same deny-list discipline as money.
@@ -905,6 +961,11 @@ service cloud.firestore {
         && request.resource.data.amountCents > 0
         && request.resource.data.amountCents < 9007199254740991
         && request.resource.data.date is string
+        && (!request.resource.data.keys().hasAny(['cyclePeriod'])
+          || (request.resource.data.cyclePeriod is string
+            && request.resource.data.cyclePeriod.matches('^[0-9]{4}-(0[1-9]|1[0-2])$')
+            && request.resource.data.cycleEvidence is string
+            && request.resource.data.cycleEvidence.matches('.*\\S.*')))
         && request.resource.data.createdAt is string
         && request.resource.data.createdBy == request.auth.uid;
       allow update, delete: if false;

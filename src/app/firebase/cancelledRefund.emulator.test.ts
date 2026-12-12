@@ -6,6 +6,7 @@ import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth, signInWit
 import { httpsCallable } from "firebase/functions";
 import { readFileSync } from "node:fs";
 import type { OrderPayment } from "../../types";
+import { incidentsRefundCommittedCents } from "../../lib/orderMoney";
 
 const holder = vi.hoisted(() => ({ db: null as any, app: null as any }));
 vi.mock("./config", () => ({
@@ -135,6 +136,45 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("devoluciones de pedidos c
     });
     await expect(batch.commit()).rejects.toThrow();
     expect((await getDoc(orderRef)).data()?.paymentsReceivedCents).toBe(10000);
+  });
+
+  it("rejects a cancelled order already converted to a point without changing money or receipts", async () => {
+    const orderId = `cancelled-converted-refund-${Date.now()}`;
+    const orderRef = doc(owner.db, `orders/${orderId}`);
+    const paymentRef = doc(owner.db, `orders/${orderId}/payments/refund-after-conversion`);
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), `orders/${orderId}`), {
+        storeId: "refund-store",
+        orderStatus: "cancelled",
+        convertedToPointId: "refund-store__point-1",
+        items: [],
+        deposit: 0,
+        inheritedDepositMaterialized: true,
+        paymentsReceivedCents: 10000,
+        creditConsumedCents: 0,
+        paymentsRevision: 4,
+        incidents: [],
+      });
+    });
+
+    await expect(callRefund({
+      storeId: "refund-store",
+      orderId,
+      paymentId: "refund-after-conversion",
+      amountCents: 5000,
+      method: "transfer",
+      date: todayInMexico(),
+      note: "Intento de devolución después de conversión",
+    })).rejects.toMatchObject({ code: "functions/failed-precondition" });
+
+    expect((await getDoc(orderRef)).data()).toMatchObject({
+      orderStatus: "cancelled",
+      convertedToPointId: "refund-store__point-1",
+      paymentsReceivedCents: 10000,
+      paymentsRevision: 4,
+    });
+    expect((await getDoc(orderRef)).data()?.lastPaymentId).toBeUndefined();
+    expect((await getDoc(paymentRef)).exists()).toBe(false);
   });
 
   it("materializa el anticipo histórico parcial antes de permitir devolverlo", async () => {
@@ -313,9 +353,15 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("devoluciones de pedidos c
       });
     });
 
-    // The SDK may edit ordinary incident history. The financial commitment
-    // has its own server-owned field and cannot be reduced by that edit.
-    await updateDoc(orderRef, { incidents: [] });
+    const originalIncidents = (await getDoc(orderRef)).data()?.incidents;
+    const tamperedIncidents = [{
+      id: "incident-reserve-50",
+      quantity: 1,
+      resolution: { kind: "refund", refundOwedCents: 0, refundUnitPriceCents: 0 },
+      events: [{ id: "refund-reserved", kind: "confirmed", detail: { refundExecutedCents: 0 } }],
+    }];
+    await expect(updateDoc(orderRef, { incidents: tamperedIncidents })).rejects.toThrow();
+    await expect(updateDoc(orderRef, { incidents: [] })).rejects.toThrow();
     let reserveWriteAllowed = false;
     try {
       await updateDoc(orderRef, { incidentRefundCommittedCents: 0 });
@@ -352,12 +398,14 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("devoluciones de pedidos c
       ledgerWriteAllowed: false,
       refundAccepted: false,
     });
-    expect((await getDoc(orderRef)).data()).toMatchObject({
+    const savedOrder = (await getDoc(orderRef)).data();
+    expect(savedOrder).toMatchObject({
       paymentsReceivedCents: 10000,
       paymentsRevision: 0,
       incidentRefundCommittedCents: 5000,
-      incidents: [],
+      incidents: originalIncidents,
     });
+    expect(incidentsRefundCommittedCents(savedOrder?.incidents)).toBe(savedOrder?.incidentRefundCommittedCents);
     expect((await getDoc(receiptRef)).exists()).toBe(false);
 
     const atomicOrderId = `${orderId}-atomic`;
@@ -437,7 +485,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("devoluciones de pedidos c
 
     await signOut(getAuth(owner.app));
     await signInWithEmailAndPassword(getAuth(owner.app), member.email, "password123");
-    await updateDoc(orderRef, { incidents: [] });
+    await expect(updateDoc(orderRef, { incidents: [] })).rejects.toThrow();
     await signOut(getAuth(owner.app));
     await signInWithEmailAndPassword(getAuth(owner.app), owner.email, "password123");
     await expect(callRefund({
@@ -511,7 +559,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("devoluciones de pedidos c
     await updateDoc(orderRef, { orderStatus: "cancelled" });
     await signOut(getAuth(owner.app));
     await signInWithEmailAndPassword(getAuth(owner.app), member.email, "password123");
-    await updateDoc(orderRef, { incidents: [] });
+    await expect(updateDoc(orderRef, { incidents: [] })).rejects.toThrow();
 
     await signOut(getAuth(owner.app));
     await signInWithEmailAndPassword(getAuth(owner.app), owner.email, "password123");
@@ -529,7 +577,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("devoluciones de pedidos c
       paymentsReceivedCents: 10000,
       paymentsRevision: 0,
       incidentRefundCommittedCents: 5000,
-      incidents: [],
+      incidents: [{ id: incidentId }],
     });
     expect((await getDoc(receiptRef)).exists()).toBe(false);
   });

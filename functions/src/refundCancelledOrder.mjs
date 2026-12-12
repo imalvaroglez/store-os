@@ -8,6 +8,19 @@ const PLATFORM_ADMIN_EMAILS = new Set([
 const MAX_AMOUNT_CENTS = 900000000000000;
 const INHERITED_DEPOSIT_PAYMENT_ID = "inherited_deposit";
 
+function incidentsWithEventLedger(order) {
+  const source = Array.isArray(order.incidents) ? order.incidents : [];
+  if (!Array.isArray(order.incidentEvents)) return source;
+  const byIncident = new Map();
+  for (const row of order.incidentEvents) {
+    if (typeof row?.incidentId !== "string" || !row.event) continue;
+    const events = byIncident.get(row.incidentId) ?? [];
+    events.push(row.event);
+    byIncident.set(row.incidentId, events);
+  }
+  return source.map((incident) => ({ ...incident, events: byIncident.get(incident.id) ?? [] }));
+}
+
 function isPlatformAdmin(auth) {
   const email = normalizePlatformEmail(auth?.token?.email);
   return auth?.token?.email_verified === true && PLATFORM_ADMIN_EMAILS.has(email);
@@ -150,6 +163,7 @@ export const refundCancelledOrder = onCall(
       ]);
       if (!orderSnap.exists) throw new HttpsError("not-found", "No se encontró el pedido.");
       const order = orderSnap.data();
+      const incidents = incidentsWithEventLedger(order);
       if ((order.storeId ?? "") !== input.storeId) {
         throw new HttpsError("permission-denied", "El pedido pertenece a otra tienda.");
       }
@@ -168,13 +182,20 @@ export const refundCancelledOrder = onCall(
           throw new HttpsError("already-exists", "Este intento ya tiene otros datos guardados. Revisa los cobros antes de continuar.");
         }
         if (!Object.hasOwn(order, "incidentRefundCommittedCents")) {
-          const commitments = incidentCommitments(order.incidents);
+          const commitments = incidentCommitments(incidents);
           tx.update(orderRef, {
             incidentRefundCommitments: commitments,
-            incidentRefundCommittedCents: committedIncidentRefundCents(order.incidents),
+            incidentRefundCommittedCents: committedIncidentRefundCents(incidents),
           });
         }
         return { paymentId: input.paymentId, alreadyRegistered: true };
+      }
+
+      if (typeof order.convertedToPointId === "string" && order.convertedToPointId.length > 0) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Este pedido ya se convirtió en surtido de punto. No se puede registrar una devolución nueva desde el pedido cancelado.",
+        );
       }
 
       const receivedCents = order.paymentsReceivedCents;
@@ -185,7 +206,7 @@ export const refundCancelledOrder = onCall(
       }
       const committedCents = Object.hasOwn(order, "incidentRefundCommittedCents")
         ? order.incidentRefundCommittedCents
-        : committedIncidentRefundCents(order.incidents);
+        : committedIncidentRefundCents(incidents);
       if (!Number.isSafeInteger(committedCents) || committedCents < 0) {
         throw new HttpsError("failed-precondition", "El compromiso de devolución por incidencias no tiene una precisión válida.");
       }
@@ -222,7 +243,7 @@ export const refundCancelledOrder = onCall(
         paymentsRevision: FieldValue.increment(1),
         updatedAt: createdAt,
         ...(!Object.hasOwn(order, "incidentRefundCommittedCents") ? {
-          incidentRefundCommitments: incidentCommitments(order.incidents),
+          incidentRefundCommitments: incidentCommitments(incidents),
           incidentRefundCommittedCents: committedCents,
         } : {}),
       });

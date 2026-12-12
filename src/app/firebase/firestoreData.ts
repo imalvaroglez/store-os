@@ -60,7 +60,7 @@ import { buildManualPriceEvents, priceChangeEvent, type PriceChangeEvent, type R
 import { buildCloseSnapshot, CloseSourcesConflict, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
 import type { HistoricalFinancialAdjustment } from "../../lib/monthlyClose";
 import { validPeriod, type SettlementCloseEvidence } from "../../lib/orderSettlement";
-import { buildProfitDistributionDoc, type ProfitDistributionDoc } from "../../lib/profitDistribution";
+import type { ProfitDistributionDoc } from "../../lib/profitDistribution";
 import {
   INHERITED_DEPOSIT_PAYMENT_ID,
   docReceivedCents,
@@ -73,9 +73,10 @@ import { normalizeEmail, type AppUser } from "./auth";
 import type { AppState, Store, Storefront, Product, ProductVariant, VariantSize, Order, Category, Purchase, OrderPayment, OrderCreditLedgerEntry, LooseExpense, ExpenseAssignment, OrderSaleExpense, SupplyConsumption, StorePackaging, PricingRulesConfig, PricingRule, OrderDelivery, CardPayment, StoreFinancials, PointOfSale } from "../../types";
 import { applyCreditTrusted, releaseCreditTrusted } from "./creditFunctions";
 import { convertOrderTrusted, type ConvertOrderResult } from "./pointFunctions";
+import { authorizeProfitDistributionTrusted, type AuthorizeProfitDistributionInput } from "./profitDistributionFunctions";
 import { IncidentEvidenceError, agreedSolutionStuckReason, incidentEvidenceError, incidentState } from "../../features/orders/incidents";
 import { reconcileIncidentMoney, restitutionReleasedCents } from "../../features/orders/incidentMoney";
-import type { OrderIncident, OrderIncidentEvent, RankingConfirmation, PointEntry, PointOperation } from "../../types";
+import type { OrderIncident, OrderIncidentEvent, OrderIncidentEventRecord, RankingConfirmation, PointEntry, PointOperation } from "../../types";
 import { formatMoneyExact, publicPrice } from "../../lib/money";
 import { tiersForStore, defaultTier } from "../../lib/pricing";
 import { sameCommissionRate, storedCommissionRate, type CommissionFraction } from "../../lib/pointCutCommission";
@@ -91,6 +92,15 @@ export class PublicCatalogProjectionError extends Error {
     this.name = "PublicCatalogProjectionError";
     this.originalError = cause;
   }
+}
+
+function incidentEventRows(order: Record<string, unknown>, incidents: OrderIncident[]): OrderIncidentEventRecord[] {
+  if (Array.isArray(order.incidentEvents)) return order.incidentEvents as OrderIncidentEventRecord[];
+  return incidents.flatMap((incident) => (incident.events ?? []).map((event) => ({ incidentId: incident.id, event })));
+}
+
+function incidentTermsOnly(incidents: OrderIncident[]): Array<Omit<OrderIncident, "events">> {
+  return incidents.map(({ events: _events, ...terms }) => terms);
 }
 
 // Cloud data adapter. The cloud analog of lib/storage.ts: the StoreProvider talks
@@ -614,57 +624,15 @@ export async function loadProfitDistributions(
     .sort((a, b) => (a.authorizedAt < b.authorizedAt ? -1 : 1));
 }
 
-export class ProfitDistributionHistoryUnavailableError extends Error {
-  readonly cause: unknown;
-
-  constructor(cause?: unknown) {
-    super("Profit distribution history is unavailable");
-    this.name = "ProfitDistributionHistoryUnavailableError";
-    this.cause = cause;
-  }
-}
-
-/** #459: authorize a distribution — IDEMPOTENT per period; rules enforce
- * OWNER-ONLY (same contract as closes).
- * #459 r4 (CRÍTICO): existence is checked with the store-scoped QUERY — a
- * direct get of a not-yet-existing doc makes the rules dereference
- * resource.data on null and EVERY first authorization died with
- * permission-denied (verified by the review's emulator probes). The query
- * also makes a RETRY idempotent in business terms: the period's existing
- * authorization is returned untouched instead of minting a second doc with
- * a fresh timestamp id. */
+/** #632: money authorizations go through the trusted callable, which confirms
+ * the owner, current official close, exact split, pending period cap and
+ * idempotent attempt before creating the append-only record. Rules reject SDK
+ * writes, including those made directly by the owner. */
 export async function authorizeProfitDistribution(
-  doc_: ReturnType<typeof buildProfitDistributionDoc>
+  doc_: AuthorizeProfitDistributionInput
 ): Promise<{ id: string }> {
-  const { db } = getFirebase();
-  // #459 r6: idempotency is per INTENT (the doc id itself is deterministic
-  // in tienda+periodo+intentId). A retry after a lost response re-reads the
-  // existing doc; two LEGITIMATE authorizations — even of the SAME amount —
-  // carry different intents and both write. A same-intent race loses exactly
-  // one writer to the immutable-doc rule and resolves to the winner.
-  const ref = doc(db, "profitDistributions", doc_.id);
-  const existing = await getDoc(ref);
-  if (existing.exists()) return { id: doc_.id };
-  // A new authorization cannot proceed on an unknown period history. Keep this
-  // precondition in the shared persistence helper as well as in the screen.
-  try {
-    await loadProfitDistributions(doc_.storeId, doc_.period);
-  } catch (cause) {
-    throw new ProfitDistributionHistoryUnavailableError(cause);
-  }
-  try {
-    await setDoc(ref, doc_ as unknown as Record<string, unknown>);
-    return { id: doc_.id };
-  } catch (error) {
-    const code = error && typeof error === "object" && "code" in error ? (error as { code?: string }).code : undefined;
-    if (code === "permission-denied") {
-      // The concurrent twin of THIS intent already wrote it (rules: update
-      // false) — the retry contract holds.
-      const winner = await getDoc(ref);
-      if (winner.exists()) return { id: doc_.id };
-    }
-    throw error;
-  }
+  const { storeId, period, closeId, intentId, authorizedAmountCents, split } = doc_;
+  return authorizeProfitDistributionTrusted({ storeId, period, closeId, intentId, authorizedAmountCents, split });
 }
 
 /** #458: read the latest AUTHORIZED close snapshot for a period (if any). */
@@ -1355,6 +1323,8 @@ export async function saveOrderWithStockTx(
       // #203: same verbatim discipline — incidents (append-only evidence on
       // this order) belong to the incident transactions, never to a form save.
       incidents: Array.isArray(docData?.incidents) ? (docData.incidents as Order["incidents"]) : undefined,
+      incidentEvents: Array.isArray(docData?.incidentEvents)
+        ? docData.incidentEvents as Order["incidentEvents"] : undefined,
       // #333: deliveries are append-only evidence owned by registerDeliveryTx;
       // an ordinary save carries them verbatim and can never edit or drop them.
       deliveries: Array.isArray(docData?.deliveries) ? (docData.deliveries as Order["deliveries"]) : undefined,
@@ -2044,7 +2014,7 @@ export async function deleteOrderWithStockTx(
     // #203: an order with a confirmed incident still holding quarantined
     // pieces cannot be deleted — the quarantine release lives on this ficha
     // (deleting it would orphan quantityQuarantined forever; review #212 F5).
-    const orderIncidents = Array.isArray(snap.data().incidents) ? (snap.data().incidents as OrderIncident[]) : [];
+    const orderIncidents = migrateOrder({ ...snap.data(), id: orderId }).incidents ?? [];
     if (orderIncidents.some((incident) => {
       // repaired keeps the piece held (not released): it must still block.
       const quarantined = (incident.events ?? []).some((event) => event.kind === "confirmed")
@@ -3338,15 +3308,23 @@ export async function openIncidentTx(params: {
     if (data.orderStatus === "cancelled") throw new Error("Un pedido cancelado no admite incidencias.");
     // #563: a converted order's merchandise moves live in the point's cut.
     assertOrderNotConverted(data);
-    const incidents = Array.isArray(data.incidents) ? [...(data.incidents as OrderIncident[])] : [];
+    const migrated = migrateOrder({ ...data, id: orderId });
+    const incidents = incidentTermsOnly(migrated.incidents ?? []);
     if (incidents.some((existing) => existing.id === incident.id)) return migrateOrder({ ...data, id: orderId });
     if (!incident.events?.some((event) => event.kind === "opened")) {
       throw new Error("La incidencia debe abrirse con su evento de registro.");
     }
-    incidents.push(incident);
+    const openingEvent = incident.events.find((event) => event.kind === "opened");
+    if (!openingEvent) throw new Error("La incidencia debe incluir su evento de registro.");
+    const storedIncident = incidentTermsOnly([incident])[0];
+    incidents.push(storedIncident);
+    const incidentEvents = [
+      ...incidentEventRows(data, migrated.incidents ?? []),
+      { incidentId: incident.id, event: openingEvent },
+    ];
     const updatedAt = new Date().toISOString();
-    tx.update(orderRef, { incidents: stripUndefined(incidents), updatedAt });
-    return migrateOrder({ ...data, id: orderId, incidents, updatedAt });
+    tx.update(orderRef, { incidents: stripUndefined(incidents), incidentEvents: stripUndefined(incidentEvents), updatedAt });
+    return migrateOrder({ ...data, id: orderId, incidents, incidentEvents, updatedAt });
   });
 }
 
@@ -3399,10 +3377,12 @@ export async function applyIncidentEventTx(params: {
     if ((data.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
     // #563: a converted order is history — this transaction is closed for it.
     assertOrderNotConverted(data);
-    const incidents = Array.isArray(data.incidents) ? (data.incidents as OrderIncident[]) : [];
+    const migrated = migrateOrder({ ...data, id: orderId });
+    const incidents = [...(migrated.incidents ?? [])];
     const index = incidents.findIndex((existing) => existing.id === incidentId);
     if (index < 0) throw new Error("No se encontró la incidencia.");
-    if (incidents.some((existing) => existing.events?.some((saved) => saved.id === event.id))) {
+    const existingEventRows = incidentEventRows(data, incidents);
+    if (existingEventRows.some((saved) => saved.event.id === event.id)) {
       return { order: migrateOrder({ ...data, id: orderId }), changedProductIds: [] }; // idempotent retry
     }
     const incident = incidents[index];
@@ -3729,9 +3709,10 @@ export async function applyIncidentEventTx(params: {
       events: [...(incident.events ?? []), event],
     };
     const nextIncidents = incidents.map((existing, i) => (i === index ? updated : existing));
+    const incidentEvents = [...existingEventRows, { incidentId, event }];
     const updatedAt = event.at;
-    tx.update(orderRef, { incidents: stripUndefined(nextIncidents), updatedAt });
-    return { order: migrateOrder({ ...data, id: orderId, incidents: nextIncidents, updatedAt }), changedProductIds };
+    tx.update(orderRef, { incidentEvents: stripUndefined(incidentEvents), updatedAt });
+    return { order: migrateOrder({ ...data, id: orderId, incidents: nextIncidents, incidentEvents, updatedAt }), changedProductIds };
   });
   // #380: the confirm's credit restitution runs post-commit. When it cannot
   // complete, the incident IS confirmed and this throws loudly — the retry
@@ -3777,7 +3758,7 @@ async function restituteIncidentCredit(params: {
   if (!snap.exists()) return;
   const data = snap.data() as Record<string, unknown>;
   if ((data.storeId ?? "") !== storeId) return;
-  const incidents = Array.isArray(data.incidents) ? (data.incidents as OrderIncident[]) : [];
+  const incidents = migrateOrder({ ...data, id: orderId }).incidents ?? [];
   const stored = incidents.find((existing) => existing.id === incidentId);
   if (!stored) return;
   const ledger = Array.isArray(data.creditLedger) ? (data.creditLedger as OrderCreditLedgerEntry[]) : [];
@@ -4434,7 +4415,7 @@ export async function loadCloseReconciliation(
  * a save from a stale clone throws a typed conflict instead of silently
  * winning. Rules enforce owner-only writes for the store. */
 export async function saveCloseReconciliation(
-  doc_: CloseReconciliationDoc
+  doc_: CloseReconciliationDoc & { deleteFields?: Array<"observed" | "personalCardCharges" | "priorDistributionTransfers"> }
 ): Promise<CloseReconciliationDoc> {
   const { db } = getFirebase();
   const ref = doc(db, "closeReconciliations", doc_.id);
@@ -4443,9 +4424,30 @@ export async function saveCloseReconciliation(
     if (current.exists() && (current.get("revision") as number) !== doc_.revision) {
       throw new Error("CONFLICT: la conciliación cambió en otra sesión; recarga y vuelve a intentar.");
     }
-    const next = { ...doc_, revision: doc_.revision + 1 };
+    // #632: an older build (e.g. the one still serving production during a
+    // deploy) saves from ITS OWN document shape — a full replace would erase
+    // fields it does not know about, like the statement confirmation. Merge:
+    // keep every stored key this build does not manage, then overlay ours.
+    const currentData = current.exists() ? ((current.data() as Record<string, unknown>) ?? {}) : {};
+    const { deleteFields = [], ...document } = doc_;
+    const next: Record<string, unknown> = { ...currentData, ...document, revision: doc_.revision + 1 };
+    // A known field can be intentionally cleared. Keep forward-compatible
+    // unknown keys by default, but honor explicit deletions from this editor.
+    for (const field of deleteFields) delete next[field];
     tx.set(ref, next as unknown as Record<string, unknown>);
     return next;
   });
   return saved as CloseReconciliationDoc;
+}
+
+/** #632: every reconciliation of the store (for the card-cycle view: personal
+ * charges and statement confirmations across periods). */
+export async function loadCloseReconciliations(
+  storeId: string
+): Promise<Array<CloseReconciliationDoc>> {
+  const { db } = getFirebase();
+  const snap = await getDocs(
+    query(collection(db, "closeReconciliations"), where("storeId", "==", storeId))
+  );
+  return snap.docs.map((d) => ({ ...(d.data() as CloseReconciliationDoc), id: d.id }));
 }
