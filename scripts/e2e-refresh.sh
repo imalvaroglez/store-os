@@ -8,4 +8,4 @@ set -euo pipefail
 # Keep the local Auth and Firestore emulators under the same dev project ID used
 # by the shared test helpers. All emulator traffic stays on localhost.
 firebase emulators:exec --project store-os-dev --config firebase.emulator.json --only auth,firestore \
-  'playwright test --config=playwright.refresh.config.ts'
+  'scripts/run-emulator-test.sh auth,firestore playwright test --config=playwright.refresh.config.ts'

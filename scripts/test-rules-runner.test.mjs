@@ -46,6 +46,7 @@ test("rules runner invokes every manifest suite exactly once", async () => {
     assert.equal(started.length, manifest.suites.length);
     assert.deepEqual(started.map((match) => match[2]).sort(), manifest.suites.map((suite) => suite.file).sort());
     assert.equal(new Set(started.map((match) => match[2])).size, manifest.suites.length);
+    assert.equal(calls.filter((call) => call.includes('firebase-emulator-guard.integration.mjs')).length, 1);
     assert.match(output, new RegExp(`RULES SUITES COMPLETE: ${manifest.suites.length}/${manifest.suites.length} mandatory suites executed successfully\\.`));
   } finally {
     await rm(directory, { recursive: true, force: true });

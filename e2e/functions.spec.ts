@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./guarded-test";
 // All tests carry the @functions tag: the script runs them in a SEPARATE
 // emulator session (see scripts/e2e-firebase.sh) so the Functions emulator
 // never contends with the photo/preview e2e on CI runners.

@@ -1,3 +1,4 @@
+import { LOOPBACK_CHROMIUM_ARGS } from "./scripts/firebase-emulator-policy.mjs";
 import { defineConfig } from "@playwright/test";
 
 // Build first with the emulator-only .env configuration; never reuse a server
@@ -8,7 +9,7 @@ export default defineConfig({
   workers: 1,
   retries: 0,
   timeout: 60_000,
-  use: { baseURL: "http://localhost:4323", actionTimeout: 10_000 },
+  use: { launchOptions: { args: LOOPBACK_CHROMIUM_ARGS }, baseURL: "http://localhost:4323", actionTimeout: 10_000 },
   webServer: { command: "npm run preview -- --port 4323 --strictPort", port: 4323, reuseExistingServer: false },
   projects: [
     { name: "mobile", testMatch: /(purchase-ticket-flow|responsive)\.spec\.ts$/, use: { viewport: { width: 390, height: 844 } } },

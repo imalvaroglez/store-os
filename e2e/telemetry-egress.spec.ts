@@ -1,4 +1,4 @@
-import { test, expect, type Request } from "@playwright/test";
+import { test, expect, type Request } from "./guarded-test";
 import { FORBIDDEN_TELEMETRY_ROUTES } from "../src/app/firebase/rules-allowlist";
 
 // G-P08 runtime gate: no egress to telemetry routes/hosts. The static gate

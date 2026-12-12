@@ -1,3 +1,4 @@
+import { LOOPBACK_CHROMIUM_ARGS } from "./scripts/firebase-emulator-policy.mjs";
 import { defineConfig } from "@playwright/test";
 
 // Optional manual benchmark. It is deliberately outside the mandatory e2e
@@ -11,6 +12,7 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   use: {
+    launchOptions: { args: LOOPBACK_CHROMIUM_ARGS },
     baseURL: "http://127.0.0.1:5182",
     viewport: { width: 1280, height: 800 },
   },

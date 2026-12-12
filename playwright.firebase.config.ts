@@ -1,3 +1,4 @@
+import { LOOPBACK_CHROMIUM_ARGS } from "./scripts/firebase-emulator-policy.mjs";
 import { defineConfig } from "@playwright/test";
 import { getFirebaseTestMatch, getFoundationTestMatch } from "./scripts/e2e-functions-routing.mjs";
 
@@ -30,6 +31,7 @@ export default defineConfig({
   // wipes + signs up, so everything must run strictly sequentially.
   workers: 1,
   use: {
+    launchOptions: { args: LOOPBACK_CHROMIUM_ARGS },
     baseURL: "http://localhost:5174",
     viewport: { width: 1280, height: 800 },
     actionTimeout: 10_000,

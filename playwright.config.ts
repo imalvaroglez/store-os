@@ -1,3 +1,4 @@
+import { LOOPBACK_CHROMIUM_ARGS } from "./scripts/firebase-emulator-policy.mjs";
 import { defineConfig } from "@playwright/test";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -42,6 +43,7 @@ export default defineConfig({
   timeout: 30_000,
   retries: 0,
   use: {
+    launchOptions: { args: LOOPBACK_CHROMIUM_ARGS },
     baseURL: "http://localhost:4319",
     viewport: { width: 390, height: 844 },
     deviceScaleFactor: 2,

@@ -1,4 +1,4 @@
-import { test as base, expect, type Page } from "@playwright/test";
+import { test as base, expect, type Page } from "./guarded-test";
 import { loginAsFirstAdmin, gotoClean, ensureStoreActive } from "./helpers";
 
 // #454 — the admin navigation is organized into four AREAS. The walk Fer needs:

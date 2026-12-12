@@ -12,6 +12,7 @@ trap 'rm -f "$manifest_list"' EXIT
 node "$script_dir/rules-test-manifest.mjs" --list > "$manifest_list"
 
 executed=0
+guard_integration_executed=false
 current_suite=""
 run_suite() {
   local runner="$1"
@@ -20,16 +21,21 @@ run_suite() {
   printf 'RUN REQUIRED RULES SUITE [%s] %s\n' "$runner" "$file"
   case "$runner" in
     firestore)
+      local command="npx vitest run --no-file-parallelism $file"
+      if [ "$guard_integration_executed" = false ]; then
+        command="$command && node scripts/firebase-emulator-guard.integration.mjs"
+        guard_integration_executed=true
+      fi
       firebase emulators:exec --project store-os-dev --config "$repo_root/firebase.emulator.json" --only firestore \
-        "npx vitest run --no-file-parallelism $file"
+        "scripts/run-emulator-test.sh firestore sh -c '$command'"
       ;;
     functions)
       firebase emulators:exec --project store-os-dev --config "$repo_root/firebase.emulator.json" --only auth,firestore,functions \
-        "npx vitest run --no-file-parallelism $file"
+        "scripts/run-emulator-test.sh auth,firestore,functions npx vitest run --no-file-parallelism $file"
       ;;
     storage)
       firebase emulators:exec --project store-os-dev --config "$repo_root/firebase.emulator.json" --only storage \
-        "npx vitest run --no-file-parallelism $file"
+        "scripts/run-emulator-test.sh storage npx vitest run --no-file-parallelism $file"
       ;;
     *)
       printf 'Unsupported runner in validated manifest: %s\n' "$runner" >&2
