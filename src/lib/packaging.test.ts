@@ -262,4 +262,20 @@ describe("packagingPrepView (#427)", () => {
     expect(prepConsumptionId("o1", "m_bolsa", 0)).not.toBe(prepConsumptionId("o1", "m_bolsa", 1));
     expect(prepConsumptionId("o1", "m_bolsa", 0)).not.toBe(prepConsumptionId("o2", "m_bolsa", 0));
   });
+
+  // Devolución Testing r2 (F3): un costo no verificable JAMÁS se presenta como
+  // cero — el total estimado se marca como desconocido, no se suma 0 y listo.
+  it("material pendiente sin costo verificable marca el total estimado como no disponible", () => {
+    const sinCosto = JSON.parse(JSON.stringify(packaging)) as StorePackaging;
+    sinCosto.materials = sinCosto.materials.map((m) =>
+      m.id === "m_rosa" ? { ...m, supplyExpenseId: undefined, estimatedCost: undefined } : m
+    );
+    const view = packagingPrepView({ order: iconicOrder as Order, packaging: sinCosto, expenses: [] });
+    expect(view.status).toBe("pending");
+    expect(view.lines.find((l) => l.materialId === "m_rosa")?.unitEstimateCents).toBeNull();
+    expect(view.estimatedPendingTotalKnown).toBe(false);
+    // Con todos los costos verificables el total sí es conocible.
+    const conocible = packagingPrepView({ order: iconicOrder as Order, packaging, expenses: [] });
+    expect(conocible.estimatedPendingTotalKnown).toBe(true);
+  });
 });

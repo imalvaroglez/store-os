@@ -124,6 +124,8 @@ export type PackagingPrepView = {
   status: "none" | "pending" | "partial" | "registered";
   /** Planning-only total in pesos of the still-pending units. */
   estimatedPendingTotal: number;
+  /** False when any pending line lacks a verifiable unit cost (F3: unknown ≠ 0). */
+  estimatedPendingTotalKnown: boolean;
 };
 
 /**
@@ -161,6 +163,9 @@ export function packagingPrepView(input: {
   }
   const lines: PackagingPrepLine[] = [];
   let pendingTotal = 0;
+  // F3: an unverifiable unit cost never sums as zero — the pending estimate is
+  // flagged unknown instead («unknown is never zero»).
+  let pendingEstimateUnknown = false;
   let consumedCount = 0;
   let pendingCount = 0;
   for (const line of suggestion.lines) {
@@ -184,8 +189,11 @@ export function packagingPrepView(input: {
       ? supplyEstimateCents(expense)
       : line.estimatedCost !== undefined ? Math.round(line.estimatedCost * 100) : null;
     if (already > 0) consumedCount += 1;
-    if (pendingUnits > 0) pendingCount += 1;
-    pendingTotal += pendingUnits * (unitEstimateCents !== null ? unitEstimateCents / 100 : 0);
+    if (pendingUnits > 0) {
+      pendingCount += 1;
+      if (unitEstimateCents === null) pendingEstimateUnknown = true;
+      pendingTotal += pendingUnits * (unitEstimateCents !== null ? unitEstimateCents / 100 : 0);
+    }
     lines.push({
       ...line,
       alreadyUnits: already,
@@ -202,7 +210,7 @@ export function packagingPrepView(input: {
       : consumedCount > 0
         ? "partial"
         : "pending";
-  return { lines, status, estimatedPendingTotal: pendingTotal };
+  return { lines, status, estimatedPendingTotal: pendingTotal, estimatedPendingTotalKnown: !pendingEstimateUnknown };
 }
 
 /** #427 — stable consumption id: order + material + attempt index. Retrying

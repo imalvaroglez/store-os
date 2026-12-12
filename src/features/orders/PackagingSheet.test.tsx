@@ -289,4 +289,52 @@ describe("PackagingSheet preparación una-confirmación (#427)", () => {
     await screen.findByText("Confirmar preparación");
     expect(bolsasCalls()).toHaveLength(1); // la bolsa comprometida NO se vuelve a cargar
   });
+
+  // Devolución Testing r3 (F3) — bloqueo 2: una continuación parcial válida
+  // (5 requeridas, 3 ya consumidas, 2 capturadas) debe consumir las 2,
+  // no omitirlas con «Nada que consumir.».
+  it("continuación parcial: consume lo pendiente capturado aunque ya existan consumos", async () => {
+    const expense = {
+      ...supplyExpense("exp_bolsas", 100, "Bolsas"),
+      supply: {
+        quantityInitial: 100,
+        consumptions: [
+          { id: "c_prev", at: "2026-12-11T00:00:00.000Z", by: "u", quantity: 3, orderId: "order_pk", materialId: "m_bolsa" },
+        ],
+      },
+    };
+    state.expenses.push(expense as LooseExpense);
+    state.expenses.push(supplyExpense("exp_rosa", 10, "Bolsas rosa"));
+    state.stores[0].packaging!.materials = state.stores[0].packaging!.materials.map((m) =>
+      m.id === "m_mono" ? { ...m, supplyExpenseId: "exp_mono" } : m
+    );
+    state.expenses.push(supplyExpense("exp_mono", 96, "Moñitos"));
+    render(<ToastProvider><PackagingSheet order={iconicOrder(5)} onClose={() => {}} /></ToastProvider>);
+    // El formulario arranca con las 2 pendientes (5 − 3).
+    expect(screen.getByDisplayValue("2")).toBeTruthy();
+    expect(screen.getByText(/ya consumidos 3/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar preparación" }));
+    await screen.findByText(/Consumo registrado/);
+    const bolsas = mocks.consumeSupply.mock.calls.filter((c) => c[1].materialId === "m_bolsa");
+    expect(bolsas).toHaveLength(1);
+    expect(bolsas[0][1].quantity).toBe(2); // consume exactamente lo pendiente
+    expect(screen.queryByText("Nada que consumir.")).toBeNull();
+  });
+
+  // Devolución Testing r3 (F3) — bloqueo 1: un costo no verificable nunca se
+  // muestra como «≈ $0.00»; el estimado se declara No disponible.
+  it("costo no verificable: el estimado dice No disponible, no ≈ $0.00", () => {
+    state.expenses.push(supplyExpense("exp_bolsas", 600, "Bolsas"));
+    state.stores[0].packaging!.materials = [
+      { id: "m_bolsa", name: "Bolsa transparente", estimatedCost: 0.5, supplyExpenseId: "exp_bolsas" },
+      { id: "m_caja", name: "Caja sin costo", estimatedCost: undefined, supplyExpenseId: undefined },
+    ];
+    state.stores[0].packaging!.byTier = {
+      t_iconic: { perPiece: [{ materialId: "m_bolsa", units: 1 }], perOrder: [{ materialId: "m_caja", units: 1 }] },
+    };
+    render(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>);
+    const estimate = screen.getByText((_, el) => el?.tagName === "P" && Boolean(el.textContent?.includes("Costo real al confirmar")));
+    expect(estimate.textContent).toContain("No disponible");
+    expect(estimate.textContent).not.toContain("$0.00");
+  });
 });

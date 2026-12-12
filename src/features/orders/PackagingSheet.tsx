@@ -7,7 +7,7 @@
 // consumption carries materialId plus a deterministic order+material+attempt
 // id, so retrying after a partial or ambiguous failure dedupes in the
 // transaction instead of charging twice.
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../../app/StoreProvider";
 import { Button, Sheet, TextField, useToast } from "../../design-system";
 import { supplyAvailableQuantity, supplyAverageUnitCostCents } from "../../lib/expenses";
@@ -62,6 +62,24 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
       suggestion.lines.map((line) => [line.materialId, String(Math.max(0, line.units - alreadyConsumed(line)))])
     )
   );
+  // Devolución r3 (F3): a state refresh that reveals newly committed units
+  // shrinks the captured amount by the same delta — an ambiguous retry sends
+  // only what is still missing, while a PARTIAL continuation (units already
+  // consumed < suggestion) keeps its captured remainder intact.
+  const committedRef = useRef<Record<string, number>>(Object.fromEntries(prepView.lines.map((l) => [l.materialId, l.alreadyUnits])));
+  useEffect(() => {
+    setUnitsByMaterial((current) => {
+      let next: Record<string, string> | null = null;
+      for (const line of prepView.lines) {
+        const delta = line.alreadyUnits - (committedRef.current[line.materialId] ?? 0);
+        if (delta <= 0) continue;
+        const captured = Math.round(Number(current[line.materialId] ?? "0") || 0);
+        next = { ...(next ?? current), [line.materialId]: String(Math.max(0, captured - delta)) };
+      }
+      return next ?? current;
+    });
+    committedRef.current = Object.fromEntries(prepView.lines.map((l) => [l.materialId, l.alreadyUnits]));
+  }, [prepView]);
 
   const expenseFor = (line: PackagingSuggestionLine) =>
     line.supplyExpenseId
@@ -79,11 +97,12 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
       if (consumed[line.materialId]) continue;
       const units = Math.round(Number(unitsByMaterial[line.materialId] ?? "0"));
       if (units <= 0) continue;
-      // QA14 (F3): an ambiguous retry after a state refresh must never
-      // re-charge what the transaction already committed for this order —
-      // prepView is derived from the refreshed expenses, so a line whose
-      // committed units already cover the captured amount is skipped.
-      if (alreadyConsumed(line) >= units) continue;
+      // QA14 (F3) + devolución r3: a line whose committed units already cover
+      // the WHOLE suggestion is fully consumed — nothing left to charge. The
+      // ambiguous-retry dedup lives in the captured-amount sync above, so a
+      // partial continuation (already < suggestion) still consumes its
+      // captured remainder instead of being blocked.
+      if (line.units > 0 && alreadyConsumed(line) >= line.units) continue;
       const expense = expenseFor(line);
       if (!expense) {
         newProblems[line.materialId] = "sin suministro vinculado (solo estimado)";
@@ -126,13 +145,20 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
   }
 
   // QA14: the estimate follows the EDITABLE units, not the suggestion — the
-  // operator must see the cost of what they actually captured.
-  const pendingEstimateTotal = suggestion.lines.reduce((sum, line) => {
-    const units = Math.round(Number(unitsByMaterial[line.materialId] ?? "0"));
-    const unitEstimateCents = prepView.lines.find((l) => l.materialId === line.materialId)
-      ?.unitEstimateCents ?? null;
-    return sum + (unitEstimateCents !== null ? (units * unitEstimateCents) / 100 : 0);
-  }, 0);
+  // operator must see the cost of what they actually captured. Devolución r3
+  // (F3): a captured line without a verifiable unit cost makes the whole
+  // estimate unknown — never «≈ $0.00».
+  const pendingEstimate = suggestion.lines.reduce(
+    (acc, line) => {
+      const units = Math.round(Number(unitsByMaterial[line.materialId] ?? "0"));
+      if (units <= 0) return acc;
+      const unitEstimateCents = prepView.lines.find((l) => l.materialId === line.materialId)
+        ?.unitEstimateCents ?? null;
+      if (unitEstimateCents === null) return { total: acc.total, known: false };
+      return { total: acc.total + (units * unitEstimateCents) / 100, known: acc.known };
+    },
+    { total: 0, known: true }
+  );
 
   return (
     <Sheet open onClose={onClose} title={`Empaques del pedido #${orderReference(order.id)} · ${customerName}`}>
@@ -211,8 +237,12 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
             {!order.convertedToPointId && (
               <div className="space-y-2">
                 <p className="text-sm text-on-surface-soft">
-                  Costo real al confirmar ≈ {formatMoneyExact(pendingEstimateTotal)} — puede variar un centavo por el
-                  reparto del lote. Se descuenta de los suministros y el pedido carga el costo exacto como gasto de
+                  {pendingEstimate.known
+                    ? <>Costo real al confirmar ≈ {formatMoneyExact(pendingEstimate.total)} — puede variar un centavo por el
+                      reparto del lote.</>
+                    : <>Costo real al confirmar: No disponible — al menos un material capturado no tiene costo
+                      verificable; el cargo real saldrá del suministro al confirmar.</>}{" "}
+                  Se descuenta de los suministros y el pedido carga el costo exacto como gasto de
                   venta: reduce la ganancia del pedido, nunca su total ni el saldo de la clienta.
                 </p>
                 {/* #427: ONE confirmation — the button itself is the confirm;
