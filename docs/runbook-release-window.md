@@ -59,18 +59,33 @@ producto ni relaja los existentes.
 3. **Guard de versión/notas (el existente)**: `scripts/check-release.cjs` con
    probe a producción. "Ya sirve esa versión" → NO-OP. Versión/notas
    inválidas → **fail-closed**.
-4. **Despacho congelado**: `gh workflow run ci.yml --ref main -f
+4. **Dictámenes del lote**: `scripts/release-review-gate.mjs` recorre las PRs
+   fusionadas desde `release/last`, asocia cada una con su historia y consulta
+   las reviews públicas de GitHub. Exige clasificación `fin:F0`–`fin:F3`,
+   Code, UX y Release en reviews separadas sobre el head SHA actual y, para
+   F2/F3, Integridad Financiera en otra review. La descripción del PR identifica
+   la sesión de Development y cada review incluye el UUID del thread que la
+   origina. El gate exige UUIDs presentes y distintos, pero no autentica por sí
+   mismo que pertenezcan a esos threads. Antes de firmar
+   `Store-OS-Release: APPROVED`, la sesión Release contrasta cada UUID con el
+   registro de threads y handoffs de Codex para confirmar roles, independencia
+   y SHA. GitHub puede mostrar la misma cuenta para sesiones distintas. Si el
+   registro de Codex no está disponible o no confirma la separación, Release
+   no firma y el gate falla cerrado. Una solicitud de cambios, SHA anterior,
+   error de API, referencia sin asociar o dictamen faltante detiene la ventana
+   antes del dispatch. No se requiere secreto, proyecto ni servicio adicional.
+5. **Despacho congelado**: `gh workflow run ci.yml --ref main -f
    release_production=true`. Si el verificador aprobó las suites exactas se
    añade `release_reuse_ci=true`; de lo contrario, el run las ejecuta. El
    workflow de release confirma que el SHA despachado es la punta de `main`.
    Ambos caminos conservan el release guard, deploy de Functions, reglas con
    paridad y deploy de Vercel Production.
-5. **Espera el run** (`gh run watch --exit-status`, timeout 75 min). Gate en
+6. **Espera el run** (`gh run watch --exit-status`, timeout 75 min). Gate en
    rojo → la ventana FALLA; **sin auto-reintento**.
-6. **Verificación posdeploy**: sondea el `<meta name="store-os-version">` de
+7. **Verificación posdeploy**: sondea el `<meta name="store-os-version">` de
    `https://store-os-alpha.vercel.app` hasta coincidir con la versión del
    candidato; sin coincidencia → fail-closed.
-7. **Trazabilidad**: tras la posverificación, tags `release/<versión>`,
+8. **Trazabilidad**: tras la posverificación, tags `release/<versión>`,
    `release/last` y `release-window/AAAA-MM-DD` sobre el SHA.
 
 Anti-carreras: `concurrency: release-window` (una ventana a la vez; una
@@ -81,6 +96,7 @@ contra lo servido + tag `release/last`.
 
 | Síntoma | Acción |
 |---|---|
+| Dictámenes ausentes, vencidos, rechazados o clasificación financiera ausente | No se despacha producción. Actualizar la historia/PR y obtener las reviews independientes sobre el head SHA vigente; no reusar aprobaciones de una cabeza anterior. |
 | Gate del run en rojo (suite/deploy) | La ventana se detiene sola (fail-closed). Revisar el run; si es un flake conocido (ver #291), `gh run rerun <id> --failed` y luego **despacho manual** (abajo). Si es real: corregir en rama+PR; la historia queda Por liberar para la siguiente ventana. |
 | El cron no arrancó / corrió tarde | CI exitoso elegible de `main` después de las 06:00 activa la ventana por evento. Si no hubo tal evento o también se retrasó, usar **despacho manual**: Actions → `release-window` → Run workflow (sin `dry_run`). Conserva los mismos guards y gates. |
 | Ventana anterior aún corriendo | `concurrency` encola la nueva; no hay acción. |
