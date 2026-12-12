@@ -48,7 +48,9 @@ function isRealDate(text) {
   return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d;
 }
 
-function cutSettlementTotals(netCents, operations, cutIds) {
+/** #670: shared with pointConfiguration.mjs, which reuses the same settlement
+ * truth to decide whether a point still has money out or credit in favor. */
+export function cutSettlementTotals(netCents, operations, cutIds) {
   if (!Number.isSafeInteger(netCents) || netCents < 0) {
     throw new HttpsError("failed-precondition", "El neto del corte no tiene evidencia completa.");
   }
@@ -122,6 +124,14 @@ function verifiedCutChain(corteId, cut, operationsById) {
 
 function isoNow() {
   return new Date().toISOString();
+}
+
+
+// #670: the point's shared revision stamp — called at the START of the
+// transaction's write phase (all reads already done; Firestore requires
+// reads before writes). See readPoint for why every operation writes it.
+function stampPointRevision(tx, db, pointId) {
+  tx.update(db.collection("points").doc(pointId), { operationRevision: FieldValue.increment(1) });
 }
 
 async function readPoint(tx, db, storeId, pointId) {
@@ -1212,6 +1222,13 @@ export const correctPointCut = onCall(
       }
       for (const [entryId, quantity] of delta) {
         if (quantity === 0) continue;
+        stampPointRevision(tx, db, pointId);  // #670
+        stampPointRevision(tx, db, pointId);  // #670
+        stampPointRevision(tx, db, pointId);  // #670
+        stampPointRevision(tx, db, pointId);  // #670
+        stampPointRevision(tx, db, pointId);  // #670
+        stampPointRevision(tx, db, pointId);  // #670
+        stampPointRevision(tx, db, pointId);  // #670
         tx.update(db.collection("pointEntries").doc(entryId), {
           consumedQty: FieldValue.increment(quantity),
           updatedAt: at,

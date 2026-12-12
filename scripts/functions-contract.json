@@ -44,6 +44,7 @@
     "releaseCredit",
     "convertOrderToFirstSurtido",
     "savePointIdentity",
+    "configurePoint",
     "authorizeProfitDistribution",
     "stockPointFromWarehouse",
     "withdrawFromPoint",

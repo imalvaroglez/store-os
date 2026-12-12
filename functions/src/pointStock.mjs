@@ -50,6 +50,14 @@ function isoNow() {
   return new Date().toISOString();
 }
 
+
+// #670: the point's shared revision stamp — called at the START of the
+// transaction's write phase (all reads already done; Firestore requires
+// reads before writes). See readPoint for why every operation writes it.
+function stampPointRevision(tx, db, pointId) {
+  tx.update(db.collection("points").doc(pointId), { operationRevision: FieldValue.increment(1) });
+}
+
 async function readPoint(tx, db, storeId, pointId) {
   const snap = await tx.get(db.collection("points").doc(pointId));
   if (!snap.exists || (snap.get("storeId") ?? "") !== storeId) {
@@ -565,6 +573,8 @@ export const withdrawFromPoint = onCall(
           const plain = restores.get(`${productId}::`) ?? 0;
           patch.quantityOnHand = FieldValue.increment(plain);
         }
+        stampPointRevision(tx, db, pointId);  // #670
+        stampPointRevision(tx, db, pointId);  // #670
         tx.update(snap.ref, patch);
       }
       for (const [entryId, quantity] of consumption) {

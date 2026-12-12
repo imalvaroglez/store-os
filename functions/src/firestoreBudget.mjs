@@ -8,18 +8,18 @@ export const MAX_TRANSACTION_WRITES = 500;
 /** Corte creation: per-entry updates + corte doc + close revision, reserving
  * room for a later anulación (+1 fixed) or corrección (+2 fixed) — pieces of
  * a corte that exists must always be able to come back. */
-export const CUT_FIXED_WRITES = 4;
+export const CUT_FIXED_WRITES = 5;
 /** A retiro: one update per distinct product doc, one per consumed entry,
- * the operation document. */
-export const WITHDRAW_FIXED_WRITES = 1;
+ * the operation document, and the point's shared revision stamp (#670). */
+export const WITHDRAW_FIXED_WRITES = 2;
 /** A surtido writes each distinct warehouse product, each point entry, and the operation. */
-export const STOCK_FIXED_WRITES = 1;
+export const STOCK_FIXED_WRITES = 2;
 /** Anulación: per-entry restores + the annulment doc + the corte status
  * update + the close revision. */
-export const ANNUL_FIXED_WRITES = 3;
+export const ANNUL_FIXED_WRITES = 4;
 /** Corrección: per-entry net delta + the replacement corte + the correction
  * doc + the original's status update + the close revision. */
-export const CORRECTION_FIXED_WRITES = 4;
+export const CORRECTION_FIXED_WRITES = 5;
 
 /** Can this retiro commit in ONE transaction? `distinctProducts` are the
  * product docs its lines restore; `touchedEntries` the entry docs its FIFO

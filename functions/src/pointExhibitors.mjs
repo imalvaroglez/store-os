@@ -6,7 +6,7 @@
 // registry is OPERATIONAL ONLY: nothing here touches products, pointEntries,
 // pointOperations, cash, cortes or the monthly close.
 import { onCall, HttpsError } from "firebase-functions/v2/https";
-import { getFirestore } from "firebase-admin/firestore";
+import { getFirestore, FieldValue } from "firebase-admin/firestore";
 
 // Mirrors firestore.rules isAllowlistedSuperAdmin (see applyCredit.mjs).
 const PLATFORM_ADMIN_EMAILS = new Set([
@@ -46,6 +46,14 @@ function isRealDate(text) {
 
 function isoNow() {
   return new Date().toISOString();
+}
+
+
+// #670: the point's shared revision stamp — called at the START of the
+// transaction's write phase (all reads already done; Firestore requires
+// reads before writes). See readPoint for why every operation writes it.
+function stampPointRevision(tx, db, pointId) {
+  tx.update(db.collection("points").doc(pointId), { operationRevision: FieldValue.increment(1) });
 }
 
 async function readPoint(tx, db, storeId, pointId) {
@@ -303,6 +311,9 @@ export const withdrawPointExhibitors = onCall(
           );
         }
         for (const piece of row.slice(0, quantity)) {
+          stampPointRevision(tx, db, pointId);  // #670
+          stampPointRevision(tx, db, pointId);  // #670
+          stampPointRevision(tx, db, pointId);  // #670
           tx.update(piece.ref, {
             withdrawnAt: physicalDate,
             withdrawnBy: by,

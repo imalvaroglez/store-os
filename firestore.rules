@@ -387,6 +387,9 @@ service cloud.firestore {
     // config entity (categories idiom: id carries storeId, doc repeats it).
     // Deletes are denied on purpose: a point is deactivated (`active`) so its
     // entries and operations keep a reachable parent.
+    // #670: `active` itself is callable-only (configurePoint/savePointIdentity
+    // with the five zero balances / name revalidation); a client write may
+    // never flip it in either direction.
     match /points/{id} {
       allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
       allow list: if canOperateStore(resource.data.storeId);
@@ -395,8 +398,7 @@ service cloud.firestore {
       allow update: if canOperateStore(resource.data.storeId)
         && resource.data.storeId == request.resource.data.storeId
         && request.resource.data.name == resource.data.name
-        && (request.resource.data.active == resource.data.active
-          || request.resource.data.active == false);
+        && request.resource.data.active == resource.data.active;
       allow delete: if false;
     }
     // #524 pointEntries/{id} and pointOperations/{id} — AUDITABLE EVIDENCE of

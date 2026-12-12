@@ -49,6 +49,7 @@ import type {
   AnnulPointCutResult,
   CorrectPointCutParams,
   CorrectPointCutResult,
+  PointConfigurationResult,
 } from "./firebase/pointFunctions";
 import {
   savePointIdentityTrusted,
@@ -72,6 +73,8 @@ import {
   type ConfirmExhibitorCostResult,
   type WithdrawExhibitorLine,
   type WithdrawExhibitorsResult,
+  configurePointCall,
+  reactivatePointTrusted,
 } from "./firebase/pointFunctions";
 import {
   ensureStoreFinancials,
@@ -79,6 +82,7 @@ import {
   saveCardPayment,
   convertOrderToFirstSurtidoTx,
   updatePointCommission as updatePointCommissionTx,
+  updatePointPriceTier as updatePointPriceTierTx,
 } from "./firebase/firestoreData";
 import type { CommissionFraction } from "../lib/pointCutCommission";
 import { effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, paymentStatusForOrder } from "../lib/orders";
@@ -526,6 +530,16 @@ type StoreContextValue = {
   /** #599: edit the point's SUGGESTED commission — prospective only; the
    * saved point is applied at once. */
   updatePointCommission: (point: PointOfSale, commission: CommissionFraction) => Promise<void>;
+  /** #670: edit the point's price level — prospective only (future surtido
+   * proposals); the saved point is applied at once. */
+  updatePointPriceTier: (point: PointOfSale, priceTierId: string) => Promise<void>;
+  /** #670: deactivate a point that holds nothing and owes nothing; the
+   * server decides over the point's own evidence. */
+  deactivatePoint: (storeId: string, pointId: string) => Promise<PointConfigurationResult>;
+  /** #670: what still prevents deactivation, per record. */
+  pointDeactivationStatus: (storeId: string, pointId: string) => Promise<PointConfigurationResult>;
+  /** #670: reactivate a deactivated point (name revalidated server-side). */
+  reactivatePoint: (storeId: string, pointId: string) => Promise<PointOfSale | null>;
   /** #524: convert a confirmed order into a point's first surtido (trusted
    * callable; idempotent per intentId). */
   convertOrderToFirstSurtido: (params: { storeId: string; pointId: string; orderId: string; physicalDate: string; intentId: string }) => Promise<ConvertOrderResult>;
@@ -1968,6 +1982,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       requireAuthenticatedUser();
       const saved = await updatePointCommissionTx(point, commission);
       dispatch({ type: "UPSERT_POINT", point: saved });
+    },
+    updatePointPriceTier: async (point, priceTierId) => {
+      requireAuthenticatedUser();
+      const saved = await updatePointPriceTierTx(point, priceTierId);
+      dispatch({ type: "UPSERT_POINT", point: saved });
+    },
+    pointDeactivationStatus: async (storeId, pointId) => {
+      requireAuthenticatedUser();
+      return configurePointCall("status", storeId, pointId);
+    },
+    deactivatePoint: async (storeId, pointId) => {
+      requireAuthenticatedUser();
+      return configurePointCall("deactivate", storeId, pointId);
+    },
+    reactivatePoint: async (storeId, pointId) => {
+      requireAuthenticatedUser();
+      const point = await reactivatePointTrusted(storeId, pointId);
+      if (point) dispatch({ type: "UPSERT_POINT", point });
+      return point;
     },
     convertOrderToFirstSurtido: async (params) => {
       requireAuthenticatedUser();

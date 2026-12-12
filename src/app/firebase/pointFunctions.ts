@@ -42,6 +42,11 @@ type PointIdentityInput = ({ action: "rename" } & PointRename) | {
   pointId: string;
   name: string;
   priceTierId?: string;
+} | {
+  /** #670: keeps the point's own name; only revalidates its uniqueness. */
+  action: "reactivate";
+  storeId: string;
+  pointId: string;
 };
 
 export async function savePointIdentityTrusted(input: PointIdentityInput): Promise<PointOfSale | null> {
@@ -380,4 +385,29 @@ export async function withdrawExhibitorsTrusted(params: {
   const call = httpsCallable<Parameters<typeof withdrawExhibitorsTrusted>[0], WithdrawExhibitorsResult>(functionsInstance(), "withdrawPointExhibitors");
   const res = await call(params);
   return res.data;
+}
+
+// #670 — the point's lifecycle: deactivation is a server decision over the
+// point's own evidence (five balances), and reactivation revalidates the
+// active-name uniqueness the same way a create does.
+export type PointDeactivationBlocker =
+  | { kind: "merchandise"; entryId: string; remainingUnits: number; productName?: string }
+  | { kind: "exhibitors"; pieceId: string; name?: string }
+  | { kind: "receivable"; corteId: string; dueCents: number }
+  | { kind: "credit"; corteId: string; creditCents: number }
+  | { kind: "pendingAdjustment"; operationId: string; sourcePeriod?: string };
+
+export type PointConfigurationResult =
+  | { active: boolean; blockers: PointDeactivationBlocker[] }
+  | { deactivated: boolean; pointId: string; deactivatedAt: string };
+
+export async function configurePointCall(action: "status" | "deactivate", storeId: string, pointId: string): Promise<PointConfigurationResult> {
+  const call = httpsCallable<{ action: string; storeId: string; pointId: string }, PointConfigurationResult>(
+    functionsInstance(), "configurePoint",
+  );
+  return (await call({ action, storeId, pointId })).data;
+}
+
+export async function reactivatePointTrusted(storeId: string, pointId: string): Promise<PointOfSale | null> {
+  return savePointIdentityTrusted({ action: "reactivate", storeId, pointId });
 }

@@ -83,11 +83,16 @@ export const savePointIdentity = onCall(
 
     const { action, storeId, pointId, expectedName, priceTierId } = req.data ?? {};
     const name = typeof req.data?.name === "string" ? req.data.name.trim() : "";
-    if (!isDocumentId(storeId) || !isDocumentId(pointId) || !readableName(name)) {
+    if (!isDocumentId(storeId) || !isDocumentId(pointId)) {
       throw new HttpsError("invalid-argument", "Revisa la tienda, el punto y el nombre.");
     }
-    if (action !== "create" && action !== "rename") {
-      throw new HttpsError("invalid-argument", "Indica si vas a crear o renombrar el punto.");
+    if (action !== "create" && action !== "rename" && action !== "reactivate") {
+      throw new HttpsError("invalid-argument", "Indica si vas a crear, renombrar o reactivar el punto.");
+    }
+    // Reactivation keeps the point's own name (#670): it only revalidates
+    // that the name is still free among active points.
+    if (action !== "reactivate" && !readableName(name)) {
+      throw new HttpsError("invalid-argument", "Revisa la tienda, el punto y el nombre.");
     }
     if (action === "create" && (!pointId.startsWith(`${storeId}__`) ||
       (priceTierId !== undefined && typeof priceTierId !== "string"))) {
@@ -104,7 +109,14 @@ export const savePointIdentity = onCall(
     const tickets = identity.doc("tickets").collection("tickets");
     const points = db.collection("points");
     const point = points.doc(pointId);
-    const key = comparableName(name);
+    // #670: reactivation validates the point's OWN stored name — the one it
+    // keeps through deactivation — against the active set.
+    const storedDoc = action === "reactivate" ? await point.get() : null;
+    const effectiveName = action === "reactivate" ? (storedDoc?.get("name") ?? "") : name;
+    if (action === "reactivate" && !readableName(effectiveName)) {
+      throw new HttpsError("invalid-argument", "Revisa la tienda, el punto y el nombre.");
+    }
+    const key = comparableName(effectiveName);
     const email = String(req.auth.token.email ?? "").toLowerCase();
     // #610: platform emails only count with a VERIFIED token (same as
     // firestore.rules); an unverified claimant falls to plain membership.
@@ -147,6 +159,12 @@ export const savePointIdentity = onCall(
           if (current.name === name) return { ...current, id: point.id };
           if (current.name !== expectedName) return null;
         }
+        if (action === "reactivate") {
+          if (!current) throw new HttpsError("not-found", "No se encontró el punto de esta tienda.");
+          // An already-active point needs nothing; the name it holds is the
+          // one the caller wants back.
+          if (current.active !== false) return { ...current, id: point.id };
+        }
 
         // Names seen before the transaction, confirmed as still taken inside it.
         if (candidates.length) {
@@ -158,21 +176,25 @@ export const savePointIdentity = onCall(
 
         const updatedAt = new Date().toISOString();
         if (current) {
-          tx.update(point, { name, updatedAt });
+          // #670: reactivation only flips the flag — the identity, the
+          // configuration and the whole history stay exactly as they were.
+          tx.update(point, action === "reactivate"
+            ? { active: true, updatedAt }
+            : { name, updatedAt });
         } else {
           tx.create(point, {
             name, storeId, active: true, commissionRate: 0.2, createdAt: updatedAt, updatedAt,
             ...(priceTierId ? { priceTierId } : {}),
           });
         }
-        tx.create(tickets.doc(String(revision + 1)), { pointId: point.id, name, updatedAt });
+        tx.create(tickets.doc(String(revision + 1)), { pointId: point.id, name: effectiveName, updatedAt });
         tx.set(revisionRef, { revision: revision + 1 });
         return {
           ...(current ?? {
             storeId, active: true, commissionRate: 0.2, createdAt: updatedAt,
             ...(priceTierId ? { priceTierId } : {}),
           }),
-          id: point.id, name, updatedAt,
+          id: point.id, name: effectiveName, updatedAt,
         };
       }, { maxAttempts: 1 });
     });

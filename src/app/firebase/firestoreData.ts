@@ -703,6 +703,36 @@ export async function updatePointCommission(
   });
 }
 
+/** #670: edit the point's price level — PROSPECTIVE ONLY, the same contract
+ * as the commission edit (#599). Only future surtido proposals read it; the
+ * write touches this one `points` doc and nothing else (no entry, corte or
+ * movement is rewritten, and each existing entry keeps its marked price).
+ * Optimistic on the level the operator saw when the dialog opened. */
+export class PointTierRefusal extends Error {}
+
+export async function updatePointPriceTier(
+  point: Pick<PointOfSale, "id" | "storeId" | "priceTierId">,
+  priceTierId: string,
+): Promise<PointOfSale> {
+  const { db } = getFirebase();
+  const ref = doc(db, "points", point.id);
+  return runTransaction(db, async (tx) => {
+    const current = await tx.get(ref);
+    if (!current.exists() || current.get("storeId") !== point.storeId) {
+      throw new PointTierRefusal("No se encontró este punto. Vuelve a abrirlo para revisar su nivel de precio.");
+    }
+    if (current.get("active") === false) {
+      throw new PointTierRefusal("El punto está desactivado; su configuración se conserva como quedó.");
+    }
+    if ((current.get("priceTierId") ?? null) !== (point.priceTierId ?? null)) {
+      throw new PointTierRefusal("El nivel de precio del punto cambió. Vuelve a abrir la configuración para revisarlo.");
+    }
+    const updatedAt = new Date().toISOString();
+    tx.update(ref, { priceTierId, updatedAt });
+    return { ...(current.data() as Omit<PointOfSale, "id">), id: point.id, priceTierId, updatedAt };
+  });
+}
+
 /** The close needs complete server reads scoped to its own store. */
 export async function loadCloseCore(storeId: string) {
   const { db } = getFirebase();
