@@ -56,7 +56,6 @@ import {
 } from "../../types";
 import { purchaseReviewIssues, ticketAmountKey, type PurchaseReviewIssue } from "./purchaseReview";
 import {
-  costAnomalyWarnings,
   unconfirmedAnomalyWarnings,
   verifiedHistoricalUnitCosts,
   type CostAnomalyKind,
@@ -88,7 +87,7 @@ const EXPENSE_CATEGORY_OPTIONS = Object.entries(PURCHASE_EXPENSE_CATEGORY_LABEL)
 type Filter = "all" | PurchaseLineStatus;
 
 export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone: () => void }) {
-  const { state, activeStore, upsertPurchase, upsertProduct, createDraftProductsForPurchase, receivePurchase, adjustReceivedPurchase, confirmSupplierLink, revokeSupplierLink, classifyPurchasePayment, cloud } = useStore();
+  const { state, authUser, activeStore, upsertPurchase, upsertProduct, createDraftProductsForPurchase, receivePurchase, adjustReceivedPurchase, confirmSupplierLink, revokeSupplierLink, classifyPurchasePayment, cloud } = useStore();
   // #279: captured once with the purchase; default = the store's most
   // recent classified record.
   const defaultMethod = lastPaymentMethodUsed({ purchases: state.purchases, expenses: state.expenses });
@@ -230,20 +229,24 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
     () => verifiedHistoricalUnitCosts(state.purchases.filter((item) => item.id !== draft.id)),
     [state.purchases, draft.id]
   );
-  const anomalyWarnings = costAnomalyWarnings(draft, amountDrafts, products, anomalyHistory);
   const pendingAnomalies = unconfirmedAnomalyWarnings(draft, amountDrafts, products, anomalyHistory);
   const [anomalyReason, setAnomalyReason] = useState("");
   function confirmAnomalousCosts() {
-    if (!anomalyReason.trim()) return;
+    // FI-F3 (#651 B1): an economic authorization needs a responsible actor;
+    // without an authenticated user there is nothing to attribute it to.
+    const uid = authUser?.uid;
+    if (!anomalyReason.trim() || !uid) return;
+    // UX-2: only PENDING anomalies are confirmed — an existing reason/actor
+    // for another line is never silently overwritten by a bulk motive.
     const byLine = new Map<string, CostAnomalyKind[]>();
-    for (const warning of anomalyWarnings) {
+    for (const warning of pendingAnomalies) {
       byLine.set(warning.lineId, [...(byLine.get(warning.lineId) ?? []), warning.kind]);
     }
     const confirmations = { ...(draft.costAnomalyConfirmations ?? {}) };
     for (const [lineId, warnings] of byLine) {
-      const warning = anomalyWarnings.find((item) => item.lineId === lineId);
+      const warning = pendingAnomalies.find((item) => item.lineId === lineId);
       if (!warning) continue;
-      confirmations[lineId] = { reason: anomalyReason.trim(), at: nowIso(), unitCost: warning.unitCost, warnings };
+      confirmations[lineId] = { reason: anomalyReason.trim(), at: nowIso(), unitCost: warning.unitCost, warnings, by: uid };
     }
     setDraft({ ...draft, costAnomalyConfirmations: confirmations });
     setAnomalyReason("");

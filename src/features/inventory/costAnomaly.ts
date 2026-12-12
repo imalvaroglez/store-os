@@ -28,6 +28,8 @@ export type CostAnomalyConfirmation = {
   /** Value at confirmation: editing the cost afterwards re-requires a reason. */
   unitCost: number;
   warnings: CostAnomalyKind[];
+  /** Who authorized the exceptional figure (FI-F3 traceability: no faceless money). */
+  by: string;
 };
 
 const historyKey = (productId?: string, variantId?: string) =>

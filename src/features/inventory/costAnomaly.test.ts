@@ -146,7 +146,7 @@ describe("#651 unconfirmedAnomalyWarnings (traceable confirmation)", () => {
     const purchase = {
       ...draftPurchase(3200),
       costAnomalyConfirmations: {
-        l1: { reason: "Precio real del proveedor", at: "2026-12-12T00:00:00Z", unitCost: 999, warnings: ["order_of_magnitude"] },
+        l1: { reason: "Precio real del proveedor", at: "2026-12-12T00:00:00Z", unitCost: 999, warnings: ["order_of_magnitude"], by: "operator" },
       },
     } as Purchase;
     const warnings = unconfirmedAnomalyWarnings(purchase, {}, [baseProduct({ price: 9999 })], new Map([["p1", 32]]));
@@ -157,7 +157,7 @@ describe("#651 unconfirmedAnomalyWarnings (traceable confirmation)", () => {
     const purchase = {
       ...draftPurchase(3200),
       costAnomalyConfirmations: {
-        l1: { reason: "Precio real del proveedor", at: "2026-12-12T00:00:00Z", unitCost: 3200, warnings: ["order_of_magnitude"] },
+        l1: { reason: "Precio real del proveedor", at: "2026-12-12T00:00:00Z", unitCost: 3200, warnings: ["order_of_magnitude"], by: "operator" },
       },
     } as Purchase;
     expect(unconfirmedAnomalyWarnings(purchase, {}, [baseProduct({ price: 9999 })], new Map([["p1", 32]]))).toHaveLength(0);
@@ -167,7 +167,7 @@ describe("#651 unconfirmedAnomalyWarnings (traceable confirmation)", () => {
     const purchase = {
       ...draftPurchase(3200),
       costAnomalyConfirmations: {
-        l1: { reason: "Precio real", at: "2026-12-12T00:00:00Z", unitCost: 3200, warnings: ["order_of_magnitude"] },
+        l1: { reason: "Precio real", at: "2026-12-12T00:00:00Z", unitCost: 3200, warnings: ["order_of_magnitude"], by: "operator" },
       },
     } as Purchase;
     // price 180 < 3200 → above_sale_price joins the warning set.
