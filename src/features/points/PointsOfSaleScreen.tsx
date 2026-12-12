@@ -1010,7 +1010,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const cutPlan = useMemo(() => cutOpen
     ? planCorte(cutValidationEntries, cutLines, selection?.writeOffs ?? [], summaryRate?.decimal ?? "", cutDate)
     : null, [cutOpen, cutDate, cutLines, selection?.writeOffs, cutValidationEntries, summaryRate?.decimal]);
-  const selectedCutEntries = pointEntries.filter((entry) => cutLines.some((line) =>
+  const selectedCutDimensions = [...cutLines, ...(selection?.writeOffs ?? [])];
+  const selectedCutEntries = pointEntries.filter((entry) => selectedCutDimensions.some((line) =>
     entry.productId === line.productId && entry.variantId === line.variantId && entry.variantSizeId === line.variantSizeId));
   const cutPhysicalUnits = selectedCutEntries.reduce((sum, entry) => sum + Math.max(0, entry.quantity - entry.consumedQty), 0);
   const cutEligibleUnits = selectedCutEntries

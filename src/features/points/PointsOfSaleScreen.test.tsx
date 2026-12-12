@@ -914,6 +914,27 @@ describe("#524 corte en la ficha: captura, resumen vivo y cobro diferido", () =>
     expect(mocks.registerPointCut).not.toHaveBeenCalled();
   });
 
+  it("una captura de solo bajas cuenta la identidad seleccionada aunque no tenga líneas de venta", () => {
+    withPointAndStock();
+    state.pointEntries = [
+      { ...ISSUE_ENTRY, id: "pe-selected-10", quantity: 10, entryDate: "2026-11-01" },
+      { ...ISSUE_ENTRY, id: "pe-other-product-8", productId: "p2", productName: "ZZZ otro producto", quantity: 8, entryDate: "2026-11-01" },
+    ];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "0" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "Detalles" })[0]);
+    fireEvent.change(screen.getAllByLabelText("Piezas de baja")[0], { target: { value: "1" } });
+    fireEvent.change(screen.getAllByLabelText("Motivo de la baja")[0], { target: { value: "Daño en mostrador" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+
+    const dialog = screen.getByRole("dialog", { name: "Registrar corte" });
+    expect(within(dialog).getByText("Existencia física actual: 10 piezas.")).toBeTruthy();
+    expect(within(dialog).getByText("Elegibles para esta fecha: 10 piezas.")).toBeTruthy();
+    expect(mocks.registerPointCut).not.toHaveBeenCalled();
+  });
+
   it("vender más de lo disponible bloquea el registro y explica", () => {
     withPointAndStock();
     mount();
