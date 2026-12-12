@@ -50,6 +50,22 @@ Para misiones de operadora, pruebas integrales y regresiones entre módulos, Tes
 
 Las consultas del tablero y de GitHub deben paginar resultados completos: GraphQL hasta `hasNextPage=false`, REST con `--paginate` o enlaces `Link`. Para `gh project item-list`, fija `--limit` con `items.totalCount` de `gh project view` y coteja el total devuelto; una respuesta truncada o que alcance el límite no acredita una consulta completa. Descubre los IDs actuales desde la API antes de usarlos.
 
+## Resiliencia y eficiencia de la API de GitHub (decisión del PO, 2026-12-11)
+
+Queda prohibido mantener una sesión inactiva esperando que la cuota GraphQL se restablezca.
+
+1. Consulta la cuota disponible antes de realizar operaciones GraphQL. El campo `remaining` de `/rate_limit` puede quedar congelado frente al limitador real: confírmalo con una consulta viva antes de asumir disponibilidad.
+2. Usa REST preferentemente para issues, PR, CI, comentarios, dependencias y evidencia.
+3. Evita volcados completos y repetidos del tablero. Reutiliza identificadores y snapshots de la memoria compartida; realiza consultas incrementales y específicas.
+4. Coordina las operaciones GraphQL entre sesiones para evitar consultas redundantes y agotamiento concurrente.
+5. Si GraphQL está agotado, registra en la memoria compartida una transición pendiente con: issue e identificador del elemento si está disponible; estado anterior conocido y estado destino; PR, SHA y evidencia que justifican la transición; fecha, sesión y motivo del aplazamiento.
+6. Continúa de inmediato con otras actividades ejecutables. No uses temporizadores, esperas prolongadas ni ciclos de sondeo en reposo.
+7. Al comienzo de cada ejecución programada, reconcilia las transiciones pendientes: verifica que la evidencia y el estado siguen vigentes antes de aplicar cada movimiento, confirma con lectura posterior a la escritura y elimina los pendientes satisfechos.
+8. No confundas una limitación administrativa del tablero con un bloqueo técnico de la historia, ni declarar ejecutado un movimiento no confirmado.
+9. Si no queda trabajo ejecutable, concluye la ejecución normalmente con los pendientes persistidos para el siguiente ciclo.
+
+Esta política no agrega costo ni infraestructura y conserva todas las compuertas existentes de Testing y Release.
+
 ## Contrato de entrega en la issue
 
 El Tech Lead debe escribir o refinar la issue hasta que una sesión nueva de desarrollo **y otra de QA**, sin haber participado en el descubrimiento, puedan trabajar correctamente sin reconstruir la conversación original.
