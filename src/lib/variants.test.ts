@@ -6,6 +6,7 @@ import {
   applyVariantDelta,
   combinationPublishError,
   combinationSaveError,
+  variantSaveError,
   combinationSku,
   findCombination,
   isVariantProduct,
@@ -460,5 +461,26 @@ describe("revision 23-nov — piezas de un color con tallas, claves y costo al u
     ] as unknown as Product[];
     expect(storeClaves(products, "s1", "main").has("SOL-X-7")).toBe(false);
     expect(storeClaves(products, "s1", "main").has("OTRO")).toBe(true); // archivada sin fusionar: sigue reservada
+  });
+});
+
+// #749 (devolución QA 12-dic): el guardado de borrador también señala un
+// color sin nombre y un duplicado real de color — no sólo la publicación.
+describe("variantSaveError (#749)", () => {
+  const local = () => design({ variants: [variant({ id: "v_gold", color: "Dorado", skuSuffix: "D" })] });
+  it("un color sin nombre bloquea el guardado", () => {
+    const unnamed = local();
+    unnamed.variants![0].color = "  ";
+    expect(variantSaveError(unnamed)).toContain("necesita su color");
+  });
+
+  it("un duplicado real de color (ignorando mayúsculas) bloquea el guardado", () => {
+    const dup = local();
+    dup.variants!.push({ ...variant(dup.variants![0]), id: "v_b", color: " dorado " });
+    expect(variantSaveError(dup)).toContain("nombre distinto");
+  });
+
+  it("colores bien nombrados y distintos pasan", () => {
+    expect(variantSaveError(local())).toBeNull();
   });
 });

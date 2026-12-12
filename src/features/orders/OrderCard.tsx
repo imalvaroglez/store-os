@@ -29,6 +29,8 @@ import { DeliverySheet, deliveryProgressLabel } from "./DeliverySheet";
 import { PrepareOrderDialog } from "./PrepareOrderDialog";
 import { pendingDeliveries, effectiveDeliveryDate } from "../../lib/deliveries";
 import { PackagingSheet } from "./PackagingSheet";
+import { packagingPrepView } from "../../lib/packaging";
+import { formatMoneyExact } from "../../lib/money";
 import type { Order } from "../../types";
 
 function isConfirmedConversionError(error: unknown): boolean {
@@ -80,11 +82,22 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
     (expense) => expense.storeId === order.storeId && expense.supply
       && (expense.supply.consumptions ?? []).some((consumption) => consumption.orderId === order.id)
   );
+  // #427 — preparation view: what this order's packaging still needs, derived
+  // from the same consumption evidence the sheet uses. Planning estimates only;
+  // the real charge is the consumption transaction's supplyChargeCents.
+  const prepView = packagingPrepView({
+    order,
+    packaging: activeStore?.packaging,
+    expenses: state.expenses ?? [],
+    fallbackTier: customer?.assignedPriceTierId ?? activeStore?.defaultTierId,
+  });
   const items = orderItems(order);
   const totals = orderTotals(order);
   const creditOrigins = appliedCreditOrigins(order);
   const paymentStatus = paymentStatusForOrder(order);
   const status = effectiveOrderStatus(order);
+  const prepPending = !isConverted && status !== "cancelled"
+    && (prepView.status === "pending" || prepView.status === "partial");
   const verb = nextActionVerb(status);
   // #165/#168 read model for plan orders: Recibido/Saldo come from the order
   // doc's transactional accumulator, so the card is correct right after a
@@ -311,9 +324,49 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
           {" "}· costo de compra <Money exact amount={profitView.acquisitionCents / 100} />
           {profitView.saleExpenseCents > 0 && <> · gastos de venta <Money exact amount={profitView.saleExpenseCents / 100} /></>}
           {profitView.linesWithoutCost > 0 && ` · ${profitView.linesWithoutCost} ${profitView.linesWithoutCost === 1 ? "línea sin costo" : "líneas sin costo"}`}
+          {prepPending && " · No incluye empaques pendientes"}
         </p>
       )}
-      {profitView && profitView.profitCents == null && <p className="text-xs text-ink-soft mt-2">Ganancia estimada: sin costo registrado.</p>}
+      {profitView && profitView.profitCents == null && (
+        <p className="text-xs text-ink-soft mt-2">
+          Ganancia estimada: sin costo registrado.{prepPending && " No incluye empaques pendientes."}
+        </p>
+      )}
+      {/* #427 — the preparation lives with the order: pending materials with
+          planning estimate, so consuming them is one visible step Fer cannot
+          forget. Estimates are plan-only; the real charge is the consumption. */}
+      {!isConverted && status !== "cancelled" && prepView.lines.length > 0 && (
+        <div className="mt-2 space-y-1 rounded-lg border border-edge bg-surface px-3 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm font-semibold text-ink">Preparación</p>
+            {prepView.status === "registered" ? (
+              <span className="text-xs font-semibold text-success">Registrada ✓</span>
+            ) : prepView.status === "partial" ? (
+              <span className="text-xs font-semibold text-warning">Parcial</span>
+            ) : (
+              <span className="text-xs font-semibold text-on-surface-soft">Pendiente</span>
+            )}
+          </div>
+          {prepView.lines.filter((line) => line.pendingUnits > 0).slice(0, 3).map((line) => (
+            <p key={line.materialId} className="text-xs text-ink-soft">
+              {line.pendingUnits} × {line.name}
+              {line.unitEstimateCents !== null && ` · aprox. ${formatMoneyExact(line.unitEstimateCents / 100)}`}
+            </p>
+          ))}
+          {prepView.status !== "registered" && (
+            <p className="text-xs text-on-surface-soft">
+              {/* F3: a pending material without a verifiable cost makes the
+                  planning estimate INCOMPLETE — it is a known subtotal, never
+                  a total («unknown is never zero»). */}
+              {prepView.estimatedPendingTotalKnown
+                ? <>Materiales estimados: <Money exact amount={prepView.estimatedPendingTotal} /></>
+                : prepView.estimatedPendingTotal > 0
+                  ? <>Materiales estimados: al menos <Money exact amount={prepView.estimatedPendingTotal} /> (estimación incompleta: hay material pendiente sin costo)</>
+                  : "Materiales estimados: No disponible — hay material pendiente sin costo verificable"}
+            </p>
+          )}
+        </div>
+      )}
       {shortages.length > 0 && <Badge tone="warning">Faltan {shortages.reduce((sum, shortage) => sum + shortage.missing, 0)} piezas</Badge>}
       {/* #524: converted order — the merchandise (and its money) lives at a
           point of sale now; history stays readable, commercial actions close. */}
@@ -333,7 +386,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
             action the transaction rejects. */}
         {order.orderStatus !== "cancelled" && (activeStore?.packaging?.materials.length ?? 0) > 0
           && (!isConverted || orderHasPackagingRecords) && (
-          <Button variant="ghost" onClick={() => setPackagingOpen(true)}>Empaques</Button>
+          <Button variant="ghost" onClick={() => setPackagingOpen(true)}>{prepPending ? "Preparar pedido" : "Empaques"}</Button>
         )}
         {(order.deliveries ?? []).length > 0 && status !== "cancelled" && (
           <Button variant="ghost" onClick={() => setDeliveryOpen(true)}>Entregas</Button>

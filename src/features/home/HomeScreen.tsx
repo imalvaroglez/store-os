@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useState } from "react";
 import { useStore } from "../../app/StoreProvider";
 import {
   AnimatedNumber,
@@ -30,31 +30,12 @@ import { PrepareOrderDialog } from "../orders/PrepareOrderDialog";
 import { orderLineLabel } from "../orders/orderTicket";
 import { navigate } from "../../lib/router";
 import { useToast } from "../../design-system";
-import { loadOrderPaymentsDocs } from "../../app/firebase/firestoreData";
 import { cdmxMonthKey, monthlyClose } from "../../lib/monthlyClose";
 import { pendingQueues } from "../../lib/closeQueues";
-import type { OrderPayment } from "../../types";
 
 export function HomeScreen() {
   const { state, activeStore, upsertOrder, stateStatus } = useStore();
   const toast = useToast();
-  const storeOrders = activeStore ? ordersForStore(state.orders, activeStore.id) : [];
-  const paymentOrderIds = useMemo(
-    () => storeOrders
-      .filter((order) => (order.deliveries?.length ?? 0) > 0 || order.deposit > 0 || (order.paymentsReceivedCents ?? 0) > 0)
-      .map((order) => order.id),
-    [storeOrders]
-  );
-  const [closePayments, setClosePayments] = useState<Record<string, OrderPayment[]>>({});
-  const [closePrepStatus, setClosePrepStatus] = useState<"loading" | "ready" | "error">("loading");
-  useEffect(() => {
-    let alive = true;
-    setClosePrepStatus("loading");
-    loadOrderPaymentsDocs(paymentOrderIds)
-      .then((payments) => { if (alive) { setClosePayments(payments); setClosePrepStatus("ready"); } })
-      .catch(() => { if (alive) setClosePrepStatus("error"); });
-    return () => { alive = false; };
-  }, [`${activeStore?.id ?? ""}:${paymentOrderIds.join(",")}`]);
   // Cobros sheet for orders in the payments model (#123+): Inicio rows must
   // register real receipts, never bump the deposit silently. Only the ID is
   // stored; the CANONICAL order is resolved on every render so an abono or
@@ -97,12 +78,12 @@ export function HomeScreen() {
     const [year, monthNumber] = cdmxMonthKey(new Date().toISOString()).split("-").map(Number);
     return { year, month: monthNumber };
   })();
-  const closePrep = closePrepStatus === "ready" ? (() => {
+  const closePrep = (() => {
     const close = monthlyClose({
       storeId: activeStore.id,
       month,
       orders,
-      paymentsByOrder: closePayments,
+      paymentsByOrder: {},
       expenses: state.expenses,
       customers: state.customers ?? [],
       pointOperations: state.pointOperations,
@@ -115,12 +96,11 @@ export function HomeScreen() {
       orders,
       customers: state.customers ?? [],
     });
-  })() : null;
-  const closePrepItems = closePrep ? [
+  })();
+  const closePrepItems = [
     ["pedido entregado sin fecha", "pedidos entregados sin fecha", closePrep.pedidosSinFecha.total],
-    ["cobro sin fecha", "cobros sin fecha", closePrep.cobrosSinFecha.total],
     ["producto sin costo", "productos sin costo", closePrep.sinCosto.total],
-  ].filter(([, , count]) => Number(count) > 0).map(([one, many, count]) => [Number(count) === 1 ? one : many, Number(count)]) : [];
+  ].filter(([, , count]) => Number(count) > 0).map(([one, many, count]) => [Number(count) === 1 ? one : many, Number(count)]);
   // #132 (FER-17): the private in-app notice — the PREVIOUS month's ranking is
   // ready for Fer's review while it has no confirmation yet. Pure state; no
   // extra reads. Shown only when there is something to review.
@@ -209,14 +189,7 @@ export function HomeScreen() {
         }
       />
 
-      {closePrepStatus === "error" ? (
-        <Card className="mb-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-sm text-on-surface-soft">No se pudieron revisar los datos para preparar el cierre de este mes.</p>
-            <Button variant="secondary" onClick={() => navigate("/productos/cierre")}>Revisar cierre mensual</Button>
-          </div>
-        </Card>
-      ) : closePrepItems.length > 0 ? (
+      {closePrepItems.length > 0 ? (
         <Card className="mb-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">
