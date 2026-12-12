@@ -10,10 +10,10 @@ import type { Order, OrderPayment, Purchase } from "../../types";
 const { state, activeStore, holder } = vi.hoisted(() => ({
   state: { customers: [{ id: "c1", storeId: "s1", name: "Sofía" }], products: [], purchases: [] as Purchase[], expenses: [] },
   activeStore: { name: "Olivia" } as { name: string; packaging?: unknown },
-  holder: { upsertOrder: vi.fn(), registerOrderPayment: vi.fn(), payments: [] as OrderPayment[] },
+  holder: { upsertOrder: vi.fn(), registerOrderPayment: vi.fn(), payments: [] as OrderPayment[], loadOrderPayments: vi.fn(async () => {}) },
 }));
 vi.mock("../../app/StoreProvider", () => ({
-  useStore: () => ({ upsertOrder: holder.upsertOrder, registerOrderPayment: holder.registerOrderPayment, activeStore, state, payments: holder.payments, loadOrderPayments: async () => {} }),
+  useStore: () => ({ upsertOrder: holder.upsertOrder, registerOrderPayment: holder.registerOrderPayment, activeStore, state, payments: holder.payments, loadOrderPayments: holder.loadOrderPayments }),
 }));
 const order: Order = { id: "o1", storeId: "s1", customerId: "c1", items: [{ productName: "Anillo", quantity: 1, unitPrice: 1.25, subtotal: 1.25 }], deposit: 0, orderStatus: "asked", paymentStatus: "unpaid", createdAt: "2026-01-01", updatedAt: "" };
 
@@ -239,7 +239,7 @@ describe("estimated profit on the order card", () => {
     expect(screen.queryByText(/Ganancia estimada/)).toBeNull();
   });
 
-  it("shows a cancelled order's outstanding refund without presenting it as customer debt", () => {
+  it("shows a cancelled order's outstanding refund without presenting it as customer debt", async () => {
     const cancelled: Order = {
       ...order,
       items: [{ productName: "Anillo", quantity: 1, unitPrice: 150, subtotal: 150 }],
@@ -249,13 +249,16 @@ describe("estimated profit on the order card", () => {
     };
     render(<ToastProvider><OrderCard order={cancelled} onEdit={() => {}} /></ToastProvider>);
 
-    expect(screen.getByText("Total recibido").parentElement).toHaveTextContent("$75.00");
+    // #791: the card fetches the order's refund records before committing to
+    // a gross figure — wait for the scoped load to settle.
+    await waitFor(() => expect(screen.getByText("Total recibido").parentElement).toHaveTextContent("$75.00"));
+    expect(screen.getByText("Devuelto").parentElement).toHaveTextContent("$0.00");
     expect(screen.getByText("Por devolver").parentElement).toHaveTextContent("$75.00");
     expect(screen.queryByText("Recibido")).toBeNull();
     expect(screen.queryByText("Saldo")).toBeNull();
   });
 
-  it("subtracts money already returned through an incident from a cancelled order's card obligation", () => {
+  it("subtracts money already returned through an incident from a cancelled order's card obligation", async () => {
     const cancelled: Order = {
       ...order,
       items: [{ productName: "Anillo", quantity: 1, unitPrice: 150, subtotal: 150 }],
@@ -275,7 +278,8 @@ describe("estimated profit on the order card", () => {
     };
     render(<ToastProvider><OrderCard order={cancelled} onEdit={() => {}} /></ToastProvider>);
 
-    expect(screen.getByText("Por devolver").parentElement).toHaveTextContent("$65.00");
+    await waitFor(() => expect(screen.getByText("Por devolver").parentElement).toHaveTextContent("$65.00"));
+    expect(screen.getByText("Total recibido").parentElement).toHaveTextContent("$100.00");
     expect(screen.queryByText("Saldo")).toBeNull();
   });
 
@@ -503,5 +507,86 @@ describe("OrderCard — pedido convertido a punto de venta (#524)", () => {
     expect(onEdit).not.toHaveBeenCalled();
     expect(screen.getByText(/Mercancía en punto de venta/)).toBeTruthy();
     expect(screen.queryByText(/se administra en Puntos de venta/i)).toBeNull();
+  });
+});
+
+describe("#791 cancelled card: gross Total recibido, Devuelto and refund badge", () => {
+  const devolucion = (amount: number, id = "refund-1"): OrderPayment => ({
+    id,
+    orderId: "o1",
+    storeId: "s1",
+    date: "2026-11-02",
+    method: "cash",
+    kind: "adjustment",
+    amount: -amount,
+    note: "Devolución confirmada con la clienta",
+    createdAt: "2026-11-02T12:00:00.000Z",
+    createdBy: "owner-1",
+  });
+  const cancelledWith = (paymentsReceivedCents: number) => ({
+    ...order,
+    items: [{ productName: "Anillo", quantity: 1, unitPrice: 900, subtotal: 900 }],
+    orderStatus: "cancelled" as const,
+    paymentStatus: "partial" as const,
+    paymentsReceivedCents,
+  });
+
+  it("muestra el mismo Total recibido bruto que la hoja tras una devolución parcial", async () => {
+    holder.payments = [devolucion(200)];
+    render(<ToastProvider><OrderCard order={cancelledWith(70000)} onEdit={() => {}} /></ToastProvider>);
+
+    await waitFor(() => expect(screen.getByText("Total recibido").parentElement).toHaveTextContent("$900.00"));
+    expect(screen.getByText("Devuelto").parentElement).toHaveTextContent("$200.00");
+    expect(screen.getByText("Por devolver").parentElement).toHaveTextContent("$700.00");
+    // La insignia describe la devolución, no un anticipo.
+    expect(screen.getByText("Devolución parcial")).toBeInTheDocument();
+    expect(screen.queryByText("Anticipo parcial")).toBeNull();
+  });
+
+  it("tras la devolución total: bruto conservado, insignia «Devuelto»", async () => {
+    holder.payments = [devolucion(500)];
+    render(<ToastProvider><OrderCard order={cancelledWith(0)} onEdit={() => {}} /></ToastProvider>);
+
+    await waitFor(() => expect(screen.getByText("Total recibido").parentElement).toHaveTextContent("$500.00"));
+    expect(screen.getAllByText("Devuelto").length).toBe(2); // insignia + fila del desglose
+    expect(screen.getByText("Por devolver").parentElement).toHaveTextContent("$0.00");
+    expect(screen.queryByText("Sin anticipo")).toBeNull();
+  });
+
+  it("sin devoluciones conserva la insignia de pago y el bruto coincide con el neto", async () => {
+    holder.payments = [];
+    render(<ToastProvider><OrderCard order={cancelledWith(90000)} onEdit={() => {}} /></ToastProvider>);
+
+    await waitFor(() => expect(screen.getByText("Total recibido").parentElement).toHaveTextContent("$900.00"));
+    expect(screen.getByText("Devuelto").parentElement).toHaveTextContent("$0.00");
+    expect(screen.getByText("Por devolver").parentElement).toHaveTextContent("$900.00");
+    expect(screen.getByText("Pagado")).toBeInTheDocument();
+    expect(screen.queryByText("Devolución parcial")).toBeNull();
+  });
+
+  // #791 r3 (devolución de Testing): mientras el historial de devoluciones está
+  // pendiente o fallido, la tarjeta NO infiere la insignia desde paymentStatus —
+  // «unknown ≠ known»: nunca vocabulario de anticipo sobre un cancelado sin
+  // evidencia verificada.
+  it("con carga fallida del historial muestra insignia neutra, nunca «Anticipo parcial»", async () => {
+    holder.payments = [];
+    holder.loadOrderPayments.mockRejectedValueOnce(new Error("offline"));
+    render(<ToastProvider><OrderCard order={cancelledWith(70000)} onEdit={() => {}} /></ToastProvider>);
+
+    expect(screen.queryByText("Anticipo parcial")).toBeNull();
+    // Insignia neutra + importes del desglose comparten el estado no disponible.
+    await waitFor(() => expect(screen.getAllByText("No disponible").length).toBeGreaterThanOrEqual(2));
+    expect(screen.queryByText("Devolución parcial")).toBeNull();
+    // La fila «Devuelto» del desglose siempre existe; la INSIGNIA no debe ser
+    // la de devolución: junto a «Cancelado» sólo queda la neutra.
+    expect(screen.getAllByText("Devuelto").length).toBe(1);
+  });
+
+  it("durante la carga inicial tampoco muestra vocabulario de adeudo en un cancelado", () => {
+    holder.payments = [];
+    render(<ToastProvider><OrderCard order={cancelledWith(70000)} onEdit={() => {}} /></ToastProvider>);
+
+    expect(screen.queryByText("Anticipo parcial")).toBeNull();
+    expect(screen.queryByText("Sin anticipo")).toBeNull();
   });
 });

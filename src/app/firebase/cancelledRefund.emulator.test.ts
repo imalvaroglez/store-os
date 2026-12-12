@@ -510,6 +510,45 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("devoluciones de pedidos c
     expect((await getDoc(activeLegacyRef)).data()?.incidents).toHaveLength(1);
   });
 
+  it("rechaza la devolución de un pedido cancelado convertido a punto de venta (#791)", async () => {
+    const orderId = `converted-cancelled-refund-${Date.now()}`;
+    const receiptRef = doc(owner.db, `orders/${orderId}/payments/converted-refund`);
+    await signOut(getAuth(owner.app));
+    await signInWithEmailAndPassword(getAuth(owner.app), owner.email, "password123");
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), `orders/${orderId}`), {
+        storeId: "refund-store",
+        orderStatus: "cancelled",
+        convertedToPointId: "point-of-sale",
+        items: [],
+        deposit: 0,
+        inheritedDepositMaterialized: true,
+        paymentsReceivedCents: 10000,
+        creditConsumedCents: 0,
+        paymentsRevision: 0,
+        createdAt: "2026-11-01T10:00:00.000Z",
+        updatedAt: "2026-11-01T10:00:00.000Z",
+      });
+    });
+
+    await expect(callRefund({
+      storeId: "refund-store",
+      orderId,
+      paymentId: "converted-refund",
+      amountCents: 5000,
+      method: "cash",
+      date: todayInMexico(),
+      note: "Devolución sobre un pedido convertido",
+    })).rejects.toMatchObject({ code: "functions/failed-precondition" });
+
+    expect((await getDoc(doc(owner.db, `orders/${orderId}`))).data()).toMatchObject({
+      paymentsReceivedCents: 10000,
+      paymentsRevision: 0,
+      convertedToPointId: "point-of-sale",
+    });
+    expect((await getDoc(receiptRef)).exists()).toBe(false);
+  });
+
   it("records an incident reserve through the trusted transaction before cancellation", async () => {
     const orderId = `trusted-incident-reserve-${Date.now()}`;
     const incidentId = `incident-${Date.now()}`;
