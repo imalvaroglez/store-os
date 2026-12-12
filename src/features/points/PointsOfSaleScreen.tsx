@@ -1010,6 +1010,13 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const cutPlan = useMemo(() => cutOpen
     ? planCorte(cutValidationEntries, cutLines, selection?.writeOffs ?? [], summaryRate?.decimal ?? "", cutDate)
     : null, [cutOpen, cutDate, cutLines, selection?.writeOffs, cutValidationEntries, summaryRate?.decimal]);
+  const selectedCutDimensions = [...cutLines, ...(selection?.writeOffs ?? [])];
+  const selectedCutEntries = pointEntries.filter((entry) => selectedCutDimensions.some((line) =>
+    entry.productId === line.productId && entry.variantId === line.variantId && entry.variantSizeId === line.variantSizeId));
+  const cutPhysicalUnits = selectedCutEntries.reduce((sum, entry) => sum + Math.max(0, entry.quantity - entry.consumedQty), 0);
+  const cutEligibleUnits = selectedCutEntries
+    .filter((entry) => entry.entryDate <= cutDate)
+    .reduce((sum, entry) => sum + Math.max(0, entry.quantity - entry.consumedQty), 0);
   const cutAllocationChanged = useMemo(() => {
     // A retry of an unknown outcome must ask the server about the exact same
     // intent first; the callable checks an already-written cut before stock.
@@ -2819,7 +2826,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 )}
               </div>
               )}
-              <p>Quedan {cutPlan.totals.remainingUnits} piezas en el punto.</p>
+              <p>Existencia física actual: {cutPhysicalUnits} {cutPhysicalUnits === 1 ? "pieza" : "piezas"}.</p>
+              <p>Elegibles para esta fecha: {cutEligibleUnits} {cutEligibleUnits === 1 ? "pieza" : "piezas"}.</p>
+              {cutPlan.errors.length === 0 && (
+                <p>Quedarían {cutPlan.totals.remainingUnits} {cutPlan.totals.remainingUnits === 1 ? "pieza" : "piezas"} tras el corte.</p>
+              )}
             </>
           )}
         </div>

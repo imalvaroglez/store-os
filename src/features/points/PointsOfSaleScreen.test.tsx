@@ -876,7 +876,7 @@ describe("#524 corte en la ficha: captura, resumen vivo y cobro diferido", () =>
     expect(screen.getByText("Venta bruta").closest("div")?.textContent).toContain("500");
     expect(screen.getByText(/Neto para Olivia/).closest("div")?.textContent).toContain("400");
     expect(screen.getByText(/Resultado después de bajas/).closest("div")?.textContent).toContain("100");
-    expect(screen.getByText(/Quedan 4 piezas/)).toBeTruthy();
+    expect(screen.getByText(/Quedarían 4 piezas tras el corte/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Confirmar corte" }));
     await screen.findByText(/Corte registrado/i);
     expect(mocks.registerPointCut).toHaveBeenCalledTimes(1);
@@ -887,6 +887,52 @@ describe("#524 corte en la ficha: captura, resumen vivo y cobro diferido", () =>
       lines: [{ productId: "p1", markedPriceCents: 10000, soldQty: 5 }],
       writeOffs: [{ productId: "p1", markedPriceCents: 10000, qty: 1, reason: "Pieza perdida" }],
     });
+  });
+
+  it("una captura fuera de la fecha conserva la existencia actual y distingue las piezas elegibles", () => {
+    withPointAndStock();
+    state.pointEntries = [
+      { ...ISSUE_ENTRY, id: "pe-eligible-2", quantity: 2, entryDate: "2026-11-01" },
+      { ...ISSUE_ENTRY, id: "pe-future-5", quantity: 5, entryDate: "2027-01-05" },
+      { ...ISSUE_ENTRY, id: "pe-other-product-10", productId: "p2", productName: "Otro producto", quantity: 10, entryDate: "2026-11-01" },
+      { ...ISSUE_ENTRY, id: "pe-other-variant-10", variantId: "v-other", variantSizeId: "s-other", quantity: 10, entryDate: "2026-11-01" },
+    ];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getAllByLabelText("Seleccionar Reloj Citizen")[0]);
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "4" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "Detalles" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+    fireEvent.change(screen.getByLabelText("Fecha efectiva"), { target: { value: "2026-12-31" } });
+
+    const dialogs = screen.getAllByRole("dialog");
+    const dialog = dialogs[dialogs.length - 1];
+    expect(within(dialog).getByText("Existencia física actual: 7 piezas.")).toBeTruthy();
+    expect(within(dialog).getByText("Elegibles para esta fecha: 2 piezas.")).toBeTruthy();
+    expect(within(dialog).getByRole("alert").textContent).toMatch(/faltan 2/);
+    expect(within(dialog).getByRole("button", { name: "Confirmar corte" })).toBeDisabled();
+    expect(mocks.registerPointCut).not.toHaveBeenCalled();
+  });
+
+  it("una captura de solo bajas cuenta la identidad seleccionada aunque no tenga líneas de venta", () => {
+    withPointAndStock();
+    state.pointEntries = [
+      { ...ISSUE_ENTRY, id: "pe-selected-10", quantity: 10, entryDate: "2026-11-01" },
+      { ...ISSUE_ENTRY, id: "pe-other-product-8", productId: "p2", productName: "ZZZ otro producto", quantity: 8, entryDate: "2026-11-01" },
+    ];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "0" } });
+    fireEvent.click(screen.getAllByRole("button", { name: "Detalles" })[0]);
+    fireEvent.change(screen.getAllByLabelText("Piezas de baja")[0], { target: { value: "1" } });
+    fireEvent.change(screen.getAllByLabelText("Motivo de la baja")[0], { target: { value: "Daño en mostrador" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+
+    const dialog = screen.getByRole("dialog", { name: "Registrar corte" });
+    expect(within(dialog).getByText("Existencia física actual: 10 piezas.")).toBeTruthy();
+    expect(within(dialog).getByText("Elegibles para esta fecha: 10 piezas.")).toBeTruthy();
+    expect(mocks.registerPointCut).not.toHaveBeenCalled();
   });
 
   it("vender más de lo disponible bloquea el registro y explica", () => {
@@ -1399,7 +1445,7 @@ describe("#524 M1 — el reintento tras respuesta perdida reutiliza la intenció
     fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "1" } });
     fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
     fireEvent.click(screen.getByRole("button", { name: "Confirmar corte" }));
-    await screen.findByText(/Corte registrado.*2|Quedan/i);
+    await screen.findByText(/Corte registrado/i);
     const third = mocks.registerPointCut.mock.calls[2];
     expect(third[0].intentId).not.toBe(first[0].intentId);
   });
@@ -5609,12 +5655,12 @@ describe("#598: las acciones del corte y del retiro quedan siempre al alcance", 
     mocks.state = state;
     fireEvent(window, new PopStateEvent("popstate"));
     const updatedDialog = screen.getByRole("dialog", { name: "Registrar corte" });
-    expect(within(updatedDialog).getByText("Quedan 4 piezas en el punto.")).toBeInTheDocument();
+    expect(within(updatedDialog).getByText("Existencia física actual: 0 piezas.")).toBeInTheDocument();
     expect(within(updatedDialog).getByRole("alert")).toHaveTextContent("La asignación que revisaste ya no está disponible");
     expect(within(updatedDialog).getByRole("button", { name: "Confirmar corte" })).toBeDisabled();
     expect(within(updatedDialog).getByText("1 × $100.00")).toBeInTheDocument();
     fireEvent.click(within(updatedDialog).getByRole("button", { name: "Revisar inventario actual" }));
-    expect(within(updatedDialog).getByText("Quedan 0 piezas en el punto.")).toBeInTheDocument();
+    expect(within(updatedDialog).getByText("Existencia física actual: 0 piezas.")).toBeInTheDocument();
     expect(within(updatedDialog).getByRole("alert")).toHaveTextContent("No hay suficientes piezas");
     expect(within(updatedDialog).queryByText("Venta bruta")).toBeNull();
   });
