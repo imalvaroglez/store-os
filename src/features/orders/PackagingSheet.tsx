@@ -3,14 +3,22 @@
 // Execution reuses consumeSupplyTx via the store; each line's availability is
 // re-validated by the transaction itself, so a stale view can never
 // over-consume — it surfaces as a per-line problem instead.
-import { useMemo, useState } from "react";
+// #427 — preparation is ONE confirmation (no redundant second dialog); each
+// consumption carries materialId plus a deterministic order+material+attempt
+// id, so retrying after a partial or ambiguous failure dedupes in the
+// transaction instead of charging twice.
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../../app/StoreProvider";
-import { Button, Dialog, Sheet, TextField, useToast } from "../../design-system";
+import { Button, Sheet, TextField, useToast } from "../../design-system";
 import { supplyAvailableQuantity, supplyAverageUnitCostCents } from "../../lib/expenses";
 import { formatMoneyExact } from "../../lib/money";
-import { uid } from "../../lib/ids";
 import { orderReference } from "../../lib/orders";
-import { suggestOrderPackaging, type PackagingSuggestionLine } from "../../lib/packaging";
+import {
+  packagingPrepView,
+  prepConsumptionId,
+  suggestOrderPackaging,
+  type PackagingSuggestionLine,
+} from "../../lib/packaging";
 import type { Order } from "../../types";
 
 export function PackagingSheet({ order, onClose }: { order: Order; onClose: () => void }) {
@@ -19,7 +27,6 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
     customer.id === order.customerId && customer.storeId === order.storeId
   )?.name || "Sin cliente";
   const toast = useToast();
-  const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [consumed, setConsumed] = useState<Record<string, boolean>>({});
   const [problems, setProblems] = useState<Record<string, string>>({});
@@ -35,27 +42,44 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
       }),
     [order, activeStore, customerTier]
   );
-  // Review F4 / adversarial H1: what this order already consumed (from the
-  // append-only consumption evidence), so a reopen or a retry after a partial
-  // failure NEVER re-charges what is already on the order.
-  const consumedForOrder = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const expense of state.expenses) {
-      if (expense.storeId !== order.storeId || !expense.supply) continue;
-      for (const consumption of expense.supply.consumptions ?? []) {
-        if (consumption.orderId !== order.id) continue;
-        map.set(expense.id, (map.get(expense.id) ?? 0) + Math.max(0, Math.round(Number(consumption.quantity) || 0)));
-      }
-    }
-    return map;
-  }, [state.expenses, order.id, order.storeId]);
+  // #427 — canonical preparation view: per-material attribution of what this
+  // order already consumed (review F4 / adversarial H1), so a reopen or a
+  // retry after a partial failure NEVER re-charges what is already on the order.
+  const prepView = useMemo(
+    () =>
+      packagingPrepView({
+        order,
+        packaging: activeStore?.packaging,
+        expenses: state.expenses,
+        fallbackTier: customerTier ?? activeStore?.defaultTierId,
+      }),
+    [order, activeStore, customerTier, state.expenses]
+  );
   const alreadyConsumed = (line: PackagingSuggestionLine) =>
-    (line.supplyExpenseId ? consumedForOrder.get(line.supplyExpenseId) ?? 0 : 0);
+    prepView.lines.find((l) => l.materialId === line.materialId)?.alreadyUnits ?? 0;
   const [unitsByMaterial, setUnitsByMaterial] = useState<Record<string, string>>(() =>
     Object.fromEntries(
       suggestion.lines.map((line) => [line.materialId, String(Math.max(0, line.units - alreadyConsumed(line)))])
     )
   );
+  // Devolución r3 (F3): a state refresh that reveals newly committed units
+  // shrinks the captured amount by the same delta — an ambiguous retry sends
+  // only what is still missing, while a PARTIAL continuation (units already
+  // consumed < suggestion) keeps its captured remainder intact.
+  const committedRef = useRef<Record<string, number>>(Object.fromEntries(prepView.lines.map((l) => [l.materialId, l.alreadyUnits])));
+  useEffect(() => {
+    setUnitsByMaterial((current) => {
+      let next: Record<string, string> | null = null;
+      for (const line of prepView.lines) {
+        const delta = line.alreadyUnits - (committedRef.current[line.materialId] ?? 0);
+        if (delta <= 0) continue;
+        const captured = Math.round(Number(current[line.materialId] ?? "0") || 0);
+        next = { ...(next ?? current), [line.materialId]: String(Math.max(0, captured - delta)) };
+      }
+      return next ?? current;
+    });
+    committedRef.current = Object.fromEntries(prepView.lines.map((l) => [l.materialId, l.alreadyUnits]));
+  }, [prepView]);
 
   const expenseFor = (line: PackagingSuggestionLine) =>
     line.supplyExpenseId
@@ -73,6 +97,12 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
       if (consumed[line.materialId]) continue;
       const units = Math.round(Number(unitsByMaterial[line.materialId] ?? "0"));
       if (units <= 0) continue;
+      // QA14 (F3) + devolución r3: a line whose committed units already cover
+      // the WHOLE suggestion is fully consumed — nothing left to charge. The
+      // ambiguous-retry dedup lives in the captured-amount sync above, so a
+      // partial continuation (already < suggestion) still consumes its
+      // captured remainder instead of being blocked.
+      if (line.units > 0 && alreadyConsumed(line) >= line.units) continue;
       const expense = expenseFor(line);
       if (!expense) {
         newProblems[line.materialId] = "sin suministro vinculado (solo estimado)";
@@ -86,7 +116,17 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
       try {
         // The transaction re-validates against the fresh doc: a stale view
         // throws "Solo quedan N disponibles" instead of over-consuming.
-        await consumeSupply(expense, { id: uid("sup"), quantity: units, orderId: order.id });
+        // #427: stable id + materialId — an ambiguous retry dedupes by id
+        // inside consumeSupplyTx instead of charging twice.
+        const attempt = (expense.supply?.consumptions ?? []).filter(
+          (c) => c.orderId === order.id && c.materialId === line.materialId
+        ).length;
+        await consumeSupply(expense, {
+          id: prepConsumptionId(order.id, line.materialId, attempt),
+          quantity: units,
+          orderId: order.id,
+          materialId: line.materialId,
+        });
         newConsumed[line.materialId] = true;
         okCount += 1;
       } catch (error) {
@@ -96,7 +136,6 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
     setConsumed(newConsumed);
     setProblems(newProblems);
     setBusy(false);
-    setConfirming(false);
     if (Object.keys(newProblems).length === 0) {
       toast.success(okCount > 0 ? `Consumo registrado: ${okCount} material(es) cargados al pedido.` : "Nada que consumir.");
       onClose();
@@ -104,6 +143,32 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
       toast.error("Algunos materiales no se pudieron consumir — revisa la lista.");
     }
   }
+
+  // QA14: the estimate follows the EDITABLE units, not the suggestion — the
+  // operator must see the cost of what they actually captured. Devolución r3
+  // (F3): a captured line without a verifiable unit cost makes the whole
+  // estimate unknown — never «≈ $0.00».
+  const pendingEstimate = suggestion.lines.reduce(
+    (acc, line) => {
+      const units = Math.round(Number(unitsByMaterial[line.materialId] ?? "0"));
+      if (units <= 0) return acc;
+      const unitEstimateCents = prepView.lines.find((l) => l.materialId === line.materialId)
+        ?.unitEstimateCents ?? null;
+      if (unitEstimateCents === null) return { total: acc.total, known: false };
+      return { total: acc.total + (units * unitEstimateCents) / 100, known: acc.known };
+    },
+    { total: 0, known: true }
+  );
+
+  // Devolución Testing r4 (F3/UX): a captured material without a linked
+  // supply is planning-only — the panel must say it never charges, instead
+  // of promising a supply charge the flow does not execute.
+  const unlinkedCaptured = suggestion.lines.some((line) => {
+    const units = Math.round(Number(unitsByMaterial[line.materialId] ?? "0"));
+    if (units <= 0) return false;
+    if (line.units > 0 && alreadyConsumed(line) >= line.units) return false;
+    return !expenseFor(line);
+  });
 
   return (
     <Sheet open onClose={onClose} title={`Empaques del pedido #${orderReference(order.id)} · ${customerName}`}>
@@ -125,7 +190,7 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
           <>
             <p className="text-sm text-on-surface-soft">
               Sugerencia según el nivel de cada línea y el set por pedido del nivel dominante. Ajusta
-              unidades antes de consumir; el cargo real sale de cada suministro vinculado.
+              unidades antes de confirmar; el cargo real sale de cada suministro vinculado.
             </p>
             <ul className="space-y-2">
               {suggestion.lines.map((line) => {
@@ -151,20 +216,20 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                     </div>
                     <div className="flex flex-wrap items-end gap-2">
                       {!order.convertedToPointId && (
-                      <div className="w-28">
-                        <TextField
-                          label="Unidades"
-                          inputMode="numeric"
-                          disabled={busy || consumed[line.materialId] || fullyConsumed}
-                          value={unitsByMaterial[line.materialId] ?? "0"}
-                          onChange={(e) =>
-                            setUnitsByMaterial((current) => ({
-                              ...current,
-                              [line.materialId]: e.target.value.replace(/[^\d]/g, ""),
-                            }))
-                          }
-                        />
-                      </div>
+                        <div className="w-28">
+                          <TextField
+                            label="Unidades"
+                            inputMode="numeric"
+                            disabled={busy || consumed[line.materialId] || fullyConsumed}
+                            value={unitsByMaterial[line.materialId] ?? "0"}
+                            onChange={(e) =>
+                              setUnitsByMaterial((current) => ({
+                                ...current,
+                                [line.materialId]: e.target.value.replace(/[^\d]/g, ""),
+                              }))
+                            }
+                          />
+                        </div>
                       )}
                       <p className="pb-2 text-xs text-on-surface-soft">
                         {already > 0 ? `ya consumidos ${already} · ` : ""}
@@ -180,29 +245,29 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
               })}
             </ul>
             {!order.convertedToPointId && (
-              <Button full disabled={busy} onClick={() => setConfirming(true)}>
-                {busy ? "Consumiendo…" : "Consumir materiales"}
-              </Button>
+              <div className="space-y-2">
+                <p className="text-sm text-on-surface-soft">
+                  {pendingEstimate.known
+                    ? <>Costo real al confirmar ≈ {formatMoneyExact(pendingEstimate.total)} — puede variar un centavo por el
+                      reparto del lote.</>
+                    : <>Costo real al confirmar: No disponible — al menos un material capturado no tiene costo
+                      verificable.</>}{" "}
+                  {unlinkedCaptured
+                    ? <>Los materiales sin suministro vinculado son solo planeación: no generan cargo al confirmar. </>
+                    : null}
+                  Se descuenta de los suministros y el pedido carga el costo exacto como gasto de
+                  venta: reduce la ganancia del pedido, nunca su total ni el saldo de la clienta.
+                </p>
+                {/* #427: ONE confirmation — the button itself is the confirm;
+                    no redundant second dialog for an ordinary preparation. */}
+                <Button full disabled={busy} onClick={() => void run()}>
+                  {busy ? "Consumiendo…" : "Confirmar preparación"}
+                </Button>
+              </div>
             )}
           </>
         )}
       </div>
-      <Dialog
-        open={confirming}
-        title="Confirmar consumo"
-        onClose={() => setConfirming(false)}
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setConfirming(false)}>Cancelar</Button>
-            <Button disabled={busy} onClick={() => void run()}>Confirmar</Button>
-          </>
-        }
-      >
-        <p className="text-sm text-on-surface-soft">
-          Se descuentan de los suministros vinculados y el pedido carga el costo exacto como gasto de
-          venta — reduce la ganancia del pedido, nunca su total ni el saldo de la clienta.
-        </p>
-      </Dialog>
     </Sheet>
   );
 }
