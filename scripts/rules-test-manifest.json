@@ -72,6 +72,11 @@
       "required": true
     },
     {
+      "file": "src/app/firebase/publicCatalog.race.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
       "file": "src/app/firebase/publicCatalogSegments.emulator.test.ts",
       "runner": "firestore",
       "required": true
