@@ -7,21 +7,21 @@
   },
   "emulators": {
     "auth": {
-      "port": 9098
+      "port": 9099
     },
     "firestore": {
-      "port": 8081
+      "port": 8080
     },
     "storage": {
-      "port": 9198
+      "port": 9199
     },
     "ui": {
-      "enabled": false,
+      "enabled": true,
       "port": 4000
     },
     "singleProjectMode": false,
     "functions": {
-      "port": 5002
+      "port": 5001
     }
   },
   "functions": {
