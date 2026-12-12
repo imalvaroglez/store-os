@@ -4,6 +4,8 @@ import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const guard = resolve(root, 'scripts/firebase-emulator-guard.mjs');
@@ -22,8 +24,8 @@ async function unusedPort() {
   return port;
 }
 
-function guardedProcess(port, args, checkOnly = false) {
-  return spawnSync(process.execPath, ['--import', guard, ...args], {
+function guardedProcess(port, args, checkOnly = false, preloads = []) {
+  return spawnSync(process.execPath, [...preloads.flatMap((preload) => ['--import', preload]), '--import', guard, ...args], {
     cwd: root,
     encoding: 'utf8',
     env: {
@@ -37,6 +39,103 @@ function guardedProcess(port, args, checkOnly = false) {
     timeout: 5000,
   });
 }
+
+test('rejects injected lookups that resolve loopback names to remote IPs before opening a socket', async () => {
+  const directory = await mkdtemp(resolve(tmpdir(), 'store-os-emulator-guard-'));
+  const tripwire = resolve(directory, 'socket-tripwire.mjs');
+  await writeFile(tripwire, `
+    import net from 'node:net';
+    net.Socket.prototype.connect = function (...args) {
+      const options = args[0];
+      const lookup = options && typeof options === 'object' ? options.lookup : undefined;
+      if (typeof lookup !== 'function') {
+        console.log(JSON.stringify({ lookup: 'missing', host: options?.host ?? options?.hostname ?? null, port: options?.port ?? null }));
+        return this;
+      }
+      lookup(options.host ?? options.hostname ?? 'localhost', { all: true }, (error, addresses) => {
+        console.log(JSON.stringify({ error: error?.message ?? null, addresses: addresses ?? null }));
+      });
+      return this;
+    };
+  `);
+  try {
+    const script = `
+      import net from 'node:net';
+      import tls from 'node:tls';
+      const lookup = (_hostname, options, callback) => callback(null, options.all
+        ? [{ address: '198.51.100.8', family: 4 }]
+        : '198.51.100.8', options.all ? undefined : 4);
+      new net.Socket().connect({ host: 'localhost', port: 443, lookup });
+      tls.connect({ host: 'localhost', port: 443, lookup }).on('error', () => {});
+      setImmediate(() => process.exit(0));
+    `;
+    const result = guardedProcess(8080, ['-e', script], false, [tripwire]);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const observations = result.stdout.split('\n').filter(Boolean).map((line) => JSON.parse(line));
+    assert.equal(observations.length, 2, result.stdout);
+    const blocked = observations.filter(({ error }) => /non-loopback .*resolved address/.test(error ?? ''));
+    assert.equal(blocked.length, 2, result.stdout);
+    assert.ok(observations.every((observation) => observation.error
+      ? /non-loopback .*resolved address/.test(observation.error) && observation.addresses === null
+      : observation.lookup === 'missing' && observation.host === null && observation.port === null), result.stdout);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('HTTP requests guard a custom lookup even when a custom Agent creates the connection', () => {
+  const script = `
+    import http from 'node:http';
+    const lookup = (_hostname, options, callback) => callback(null, options.all
+      ? [{ address: '198.51.100.8', family: 4 }]
+      : '198.51.100.8', options.all ? undefined : 4);
+    const agent = new http.Agent();
+    agent.createConnection = (options) => {
+      options.lookup(options.hostname, { all: true }, (error, addresses) => {
+        console.log(JSON.stringify({ error: error?.message ?? null, addresses: addresses ?? null }));
+      });
+      throw new Error('synthetic connection intercepted');
+    };
+    try {
+      const request = http.request({ hostname: 'localhost', port: 80, lookup, agent });
+      request.on('error', () => {});
+      request.end();
+    } catch {}
+    process.exit(0);
+  `;
+  const result = guardedProcess(8080, ['-e', script]);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const [observation] = result.stdout.split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  assert.match(observation?.error ?? '', /non-loopback .*resolved address/);
+  assert.equal(observation.addresses, null);
+});
+
+test('HTTPS requests guard a custom lookup even when a custom Agent creates the connection', () => {
+  const script = `
+    import https from 'node:https';
+    const lookup = (_hostname, options, callback) => callback(null, options.all
+      ? [{ address: '198.51.100.8', family: 4 }]
+      : '198.51.100.8', options.all ? undefined : 4);
+    const agent = new https.Agent();
+    agent.createConnection = (options) => {
+      options.lookup(options.hostname, { all: true }, (error, addresses) => {
+        console.log(JSON.stringify({ error: error?.message ?? null, addresses: addresses ?? null }));
+      });
+      throw new Error('synthetic connection intercepted');
+    };
+    try {
+      const request = https.request({ hostname: 'localhost', port: 443, lookup, agent });
+      request.on('error', () => {});
+      request.end();
+    } catch {}
+    process.exit(0);
+  `;
+  const result = guardedProcess(8080, ['-e', script]);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const [observation] = result.stdout.split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  assert.match(observation?.error ?? '', /non-loopback .*resolved address/);
+  assert.equal(observation.addresses, null);
+});
 
 test('allows loopback fetch and blocks Node fetch to a remote host before opening a socket', () => {
   const script = `

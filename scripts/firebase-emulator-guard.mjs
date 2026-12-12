@@ -31,6 +31,62 @@ function socketHost(args) {
   if (first && typeof first === 'object') return first.path ? null : first.host ?? first.hostname ?? '127.0.0.1';
   return null;
 }
+const guardedLookupMarker = Symbol('storeOsGuardedLookup');
+function guardLookup(lookup, channel) {
+  if (typeof lookup !== 'function') {
+    throw new Error('[firebase-emulator-guard] custom lookup must be a callback function.');
+  }
+  if (lookup[guardedLookupMarker]) return lookup;
+  const guarded = function (hostname, ...args) {
+    rejectRemote(hostname, `${channel} lookup hostname`);
+    const callbackIndex = args.findIndex((argument) => typeof argument === 'function');
+    if (callbackIndex < 0) {
+      throw new Error('[firebase-emulator-guard] lookup requires a callback so resolved addresses can be checked.');
+    }
+    const callback = args[callbackIndex];
+    args[callbackIndex] = (error, ...results) => {
+      if (error) return callback(error);
+      try {
+        const returnedAddresses = results[0];
+        const addresses = Array.isArray(returnedAddresses) ? returnedAddresses : [returnedAddresses];
+        for (const item of addresses) {
+          const address = typeof item === 'string' ? item : item?.address;
+          if (address != null) rejectRemote(address, `${channel} resolved address`);
+        }
+        callback(null, ...results);
+      } catch (lookupError) {
+        callback(lookupError);
+      }
+    };
+    return lookup.call(this, hostname, ...args);
+  };
+  Object.defineProperty(guarded, guardedLookupMarker, { value: true });
+  return guarded;
+}
+function guardOptions(options, channel) {
+  if (!options || typeof options !== 'object' || options.path || options.socket
+    || (options.port == null && options.host == null && options.hostname == null)) return options;
+  return { ...options, lookup: guardLookup(options.lookup ?? dns.lookup, channel) };
+}
+function guardArguments(args, channel) {
+  const guarded = [...args];
+  if (guarded[0] && typeof guarded[0] === 'object' && !(guarded[0] instanceof URL)) {
+    guarded[0] = guardOptions(guarded[0], channel);
+  }
+  if (guarded[1] && typeof guarded[1] === 'object' && !(guarded[1] instanceof URL)) {
+    guarded[1] = guardOptions(guarded[1], channel);
+  }
+  return guarded;
+}
+function guardSocketArguments(args, channel) {
+  if (args[0] && typeof args[0] === 'object') return guardArguments(args, channel);
+  if (typeof args[0] === 'number') {
+    const host = typeof args[1] === 'string' ? args[1] : 'localhost';
+    const listener = typeof args[1] === 'function' ? args[1] : args[2];
+    return [guardOptions({ port: args[0], host }, channel), ...(typeof listener === 'function' ? [listener] : [])];
+  }
+  return [...args];
+}
 function endpoint(value, variable) {
   const match = /^(.+):(\d{1,5})$/.exec(String(value ?? ''));
   if (!match) throw new Error(`[firebase-emulator-guard] ${variable} is invalid.`);
@@ -56,20 +112,23 @@ if (process.env.STORE_OS_TEST_CHECK_ONLY === '1') {
 } else {
   const connect = net.Socket.prototype.connect;
   net.Socket.prototype.connect = function guardedConnect(...args) {
-    rejectRemote(socketHost(args), 'socket');
-    return connect.apply(this, args);
+    const guardedArgs = guardSocketArguments(args, 'socket');
+    rejectRemote(socketHost(guardedArgs), 'socket');
+    return connect.apply(this, guardedArgs);
   };
   const createConnection = net.createConnection;
   const guardedCreateConnection = function (...args) {
-    rejectRemote(socketHost(args), 'socket');
-    return createConnection.apply(this, args);
+    const guardedArgs = guardSocketArguments(args, 'socket');
+    rejectRemote(socketHost(guardedArgs), 'socket');
+    return createConnection.apply(this, guardedArgs);
   };
   net.createConnection = guardedCreateConnection;
   net.connect = guardedCreateConnection;
   const tlsConnect = tls.connect;
   tls.connect = function guardedTlsConnect(...args) {
-    rejectRemote(socketHost(args), 'TLS socket');
-    return tlsConnect.apply(this, args);
+    const guardedArgs = guardArguments(args, 'TLS socket');
+    rejectRemote(socketHost(guardedArgs), 'TLS socket');
+    return tlsConnect.apply(this, guardedArgs);
   };
 
   for (const client of [http, https]) {
@@ -79,12 +138,14 @@ if (process.env.STORE_OS_TEST_CHECK_ONLY === '1') {
         ? new URL(input, 'http://127.0.0.1').hostname
         : input?.hostname ?? input?.host ?? options?.hostname ?? options?.host ?? '127.0.0.1';
       rejectRemote(target, 'HTTP request');
-      return request.call(this, input, options, ...rest);
+      const guardedArgs = guardArguments([input, options, ...rest], 'HTTP request');
+      return request.apply(this, guardedArgs);
     };
     const get = client.get;
     client.get = function guardedGet(...args) {
-      rejectRemote(socketHost(args), 'HTTP request');
-      return get.apply(this, args);
+      const guardedArgs = guardArguments(args, 'HTTP request');
+      rejectRemote(socketHost(guardedArgs), 'HTTP request');
+      return get.apply(this, guardedArgs);
     };
   }
 
