@@ -497,6 +497,24 @@ describe("ticket code preservation (PO report in #206)", () => {
     expect(upsertPurchase.mock.calls[0][0].lines[0].productId).toBeTruthy();
   });
 
+  it("keeps an explicitly edited commercial name after linking and saving the new product", async () => {
+    open(ticketPurchase());
+    const commercialName = "Aretes Órbita azul";
+    fireEvent.change(screen.getByLabelText("Producto del ticket"), { target: { value: commercialName } });
+    fireEvent.focus(screen.getByRole("combobox", { name: "Producto en Store OS" }));
+    fireEvent.click(screen.getByRole("button", { name: "+ Crear nuevo producto" }));
+    const sheet = screen.getByRole("dialog", { name: "Nuevo producto" });
+    expect(within(sheet).getByLabelText("Nombre")).toHaveValue(commercialName);
+    fireEvent.click(within(sheet).getByRole("button", { name: "Crear producto" }));
+    await waitFor(() => expect(upsertProduct).toHaveBeenCalledOnce());
+
+    expect(screen.getByLabelText("Producto del ticket")).toHaveValue(commercialName);
+    fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
+    await waitFor(() => expect(upsertPurchase).toHaveBeenCalledOnce());
+    expect(upsertPurchase.mock.calls[0][0].lines[0]).toMatchObject({ name: commercialName, unitCost: 80 });
+    expect(upsertPurchase.mock.calls[0][0].lines[0].productId).toBeTruthy();
+  });
+
   it("prefills the ticket field from the product only when the line has no text", async () => {
     const value = ticketPurchase();
     value.lines[0] = { ...value.lines[0], name: "" };
