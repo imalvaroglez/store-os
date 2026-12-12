@@ -114,8 +114,7 @@ describe("PackagingSheet (#253)", () => {
     const bolsas = screen.getByDisplayValue("4");
     expect(bolsas).toBeTruthy();
     expect(screen.getAllByDisplayValue("1")).toHaveLength(2); // rosa ×1 y moño ×1
-    fireEvent.click(screen.getByRole("button", { name: "Consumir materiales" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirmar" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar preparación" }));
     expect(await screen.findByText(/Consumo registrado/)).toBeTruthy();
     expect(mocks.consumeSupply).toHaveBeenCalledTimes(3);
     const calls = mocks.consumeSupply.mock.calls;
@@ -128,8 +127,7 @@ describe("PackagingSheet (#253)", () => {
     state.expenses.push(supplyExpense("exp_bolsas", 2, "Bolsas")); // sugerencia pide 4
     state.expenses.push(supplyExpense("exp_rosa", 10, "Bolsas rosa"));
     render(<ToastProvider><PackagingSheet order={iconicOrder(4)} onClose={() => {}} /></ToastProvider>);
-    fireEvent.click(screen.getByRole("button", { name: "Consumir materiales" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirmar" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar preparación" }));
     expect(await screen.findByText(/no se pudieron consumir/)).toBeTruthy();
     expect(screen.getByText("solo hay 2 disponibles")).toBeTruthy();
     expect(mocks.consumeSupply).toHaveBeenCalledTimes(1); // solo la rosa
@@ -141,8 +139,7 @@ describe("PackagingSheet (#253)", () => {
     state.expenses.push(supplyExpense("exp_rosa", 10, "Bolsas rosa"));
     render(<ToastProvider><PackagingSheet order={iconicOrder(2)} onClose={() => {}} /></ToastProvider>);
     expect(screen.getByText(/\(sin suministro\)/)).toBeTruthy(); // hint del moño antes de consumir
-    fireEvent.click(screen.getByRole("button", { name: "Consumir materiales" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirmar" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar preparación" }));
     expect(await screen.findByText(/no se pudieron consumir/)).toBeTruthy();
     // Bolsa y rosa se consumen; el moño (sin vincular) queda como problema listado.
     expect(mocks.consumeSupply).toHaveBeenCalledTimes(2);
@@ -153,16 +150,14 @@ describe("PackagingSheet (#253)", () => {
     state.expenses.push(supplyExpense("exp_bolsas", 100, "Bolsas"));
     state.expenses.push(supplyExpense("exp_rosa", 10, "Bolsas rosa"));
     render(<ToastProvider><PackagingSheet order={iconicOrder(4)} onClose={() => {}} /></ToastProvider>);
-    fireEvent.click(screen.getByRole("button", { name: "Consumir materiales" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirmar" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar preparación" }));
     // El moño (sin vincular) falla: bolsa y rosa se consumieron.
     expect(await screen.findByText(/no se pudieron consumir/)).toBeTruthy();
     expect(mocks.consumeSupply).toHaveBeenCalledTimes(2);
     // Reintento: nada nuevo debe consumirse — solo se re-procesa el moño.
-    fireEvent.click(screen.getByRole("button", { name: "Consumir materiales" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirmar" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar preparación" }));
     // El botón vuelve a su texto cuando run() terminó.
-    await screen.findByText("Consumir materiales");
+    await screen.findByText("Confirmar preparación");
     expect(mocks.consumeSupply).toHaveBeenCalledTimes(2);
   });
 
@@ -201,5 +196,173 @@ describe("PackagingSheet (#253)", () => {
     state.stores[0] = { ...state.stores[0], packaging: undefined };
     render(<ToastProvider><PackagingSheet order={iconicOrder(3)} onClose={() => {}} /></ToastProvider>);
     expect(screen.getByText(/Productos → Empaques/)).toBeTruthy();
+  });
+});
+
+// #427 — one-confirmation preparation: a single button consumes; retries after
+// an ambiguous/partial failure reuse the SAME deterministic consumption id (the
+// transaction dedupes by id) and consumptions carry materialId.
+describe("PackagingSheet preparación una-confirmación (#427)", () => {
+  it("un solo botón confirma y consume con id determinista y materialId", async () => {
+    state.expenses.push(supplyExpense("exp_bolsas", 100, "Bolsas"));
+    state.expenses.push(supplyExpense("exp_rosa", 10, "Bolsas rosa"));
+    state.stores[0].packaging!.materials = state.stores[0].packaging!.materials.map((m) =>
+      m.id === "m_mono" ? { ...m, supplyExpenseId: "exp_mono" } : m
+    );
+    state.expenses.push(supplyExpense("exp_mono", 96, "Moñitos"));
+    render(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar preparación" }));
+    expect(await screen.findByText(/Consumo registrado/)).toBeTruthy();
+    const calls = mocks.consumeSupply.mock.calls;
+    expect(calls[0][1]).toMatchObject({ quantity: 1, orderId: "order_pk", materialId: "m_bolsa" });
+    expect(calls[0][1].id).toBe("prep-order_pk-m_bolsa-0");
+    expect(calls[1][1].id).toBe("prep-order_pk-m_rosa-0");
+    expect(calls[2][1].id).toBe("prep-order_pk-m_mono-0");
+  });
+
+  it("reintento tras fallo reutiliza el mismo id (deduplicable por transacción)", async () => {
+    state.expenses.push(supplyExpense("exp_bolsas", 100, "Bolsas"));
+    state.expenses.push(supplyExpense("exp_rosa", 10, "Bolsas rosa"));
+    render(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar preparación" }));
+    expect(await screen.findByText(/no se pudieron consumir/)).toBeTruthy(); // moño sin vincular
+    const firstId = mocks.consumeSupply.mock.calls[0][1].id;
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar preparación" }));
+    await screen.findByText("Confirmar preparación");
+    // Bolsa NO se reconsume en este reintento (ya consumida en la sesión).
+    expect(mocks.consumeSupply).toHaveBeenCalledTimes(2);
+    expect(mocks.consumeSupply.mock.calls[0][1].id).toBe(firstId);
+  });
+
+  it("muestra el costo real estimado al confirmar con la advertencia de reparto de centavos", () => {
+    state.expenses.push({ ...supplyExpense("exp_bolsas", 600, "Bolsas"), amount: 341 });
+    state.expenses.push(supplyExpense("exp_rosa", 10, "Bolsas rosa"));
+    render(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>);
+    expect(screen.getByText(/Costo real al confirmar/i)).toBeTruthy();
+    expect(screen.getByText(/puede variar un centavo/i)).toBeTruthy();
+  });
+
+  // QA14 bloqueante 2 — el estimado debe seguir las unidades EDITABLES, no la
+  // sugerencia: con 1 centavo por unidad y 3 capturadas, ≈ $0.03.
+  it("el estimado sigue las unidades capturadas, no la sugerencia", () => {
+    state.expenses.push({ ...supplyExpense("exp_bolsas", 600, "Bolsas"), amount: 6 }); // $0.06/600 = 1¢ c/u
+    state.expenses.push(supplyExpense("exp_rosa", 10, "Bolsas rosa"));
+    render(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>);
+    const units = screen.getAllByDisplayValue("1")[0] as HTMLInputElement; // bolsa perPiece (primera línea)
+    fireEvent.change(units, { target: { value: "3" } });
+    // Total con lo capturado: bolsa 3×$0.01 + rosa $1.50 + moño est. $0.43 = $1.96
+    // (con la sugerencia fija sería $1.94: el defecto reportado por QA14).
+    const estimate = screen.getByText((_, el) => el?.tagName === "P" && Boolean(el.textContent?.includes("Costo real al confirmar")));
+    expect(estimate.textContent).toContain("$1.96");
+  });
+
+  // QA14 bloqueante 1 (F3) — reintento ambiguo con estado refrescado: la
+  // primera unidad quedó comprometida en el suministro pero la respuesta se
+  // perdió; tras el refresco, confirmar de nuevo NO debe volver a cargarla.
+  it("reintento tras resultado ambiguo con estado refrescado NO cobra dos veces", async () => {
+    const expense = supplyExpense("exp_bolsas", 100, "Bolsas");
+    state.expenses.push(expense);
+    state.expenses.push(supplyExpense("exp_rosa", 10, "Bolsas rosa"));
+    // La transacción comprometió la unidad y la respuesta se perdió.
+    mocks.consumeSupply.mockImplementationOnce((_exp, payload) => {
+      const committed = {
+        ...expense,
+        supply: {
+          ...expense.supply!,
+          consumptions: [
+            ...expense.supply!.consumptions,
+            { id: payload.id, at: "2026-12-12T00:00:00.000Z", by: "uid_fer", quantity: payload.quantity, orderId: payload.orderId, materialId: payload.materialId },
+          ],
+        },
+      };
+      mocks.state = { ...mocks.state!, expenses: mocks.state!.expenses.map((e) => (e.id === expense.id ? committed : e)) };
+      return Promise.reject(new Error("timeout"));
+    });
+    const view = render(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar preparación" }));
+    expect(await screen.findByText(/no se pudieron consumir/)).toBeTruthy();
+    // El store refresca el estado (moño sin vincular sigue como problema).
+    view.rerender(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>);
+    const bolsasCalls = () => mocks.consumeSupply.mock.calls.filter((c) => c[1].materialId === "m_bolsa");
+    expect(bolsasCalls()).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar preparación" }));
+    await screen.findByText("Confirmar preparación");
+    expect(bolsasCalls()).toHaveLength(1); // la bolsa comprometida NO se vuelve a cargar
+  });
+
+  // Devolución Testing r3 (F3) — bloqueo 2: una continuación parcial válida
+  // (5 requeridas, 3 ya consumidas, 2 capturadas) debe consumir las 2,
+  // no omitirlas con «Nada que consumir.».
+  it("continuación parcial: consume lo pendiente capturado aunque ya existan consumos", async () => {
+    const expense = {
+      ...supplyExpense("exp_bolsas", 100, "Bolsas"),
+      supply: {
+        quantityInitial: 100,
+        consumptions: [
+          { id: "c_prev", at: "2026-12-11T00:00:00.000Z", by: "u", quantity: 3, orderId: "order_pk", materialId: "m_bolsa" },
+        ],
+      },
+    };
+    state.expenses.push(expense as LooseExpense);
+    state.expenses.push(supplyExpense("exp_rosa", 10, "Bolsas rosa"));
+    state.stores[0].packaging!.materials = state.stores[0].packaging!.materials.map((m) =>
+      m.id === "m_mono" ? { ...m, supplyExpenseId: "exp_mono" } : m
+    );
+    state.expenses.push(supplyExpense("exp_mono", 96, "Moñitos"));
+    render(<ToastProvider><PackagingSheet order={iconicOrder(5)} onClose={() => {}} /></ToastProvider>);
+    // El formulario arranca con las 2 pendientes (5 − 3).
+    expect(screen.getByDisplayValue("2")).toBeTruthy();
+    expect(screen.getByText(/ya consumidos 3/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar preparación" }));
+    await screen.findByText(/Consumo registrado/);
+    const bolsas = mocks.consumeSupply.mock.calls.filter((c) => c[1].materialId === "m_bolsa");
+    expect(bolsas).toHaveLength(1);
+    expect(bolsas[0][1].quantity).toBe(2); // consume exactamente lo pendiente
+    expect(screen.queryByText("Nada que consumir.")).toBeNull();
+  });
+
+  // Devolución Testing r3 (F3) — bloqueo 1: un costo no verificable nunca se
+  // muestra como «≈ $0.00»; el estimado se declara No disponible.
+  it("costo no verificable: el estimado dice No disponible, no ≈ $0.00", () => {
+    state.expenses.push(supplyExpense("exp_bolsas", 600, "Bolsas"));
+    state.stores[0].packaging!.materials = [
+      { id: "m_bolsa", name: "Bolsa transparente", estimatedCost: 0.5, supplyExpenseId: "exp_bolsas" },
+      { id: "m_caja", name: "Caja sin costo", estimatedCost: undefined, supplyExpenseId: undefined },
+    ];
+    state.stores[0].packaging!.byTier = {
+      t_iconic: { perPiece: [{ materialId: "m_bolsa", units: 1 }], perOrder: [{ materialId: "m_caja", units: 1 }] },
+    };
+    render(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>);
+    const estimate = screen.getByText((_, el) => el?.tagName === "P" && Boolean(el.textContent?.includes("Costo real al confirmar")));
+    expect(estimate.textContent).toContain("No disponible");
+    expect(estimate.textContent).not.toContain("$0.00");
+  });
+
+  // Devolución Testing r4 (F3/UX) — un material sin lote vinculado es solo
+  // planeación: el texto previo a confirmar NO puede prometer que «el cargo
+  // real saldrá del suministro» para él; debe declarar que no genera cargo.
+  it("material sin suministro vinculado: el panel declara que no genera cargo al confirmar", () => {
+    state.expenses.push(supplyExpense("exp_bolsas", 600, "Bolsas"));
+    state.stores[0].packaging!.materials = [
+      { id: "m_bolsa", name: "Bolsa transparente", estimatedCost: 0.5, supplyExpenseId: "exp_bolsas" },
+      { id: "m_caja", name: "Caja sin costo", estimatedCost: undefined, supplyExpenseId: undefined },
+    ];
+    state.stores[0].packaging!.byTier = {
+      t_iconic: { perPiece: [{ materialId: "m_bolsa", units: 1 }], perOrder: [{ materialId: "m_caja", units: 1 }] },
+    };
+    render(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>);
+    const estimate = screen.getByText((_, el) => el?.tagName === "P" && Boolean(el.textContent?.includes("Costo real al confirmar")));
+    expect(estimate.textContent).not.toContain("el cargo real saldrá del suministro al confirmar");
+    expect(estimate.textContent).toContain("no generan cargo al confirmar");
+  });
+
+  // Variante con estimado conocido pero un material capturado sin vínculo:
+  // la aclaración de planeación debe aparecer también en la rama conocida.
+  it("estimado conocido + material sin vínculo: también aclara que ese material no genera cargo", () => {
+    state.expenses.push(supplyExpense("exp_bolsas", 100, "Bolsas"));
+    state.expenses.push(supplyExpense("exp_rosa", 10, "Bolsas rosa"));
+    render(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>); // moño sin vincular
+    const estimate = screen.getByText((_, el) => el?.tagName === "P" && Boolean(el.textContent?.includes("Costo real al confirmar")));
+    expect(estimate.textContent).toContain("no generan cargo al confirmar");
   });
 });

@@ -1067,6 +1067,10 @@ export type SupplyConsumption = {
   by: string;
   quantity: number;
   orderId?: string;
+  /** #427 — packaging material this consumption was suggested for, so
+   * per-material attribution survives materials sharing one supply lot.
+   * Legacy consumptions without it keep the per-lot attribution. */
+  materialId?: string;
   /** Optional split across the order's lines (manual, exact, Σ = charge). */
   allocations?: Array<{ lineId: string; amountCents: number }>;
 };

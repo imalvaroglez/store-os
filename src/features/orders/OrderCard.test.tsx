@@ -465,3 +465,83 @@ describe("OrderCard — pedido convertido a punto de venta (#524)", () => {
     expect(screen.queryByText(/se administra en Puntos de venta/i)).toBeNull();
   });
 });
+
+// #427 — the Preparación block: visible status, suggested pending materials
+// with planning estimate, one «Preparar pedido» action, and the profit caveat
+// while packaging is still pending.
+describe("bloque Preparación (#427)", () => {
+  const prepOrder: Order = { ...order, orderStatus: "confirmed", items: [{ productName: "Anillo Alessandra", quantity: 1, unitPrice: 120, subtotal: 120, priceTier: "t_retail" }] };
+
+  beforeEach(() => {
+    activeStore.packaging = {
+      materials: [{ id: "m_bolsa", name: "Bolsa transparente", estimatedCost: 0.57, supplyExpenseId: "e_sup" }],
+      byTier: { t_retail: { perPiece: [{ materialId: "m_bolsa", units: 1 }], perOrder: [] } },
+    };
+    (state as { expenses?: unknown[] }).expenses = [{
+      id: "e_sup", storeId: "s1", amount: 341, date: "2026-11-08", description: "Bolsas", category: "supplies",
+      supply: { quantityInitial: 600, consumptions: [] },
+      createdAt: "2026-11-08", updatedAt: "2026-11-08",
+    }];
+  });
+
+  it("muestra Preparación pendiente con material sugerido, estimado y botón Preparar pedido", () => {
+    render(<ToastProvider><OrderCard order={prepOrder} onEdit={() => {}} /></ToastProvider>);
+    expect(screen.getByText("Preparación")).toBeTruthy();
+    expect(screen.getByText(/Pendiente/)).toBeTruthy();
+    expect(screen.getByText(/1 × Bolsa transparente/)).toBeTruthy();
+    expect(screen.getByText(/Materiales estimados/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Preparar pedido" })).toBeTruthy();
+    expect(screen.getByText(/No incluye empaques pendientes/)).toBeTruthy();
+  });
+
+  it("con todo consumido queda Registrada sin advertencia ni botón de preparar", () => {
+    (state as { expenses?: { supply?: { consumptions?: unknown[] } }[] }).expenses![0].supply!.consumptions = [
+      { id: "c1", at: "2026-11-08", by: "u", quantity: 1, orderId: "o1", materialId: "m_bolsa" },
+    ];
+    render(<ToastProvider><OrderCard order={prepOrder} onEdit={() => {}} /></ToastProvider>);
+    expect(screen.getByText(/Registrada/)).toBeTruthy();
+    expect(screen.queryByText(/No incluye empaques pendientes/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Preparar pedido" })).toBeNull();
+  });
+
+  it("#427 F3: con material pendiente sin costo, el estimado se marca incompleto y nunca se presenta como total exacto", () => {
+    // Mezcla: bolsa con suministro (costo conocido) + caja capturada sin
+    // suministro vinculado ni costo de planeación (desconocido). La tarjeta
+    // no debe prometer un total completo: «desconocido» no es cero.
+    activeStore.packaging = {
+      materials: [
+        { id: "m_bolsa", name: "Bolsa transparente", estimatedCost: 0.57, supplyExpenseId: "e_sup" },
+        { id: "m_caja", name: "Caja", supplyExpenseId: "e_inexistente" },
+      ],
+      byTier: {
+        t_retail: {
+          perPiece: [{ materialId: "m_bolsa", units: 1 }],
+          perOrder: [{ materialId: "m_caja", units: 1 }],
+        },
+      },
+    } as never;
+    render(<ToastProvider><OrderCard order={prepOrder} onEdit={() => {}} /></ToastProvider>);
+    const estimate = screen.getByText(/Materiales estimados/i).closest("p");
+    expect(estimate).not.toBeNull();
+    // Muestra el subtotal conocido con la marca explícita de incompletitud.
+    expect(estimate).toHaveTextContent(/al menos/i);
+    expect(estimate).toHaveTextContent(/\$/);
+    expect(estimate).not.toHaveTextContent(/^\s*Materiales estimados:\s*\$[\d,.]+\s*$/);
+    expect(screen.getByText(/1 × Caja/)).toBeTruthy();
+  });
+
+  it("#427 F3: con todo el material pendiente sin costo, no se muestra un total de $0.00", () => {
+    // Todo desconocido: no hay cifra que mostrar como total — la
+    // incompletitud es visible, no sustituida por cero.
+    activeStore.packaging = {
+      materials: [{ id: "m_caja", name: "Caja" }],
+      byTier: { t_retail: { perPiece: [{ materialId: "m_caja", units: 1 }], perOrder: [] } },
+    } as never;
+    render(<ToastProvider><OrderCard order={prepOrder} onEdit={() => {}} /></ToastProvider>);
+    expect(screen.getByText(/1 × Caja/)).toBeTruthy();
+    // Unknown is never zero: no amount is presented as the estimate.
+    const estimate = screen.getByText(/Materiales estimados/i).closest("p");
+    expect(estimate).toHaveTextContent(/No disponible/);
+    expect(estimate?.querySelector(".tnum")).toBeNull();
+  });
+});
