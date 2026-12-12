@@ -1,3 +1,4 @@
+import { LOOPBACK_CHROMIUM_ARGS } from "./scripts/firebase-emulator-policy.mjs";
 import { defineConfig } from "@playwright/test";
 
 // Refresh-hard-reload suite (docs/superpowers/specs/refresh-hard-reload-design.md).
@@ -14,6 +15,7 @@ export default defineConfig({
   workers: 1,
   fullyParallel: false,
   use: {
+    launchOptions: { args: LOOPBACK_CHROMIUM_ARGS },
     baseURL: "http://localhost:4320",
     viewport: { width: 390, height: 844 },
     // Fail fast with a located error instead of hanging until the test timeout.
