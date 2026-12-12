@@ -570,6 +570,20 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     expect(campo).toHaveFocus();
   });
 
+  it("#670: el rechazo por nombre ocupado muestra en pantalla el punto que lo sostiene", async () => {
+    state.points = [{ id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro",
+      active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW }];
+    mocks.renamePoint.mockRejectedValueOnce(
+      new PointNameTakenError("Ya existe un punto activo con ese nombre: «Mostrador centro»."));
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Editar punto" }));
+    fireEvent.change(screen.getByLabelText(/Nombre del punto/), { target: { value: "Mostrador principal" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+    expect(await screen.findByText("Ya existe un punto activo con ese nombre: «Mostrador centro»."))
+      .toBeInTheDocument();
+  });
+
   it("#611: al reabrir «Nuevo punto» no queda un motivo viejo tras crear con éxito", async () => {
     mount();
     mocks.savePoint.mockRejectedValueOnce(new Error("network down"));

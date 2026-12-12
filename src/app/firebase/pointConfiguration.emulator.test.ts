@@ -366,9 +366,9 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#670 desactivar y reactiv
     await seedPoint(b, "Vitrina doble", { active: false, deactivatedAt: NOW });
     await seedCorte(a, "corte_cfg-react", 0);
 
-    // b's name is taken by the active a.
+    // b's name is taken by the active a, and the refusal names the holder.
     await expect(call(operator.app, "savePointIdentity", { action: "reactivate", storeId: STORE, pointId: b }))
-      .rejects.toMatchObject({ code: "functions/already-exists" });
+      .rejects.toMatchObject({ code: "functions/already-exists", message: expect.stringContaining("«Vitrina doble»") });
     expect((await pointData(b))?.active).toBe(false);
 
     // Deactivate a (clean) and now b can come back, keeping its history.

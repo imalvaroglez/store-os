@@ -174,8 +174,13 @@ export const savePointIdentity = onCall(
           // #670 (UX r2): the refusal names the point that holds the name,
           // so the operator can resolve it instead of guessing.
           if (conflicting) {
-            const holder = typeof conflicting.get("name") === "string" ? conflicting.get("name") : "";
-            throw new HttpsError("already-exists", `Ya existe un punto activo con ese nombre.`);
+            const holder = typeof conflicting.get("name") === "string" ? conflicting.get("name").trim() : "";
+            throw new HttpsError(
+              "already-exists",
+              holder
+                ? `Ya existe un punto activo con ese nombre: «${holder}».`
+                : `Ya existe un punto activo con ese nombre.`,
+            );
           }
         }
 

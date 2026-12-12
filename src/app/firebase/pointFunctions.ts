@@ -31,8 +31,10 @@ export function pointIdentityRefusal(error: unknown, fallback: string): string {
 }
 
 export class PointNameTakenError extends Error {
-  constructor() {
-    super("Ya existe un punto activo con ese nombre.");
+  // #670: carries the holder's name when the callable gave it (message
+  // already stripped of the HTTP status suffix), else the generic refusal.
+  constructor(message?: string) {
+    super(message || "Ya existe un punto activo con ese nombre.");
   }
 }
 
@@ -55,7 +57,9 @@ export async function savePointIdentityTrusted(input: PointIdentityInput): Promi
     return (await call(input)).data;
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "functions/already-exists") {
-      throw new PointNameTakenError();
+      const { message } = error as { message?: unknown };
+      const reason = typeof message === "string" ? message.replace(/\s*\[\d+\]\s*$/, "").trim() : "";
+      throw new PointNameTakenError(reason && reason !== "already-exists" ? reason : undefined);
     }
     throw error;
   }
