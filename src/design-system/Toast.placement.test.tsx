@@ -20,6 +20,24 @@ function FireToasts({ messages }: { messages: Array<{ kind: "success" | "error" 
 }
 
 describe("Toast colocación (#664)", () => {
+  it("ignora avisos asíncronos enviados al proveedor después de desmontarlo", () => {
+    let sendLateToast!: ReturnType<typeof useToast>["success"];
+    function CaptureToastApi() {
+      sendLateToast = useToast().success;
+      return null;
+    }
+
+    const view = render(<ToastProvider><CaptureToastApi /></ToastProvider>);
+    view.unmount();
+    const timeout = vi.spyOn(window, "setTimeout");
+    try {
+      sendLateToast("Guardado después de salir");
+      expect(timeout).not.toHaveBeenCalled();
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
   it("mueve el aviso fuera de la hoja modal para dejar visibles sus campos", async () => {
     const originalRect = HTMLElement.prototype.getBoundingClientRect;
     HTMLElement.prototype.getBoundingClientRect = function () {
