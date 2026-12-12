@@ -10,10 +10,10 @@ import type { Order, OrderPayment, Purchase } from "../../types";
 const { state, activeStore, holder } = vi.hoisted(() => ({
   state: { customers: [{ id: "c1", storeId: "s1", name: "Sofía" }], products: [], purchases: [] as Purchase[], expenses: [] },
   activeStore: { name: "Olivia" } as { name: string; packaging?: unknown },
-  holder: { upsertOrder: vi.fn(), registerOrderPayment: vi.fn(), payments: [] as OrderPayment[] },
+  holder: { upsertOrder: vi.fn(), registerOrderPayment: vi.fn(), payments: [] as OrderPayment[], loadOrderPayments: vi.fn(async () => {}) },
 }));
 vi.mock("../../app/StoreProvider", () => ({
-  useStore: () => ({ upsertOrder: holder.upsertOrder, registerOrderPayment: holder.registerOrderPayment, activeStore, state, payments: holder.payments, loadOrderPayments: async () => {} }),
+  useStore: () => ({ upsertOrder: holder.upsertOrder, registerOrderPayment: holder.registerOrderPayment, activeStore, state, payments: holder.payments, loadOrderPayments: holder.loadOrderPayments }),
 }));
 const order: Order = { id: "o1", storeId: "s1", customerId: "c1", items: [{ productName: "Anillo", quantity: 1, unitPrice: 1.25, subtotal: 1.25 }], deposit: 0, orderStatus: "asked", paymentStatus: "unpaid", createdAt: "2026-01-01", updatedAt: "" };
 
@@ -562,5 +562,31 @@ describe("#791 cancelled card: gross Total recibido, Devuelto and refund badge",
     expect(screen.getByText("Por devolver").parentElement).toHaveTextContent("$900.00");
     expect(screen.getByText("Pagado")).toBeInTheDocument();
     expect(screen.queryByText("Devolución parcial")).toBeNull();
+  });
+
+  // #791 r3 (devolución de Testing): mientras el historial de devoluciones está
+  // pendiente o fallido, la tarjeta NO infiere la insignia desde paymentStatus —
+  // «unknown ≠ known»: nunca vocabulario de anticipo sobre un cancelado sin
+  // evidencia verificada.
+  it("con carga fallida del historial muestra insignia neutra, nunca «Anticipo parcial»", async () => {
+    holder.payments = [];
+    holder.loadOrderPayments.mockRejectedValueOnce(new Error("offline"));
+    render(<ToastProvider><OrderCard order={cancelledWith(70000)} onEdit={() => {}} /></ToastProvider>);
+
+    expect(screen.queryByText("Anticipo parcial")).toBeNull();
+    // Insignia neutra + importes del desglose comparten el estado no disponible.
+    await waitFor(() => expect(screen.getAllByText("No disponible").length).toBeGreaterThanOrEqual(2));
+    expect(screen.queryByText("Devolución parcial")).toBeNull();
+    // La fila «Devuelto» del desglose siempre existe; la INSIGNIA no debe ser
+    // la de devolución: junto a «Cancelado» sólo queda la neutra.
+    expect(screen.getAllByText("Devuelto").length).toBe(1);
+  });
+
+  it("durante la carga inicial tampoco muestra vocabulario de adeudo en un cancelado", () => {
+    holder.payments = [];
+    render(<ToastProvider><OrderCard order={cancelledWith(70000)} onEdit={() => {}} /></ToastProvider>);
+
+    expect(screen.queryByText("Anticipo parcial")).toBeNull();
+    expect(screen.queryByText("Sin anticipo")).toBeNull();
   });
 });

@@ -254,8 +254,12 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
           ) : !isConverted ? (
             /* #791: a cancelled card describes its refund state — debt
                vocabulary («Sin anticipo», «Anticipo parcial») erased the
-               history of money that did come in and went back out. */
-            status === "cancelled" && !refundBreakdownUnavailable && (refundView?.refundedCents ?? 0) > 0 ? (
+               history of money that did come in and went back out. While the
+               refund history is pending or failed the badge stays neutral:
+               unknown is never presented as known payment state. */
+            status === "cancelled" && refundBreakdownUnavailable ? (
+              <Badge tone="neutral">{refundBreakdownPlaceholder}</Badge>
+            ) : status === "cancelled" && (refundView?.refundedCents ?? 0) > 0 ? (
               <Badge tone={refundView && refundView.pendingRefundCents > 0 ? "warning" : "neutral"}>
                 {refundView && refundView.pendingRefundCents > 0 ? "Devolución parcial" : "Devuelto"}
               </Badge>
