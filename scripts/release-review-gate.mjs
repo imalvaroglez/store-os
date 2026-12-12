@@ -40,6 +40,14 @@ export function dedupeMergedPulls(entries) {
   return [...latestByNumber.values()];
 }
 
+export function validateDirectCommits(commits) {
+  for (const commit of commits) {
+    if (!isNonProductReleasePull(commit.files)) {
+      throw new Error(`commits directos no autorizados: ${commit.sha} contiene archivos fuera de la lista permitida de documentación/metadatos.`);
+    }
+  }
+}
+
 export function changedFilesFromNameStatus(output) {
   const tokens = String(output).split("\0").filter(Boolean);
   const files = [];
@@ -197,8 +205,9 @@ async function pullReviews(repository, number) {
   }
 }
 
-function mergedPulls(range) {
-  const output = execFileSync("git", ["log", "--first-parent", "--merges", "--format=%H%x09%P%x09%s", range], { encoding: "utf8" });
+export function mergedPulls(range, cwd) {
+  const gitOpts = { encoding: "utf8", ...(cwd ? { cwd } : {}) };
+  const output = execFileSync("git", ["log", "--first-parent", "--merges", "--format=%H%x09%P%x09%s", range], gitOpts);
   const entries = [];
   for (const line of output.split("\n").filter(Boolean)) {
     const [mergeSha, parentText, subject] = line.split("\t");
@@ -207,8 +216,11 @@ function mergedPulls(range) {
     if (!match || parents.length !== 2) fail(`no se pudo asociar el merge a una PR/head SHA: ${line}`);
     entries.push({ number: Number(match[1]), mergeSha, headSha: parents[1] });
   }
-  const directCommits = execFileSync("git", ["log", "--first-parent", "--no-merges", "--format=%H %s", range], { encoding: "utf8" }).trim();
-  if (directCommits) fail("el lote contiene commits de main sin un merge de PR verificable.");
+  const directCommits = execFileSync("git", ["log", "--first-parent", "--no-merges", "--format=%H", range], gitOpts).trim().split("\n").filter(Boolean).map((sha) => ({
+    sha,
+    files: changedFilesFromNameStatus(execFileSync("git", ["diff", "--name-status", "--find-renames", "-z", `${sha}^`, sha], gitOpts)),
+  }));
+  validateDirectCommits(directCommits);
   return dedupeMergedPulls(entries);
 }
 

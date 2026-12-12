@@ -1,7 +1,9 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { changedFilesFromNameStatus, dedupeMergedPulls, evaluateReleaseReviewGate, financialClassForPullData, financialClassesFromReview, isNonProductReleasePull, linkedIssueNumbers, type ReleasePullRequest } from "../../scripts/release-review-gate.mjs";
+import { changedFilesFromNameStatus, dedupeMergedPulls, evaluateReleaseReviewGate, financialClassForPullData, financialClassesFromReview, isNonProductReleasePull, linkedIssueNumbers, mergedPulls, validateDirectCommits, type ReleasePullRequest } from "../../scripts/release-review-gate.mjs";
 
 const headSha = "a".repeat(40);
 let nextReviewId = 1;
@@ -66,6 +68,69 @@ describe("release review gate", () => {
     ]);
     expect(isNonProductReleasePull(files)).toBe(false);
     expect(isNonProductReleasePull([{ status: "modified", filename: "docs/runbook.md" }])).toBe(true);
+  });
+
+  // #317: ordinary windows merge `chore(release)` bumps as direct first-parent
+  // commits on main; the gate must exempt exactly those and stay fail-closed
+  // for any other direct commit.
+  describe("mergedPulls ante commits directos de main", () => {
+    function initRepo() {
+      const dir = mkdtempSync(join(tmpdir(), "gate-317-"));
+      const git = (args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" });
+      git(["init", "-q", "-b", "main"]);
+      git(["config", "user.email", "gate@example.test"]);
+      git(["config", "user.name", "Gate Test"]);
+      writeFileSync(join(dir, "package.json"), "{}\n");
+      git(["add", "."]);
+      git(["commit", "-q", "-m", "base"]);
+      return { dir, git };
+    }
+
+    it("exime un bump chore(release) directo junto a PRs verificables", () => {
+      const { dir, git } = initRepo();
+      // A real PR-shaped merge of a product change.
+      git(["checkout", "-q", "-b", "feat/pr-1"]);
+      mkdirSync(join(dir, "src"), { recursive: true });
+      writeFileSync(join(dir, "src", "app.ts"), "export {};\n");
+      git(["add", "."]);
+      git(["commit", "-q", "-m", "feat: product change"]);
+      git(["checkout", "-q", "main"]);
+      git(["merge", "-q", "--no-ff", "-m", "Merge pull request #1 from store/feat-pr-1", "feat/pr-1"]);
+      // A direct release-metadata bump on main's first parent.
+      writeFileSync(join(dir, "package.json"), '{"version":"1.35.0"}\n');
+      git(["add", "."]);
+      git(["commit", "-q", "-m", "chore(release): 1.35.0"]);
+      git(["tag", "release/last", "main~2"]);
+
+      const pulls = mergedPulls("release/last..main", dir);
+      expect(pulls.map((pull) => pull.number)).toEqual([1]);
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    it("falla cerrada ante un commit directo que cambia producto", () => {
+      const { dir, git } = initRepo();
+      mkdirSync(join(dir, "src"), { recursive: true });
+      writeFileSync(join(dir, "src", "app.ts"), "export {};\n");
+      git(["add", "."]);
+      git(["commit", "-q", "-m", "direct product change"]);
+      git(["tag", "release/last", "main~1"]);
+
+      expect(() => mergedPulls("release/last..main", dir)).toThrow(/commits directos no autorizados/);
+      rmSync(dir, { recursive: true, force: true });
+    });
+  });
+
+  it("permite commits directos solo de metadatos autorizados y docs dentro del lote", () => {
+    expect(() => validateDirectCommits([
+      { sha: "release-bump", files: changedFilesFromNameStatus("M\0package.json\0M\0package-lock.json\0M\0src/releases/releases.json\0") },
+      { sha: "release-doc", files: changedFilesFromNameStatus("M\0docs/runbook-release-window.md\0") },
+    ])).not.toThrow();
+  });
+
+  it("rechaza commits directos con cambios de producto aunque también incluyan metadatos", () => {
+    expect(() => validateDirectCommits([
+      { sha: "unauthorized", files: changedFilesFromNameStatus("M\0src/lib/money.ts\0M\0package.json\0") },
+    ])).toThrow(/commits directos no autorizados: .*archivos fuera de la lista permitida/);
   });
 
   it("lee todas las historias citadas en la línea Refs", () => {

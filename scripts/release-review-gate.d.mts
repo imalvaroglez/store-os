@@ -28,6 +28,16 @@ export function financialClassesFromReview(body: string): string[];
 
 export function dedupeMergedPulls<T extends { number: number }>(entries: T[]): T[];
 
+export function validateDirectCommits(commits: Array<{
+  sha: string;
+  files: Array<string | { filename?: string; status?: string }>;
+}>): void;
+
+export function mergedPulls(
+  range: string,
+  cwd?: string,
+): Array<{ number: number; mergeSha: string; headSha: string }>;
+
 export function changedFilesFromNameStatus(output: string): Array<{ status: string; filename: string }>;
 
 export function linkedIssueNumbers(body: string): number[];
