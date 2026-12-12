@@ -75,6 +75,14 @@ Antes de escribir UI, Development define composición, jerarquía, estados y rec
 - Testing usa la issue y el PR para registrar su evidencia. Devuelve los defectos bloqueantes a En progreso con el caso reproducible. Las correcciones viajan en el PR original. Testing promueve a Por liberar con aprobación independiente para el SHA vigente, CI completo en verde y las validaciones explícitas satisfechas.
 - Release consume Por liberar y comprueba que la evidencia sigue vigente. El despliegue ordinario usa GitHub Actions con CI completo, paridad, release guard y verificación de producción. Solo la publicación verificada cierra la historia de producto.
 
+## Resiliencia y eficiencia de la API de GitHub (PO, 2026-12-12)
+
+- Antes de cualquier operación GraphQL, consulta la cuota disponible. Prefiere REST para issues, PR, CI, comentarios, dependencias y evidencia.
+- Evita volcados completos y repetidos del tablero: reutiliza identificadores y snapshots de la memoria compartida y realiza consultas incrementales y específicas. Coordina las operaciones GraphQL entre sesiones para evitar consultas redundantes y agotamiento concurrente.
+- Si GraphQL está agotado, **no esperes su restablecimiento**: registra en la memoria compartida una transición pendiente con issue e identificador del ítem, estado anterior conocido y destino, PR/SHA y evidencia justificativa, fecha, sesión y motivo del aplazamiento. Continúa de inmediato con el trabajo ejecutable, sin temporizadores ni esperas prolongadas.
+- Al comienzo de cada ejecución reconcilia las transiciones pendientes: verifica que la evidencia y el estado siguen vigentes antes de mover, confirma con read-after-write y elimina los pendientes satisfechos.
+- Una limitación administrativa del tablero no es un bloqueo técnico de la historia, y no se declara ejecutado un movimiento no confirmado. Si no queda trabajo ejecutable, concluye la ejecución con los pendientes persistidos para el siguiente ciclo.
+
 ## Cierre de cambios y worktrees
 
 Al comenzar y antes de entregar, comprueba `git status --short --untracked-files=all` y conserva los cambios ajenos. Usa una rama desde `main`, cambios atómicos con mensajes Conventional Commits y sin trailer `Co-Authored-By`. Guarda capturas y evidencia temporal fuera del árbol de código. Si queda trabajo sin commit, deja en issue/PR qué falta, quién lo retoma y la ruta del worktree; si el PR sigue activo, conserva el worktree limpio. Retira worktrees solo después de confirmar que commits, cambios y archivos locales necesarios están a salvo; ante una ruta desaparecida, usa primero `git worktree prune --dry-run --verbose`. En la entrega indica si el worktree queda limpio y conservado, retirado o con trabajo pendiente documentado.
