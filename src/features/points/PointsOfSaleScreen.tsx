@@ -1052,6 +1052,19 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const selectedCutDimensions = [...cutLines, ...(selection?.writeOffs ?? [])];
   const selectedCutEntries = pointEntries.filter((entry) => selectedCutDimensions.some((line) =>
     entry.productId === line.productId && entry.variantId === line.variantId && entry.variantSizeId === line.variantSizeId));
+  // #614: every summary row shares the SELECTION scope. The remaining-units row
+  // is derived from the cut plan's own allocations over the selected entries —
+  // never from the point-wide total, which mixes unrelated dimensions.
+  const cutAllocatedUnits = new Map<string, number>();
+  if (cutPlan) {
+    for (const group of [...cutPlan.saleAllocations, ...cutPlan.writeOffAllocations]) {
+      for (const { entryId, quantity } of group.allocations) {
+        cutAllocatedUnits.set(entryId, (cutAllocatedUnits.get(entryId) ?? 0) + quantity);
+      }
+    }
+  }
+  const cutSelectedRemainingUnits = selectedCutEntries.reduce((sum, entry) =>
+    sum + Math.max(0, entry.quantity - entry.consumedQty - (cutAllocatedUnits.get(entry.id) ?? 0)), 0);
   const cutPhysicalUnits = selectedCutEntries.reduce((sum, entry) => sum + Math.max(0, entry.quantity - entry.consumedQty), 0);
   const cutEligibleUnits = selectedCutEntries
     .filter((entry) => entry.entryDate <= cutDate)
@@ -2904,7 +2917,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               <p>Existencia física actual: {cutPhysicalUnits} {cutPhysicalUnits === 1 ? "pieza" : "piezas"}.</p>
               <p>Elegibles para esta fecha: {cutEligibleUnits} {cutEligibleUnits === 1 ? "pieza" : "piezas"}.</p>
               {cutPlan.errors.length === 0 && (
-                <p>Quedarían {cutPlan.totals.remainingUnits} {cutPlan.totals.remainingUnits === 1 ? "pieza" : "piezas"} tras el corte.</p>
+                <p>Quedarían {cutSelectedRemainingUnits} {cutSelectedRemainingUnits === 1 ? "pieza" : "piezas"} de la selección tras el corte.</p>
               )}
             </>
           )}

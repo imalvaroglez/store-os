@@ -876,7 +876,7 @@ describe("#524 corte en la ficha: captura, resumen vivo y cobro diferido", () =>
     expect(screen.getByText("Venta bruta").closest("div")?.textContent).toContain("500");
     expect(screen.getByText(/Neto para Olivia/).closest("div")?.textContent).toContain("400");
     expect(screen.getByText(/Resultado después de bajas/).closest("div")?.textContent).toContain("100");
-    expect(screen.getByText(/Quedarían 4 piezas tras el corte/)).toBeTruthy();
+    expect(screen.getByText(/Quedarían 4 piezas de la selección tras el corte/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Confirmar corte" }));
     await screen.findByText(/Corte registrado/i);
     expect(mocks.registerPointCut).toHaveBeenCalledTimes(1);
@@ -912,6 +912,26 @@ describe("#524 corte en la ficha: captura, resumen vivo y cobro diferido", () =>
     expect(within(dialog).getByRole("alert").textContent).toMatch(/faltan 2/);
     expect(within(dialog).getByRole("button", { name: "Confirmar corte" })).toBeDisabled();
     expect(mocks.registerPointCut).not.toHaveBeenCalled();
+  });
+
+  it("el renglón de remanente usa el alcance de la selección, no todo el punto (#614)", () => {
+    withPointAndStock();
+    state.pointEntries = [
+      { ...ISSUE_ENTRY, id: "pe-selected-10", quantity: 10, entryDate: "2026-11-01" },
+      { ...ISSUE_ENTRY, id: "pe-other-product-10", productId: "p2", productName: "Otro producto", quantity: 10, entryDate: "2026-11-01" },
+    ];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByLabelText("Seleccionar Reloj Citizen"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Reloj Citizen")[0], { target: { value: "3" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar corte" }));
+
+    const dialogs = screen.getAllByRole("dialog");
+    const dialog = dialogs[dialogs.length - 1];
+    expect(within(dialog).getByText("Existencia física actual: 10 piezas.")).toBeTruthy();
+    expect(within(dialog).getByText("Elegibles para esta fecha: 10 piezas.")).toBeTruthy();
+    // 10 seleccionadas − 3 vendidas = 7 en la selección; el punto entero tendría 17.
+    expect(within(dialog).getByText(/Quedarían 7 piezas de la selección tras el corte/)).toBeTruthy();
   });
 
   it("una captura de solo bajas cuenta la identidad seleccionada aunque no tenga líneas de venta", () => {
