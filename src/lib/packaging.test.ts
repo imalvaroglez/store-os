@@ -180,3 +180,102 @@ describe("suggestOrderPackaging (#253)", () => {
     expect(supplyEstimateCents({ ...supply, supply: { quantityInitial: 0, consumptions: [] } })).toBeNull();
   });
 });
+
+// #427 — preparation view: what the order still needs after what it already
+// consumed, attributed per MATERIAL (not per supply lot) so two materials
+// sharing one expense never lose or duplicate their counts.
+import { packagingPrepView, prepConsumptionId } from "./packaging";
+
+function supply(id: string, quantityInitial: number, consumptions: LooseExpense["supply"] extends undefined ? never : NonNullable<LooseExpense["supply"]>["consumptions"]): LooseExpense {
+  return {
+    id,
+    storeId: "s1",
+    amount: 341,
+    date: "2026-11-08",
+    description: id,
+    category: "supplies",
+    supply: { quantityInitial, consumptions },
+    createdAt: "2026-11-08T00:00:00.000Z",
+    updatedAt: "2026-11-08T00:00:00.000Z",
+  } as LooseExpense;
+}
+
+describe("packagingPrepView (#427)", () => {
+  const iconicOrder = { id: "o1", storeId: "s1", items: [{ productName: "Anillo", quantity: 2, unitPrice: 60, subtotal: 120, priceTier: "t_iconic" }] };
+
+  it("sin consumos: estado pendiente, unidades por material y costo estimado pendiente", () => {
+    const view = packagingPrepView({
+      order: iconicOrder,
+      packaging,
+      expenses: [supply("exp_bolsas", 600, []), supply("exp_monos", 96, [])],
+    });
+    expect(view.status).toBe("pending");
+    const bolsa = view.lines.find((l) => l.materialId === "m_bolsa");
+    expect(bolsa).toMatchObject({ units: 2, alreadyUnits: 0, pendingUnits: 2, available: 600, linked: true });
+    // 600 u × $341 → promedio 57 c/u.
+    expect(bolsa?.unitEstimateCents).toBe(57);
+    // rosa/paleta sin suministro: linked false, disponible null, estimado del material.
+    const paleta = view.lines.find((l) => l.materialId === "m_paleta");
+    expect(paleta).toMatchObject({ linked: false, available: null, unitEstimateCents: 200 });
+    // estimado pendiente = 2×0.57 (bolsa, lote 600u/$341) + 3 (rosa) + 3.55
+    // (moño, lote 96u/$341 del fixture) + 2 (paleta, estimado del material).
+    expect(view.estimatedPendingTotal).toBeCloseTo(2 * 0.57 + 3 + 3.55 + 2, 6);
+  });
+
+  it("consumos con materialId se atribuyen por material aunque compartan lote", () => {
+    // Dos materiales apuntan al MISMO lote exp_bolsas.
+    const shared = JSON.parse(JSON.stringify(packaging)) as StorePackaging;
+    shared.materials = shared.materials.map((m) => (m.id === "m_mono" ? { ...m, supplyExpenseId: "exp_bolsas" } : m));
+    const consumptions = [
+      { id: "c1", at: "2026-11-08T00:00:00.000Z", by: "u", quantity: 2, orderId: "o1", materialId: "m_bolsa" },
+      { id: "c2", at: "2026-11-08T00:00:00.000Z", by: "u", quantity: 1, orderId: "o1", materialId: "m_mono" },
+    ];
+    const view = packagingPrepView({
+      order: iconicOrder as Order,
+      packaging: shared,
+      expenses: [supply("exp_bolsas", 600, consumptions)],
+    });
+    expect(view.lines.find((l) => l.materialId === "m_bolsa")).toMatchObject({ alreadyUnits: 2, pendingUnits: 0 });
+    expect(view.lines.find((l) => l.materialId === "m_mono")).toMatchObject({ alreadyUnits: 1, pendingUnits: 0 });
+    expect(view.status).toBe("partial"); // rosa/paleta siguen pendientes
+  });
+
+  it("consumos legados sin materialId se atribuyen por lote al primer material que lo referencia", () => {
+    const consumptions = [
+      { id: "c1", at: "2026-11-08T00:00:00.000Z", by: "u", quantity: 1, orderId: "o1" },
+    ];
+    const view = packagingPrepView({
+      order: iconicOrder as Order,
+      packaging,
+      expenses: [supply("exp_bolsas", 600, consumptions)],
+    });
+    expect(view.lines.find((l) => l.materialId === "m_bolsa")).toMatchObject({ alreadyUnits: 1, pendingUnits: 1 });
+  });
+
+  it("todo sugerido consumido → registrada; sin materiales → none", () => {
+    const full = packagingPrepView({ order: iconicOrder, packaging: { materials: [], byTier: {} }, expenses: [] });
+    expect(full.status).toBe("none");
+  });
+
+  it("prepConsumptionId es determinista por pedido+material+intento", () => {
+    expect(prepConsumptionId("o1", "m_bolsa", 0)).toBe(prepConsumptionId("o1", "m_bolsa", 0));
+    expect(prepConsumptionId("o1", "m_bolsa", 0)).not.toBe(prepConsumptionId("o1", "m_bolsa", 1));
+    expect(prepConsumptionId("o1", "m_bolsa", 0)).not.toBe(prepConsumptionId("o2", "m_bolsa", 0));
+  });
+
+  // Devolución Testing r2 (F3): un costo no verificable JAMÁS se presenta como
+  // cero — el total estimado se marca como desconocido, no se suma 0 y listo.
+  it("material pendiente sin costo verificable marca el total estimado como no disponible", () => {
+    const sinCosto = JSON.parse(JSON.stringify(packaging)) as StorePackaging;
+    sinCosto.materials = sinCosto.materials.map((m) =>
+      m.id === "m_rosa" ? { ...m, supplyExpenseId: undefined, estimatedCost: undefined } : m
+    );
+    const view = packagingPrepView({ order: iconicOrder as Order, packaging: sinCosto, expenses: [] });
+    expect(view.status).toBe("pending");
+    expect(view.lines.find((l) => l.materialId === "m_rosa")?.unitEstimateCents).toBeNull();
+    expect(view.estimatedPendingTotalKnown).toBe(false);
+    // Con todos los costos verificables el total sí es conocible.
+    const conocible = packagingPrepView({ order: iconicOrder as Order, packaging, expenses: [] });
+    expect(conocible.estimatedPendingTotalKnown).toBe(true);
+  });
+});

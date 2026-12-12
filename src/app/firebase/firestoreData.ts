@@ -207,6 +207,14 @@ export function subscribeCloudState(
           // records. Wait for the server snapshot before publishing readiness;
           // otherwise an offline store switch flashes a false empty workspace.
           if (emptySnapshotFromCacheIsFailure(snap)) return;
+          // #806 (fin:F2): order money must never render an intermediate
+          // value. A FIRST cached snapshot can carry an older doc write (e.g.
+          // an unmaterialized inherited deposit) that shows a transient wrong
+          // RECIBIDO until the server corrects it — so the first orders
+          // publish waits for the server's confirmation. Later cached
+          // snapshots (latency compensation for our own writes) still publish
+          // immediately; other collections keep their offline-first paint.
+          if (name === "orders" && !receivedInitialSnapshot && snap.metadata.fromCache) return;
           const records = snap.docs.map((record) => ({ ...(record.data() as { storeId: string }), id: record.id }));
           currentState = { ...currentState, [name]: records } as AppState;
           if (!receivedInitialSnapshot) {
