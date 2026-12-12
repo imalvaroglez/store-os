@@ -74,7 +74,12 @@ function guardArguments(args, channel) {
     guarded[0] = guardOptions(guarded[0], channel);
   }
   if (guarded[1] && typeof guarded[1] === 'object' && !(guarded[1] instanceof URL)) {
-    guarded[1] = guardOptions(guarded[1], channel);
+    const target = guarded[0] instanceof URL ? guarded[0]
+      : typeof guarded[0] === 'string' ? new URL(guarded[0], 'http://127.0.0.1') : null;
+    const options = target && !guarded[1].path && !guarded[1].socket
+      ? { hostname: target.hostname, port: target.port || (target.protocol === 'https:' ? 443 : 80), ...guarded[1] }
+      : guarded[1];
+    guarded[1] = guardOptions(options, channel);
   }
   return guarded;
 }

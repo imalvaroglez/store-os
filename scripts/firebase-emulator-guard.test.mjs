@@ -110,6 +110,33 @@ test('HTTP requests guard a custom lookup even when a custom Agent creates the c
   assert.equal(observation.addresses, null);
 });
 
+test('HTTP URL overload guards a custom lookup supplied alongside a custom Agent', () => {
+  const script = `
+    import http from 'node:http';
+    const lookup = (_hostname, options, callback) => callback(null, options.all
+      ? [{ address: '198.51.100.8', family: 4 }]
+      : '198.51.100.8', options.all ? undefined : 4);
+    const agent = new http.Agent();
+    agent.createConnection = (options) => {
+      options.lookup(options.hostname, { all: true }, (error, addresses) => {
+        console.log(JSON.stringify({ error: error?.message ?? null, addresses: addresses ?? null }));
+      });
+      throw new Error('synthetic connection intercepted');
+    };
+    try {
+      const request = http.request(new URL('http://localhost/'), { lookup, agent });
+      request.on('error', () => {});
+      request.end();
+    } catch {}
+    process.exit(0);
+  `;
+  const result = guardedProcess(8080, ['-e', script]);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const [observation] = result.stdout.split('\\n').filter(Boolean).map((line) => JSON.parse(line));
+  assert.match(observation?.error ?? '', /non-loopback .*resolved address/);
+  assert.equal(observation.addresses, null);
+});
+
 test('HTTPS requests guard a custom lookup even when a custom Agent creates the connection', () => {
   const script = `
     import https from 'node:https';
