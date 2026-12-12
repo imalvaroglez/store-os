@@ -583,15 +583,12 @@ export function OrderPaymentsSheet({
                   ]}
                 />
               </div>
-              <div>
-                <TextField
-                  label="Fecha de recepción"
-                  type="date"
-                  value={date}
-                  onChange={(e) => setDate(e.target.value)}
-                />
-                <p className="mt-1 text-xs text-on-surface-soft/70">Confirma el día en que recibiste el dinero.</p>
-              </div>
+              <TextField
+                label="Fecha de recepción"
+                type="date"
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+              />
               <TextField
                 label="Nota (opcional)"
                 value={note}

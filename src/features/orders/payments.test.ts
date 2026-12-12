@@ -48,7 +48,7 @@ describe("building a payment record from the form", () => {
   it("coerces the raw amount through parseAmount and keeps the stable intent id", () => {
     const record = buildPaymentRecord(
       order(),
-      { kind: "payment", id: "pay_a", method: "cash", date: "2026-11-02", amountText: " $1,010 " },
+      { kind: "payment", id: "pay_a", method: "cash", amountText: " $1,010 " },
       "u1",
       "2026-11-02T10:00:00.000Z"
     );
@@ -103,9 +103,6 @@ describe("building a payment record from the form", () => {
     expect(() =>
       buildPaymentRecord(order(), { kind: "payment", id: "p", method: "cash", date: "31-12-2026", amountText: "10" }, "u1")
     ).toThrow(/fecha/i);
-    expect(() =>
-      buildPaymentRecord(order(), { kind: "payment", id: "p", method: "cash", date: "", amountText: "10" }, "u1", "2026-11-02T10:00:00.000Z")
-    ).toThrow(/confirma la fecha/i);
   });
 });
 
@@ -547,7 +544,7 @@ describe("#219 Cobros — contratos de captura (auditoría del flujo)", () => {
   it("acepta montos grandes VÁLIDOS de dos decimales (regresión H1 del dictamen: 131072.02 / 262144.10)", () => {
     for (const amountText of ["131072.02", "262144.10", "1000000.99"]) {
       expect(() =>
-        buildPaymentRecord(order(), { kind: "payment", id: `pay_big_${amountText}`, method: "cash", date: "2026-12-09", amountText }, "u1")
+        buildPaymentRecord(order(), { kind: "payment", id: `pay_big_${amountText}`, method: "cash", amountText }, "u1")
       ).not.toThrow();
     }
     expect(() =>

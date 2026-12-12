@@ -17,9 +17,7 @@ import {
   orderBy,
   query,
   runTransaction,
-  serverTimestamp,
   setDoc,
-  Timestamp,
   type DocumentData,
   type Transaction,
   type Unsubscribe,
@@ -60,10 +58,9 @@ import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../feature
 import { DeliveryEvidenceError, deliveryEvidenceError, deliveryValidationError, orderFullyDelivered } from "../../lib/deliveries";
 import { buildManualPriceEvents, priceChangeEvent, type PriceChangeEvent, type RuleChangeEvent } from "../../lib/priceDiagnostics";
 import { buildCloseSnapshot, CloseSourcesConflict, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
-import { paymentDateConfirmationDocId, type HistoricalFinancialAdjustment, type UndatedPaymentDateConfirmation } from "../../lib/monthlyClose";
+import type { HistoricalFinancialAdjustment } from "../../lib/monthlyClose";
 import { validPeriod, type SettlementCloseEvidence } from "../../lib/orderSettlement";
-import { buildProfitDistributionDoc, type ProfitDistributionDoc } from "../../lib/profitDistribution";
-import type { CloseAdjustmentDoc } from "../../lib/closeAdjustments";
+import type { ProfitDistributionDoc } from "../../lib/profitDistribution";
 import {
   INHERITED_DEPOSIT_PAYMENT_ID,
   docReceivedCents,
@@ -76,6 +73,7 @@ import { normalizeEmail, type AppUser } from "./auth";
 import type { AppState, Store, Storefront, Product, ProductVariant, VariantSize, Order, Category, Purchase, OrderPayment, OrderCreditLedgerEntry, LooseExpense, ExpenseAssignment, OrderSaleExpense, SupplyConsumption, StorePackaging, PricingRulesConfig, PricingRule, OrderDelivery, CardPayment, StoreFinancials, PointOfSale } from "../../types";
 import { applyCreditTrusted, releaseCreditTrusted } from "./creditFunctions";
 import { convertOrderTrusted, type ConvertOrderResult } from "./pointFunctions";
+import { authorizeProfitDistributionTrusted, type AuthorizeProfitDistributionInput } from "./profitDistributionFunctions";
 import { IncidentEvidenceError, agreedSolutionStuckReason, incidentEvidenceError, incidentState } from "../../features/orders/incidents";
 import { reconcileIncidentMoney, restitutionReleasedCents } from "../../features/orders/incidentMoney";
 import type { OrderIncident, OrderIncidentEvent, RankingConfirmation, PointEntry, PointOperation } from "../../types";
@@ -592,13 +590,6 @@ export async function loadClosesForStore(storeId: string): Promise<Array<CloseSn
     .sort((a, b) => (a.period < b.period ? -1 : a.period > b.period ? 1 : (a.version ?? 0) - (b.version ?? 0)));
 }
 
-/** #202: read the store-scoped, append-only correction trail for close review. */
-export async function loadCloseAdjustmentsForStore(storeId: string): Promise<CloseAdjustmentDoc[]> {
-  const { db } = getFirebase();
-  const snap = await getDocs(query(collection(db, "closeAdjustments"), where("storeId", "==", storeId)));
-  return snap.docs.map((entry) => ({ ...(entry.data() as CloseAdjustmentDoc), id: entry.id }));
-}
-
 /** #459: the period's authorized profit distributions (history + cap). */
 /** #631 r2: ALL of the store's repartos (any period) — resolving a
  * prior-distribution transfer needs the period it pays out, not just the
@@ -624,57 +615,15 @@ export async function loadProfitDistributions(
     .sort((a, b) => (a.authorizedAt < b.authorizedAt ? -1 : 1));
 }
 
-export class ProfitDistributionHistoryUnavailableError extends Error {
-  readonly cause: unknown;
-
-  constructor(cause?: unknown) {
-    super("Profit distribution history is unavailable");
-    this.name = "ProfitDistributionHistoryUnavailableError";
-    this.cause = cause;
-  }
-}
-
-/** #459: authorize a distribution — IDEMPOTENT per period; rules enforce
- * OWNER-ONLY (same contract as closes).
- * #459 r4 (CRÍTICO): existence is checked with the store-scoped QUERY — a
- * direct get of a not-yet-existing doc makes the rules dereference
- * resource.data on null and EVERY first authorization died with
- * permission-denied (verified by the review's emulator probes). The query
- * also makes a RETRY idempotent in business terms: the period's existing
- * authorization is returned untouched instead of minting a second doc with
- * a fresh timestamp id. */
+/** #632: money authorizations go through the trusted callable, which confirms
+ * the owner, current official close, exact split, pending period cap and
+ * idempotent attempt before creating the append-only record. Rules reject SDK
+ * writes, including those made directly by the owner. */
 export async function authorizeProfitDistribution(
-  doc_: ReturnType<typeof buildProfitDistributionDoc>
+  doc_: AuthorizeProfitDistributionInput
 ): Promise<{ id: string }> {
-  const { db } = getFirebase();
-  // #459 r6: idempotency is per INTENT (the doc id itself is deterministic
-  // in tienda+periodo+intentId). A retry after a lost response re-reads the
-  // existing doc; two LEGITIMATE authorizations — even of the SAME amount —
-  // carry different intents and both write. A same-intent race loses exactly
-  // one writer to the immutable-doc rule and resolves to the winner.
-  const ref = doc(db, "profitDistributions", doc_.id);
-  const existing = await getDoc(ref);
-  if (existing.exists()) return { id: doc_.id };
-  // A new authorization cannot proceed on an unknown period history. Keep this
-  // precondition in the shared persistence helper as well as in the screen.
-  try {
-    await loadProfitDistributions(doc_.storeId, doc_.period);
-  } catch (cause) {
-    throw new ProfitDistributionHistoryUnavailableError(cause);
-  }
-  try {
-    await setDoc(ref, doc_ as unknown as Record<string, unknown>);
-    return { id: doc_.id };
-  } catch (error) {
-    const code = error && typeof error === "object" && "code" in error ? (error as { code?: string }).code : undefined;
-    if (code === "permission-denied") {
-      // The concurrent twin of THIS intent already wrote it (rules: update
-      // false) — the retry contract holds.
-      const winner = await getDoc(ref);
-      if (winner.exists()) return { id: doc_.id };
-    }
-    throw error;
-  }
+  const { storeId, period, closeId, intentId, authorizedAmountCents, split } = doc_;
+  return authorizeProfitDistributionTrusted({ storeId, period, closeId, intentId, authorizedAmountCents, split });
 }
 
 /** #458: read the latest AUTHORIZED close snapshot for a period (if any). */
@@ -809,122 +758,6 @@ export async function loadHistoricalFinancialAdjustments(storeId: string, period
       throw new CloseSourcesConflict();
     }
     return [data as HistoricalFinancialAdjustment];
-  });
-}
-
-/** Read the sparse, append-only owner confirmations that resolve dates for
- * existing undated order receipts. Any malformed or broken revision chain
- * fails the financial source closed. */
-export async function loadUndatedPaymentDateConfirmations(storeId: string): Promise<UndatedPaymentDateConfirmation[]> {
-  const { db } = getFirebase();
-  const snapshot = await getDocsFromServer(query(collection(db, "paymentDateConfirmations"), where("storeId", "==", storeId)));
-  if (snapshot.metadata.hasPendingWrites) throw new CloseSourcesConflict();
-  const groups = new Map<string, UndatedPaymentDateConfirmation[]>();
-  for (const document of snapshot.docs) {
-    const data = document.data() as Record<string, unknown>;
-    const createdAt = data.createdAt instanceof Timestamp ? data.createdAt.toDate().toISOString() : data.createdAt;
-    const row = { ...data, createdAt, id: document.id } as UndatedPaymentDateConfirmation;
-    const key = `${row.orderId}__${row.paymentId}`;
-    const rows = groups.get(key) ?? [];
-    rows.push(row);
-    groups.set(key, rows);
-  }
-  const isDateOnly = (value: unknown): value is string => {
-    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-    const [year, month, day] = value.split("-").map(Number);
-    const date = new Date(Date.UTC(year, month - 1, day));
-    return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
-  };
-  const latest: UndatedPaymentDateConfirmation[] = [];
-  for (const rows of groups.values()) {
-    rows.sort((a, b) => a.revision - b.revision);
-    for (const [index, row] of rows.entries()) {
-      const expectedRevision = index + 1;
-      const previousId = expectedRevision === 1 ? null
-        : paymentDateConfirmationDocId(storeId, row.orderId, row.paymentId, expectedRevision - 1);
-      if (row.id !== paymentDateConfirmationDocId(storeId, row.orderId, row.paymentId, expectedRevision)
-        || row.storeId !== storeId || row.kind !== "payment_date_confirmation"
-        || row.revision !== expectedRevision || row.supersedes !== previousId
-        || typeof row.orderId !== "string" || !row.orderId || typeof row.paymentId !== "string" || !row.paymentId
-        || !Number.isSafeInteger(row.amountCents) || row.amountCents <= 0
-        || !["cash", "transfer", "unknown"].includes(row.method)
-        || !isDateOnly(row.date) || typeof row.evidenceRef !== "string" || !row.evidenceRef.trim() || row.evidenceRef.length > 200
-        || typeof row.createdBy !== "string" || !row.createdBy.trim()
-        || typeof row.createdAt !== "string" || !Number.isFinite(Date.parse(row.createdAt))) {
-        throw new CloseSourcesConflict();
-      }
-      if (index > 0) {
-        const previous = rows[index - 1];
-        if (previous.amountCents !== row.amountCents || previous.method !== row.method) throw new CloseSourcesConflict();
-      }
-    }
-    latest.push(rows[rows.length - 1]);
-  }
-  return latest;
-}
-
-/** Append an owner-confirmed date without editing the original immutable receipt. */
-export async function confirmUndatedPaymentDate(input: {
-  storeId: string;
-  orderId: string;
-  paymentId: string;
-  date: string;
-  evidenceRef: string;
-  expectedRevision: number;
-}): Promise<void> {
-  const { db, auth } = getFirebase();
-  const actor = auth.currentUser?.uid;
-  if (!actor) throw new Error("Inicia sesión para confirmar la fecha del cobro.");
-  const dateParts = /^\d{4}-\d{2}-\d{2}$/.test(input.date) ? input.date.split("-").map(Number) : [];
-  const calendarDate = dateParts.length === 3 ? new Date(Date.UTC(dateParts[0], dateParts[1] - 1, dateParts[2])) : undefined;
-  const validDate = !!calendarDate && calendarDate.getUTCFullYear() === dateParts[0]
-    && calendarDate.getUTCMonth() === dateParts[1] - 1 && calendarDate.getUTCDate() === dateParts[2];
-  if (!validDate || !input.evidenceRef.trim() || input.evidenceRef.length > 200
-    || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0) {
-    throw new Error("Revisa la fecha y la referencia de evidencia.");
-  }
-  const revision = input.expectedRevision + 1;
-  const id = paymentDateConfirmationDocId(input.storeId, input.orderId, input.paymentId, revision);
-  const confirmationRef = doc(db, "paymentDateConfirmations", id);
-  const previousRef = input.expectedRevision > 0
-    ? doc(db, "paymentDateConfirmations", paymentDateConfirmationDocId(input.storeId, input.orderId, input.paymentId, input.expectedRevision))
-    : undefined;
-  const paymentRef = doc(db, "orders", input.orderId, "payments", input.paymentId);
-  await runTransaction(db, async (transaction) => {
-    const orderSnapshot = await transaction.get(doc(db, "orders", input.orderId));
-    const paymentSnapshot = await transaction.get(paymentRef);
-    const previousSnapshot = previousRef ? await transaction.get(previousRef) : undefined;
-    const existingSnapshot = await transaction.get(confirmationRef);
-    if (!orderSnapshot.exists() || orderSnapshot.data().storeId !== input.storeId
-      || !paymentSnapshot.exists() || existingSnapshot.exists()) {
-      if (existingSnapshot.exists()) {
-        const existing = existingSnapshot.data();
-        if (existing.date === input.date && existing.evidenceRef === input.evidenceRef.trim() && existing.createdBy === actor) return;
-      }
-      throw new CloseSourcesConflict();
-    }
-    const payment = paymentSnapshot.data();
-    const amountCents = signedAmountCents(payment.amount);
-    if (payment.storeId !== input.storeId || payment.orderId !== input.orderId || payment.kind !== "payment"
-      || payment.date || !Number.isSafeInteger(amountCents) || amountCents <= 0
-      || (payment.amountCents !== undefined && payment.amountCents !== amountCents)
-      || !["cash", "transfer", "unknown"].includes(payment.method)) {
-      throw new CloseSourcesConflict();
-    }
-    let supersedes: string | null = null;
-    if (previousRef) {
-      if (!previousSnapshot?.exists() || previousSnapshot.data().revision !== input.expectedRevision
-        || previousSnapshot.data().storeId !== input.storeId || previousSnapshot.data().orderId !== input.orderId
-        || previousSnapshot.data().paymentId !== input.paymentId || previousSnapshot.data().amountCents !== amountCents
-        || previousSnapshot.data().method !== payment.method) throw new CloseSourcesConflict();
-      supersedes = previousRef.id;
-    }
-    const record = {
-      id, storeId: input.storeId, kind: "payment_date_confirmation", orderId: input.orderId, paymentId: input.paymentId,
-      amountCents, method: payment.method, date: input.date, evidenceRef: input.evidenceRef.trim(),
-      revision, supersedes, createdAt: serverTimestamp(), createdBy: actor,
-    };
-    transaction.set(confirmationRef, record as unknown as Record<string, unknown>);
   });
 }
 
@@ -4540,7 +4373,7 @@ export async function loadCloseReconciliation(
  * a save from a stale clone throws a typed conflict instead of silently
  * winning. Rules enforce owner-only writes for the store. */
 export async function saveCloseReconciliation(
-  doc_: CloseReconciliationDoc
+  doc_: CloseReconciliationDoc & { deleteFields?: Array<"observed" | "personalCardCharges" | "priorDistributionTransfers"> }
 ): Promise<CloseReconciliationDoc> {
   const { db } = getFirebase();
   const ref = doc(db, "closeReconciliations", doc_.id);
@@ -4549,9 +4382,30 @@ export async function saveCloseReconciliation(
     if (current.exists() && (current.get("revision") as number) !== doc_.revision) {
       throw new Error("CONFLICT: la conciliación cambió en otra sesión; recarga y vuelve a intentar.");
     }
-    const next = { ...doc_, revision: doc_.revision + 1 };
+    // #632: an older build (e.g. the one still serving production during a
+    // deploy) saves from ITS OWN document shape — a full replace would erase
+    // fields it does not know about, like the statement confirmation. Merge:
+    // keep every stored key this build does not manage, then overlay ours.
+    const currentData = current.exists() ? ((current.data() as Record<string, unknown>) ?? {}) : {};
+    const { deleteFields = [], ...document } = doc_;
+    const next: Record<string, unknown> = { ...currentData, ...document, revision: doc_.revision + 1 };
+    // A known field can be intentionally cleared. Keep forward-compatible
+    // unknown keys by default, but honor explicit deletions from this editor.
+    for (const field of deleteFields) delete next[field];
     tx.set(ref, next as unknown as Record<string, unknown>);
     return next;
   });
   return saved as CloseReconciliationDoc;
+}
+
+/** #632: every reconciliation of the store (for the card-cycle view: personal
+ * charges and statement confirmations across periods). */
+export async function loadCloseReconciliations(
+  storeId: string
+): Promise<Array<CloseReconciliationDoc>> {
+  const { db } = getFirebase();
+  const snap = await getDocs(
+    query(collection(db, "closeReconciliations"), where("storeId", "==", storeId))
+  );
+  return snap.docs.map((d) => ({ ...(d.data() as CloseReconciliationDoc), id: d.id }));
 }
