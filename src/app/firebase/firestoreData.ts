@@ -1,4 +1,5 @@
 import { publicAvailabilitySignal, publicAvailabilityValue } from "../../lib/publicAvailability";
+import { closeReconciliationDocId, type CloseReconciliationDoc } from "../../lib/collectionReconciliation";
 import {
   arrayRemove,
   arrayUnion,
@@ -6,7 +7,6 @@ import {
   deleteDoc,
   deleteField,
   doc,
-  documentId,
   getDoc,
   getDocFromServer,
   getDocs,
@@ -18,6 +18,7 @@ import {
   query,
   runTransaction,
   setDoc,
+  type DocumentData,
   type Transaction,
   type Unsubscribe,
   updateDoc,
@@ -25,20 +26,38 @@ import {
   writeBatch,
 } from "firebase/firestore";
 import { getFirebase } from "./config";
-import { reservationDeltasForOrderChange, variantReservationDeltasForOrderChange } from "../../lib/inventory";
-import { applyVariantDelta, isVariantProduct, totalStock } from "../../lib/variants";
+import {
+  colorLevelLineMoves,
+  combinationReservationDeltasForOrderChange,
+  reservationDeltasForOrderChange,
+  variantReservationDeltasForOrderChange,
+} from "../../lib/inventory";
+import {
+  applyCombinationDelta,
+  applyVariantDelta,
+  isVariantProduct,
+  totalStock,
+  variantHasSizes,
+  variantStock,
+  type CombinationStockDelta,
+  type VariantStockDelta,
+} from "../../lib/variants";
 import { mergeProductOperational } from "../../lib/productMerge";
 import { purchaseExpenseAdjustment, purchaseInventoryUpdates } from "../../lib/purchases";
+import { applyConversion, buildConversionPreview, routeReservationsForConversion, type ConversionMapping, type ConversionResult } from "../../lib/variantConversion";
 import { linkDocId, normalizeSupplierCode, type SupplierProductLink } from "../../lib/supplierLinks";
+import { variantEffectivePrice } from "../../lib/variantPrice";
 import { effectivePurchaseStatus, recalcPurchaseStatus, type PurchaseExpense } from "../../types";
 import { todayIso } from "../../lib/dates";
-import { creditFieldCents, effectiveOrderStatus, migrateOrder, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
+import { creditFieldCents, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
 import { rulesSignature } from "../../lib/pricingRules";
 import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../features/orders/installments";
 import { DeliveryEvidenceError, deliveryEvidenceError, deliveryValidationError, orderFullyDelivered } from "../../lib/deliveries";
 import { buildManualPriceEvents, priceChangeEvent, type PriceChangeEvent, type RuleChangeEvent } from "../../lib/priceDiagnostics";
-import { buildCloseSnapshot, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
-import { buildProfitDistributionDoc, type ProfitDistributionDoc } from "../../lib/profitDistribution";
+import { buildCloseSnapshot, CloseSourcesConflict, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
+import type { HistoricalFinancialAdjustment } from "../../lib/monthlyClose";
+import { validPeriod, type SettlementCloseEvidence } from "../../lib/orderSettlement";
+import type { ProfitDistributionDoc } from "../../lib/profitDistribution";
 import {
   INHERITED_DEPOSIT_PAYMENT_ID,
   docReceivedCents,
@@ -48,14 +67,16 @@ import {
 } from "../../features/orders/payments";
 import { incidentsRefundCommittedCents, incidentsSaleAdjustmentCents, orderAmountCents } from "../../lib/orderMoney";
 import { normalizeEmail, type AppUser } from "./auth";
-import type { AppState, Store, Storefront, Product, ProductVariant, Customer, Order, Category, Supplier, Purchase, OrderPayment, OrderCreditLedgerEntry, LooseExpense, ExpenseAssignment, OrderSaleExpense, SupplyConsumption, StorePackaging, PricingRulesConfig, PricingRule, OrderDelivery, CardPayment, StoreFinancials } from "../../types";
+import type { AppState, Store, Storefront, Product, ProductVariant, VariantSize, Order, Category, Purchase, OrderPayment, OrderCreditLedgerEntry, LooseExpense, ExpenseAssignment, OrderSaleExpense, SupplyConsumption, StorePackaging, PricingRulesConfig, PricingRule, OrderDelivery, CardPayment, StoreFinancials, PointOfSale } from "../../types";
 import { applyCreditTrusted, releaseCreditTrusted } from "./creditFunctions";
 import { convertOrderTrusted, type ConvertOrderResult } from "./pointFunctions";
-import { IncidentEvidenceError, incidentEvidenceError, incidentState } from "../../features/orders/incidents";
+import { authorizeProfitDistributionTrusted, type AuthorizeProfitDistributionInput } from "./profitDistributionFunctions";
+import { IncidentEvidenceError, agreedSolutionStuckReason, incidentEvidenceError, incidentState } from "../../features/orders/incidents";
 import { reconcileIncidentMoney, restitutionReleasedCents } from "../../features/orders/incidentMoney";
-import type { OrderIncident, OrderIncidentEvent, RankingConfirmation, PointEntry, PointOfSale, PointExhibitor, PointOperation } from "../../types";
+import type { OrderIncident, OrderIncidentEvent, RankingConfirmation, PointEntry, PointOperation } from "../../types";
 import { formatMoneyExact, publicPrice } from "../../lib/money";
 import { tiersForStore, defaultTier } from "../../lib/pricing";
+import { sameCommissionRate, storedCommissionRate, type CommissionFraction } from "../../lib/pointCutCommission";
 
 /** Private writes may succeed before this public projection is denied/fails. */
 import { emptySnapshotFromCacheIsFailure, STARTUP_LOAD_ERROR } from "./startupOutage";
@@ -80,10 +101,14 @@ export const COLLECTIONS = ["stores", "products", "categories", "suppliers", "pu
 // (callable-only writes; never in COLLECTIONS) — merchandise entries and
 // operations, plus the Exhibidores registry (pointExhibitors).
 const POINT_LISTENERS = ["points", "pointEntries", "pointOperations", "pointExhibitors"] as const;
+const CLOUD_STATE_COLLECTIONS = [
+  "products", "categories", "suppliers", "purchases", "customers", "orders", "expenses",
+  "supplierLinks", "rankingConfirmations", ...POINT_LISTENERS,
+] as const;
 type CollectionName = (typeof COLLECTIONS)[number];
 
-/** Load all cloud data visible to the user. */
-export async function loadCloudState(user: AppUser): Promise<AppState> {
+/** Load the authorized store directory; business documents arrive via listeners. */
+export async function loadCloudState(user: AppUser, requestedStoreId?: string | null): Promise<AppState> {
   const { db } = getFirebase();
 
   // Super_admins can operate every store, so they need the complete business
@@ -103,151 +128,106 @@ export async function loadCloudState(user: AppUser): Promise<AppState> {
     stores = snap.docs.map((d) => ({ ...(d.data() as Store), id: d.id }));
   }
 
-  const storeIds = stores.map((s) => s.id);
-
-  // Fetch each entity collection scoped to the accessible stores. For a
-  // super_admin this is the full collection (no `in`-query size limit); for
-  // members it remains scoped to their store set.
-  async function forStores<T extends { storeId: string }>(name: "products" | "categories" | "suppliers" | "purchases" | "customers" | "orders" | "expenses" | "supplierLinks" | "rankingConfirmations" | "points" | "pointEntries" | "pointOperations" | "pointExhibitors"): Promise<T[]> {
-    if (storeIds.length === 0) return [];
-    const q = user.role === "super_admin"
-      ? collection(db, name)
-      : query(collection(db, name), where("storeId", "in", storeIds));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ ...(d.data() as T), id: d.id }));
-  }
-
-  const [products, categories, suppliers, purchases, customers, orders, expenses, supplierLinks, rankingConfirmations, points, pointEntries, pointOperations, pointExhibitors] = await Promise.all([
-    forStores<Product>("products"),
-    forStores<Category>("categories"),
-    forStores<Supplier>("suppliers"),
-    forStores<Purchase>("purchases"),
-    forStores<Customer>("customers"),
-    forStores<Order>("orders"),
-    forStores<LooseExpense>("expenses"),
-    // #211: confirmed supplier-code associations, same store scoping.
-    forStores<SupplierProductLink>("supplierLinks" as never),
-    forStores<RankingConfirmation>("rankingConfirmations" as never),
-    // #524: points of sale, their stock evidence and the Exhibidores registry.
-    forStores<PointOfSale>("points"),
-    forStores<PointEntry>("pointEntries"),
-    forStores<PointOperation>("pointOperations"),
-    forStores<PointExhibitor>("pointExhibitors"),
-  ]);
+  // Preserve the current selection when it is still accessible; otherwise
+  // keep the existing first-accessible-store fallback. `null` is an explicit
+  // request to stay in the store picker, while `undefined` means initial load.
+  const activeStoreId = requestedStoreId === null
+    ? null
+    : stores.find((store) => store.id === requestedStoreId)?.id ?? stores[0]?.id ?? null;
 
   return {
     stores,
-    activeStoreId: stores[0]?.id ?? null,
-    products,
-    categories,
-    suppliers,
-    purchases,
-    customers,
-    orders,
-    expenses,
-    supplierLinks,
-    rankingConfirmations,
-    points,
-    pointEntries,
-    pointOperations,
-    pointExhibitors,
+    activeStoreId,
+    products: [],
+    categories: [],
+    suppliers: [],
+    purchases: [],
+    customers: [],
+    orders: [],
+    expenses: [],
+    supplierLinks: [],
+    rankingConfirmations: [],
+    points: [],
+    pointEntries: [],
+    pointOperations: [],
+    pointExhibitors: [],
   };
 }
 
-/** Subscribe to live cloud updates; returns an unsubscribe. */
+/** Subscribe to store metadata and live business updates for the active store. */
 export function subscribeCloudState(
   user: AppUser,
+  initialState: AppState,
   onChange: (state: AppState) => void,
-  onError?: (error: Error) => void
+  onError?: (error: Error) => void,
+  onStoresChange?: (stores: Store[]) => void
 ): Unsubscribe {
   const { db } = getFirebase();
-  // Both roles subscribe to the stores they can see, then scope entity listeners
-  // by those store ids (see below). A super_admin sees every full store doc;
-  // members see only their member stores.
+  const activeStoreId = initialState.activeStoreId;
+  let currentState = initialState;
+  const initialCollections = new Set<(typeof CLOUD_STATE_COLLECTIONS)[number]>();
+  let ready = !activeStoreId;
+  // The directory is needed by the store picker. Its updates do not reload
+  // business collections, so an inactive store cannot cause a full reload.
   const storesQ =
     user.role === "super_admin"
       ? collection(db, "stores")
       : query(collection(db, "stores"), where("memberUids", "array-contains", user.uid));
 
-  // Re-load everything on any entity change. Watch all four collections so edits
-  // made on another device propagate live (not just stores).
-  //
-  // Scoping: members use `where("storeId", "in", [...])` and must NEVER
-  // receive another store's entities over the wire. A super_admin uses the
-  // full entity collection, which avoids the Firestore `in` limit.
-  // If the member is added to a NEW store mid-session, the scoped storesQ
-  // listener fires → triggerReload → loadCloudState re-reads everything (now
-  // including the new store), so the data still arrives via the full reload path.
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  // ponytail: trailing debounce is enough — we don't need leading-edge delivery.
-  // 150ms coalesces the near-simultaneous fires from a multi-collection write
-  // into one loadCloudState call.
-  const DEBOUNCE_MS = 150;
-  const triggerReload = () => {
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(async () => {
-      timer = null;
-      try {
-        onChange(await loadCloudState(user));
-      } catch (error) {
-        onError?.(error instanceof Error ? error : new Error("Firestore request failed."));
-      }
-    }, DEBOUNCE_MS);
-  };
+  let tornDown = false;
+  // loadCloudState has already confirmed an empty directory with the server;
+  // don't mistake the listener's initial empty cache snapshot for an outage.
+  let directoryServerConfirmedEmpty = initialState.stores.length === 0;
 
   const unsubscribers: Unsubscribe[] = [];
-  // If teardown runs before the member's one-shot store read resolves, stop
-  // registering listeners (and avoid leaking after teardown).
-  let tornDown = false;
+  try {
+    unsubscribers.push(onSnapshot(
+      storesQ,
+      (snap) => {
+        if (tornDown) return;
+        if (!snap.metadata.fromCache) directoryServerConfirmedEmpty = snap.empty;
+        if (emptySnapshotFromCacheIsFailure(snap)) {
+          if (!directoryServerConfirmedEmpty) onError?.(new Error(STARTUP_LOAD_ERROR));
+          return;
+        }
+        const stores = snap.docs.map((record) => ({ ...(record.data() as Store), id: record.id }));
+        currentState = { ...currentState, stores };
+        onStoresChange?.(stores);
+      },
+      onError
+    ));
 
-  // Stores listener is always live — storesQ is already role-scoped above.
-  // #554: an empty-from-cache delivery (backend unreachable, nothing cached)
-  // is an error to surface, never a "0 stores" ready state.
-  unsubscribers.push(onSnapshot(
-    storesQ,
-    (snap) => {
-      if (emptySnapshotFromCacheIsFailure(snap)) {
-        onError?.(new Error(STARTUP_LOAD_ERROR));
-        return;
+    if (activeStoreId) {
+      for (const name of CLOUD_STATE_COLLECTIONS) {
+        const entityQ = query(collection(db, name), where("storeId", "==", activeStoreId));
+        let receivedInitialSnapshot = false;
+        unsubscribers.push(onSnapshot(entityQ, { includeMetadataChanges: true }, (snap) => {
+          if (tornDown) return;
+          // An empty local cache is not evidence that this store has no business
+          // records. Wait for the server snapshot before publishing readiness;
+          // otherwise an offline store switch flashes a false empty workspace.
+          if (emptySnapshotFromCacheIsFailure(snap)) return;
+          const records = snap.docs.map((record) => ({ ...(record.data() as { storeId: string }), id: record.id }));
+          currentState = { ...currentState, [name]: records } as AppState;
+          if (!receivedInitialSnapshot) {
+            receivedInitialSnapshot = true;
+            initialCollections.add(name);
+          }
+          if (!ready && initialCollections.size === CLOUD_STATE_COLLECTIONS.length) ready = true;
+          if (ready) onChange(currentState);
+        }, onError));
       }
-      triggerReload();
-    },
-    onError
-  ));
-
-  // Members use storeId-filtered listeners because Firestore rules cannot use
-  // rules as filters. Super_admins can use full collection listeners because
-  // their role is independent of resource data and avoids the `in` limit.
-  // If a member is added to a new store mid-session, storesQ fires and the full
-  // state reloads; the next subscription is scoped to the new store set.
-  function registerEntityListeners(storeIds: string[]) {
-    if (tornDown) return;
-    if (storeIds.length === 0 && user.role !== "super_admin") return;
-    for (const name of ["products", "categories", "suppliers", "purchases", "customers", "orders", "expenses", ...POINT_LISTENERS] as const) {
-      const entityQ = user.role === "super_admin"
-        ? collection(db, name)
-        : query(collection(db, name), where("storeId", "in", storeIds));
-      unsubscribers.push(onSnapshot(entityQ, triggerReload, onError));
+    } else {
+      onChange(currentState);
     }
+  } catch (error) {
+    tornDown = true;
+    for (const unsubscribe of unsubscribers) unsubscribe();
+    throw error;
   }
-
-  // Read accessible stores once, then register scoped listeners.
-  getDocs(storesQ)
-    .then((snap) => {
-      // Both roles receive stores/{id} docs here; the super_admin query is global
-      // and the member query is scoped by membership. Both yield store ids.
-      registerEntityListeners(snap.docs.map((d) => d.id));
-    })
-    .catch((error) => {
-      onError?.(error instanceof Error ? error : new Error("Firestore request failed."));
-    });
 
   return () => {
     tornDown = true;
-    if (timer) {
-      clearTimeout(timer);
-      timer = null;
-    }
     for (const fn of unsubscribers) fn();
   };
 }
@@ -409,87 +389,155 @@ export class CategoryRulesConflictError extends Error {
 }
 
 /** #289: PRICE-SCOPED product writes. Applies ONLY each product's `prices`
- *  map (+updatedAt) in atomic batches of 400 — stock, cost, photos or any
+ *  map (+updatedAt) in a per-product transaction — stock, cost, photos or any
  *  other field edited while Fer reviewed prices can never be clobbered by a
- *  stale full-object write (that was the upsertProduct hazard). Rules path
- *  unchanged: members update their store's products with storeId untouched. */
+ *  stale full-object write. Category reviews also validate their product and
+ *  saved-rule snapshots in the same transaction. */
+export type ProductPriceRevision = Pick<
+  Product,
+  "storeId" | "categoryIds" | "cost" | "prices" | "quantityOnHand" | "status" | "updatedAt"
+> & { variants?: ProductVariant[] };
+
+export type ProductPriceApplyUpdate = {
+  id: string;
+  /** Sparse tier map: only prices explicitly reviewed by the operator. */
+  prices: Record<string, number>;
+  expected?: ProductPriceRevision & { categoryId: string; categoryRulesSignature: string };
+};
+
+export type ProductPriceApplyResult = {
+  updatedIds: string[];
+  failedIds: string[];
+  unknownIds: string[];
+  /** Fresh complete price maps read and committed by the successful transactions. */
+  pricesById: Record<string, Record<string, number>>;
+};
+
 export async function applyProductPrices(
   store: Pick<Store, "id">,
-  updates: Array<{ id: string; prices: Record<string, number> }>,
+  updates: ProductPriceApplyUpdate[],
   updatedAt: string,
   uid?: string,
   email?: string | null
-): Promise<void> {
+): Promise<ProductPriceApplyResult> {
   const { db } = getFirebase();
-  // #335 r2: read the CANONICAL previous prices so events carry real
-  // anterior/nuevo pairs (+1 read per affected piece — dimensioned in the
-  // issue: applies touch the pieces Fer explicitly selects).
-  const previousById = new Map<string, Record<string, number> | undefined>();
-  if (uid) {
-    // #335 r3: Firestore evaluates ~2 rule gets per doc and caps a query at
-    // 20 ACCESSES — chunks of 30 docs died with permission-denied at ≥20
-    // pieces (review probe: 283 SKUs → whole apply rejected). 10 docs/chunk.
-    for (let start = 0; start < updates.length; start += 10) {
-      const chunk = updates.slice(start, start + 10);
-      const snap = await getDocs(query(collection(db, "products"), where(documentId(), "in", chunk.map((u) => u.id))));
-      for (const d of snap.docs) previousById.set(d.id, (d.data() as { prices?: Record<string, number> }).prices);
+  const updatedIds: string[] = [];
+  const failedIds: string[] = [];
+  const unknownIds: string[] = [];
+  const pricesById: Record<string, Record<string, number>> = {};
+
+  async function applyOne(update: ProductPriceApplyUpdate): Promise<void> {
+    const desired = Object.fromEntries(
+      Object.entries(update.prices ?? {}).filter(([, price]) => typeof price === "number" && Number.isFinite(price))
+    );
+    if (!Object.keys(desired).length) {
+      failedIds.push(update.id);
+      return;
+    }
+
+    const productRef = doc(db, "products", update.id);
+    const storeRef = doc(db, "stores", store.id);
+    try {
+      const result = await runTransaction(db, async (tx) => {
+        const productSnap = await tx.get(productRef);
+        if (!productSnap.exists()) return null;
+
+        const product = productSnap.data() as Record<string, unknown>;
+        if (product.storeId !== store.id) return null;
+
+        let categoryRules: Record<string, PricingRule> | undefined;
+        let productRules: Record<string, PricingRule> | undefined;
+        if (update.expected) {
+          const expected = update.expected;
+          const actualRevision: ProductPriceRevision = {
+            storeId: product.storeId as string,
+            categoryIds: product.categoryIds as string[] | undefined,
+            cost: product.cost as number | undefined,
+            prices: product.prices as Record<string, number> | undefined,
+            quantityOnHand: product.quantityOnHand as number | undefined,
+            status: product.status as Product["status"],
+            updatedAt: product.updatedAt as string,
+            variants: product.variants as ProductVariant[] | undefined,
+          };
+          const { categoryId, categoryRulesSignature, ...expectedRevision } = expected;
+          if (rulesSignature(actualRevision) !== rulesSignature(expectedRevision)) return null;
+          if (!Array.isArray(actualRevision.categoryIds) || !actualRevision.categoryIds.includes(categoryId)) return null;
+
+          const storeSnap = await tx.get(storeRef);
+          if (!storeSnap.exists()) return null;
+          const pricingRules = (storeSnap.data().pricingRules ?? {}) as PricingRulesConfig;
+          categoryRules = pricingRules.byCategory?.[categoryId];
+          productRules = pricingRules.byProduct?.[update.id];
+          if (rulesSignature(categoryRules ?? null) !== categoryRulesSignature) return null;
+          // A product override has higher precedence than a category table.
+          // A review that became exceptional after it opened must be reviewed again.
+          if (Object.keys(desired).some((tierId) => !categoryRules?.[tierId] || productRules?.[tierId])) return null;
+        }
+
+        const previous = (product.prices ?? {}) as Record<string, number>;
+        const next = { ...previous, ...desired };
+        if (Object.entries(desired).every(([tierId, price]) => previous[tierId] === price)) {
+          return next;
+        }
+
+        tx.update(productRef, { prices: stripUndefined(next), updatedAt });
+        if (uid) {
+          for (const [tierId, nextPrice] of Object.entries(desired)) {
+            const previousPrice = previous[tierId];
+            if (typeof previousPrice !== "number" || !Number.isFinite(previousPrice) || previousPrice === nextPrice) continue;
+            const event = priceChangeEvent({
+              intentId: `${tierId}:${previousPrice}:${nextPrice}:${updatedAt}`,
+              storeId: store.id,
+              productId: update.id,
+              tierId,
+              previous: previousPrice,
+              next: nextPrice,
+              uid,
+              email,
+              effectiveAt: updatedAt,
+              origin: "rule_application",
+            });
+            tx.set(doc(db, "priceEvents", event.id), event as unknown as Record<string, unknown>);
+          }
+        }
+        return next;
+      });
+
+      if (result === null) failedIds.push(update.id);
+      else {
+        updatedIds.push(update.id);
+        pricesById[update.id] = result;
+      }
+    } catch (error) {
+      const rawCode = (error as { code?: unknown })?.code;
+      const code = typeof rawCode === "string" ? rawCode.replace(/^firestore\//, "") : "";
+      if (["aborted", "already-exists", "failed-precondition", "invalid-argument", "not-found", "permission-denied", "unauthenticated"].includes(code)) {
+        failedIds.push(update.id);
+      } else {
+        // Network/internal errors can arrive after commit acknowledgment was lost.
+        // Do not claim failure or success until the caller reloads this product.
+        unknownIds.push(update.id);
+      }
     }
   }
-  // #335 r3: the production batch limit is 500 OPERATIONS (product set +
-  // each event doc count separately; 283 pieces × 2 = 566 > 500). Flush by
-  // operation count, not by update count.
-  const WRITE_OPS_LIMIT = 400;
-  let batch = writeBatch(db);
-  let ops = 0;
-  const flush = async () => {
-    if (ops === 0) return;
-    await batch.commit();
-    batch = writeBatch(db);
-    ops = 0;
-  };
-  for (const update of updates) {
-    const eventCount = countEffectiveEvents(previousById.get(update.id), update.prices);
-    if (ops + 1 + eventCount > WRITE_OPS_LIMIT) await flush();
-    batch.set(doc(db, "products", update.id), { prices: stripUndefined(update.prices), updatedAt }, { merge: true });
-    ops += 1;
-    if (!uid) continue;
-      // Only tiers that EFFECTIVELY changed emit an event — a rule apply that
-      // leaves a piece's price alone must not claim it changed.
-      const previous = previousById.get(update.id);
-      for (const [tierId, next] of Object.entries(update.prices)) {
-        const prev = previous?.[tierId];
-        if (typeof prev !== "number" || !Number.isFinite(prev)) continue;
-        if (typeof next !== "number" || !Number.isFinite(next) || prev === next) continue;
-        const event = priceChangeEvent({
-          intentId: `${tierId}:${prev}:${next}:${updatedAt}`,
-          storeId: store.id,
-          productId: update.id,
-          tierId,
-          previous: prev,
-          next,
-          uid,
-          email,
-          effectiveAt: updatedAt,
-          origin: "rule_application",
-        });
-        batch.set(doc(db, "priceEvents", event.id), event as unknown as Record<string, unknown>);
-        ops += 1;
-      }
-  }
-  await flush();
-}
 
-/** #335 r3: how many price events this update will append (for operation-
- * aware batching). Mirrors the emission condition exactly. */
-function countEffectiveEvents(previous: Record<string, number> | undefined, prices: Record<string, number>): number {
-  let count = 0;
-  for (const [tierId, next] of Object.entries(prices)) {
-    const prev = previous?.[tierId];
-    if (typeof prev !== "number" || !Number.isFinite(prev)) continue;
-    if (typeof next !== "number" || !Number.isFinite(next) || prev === next) continue;
-    count += 1;
+  // Bound parallel transactions so reviews with hundreds of products remain
+  // responsive without creating an unbounded Firestore request burst.
+  for (let start = 0; start < updates.length; start += 10) {
+    await Promise.all(updates.slice(start, start + 10).map(applyOne));
   }
-  return count;
+
+  // Concurrent transaction completions are nondeterministic. Return results in
+  // the operator's reviewed order so partial outcomes stay stable in the UI.
+  const updated = new Set(updatedIds);
+  const failed = new Set(failedIds);
+  const unknown = new Set(unknownIds);
+  return {
+    updatedIds: updates.filter(({ id }) => updated.has(id)).map(({ id }) => id),
+    failedIds: updates.filter(({ id }) => failed.has(id)).map(({ id }) => id),
+    unknownIds: updates.filter(({ id }) => unknown.has(id)).map(({ id }) => id),
+    pricesById,
+  };
 }
 
 /**
@@ -540,6 +588,17 @@ export async function loadClosesForStore(storeId: string): Promise<Array<CloseSn
 }
 
 /** #459: the period's authorized profit distributions (history + cap). */
+/** #631 r2: ALL of the store's repartos (any period) — resolving a
+ * prior-distribution transfer needs the period it pays out, not just the
+ * current one. Read-only, store-scoped by rule. */
+export async function loadStoreProfitDistributions(
+  storeId: string
+): Promise<Array<ProfitDistributionDoc & { id: string }>> {
+  const { db } = getFirebase();
+  return getDocs(query(collection(db, "profitDistributions"), where("storeId", "==", storeId)))
+    .then((snap) => snap.docs.map((d) => ({ ...(d.data() as ProfitDistributionDoc), id: d.id })));
+}
+
 export async function loadProfitDistributions(
   storeId: string,
   period: string
@@ -553,51 +612,28 @@ export async function loadProfitDistributions(
     .sort((a, b) => (a.authorizedAt < b.authorizedAt ? -1 : 1));
 }
 
-/** #459: authorize a distribution — IDEMPOTENT per period; rules enforce
- * OWNER-ONLY (same contract as closes).
- * #459 r4 (CRÍTICO): existence is checked with the store-scoped QUERY — a
- * direct get of a not-yet-existing doc makes the rules dereference
- * resource.data on null and EVERY first authorization died with
- * permission-denied (verified by the review's emulator probes). The query
- * also makes a RETRY idempotent in business terms: the period's existing
- * authorization is returned untouched instead of minting a second doc with
- * a fresh timestamp id. */
+/** #632: money authorizations go through the trusted callable, which confirms
+ * the owner, current official close, exact split, pending period cap and
+ * idempotent attempt before creating the append-only record. Rules reject SDK
+ * writes, including those made directly by the owner. */
 export async function authorizeProfitDistribution(
-  doc_: ReturnType<typeof buildProfitDistributionDoc>
+  doc_: AuthorizeProfitDistributionInput
 ): Promise<{ id: string }> {
-  const { db } = getFirebase();
-  // #459 r6: idempotency is per INTENT (the doc id itself is deterministic
-  // in tienda+periodo+intentId). A retry after a lost response re-reads the
-  // existing doc; two LEGITIMATE authorizations — even of the SAME amount —
-  // carry different intents and both write. A same-intent race loses exactly
-  // one writer to the immutable-doc rule and resolves to the winner.
-  const ref = doc(db, "profitDistributions", doc_.id);
-  const existing = await getDoc(ref);
-  if (existing.exists()) return { id: doc_.id };
-  try {
-    await setDoc(ref, doc_ as unknown as Record<string, unknown>);
-    return { id: doc_.id };
-  } catch (error) {
-    const code = error && typeof error === "object" && "code" in error ? (error as { code?: string }).code : undefined;
-    if (code === "permission-denied") {
-      // The concurrent twin of THIS intent already wrote it (rules: update
-      // false) — the retry contract holds.
-      const winner = await getDoc(ref);
-      if (winner.exists()) return { id: doc_.id };
-    }
-    throw error;
-  }
+  const { storeId, period, closeId, intentId, authorizedAmountCents, split } = doc_;
+  return authorizeProfitDistributionTrusted({ storeId, period, closeId, intentId, authorizedAmountCents, split });
 }
 
 /** #458: read the latest AUTHORIZED close snapshot for a period (if any). */
 export async function loadLatestClose(
   storeId: string,
-  period: string
+  period: string,
+  fromServer = false,
 ): Promise<(CloseSnapshotDoc & { id: string }) | null> {
   const { db } = getFirebase();
-  const snap = await getDocs(
+  const snap = await (fromServer ? getDocsFromServer : getDocs)(
     query(collection(db, "closes"), where("storeId", "==", storeId), where("period", "==", period))
   );
+  if (fromServer && snap.metadata.hasPendingWrites) throw new CloseSourcesConflict();
   const docs = snap.docs.map((d) => ({ ...(d.data() as CloseSnapshotDoc), id: d.id }));
   if (docs.length === 0) return null;
   return docs.sort((a, b) => (b.version ?? 0) - (a.version ?? 0))[0];
@@ -623,14 +659,147 @@ function pointCloseConflict(): Error {
   return error;
 }
 
+
+/** #599: the adapter's own refusal of a commission save — Spanish and
+ * actionable. Anything else that escapes is a Firestore/network failure the
+ * dialog explains with its generic text (their messages arrive in English). */
+export class PointCommissionRefusal extends Error {}
+
+/**
+ * #599: edit the point's SUGGESTED commission. PROSPECTIVE ONLY — the write
+ * touches this one `points` doc; no corte, cobro nor movement is rewritten
+ * (each corte keeps the rate it was registered with). Optimistic on the
+ * commission the operator saw when the dialog opened: if another session
+ * changed it meanwhile, the save is refused instead of overwriting it.
+ * Firestore rules allow a store member to update a point's configuration.
+ * Resolves with the point as saved, so the caller applies it at once.
+ */
+export async function updatePointCommission(
+  point: Pick<PointOfSale, "id" | "storeId" | "commissionRate" | "commissionRateDecimal">,
+  commission: CommissionFraction
+): Promise<PointOfSale> {
+  const { db } = getFirebase();
+  const ref = doc(db, "points", point.id);
+  return runTransaction(db, async (tx) => {
+    const current = await tx.get(ref);
+    if (!current.exists() || current.get("storeId") !== point.storeId) {
+      throw new PointCommissionRefusal("No se encontró este punto. Vuelve a abrirlo para revisar su comisión.");
+    }
+    // #599 (Moderado): the optimistic check compares the EXACT decimal through
+    // the one helper (sameCommissionRate) — "0.580" stored is not a change for
+    // a dialog that opened on "0.58"; another decimal that differs in cents is.
+    if (!sameCommissionRate(
+      storedCommissionRate({ commissionRate: current.get("commissionRate"), commissionRateDecimal: current.get("commissionRateDecimal") }),
+      storedCommissionRate(point))) {
+      throw new PointCommissionRefusal("La comisión del punto cambió. Vuelve a abrir la configuración para revisarla.");
+    }
+    const updatedAt = new Date().toISOString();
+    tx.update(ref, {
+      commissionRate: commission.rate,
+      commissionRateDecimal: commission.decimal,
+      updatedAt,
+    });
+    return { ...(current.data() as Omit<PointOfSale, "id">), id: point.id, commissionRate: commission.rate, commissionRateDecimal: commission.decimal, updatedAt };
+  });
+}
+
+/** The close needs complete server reads scoped to its own store. */
+export async function loadCloseCore(storeId: string) {
+  const { db } = getFirebase();
+  async function read<T>(name: string): Promise<Array<T & { id: string }>> {
+    const snapshot = await getDocsFromServer(query(collection(db, name), where("storeId", "==", storeId)));
+    if (snapshot.metadata.hasPendingWrites) throw new CloseSourcesConflict();
+    return snapshot.docs.map((entry) => ({ ...(entry.data() as T), id: entry.id }));
+  }
+  const [rawOrders, expenses, pointOperations, points] = await Promise.all([
+    read<Order>("orders"), read<LooseExpense>("expenses"),
+    read<PointOperation>("pointOperations"), read<PointOfSale>("points"),
+  ]);
+  // Incomplete point evidence must not be silently omitted by the close.
+  const dated = (value: string | undefined) => !!value && /^\d{4}-\d{2}-\d{2}/.test(value)
+    && Number.isFinite(Date.parse(value));
+  for (const op of pointOperations) {
+    if (op.kind === "corte" && op.status !== "anulado"
+      && (!dated(op.effectiveDate) || !op.totals || !Number.isSafeInteger(op.totals.grossSaleCents)
+      || !Number.isSafeInteger(op.totals.commissionCents))) throw new CloseSourcesConflict();
+    if (op.kind === "cobro" && (!dated(op.date) || !Number.isSafeInteger(op.amountCents))) {
+      throw new CloseSourcesConflict();
+    }
+  }
+  const orders = rawOrders.map((order) => migrateOrder(order));
+  // Catalog prices are irrelevant here. Only a missing historical cost can
+  // need a server read of that particular product's transition base.
+  const productIds = new Set(orders.flatMap((order) => orderItems(order)
+    .flatMap((item) => item.cost === undefined && item.productId ? [item.productId] : [])));
+  const products = (await Promise.all([...productIds].map(async (id) => {
+    const snapshot = await getDocFromServer(doc(db, "products", id));
+    if (snapshot.metadata.hasPendingWrites) throw new CloseSourcesConflict();
+    if (snapshot.exists() && snapshot.get("storeId") === storeId) return { ...snapshot.data(), id } as Product;
+    return undefined;
+  }))).filter((product) => product !== undefined);
+  return { orders, expenses, products, pointOperations, points };
+}
+
+/** Read only the immutable financial adjustments for the reviewed month. */
+export async function loadHistoricalFinancialAdjustments(storeId: string, periodKey: string) {
+  const { db } = getFirebase();
+  const snapshot = await getDocsFromServer(query(collection(db, "closeAdjustments"),
+    where("storeId", "==", storeId), where("periodKey", "==", periodKey)));
+  if (snapshot.metadata.hasPendingWrites) throw new CloseSourcesConflict();
+  return snapshot.docs.flatMap((entry) => {
+    const data = entry.data();
+    if (data.kind !== "historical_delivery" && data.kind !== "stock_transfer") return [];
+    if (data.storeId !== storeId || data.periodKey !== periodKey || data.id !== entry.id
+      || typeof data.orderId !== "string" || typeof data.createdAt !== "string"
+      || typeof data.createdBy !== "string" || typeof data.evidenceRef !== "string") {
+      throw new CloseSourcesConflict();
+    }
+    return [data as HistoricalFinancialAdjustment];
+  });
+}
+
+/** Financial policy and documentary evidence share one immutable, store-scoped revision. */
+export async function loadSettlementCloseEvidence(storeId: string): Promise<SettlementCloseEvidence | undefined> {
+  const { db } = getFirebase();
+  const result = await getDocsFromServer(query(collection(db, "closeAdjustments"),
+    where("storeId", "==", storeId), where("kind", "==", "settlement_basis")));
+  if (result.metadata.hasPendingWrites) throw new CloseSourcesConflict();
+  const sorted = result.docs.map((doc) => ({ ...doc.data(), id: doc.id } as DocumentData)).sort((a, b) => a.revision - b.revision);
+  const record = (value: unknown) => !!value && typeof value === "object" && !Array.isArray(value);
+  for (const [index, data] of sorted.entries()) {
+    const evidence = data.evidence;
+    const expectedId = `${storeId}__settlement_basis__v${index + 1}`;
+    if (data.id !== expectedId || data.storeId !== storeId || data.revision !== index + 1
+      || data.supersedes !== (index > 0 ? sorted[index - 1].id : null)
+      || typeof data.createdAt !== "string" || !Number.isFinite(Date.parse(data.createdAt))
+      || typeof data.createdBy !== "string" || !data.createdBy.trim()
+      || !record(evidence) || !validPeriod(evidence.startsIn)
+      || (index > 0 && evidence.startsIn !== sorted[index - 1].evidence.startsIn)
+      || !record(evidence.orders) || !record(evidence.retainedCosts) || !record(evidence.expenses)
+      || Object.values(evidence.orders).some((proof) => !record(proof))
+      || Object.values(evidence.retainedCosts).some((proof) => !record(proof))
+      || Object.values(evidence.expenses).some((proof) => !record(proof))
+      || (evidence.pending !== undefined && (!Array.isArray(evidence.pending)
+        || evidence.pending.some((exception: Record<string, unknown>) =>
+          !record(exception) || !validPeriod(exception.period) || typeof exception.reference !== "string"
+          || typeof exception.reason !== "string" || (exception.scope !== undefined
+            && exception.scope !== "result" && exception.scope !== "collections"))))) {
+      throw new CloseSourcesConflict();
+    }
+  }
+  return sorted[sorted.length - 1]?.evidence as SettlementCloseEvidence | undefined;
+}
+
 /** #458: authorize the official close — IDEMPOTENT by deterministic doc id:
  * a retry (double click, reconnect) lands on the same doc and returns the
  * authorized snapshot without a second write. Firestore rules enforce
  * OWNER-ONLY creation (#202 closes contract); a rejected write propagates. */
 export async function authorizeMonthlyClose(
   snapshot: ReturnType<typeof buildCloseSnapshot>,
-  reviewedPointOperations?: PointOperation[]
+  reviewedPointOperations: PointOperation[],
+  isReviewCurrent: () => boolean,
 ): Promise<{ id: string; version: number }> {
+  if (snapshot.coverageComplete !== true || !isReviewCurrent?.()) throw new CloseSourcesConflict();
   const { db } = getFirebase();
   // #458 r3 (UX review): a DIRECT get of a doc that may not exist makes the
   // rules dereference resource.data on null → permission-denied (the FIRST
@@ -644,24 +813,22 @@ export async function authorizeMonthlyClose(
     return { id: sameIntent.docs[0].id, version: data.version ?? snapshot.version };
   }
   const revisionRef = doc(db, "adminStores", snapshot.storeId, "pointCloseRevisions", snapshot.period);
-  const pointRevision = reviewedPointOperations === undefined
-    ? undefined
-    : (await getDocFromServer(revisionRef)).data()?.revision ?? 0;
-  if (reviewedPointOperations !== undefined) {
-    const ops = await getDocsFromServer(query(collection(db, "pointOperations"), where("storeId", "==", snapshot.storeId)));
-    const currentOps = ops.docs.map((record) => ({ ...record.data(), id: record.id }) as PointOperation);
-    const reviewed = reviewedPointOperations.filter((op) => op.storeId === snapshot.storeId);
-    if (pointCloseSignature(currentOps, snapshot.period) !== pointCloseSignature(reviewed, snapshot.period)) {
-      throw pointCloseConflict();
-    }
+  const pointRevision = (await getDocFromServer(revisionRef)).data()?.revision ?? 0;
+  const ops = await getDocsFromServer(query(collection(db, "pointOperations"), where("storeId", "==", snapshot.storeId)));
+  const currentOps = ops.docs.map((record) => ({ ...record.data(), id: record.id }) as PointOperation);
+  const reviewed = reviewedPointOperations.filter((op) => op.storeId === snapshot.storeId);
+  if (pointCloseSignature(currentOps, snapshot.period) !== pointCloseSignature(reviewed, snapshot.period)) {
+    throw pointCloseConflict();
   }
   try {
-    await setDoc(doc(db, "closes", snapshot.id), {
-      ...snapshot,
-      ...(pointRevision === undefined ? {} : { pointRevision }),
+    // A transaction fails offline. A queued write could otherwise be sent
+    // after the operator's review has already become invalid.
+    await runTransaction(db, async (tx) => {
+      if (!isReviewCurrent()) throw new CloseSourcesConflict();
+      tx.set(doc(db, "closes", snapshot.id), { ...snapshot, pointRevision });
     });
   } catch (error) {
-    if (pointRevision !== undefined && (error as { code?: string })?.code === "permission-denied") {
+    if ((error as { code?: string })?.code === "permission-denied") {
       const latestRevision = (await getDocFromServer(revisionRef)).data()?.revision ?? 0;
       if (latestRevision !== pointRevision) throw pointCloseConflict();
     }
@@ -904,14 +1071,14 @@ export class OrderEvidenceDeletionError extends Error {
   }
 }
 
-/**
- * Stock shortage on the canonical shelf. NOTE (PO 2026-11-03 R8): order saves
- * do NOT hard-block on shelf quantity — plan orders reserve at creation exactly
- * like ordinary ones, and the shelf may go negative (the UI surfaces the
- * existence). Retained for callers that pre-validate.
- */
+/** An edit would expand a money-backed installment reservation past canonical stock. */
 export class InsufficientStockError extends Error {
-  constructor(public readonly shortages: { productId: string; missing: number }[]) {
+  constructor(public readonly shortages: {
+    productId: string;
+    variantId?: string;
+    variantSizeId?: string;
+    missing: number;
+  }[]) {
     super("No hay existencias suficientes para apartar las piezas de este pedido. Surte inventario y vuelve a intentar.");
     this.name = "InsufficientStockError";
   }
@@ -938,7 +1105,7 @@ export function creditEditCoverageError(docData: Record<string, unknown> | undef
   // un-materialized deposit (#168 F2) — accumulator-only misses pre-payments
   // model docs and blocks legitimate edits with a misleading reason.
   const received = docReceivedCents((docData ?? {}) as Partial<Order> & Record<string, unknown>);
-  const total = Math.round(orderTotals(next).estimatedTotal * 100);
+  const total = orderAmountCents(orderTotals(next).estimatedTotal);
   if (consumed > 0 && consumed > Math.max(0, received - total)) {
     return `Este pedido sostiene ${formatMoneyExact(consumed / 100)} de saldo a favor ya usados en otros pedidos y el cambio dejaría ese dinero sin respaldo. Restituye ese saldo (o quita su uso) antes de guardar este cambio.`;
   }
@@ -951,6 +1118,66 @@ export function creditEditCoverageError(docData: Record<string, unknown> | undef
 export class CreditCoverageError extends Error {}
 export class CreditCustomerChangeError extends Error {}
 
+/**
+ * #563: a converted order is HISTORY — its merchandise, sale and cobro live
+ * in the point of sale's cut. Every commercial/evidence transaction rejects
+ * it with the same explanation (where it is administered), BEFORE writing
+ * anything. The rules repeat the lock for direct client writes to
+ * `convertedToPointId`; only the conversion callable (Admin SDK) may set it.
+ */
+export const CONVERTED_ORDER_MESSAGE =
+  "Este pedido se convirtió en surtido de un punto de venta; su mercancía se administra en Puntos de venta.";
+export class ConvertedOrderError extends Error {}
+
+export function assertOrderNotConverted(data: Record<string, unknown>): void {
+  if (typeof data.convertedToPointId === "string" && data.convertedToPointId) {
+    throw new ConvertedOrderError(CONVERTED_ORDER_MESSAGE);
+  }
+}
+
+/**
+ * #461: a color-level delta on a color that NOW sells by size. That color has
+ * no sellable color-level shelf, so a reservation sold without talla has no
+ * obvious home:
+ * - Taking pieces without a talla fails closed (the person chooses the talla).
+ * - Lines re-assigned to a talla in this same change send their pieces to
+ *   THAT combination (routed into `combinationDeltas`).
+ * - The rest returns «sin talla» to the color's own field — the ficha shows
+ *   those pieces and asks to distribute them; nothing is ever dropped.
+ * Returns the delta that still belongs to the color's own field.
+ */
+function routeColorLevelDelta(params: {
+  previous: Order | undefined;
+  next: Order;
+  vDelta: VariantStockDelta;
+  combinationDeltas: Map<string, CombinationStockDelta>;
+  productName: string;
+}): number {
+  const { previous, next, vDelta, combinationDeltas, productName } = params;
+  const moves = colorLevelLineMoves(previous, next, vDelta.productId, vDelta.variantId);
+  if (moves.some((move) => move.remapBlocked)) {
+    throw new Error("Este pedido tiene una entrega registrada sin talla. Para asignar la talla, ajusta la existencia de esa talla desde la ficha del producto; el pedido conserva su registro de entrega.");
+  }
+  let toCombinations = 0;
+  for (const move of moves) {
+    if (!move.nextSizeId) continue;
+    toCombinations += move.previousHeld;
+    const key = `${move.productId}:${move.variantId}:${move.nextSizeId}`;
+    const existing = combinationDeltas.get(key);
+    combinationDeltas.set(key, {
+      productId: move.productId,
+      variantId: move.variantId,
+      sizeId: move.nextSizeId,
+      delta: (existing?.delta ?? 0) + move.previousHeld,
+    });
+  }
+  const residual = vDelta.delta - toCombinations;
+  if (residual < 0) {
+    throw new Error(`${productName} se vende por talla: elige la talla en el artículo del pedido.`);
+  }
+  return residual;
+}
+
 export async function saveOrderWithStockTx(
   user: AppUser,
   order: Order,
@@ -958,6 +1185,9 @@ export async function saveOrderWithStockTx(
   mutationId: string,
   options?: { confirmDeliveredWithBalance?: boolean; depositCorrectionNote?: string }
 ): Promise<{ order: Order; stock: StockAdjustment[]; variantStock?: Array<{ productId: string; variants: ProductVariant[] }> }> {
+  if (invalidOrderQuantityIndexes(order).length > 0) {
+    throw new Error("Cada línea necesita una cantidad entera positiva.");
+  }
   const { db } = getFirebase();
   const orderRef = doc(db, "orders", order.id);
   return runTransaction(db, async (tx) => {
@@ -978,6 +1208,11 @@ export async function saveOrderWithStockTx(
     // removes or reshapes it re-derives a smaller effective total and invents
     // saldo a favor; fail closed BEFORE any money/stock math runs. Edits
     // unrelated to the evidence (notes, other lines) pass untouched.
+    // #563: a converted order is history — the ordinary save is one of the
+    // paths that must reject it (the editor shows a read-only notice). It runs
+    // FIRST so the operator always gets the «where it is managed» explanation,
+    // not a line-level evidence error for a document that no longer edits.
+    if (previous) assertOrderNotConverted(snap.data() as Record<string, unknown>);
     const evidenceError = incidentEvidenceError(previous, orderItems(order));
     if (evidenceError) throw new IncidentEvidenceError(evidenceError);
     // #584: delivered pieces are evidence of what the clienta received — an
@@ -1155,11 +1390,18 @@ export async function saveOrderWithStockTx(
     // delta model). Fail-closed on a missing color: stock never lands on the
     // design level by accident.
     const variantDeltas = variantReservationDeltasForOrderChange(previous, next);
+    // #461: size lines move their EXACT color×size shelf in the same
+    // transaction — never the color's, never the design's.
+    const combinationDeltas = combinationReservationDeltasForOrderChange(previous, next);
     const canonical = new Map<string, number | undefined>();
     const shortages: { productId: string; missing: number }[] = [];
     for (const [productId, delta] of deltas) {
       const product = await tx.get(doc(db, "products", productId));
       if (product.exists() && product.data().storeId !== order.storeId) throw new Error("El producto pertenece a otra tienda.");
+      if (product.exists() && product.data().status === "archived" && delta < 0) {
+        const name = (product.data().name as string | undefined) ?? "Esta pieza";
+        throw new Error(`${name} está archivada porque se unió a otra ficha; actualiza el pedido para elegir la pieza disponible antes de guardar.`);
+      }
       // #124/M2: a legacy line (no color) on a design that NOW sells by color
       // would take phantom, unsellable stock — fail closed and say which
       // product. Releases still land at the design level (real pieces back on
@@ -1191,6 +1433,10 @@ export async function saveOrderWithStockTx(
     for (const vDelta of variantDeltas.values()) {
       const product = await tx.get(doc(db, "products", vDelta.productId));
       if (product.exists() && product.data().storeId !== order.storeId) throw new Error("El producto pertenece a otra tienda.");
+      if (product.exists() && product.data().status === "archived" && vDelta.delta < 0) {
+        const name = (product.data().name as string | undefined) ?? "Esta pieza";
+        throw new Error(`${name} está archivada porque se unió a otra ficha; actualiza el pedido para elegir la pieza disponible antes de guardar.`);
+      }
       // A deleted design has no shelf to return stock to, just like a
       // deleted non-variant product. A new reservation must still fail.
       if (!product.exists() && vDelta.delta > 0) continue;
@@ -1212,10 +1458,22 @@ export async function saveOrderWithStockTx(
           ? "El color elegido ya no existe en este diseño."
           : "Esa pieza ya no se vende por color; revisa el pedido.");
       }
+      // #461: a color that sells by size has no sellable color-level shelf.
+      if (variantHasSizes(variant)) {
+        vDelta.delta = routeColorLevelDelta({
+          previous, next, vDelta, combinationDeltas,
+          productName: (product.data()?.name as string | undefined) ?? "Esta pieza",
+        });
+        if (vDelta.delta === 0) continue;
+      }
       if (next.installmentsReservedAt && vDelta.delta < 0) {
         const current = typeof variant.quantityOnHand === "number" ? variant.quantityOnHand : 0;
         if (current + vDelta.delta < 0) {
-          throw new InsufficientStockError([{ productId: vDelta.productId, missing: -(current + vDelta.delta) }]);
+          throw new InsufficientStockError([{
+            productId: vDelta.productId,
+            variantId: vDelta.variantId,
+            missing: -(current + vDelta.delta),
+          }]);
         }
       }
       let working = variants!;
@@ -1224,6 +1482,56 @@ export async function saveOrderWithStockTx(
       const nextVariants = applyVariantDelta({ variants: working }, vDelta.variantId, vDelta.delta, at);
       if (!nextVariants) throw new Error("El color elegido ya no existe en este diseño.");
       variantWrites.set(vDelta.productId, nextVariants);
+    }
+    // #461: combination writes share the same doc-level accumulation as color
+    // writes. A take of a vanished combination fails closed; a release of a
+    // vanished combination returns the real pieces to the visible design
+    // shelf (same rule as vanished colors, M3).
+    for (const cDelta of combinationDeltas.values()) {
+      const product = await tx.get(doc(db, "products", cDelta.productId));
+      if (product.exists() && product.data().storeId !== order.storeId) throw new Error("El producto pertenece a otra tienda.");
+      if (product.exists() && product.data().status === "archived" && cDelta.delta < 0) {
+        const name = (product.data().name as string | undefined) ?? "Esta pieza";
+        throw new Error(`${name} está archivada porque se unió a otra ficha; actualiza el pedido para elegir la pieza disponible antes de guardar.`);
+      }
+      if (!product.exists() && cDelta.delta > 0) continue;
+      const data = product.exists() ? product.data() as Record<string, unknown> : {};
+      const variants = data.variants as Product["variants"];
+      const variant = variants?.find((v) => v.id === cDelta.variantId);
+      const size = variant?.sizes?.find((sz) => sz.id === cDelta.sizeId);
+      if (!isVariantProduct({ variants }) || !variant) {
+        if (cDelta.delta > 0) {
+          releases.set(cDelta.productId, (releases.get(cDelta.productId) ?? 0) + cDelta.delta);
+          continue;
+        }
+        throw new Error("La talla elegida ya no existe en este diseño.");
+      }
+      if (!size) {
+        if (cDelta.delta < 0) throw new Error("La talla elegida ya no existe en este diseño.");
+        // The talla is gone but its color remains: the real pieces return to
+        // the color «sin talla» — visible on the card, distributed from the
+        // ficha — never to the design shelf the app ignores for color designs.
+        const working = (variantWrites.get(cDelta.productId) ?? variants!) as ProductVariant[];
+        const nextVariants = applyVariantDelta({ variants: working }, cDelta.variantId, cDelta.delta, at);
+        if (!nextVariants) throw new Error("El color elegido ya no existe en este diseño.");
+        variantWrites.set(cDelta.productId, nextVariants);
+        continue;
+      }
+      if (next.installmentsReservedAt && cDelta.delta < 0) {
+        const current = typeof size.quantityOnHand === "number" ? size.quantityOnHand : 0;
+        if (current + cDelta.delta < 0) {
+          throw new InsufficientStockError([{
+            productId: cDelta.productId,
+            variantId: cDelta.variantId,
+            variantSizeId: cDelta.sizeId,
+            missing: -(current + cDelta.delta),
+          }]);
+        }
+      }
+      const working = (variantWrites.get(cDelta.productId) ?? variants!) as ProductVariant[];
+      const nextSizes = applyCombinationDelta({ variants: working }, cDelta.variantId, cDelta.sizeId, cDelta.delta, at);
+      if (!nextSizes) throw new Error("La talla elegida ya no existe en este diseño.");
+      variantWrites.set(cDelta.productId, nextSizes);
     }
     const saved = { ...next, revision: (previous?.revision ?? 0) + 1, lastMutationId: mutationId, updatedAt: at };
     // Merge vanished-color releases into the same product-level updates (or
@@ -1327,6 +1635,9 @@ export async function registerOrderPaymentTx(
       }
       return { payments: [receipt], order };
     }
+    // #563: a converted order's cobro lives in the point's cut — reject the
+    // write with the Spanish explanation before any money math runs.
+    assertOrderNotConverted(orderSnap.data() as Record<string, unknown>);
     // #369: a cancelled order admits NO new cobros — the money has no exit
     // (compensations exclude cancelled orders, incidents reject them, and it
     // cannot be deleted with evidence). Signed adjustments (a devolución's
@@ -1512,6 +1823,8 @@ export async function materializeInheritedDepositTx(params: {
     if (!snap.exists()) throw new Error("No se encontró el pedido.");
     const data = snap.data() as Record<string, unknown>;
     if ((data.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
+    // #563: a converted order is history — this transaction is closed for it.
+    assertOrderNotConverted(data);
     if (data.inheritedDepositMaterialized === true) throw new Error("El anticipo ya está registrado.");
     if ("paymentsReceivedCents" in data) {
       throw new Error("El pedido ya tiene cobros: la fecha del anticipo se registra junto con el siguiente cobro.");
@@ -1643,6 +1956,10 @@ export async function deleteOrderWithStockTx(
     })) {
       throw new Error("El pedido tiene una incidencia con pieza retenida. Líbrala (autorizar venta, baja o reemplazo del proveedor) antes de borrar el pedido.");
     }
+    // #563: a converted order backs the point of sale's entries and cuts —
+    // deleting it would strand that evidence. Same Spanish explanation the
+    // rules denial would lack.
+    assertOrderNotConverted(snap.data() as Record<string, unknown>);
     const previous = migrateOrder({ ...snap.data(), id: orderId });
     if ((previous.revision ?? 0) !== expectedRevision) throw new StaleOrderError();
     // A zero accumulator can still have payments and offsetting adjustments.
@@ -1684,6 +2001,9 @@ export async function deleteOrderWithStockTx(
     // #124: deleting releases COLOR shelves too — the same delta model, or
     // the exact-color pieces would never return to their shelf.
     const variantDeltas = variantReservationDeltasForOrderChange(previous, cancelled);
+    // #461: cancelling returns each combination's still-pending pieces to
+    // THEIR exact shelf.
+    const combinationDeltas = combinationReservationDeltasForOrderChange(previous, cancelled);
     const canonical = new Map<string, number | undefined>();
     for (const productId of deltas.keys()) {
       const product = await tx.get(doc(db, "products", productId));
@@ -1706,9 +2026,41 @@ export async function deleteOrderWithStockTx(
         releases.set(vDelta.productId, (releases.get(vDelta.productId) ?? 0) + vDelta.delta);
         continue;
       }
+      // #461: a color that sells by size has no sellable color-level shelf.
+      if (variantHasSizes(variant)) {
+        vDelta.delta = routeColorLevelDelta({
+          previous, next: cancelled, vDelta, combinationDeltas,
+          productName: (data.name as string | undefined) ?? "Esta pieza",
+        });
+        if (vDelta.delta === 0) continue;
+      }
       const working = (variantWrites.get(vDelta.productId) ?? variants!) as ProductVariant[];
       const nextVariants = applyVariantDelta({ variants: working }, vDelta.variantId, vDelta.delta, at);
       if (nextVariants) variantWrites.set(vDelta.productId, nextVariants);
+    }
+    for (const cDelta of combinationDeltas.values()) {
+      const product = await tx.get(doc(db, "products", cDelta.productId));
+      if (!product.exists()) continue;
+      const data = product.data();
+      if (data.storeId !== previous.storeId) throw new Error("El producto pertenece a otra tienda.");
+      const variants = data.variants as Product["variants"];
+      const variant = variants?.find((v) => v.id === cDelta.variantId);
+      const size = variant?.sizes?.find((sz) => sz.id === cDelta.sizeId);
+      if (!variant) {
+        // Vanished color: the real pieces return to the design shelf.
+        releases.set(cDelta.productId, (releases.get(cDelta.productId) ?? 0) + cDelta.delta);
+        continue;
+      }
+      if (!size) {
+        // Vanished talla, color still there: back to the color «sin talla» (visible).
+        const working = (variantWrites.get(cDelta.productId) ?? variants!) as ProductVariant[];
+        const nextVariants = applyVariantDelta({ variants: working }, cDelta.variantId, cDelta.delta, at);
+        if (nextVariants) variantWrites.set(cDelta.productId, nextVariants);
+        continue;
+      }
+      const working = (variantWrites.get(cDelta.productId) ?? variants!) as ProductVariant[];
+      const nextSizes = applyCombinationDelta({ variants: working }, cDelta.variantId, cDelta.sizeId, cDelta.delta, at);
+      if (nextSizes) variantWrites.set(cDelta.productId, nextSizes);
     }
     const finalUpdates = [...updates];
     for (const [productId, release] of releases) {
@@ -1996,9 +2348,27 @@ function primaryImage(product: Product): string | null {
 }
 
 /** Coarse stock signal for the public catalog: NEVER an exact count. */
+/** #461: one combination's PUBLIC signal — same coarse rules as a color's,
+ * with the color's lowStockAt as the informative threshold. */
+function sizePublicStockSignal(s: VariantSize, lowStockAt?: number): "agotado" | "pocas" | "disponible" {
+  const qty = s.quantityOnHand;
+  if (typeof qty !== "number") return "disponible";
+  if (qty <= 0) return "agotado";
+  if (typeof lowStockAt === "number" && qty <= lowStockAt) return "pocas";
+  return "disponible";
+}
+
 /** #124: one color's PUBLIC signal — coarse like the design-level one
- * (never a count), derived from the variant's own shelf. */
+ * (never a count), derived from the variant's own shelf. #461: a color that
+ * sells by size derives from ITS combinations (each one its own shelf). */
 function variantPublicStockSignal(v: ProductVariant): "agotado" | "pocas" | "disponible" {
+  if (variantHasSizes(v)) {
+    if (v.sizes!.some((s) => typeof s.quantityOnHand !== "number")) return "disponible"; // untracked ≠ zero
+    const sellable = v.sizes!.filter((s) => (s.quantityOnHand ?? 0) > 0);
+    if (!sellable.length) return "agotado";
+    if (sellable.every((s) => sizePublicStockSignal(s, v.lowStockAt) === "pocas")) return "pocas";
+    return "disponible";
+  }
   const qty = v.quantityOnHand;
   if (typeof qty !== "number") return "disponible";
   if (qty <= 0) return "agotado";
@@ -2008,14 +2378,27 @@ function variantPublicStockSignal(v: ProductVariant): "agotado" | "pocas" | "dis
 
 /** #124: the public color list of a design — one product, N colors, each with
  * its photo; NEVER per-color counts or costs (same policy as the rest of the
- * projection). */
-function publicVariants(product: Product) {
+ * projection). #461: colors that sell by size carry their public sizes too. */
+function publicVariants(product: Product, pricing?: PublicPricingSource) {
   if (!isVariantProduct(product)) return undefined;
   return product.variants!.map((v) => ({
     id: v.id,
     color: v.color,
     imageUrl: v.photos?.find((photo) => photo.isPrimary)?.url ?? v.photos?.[0]?.url ?? null,
     stockSignal: variantPublicStockSignal(v),
+    ...(pricing?.priceTiers
+      ? (() => {
+          const prices = Object.fromEntries(
+            tiersForStore(pricing)
+              .map((tier) => [tier.id, variantEffectivePrice(v, tier.id, product)] as const)
+              .filter((entry): entry is readonly [string, number] => typeof entry[1] === "number")
+          );
+          return Object.keys(prices).length ? { prices } : {};
+        })()
+      : {}),
+    ...(variantHasSizes(v)
+      ? { sizes: v.sizes!.map((s) => ({ id: s.id, size: s.size, stockSignal: sizePublicStockSignal(s, v.lowStockAt) })) }
+      : {}),
   }));
 }
 
@@ -2023,13 +2406,21 @@ export function publicStockSignal(p: Product): "agotado" | "pocas" | "disponible
   // Each color is a separate shelf: a shortage cannot consume sellable
   // pieces of another color. Only this PUBLIC coarse signal uses the positive
   // shelves; canonical quantities and private shortage math stay untouched.
+  // #461: a color's shelf is the per-combination sum when sizes exist
+  // (variantStock) — the color's own quantityOnHand is derived and absent.
   const colors = isVariantProduct(p) ? p.variants! : undefined;
-  if (colors?.some((v) => typeof v.quantityOnHand !== "number")) return "disponible";
-  const qty = colors ? colors.reduce((sum, v) => sum + Math.max(0, v.quantityOnHand ?? 0), 0) : p.quantityOnHand;
+  if (colors?.some((v) => variantHasSizes(v)
+    ? v.sizes!.some((size) => typeof size.quantityOnHand !== "number")
+    : variantStock(v) === null)) return "disponible";
+  const qty = colors
+    ? colors.reduce((sum, v) => sum + (variantHasSizes(v)
+      ? v.sizes!.reduce((sizeSum, size) => sizeSum + Math.max(0, size.quantityOnHand ?? 0), 0)
+      : Math.max(0, variantStock(v) ?? 0)), 0)
+    : p.quantityOnHand;
   if (typeof qty !== "number") return "disponible"; // on-demand / not tracked
   if (qty <= 0) return "agotado";
   if (typeof p.lowStockAt === "number" && qty <= p.lowStockAt) return "pocas";
-  if (colors && colors.filter((v) => (v.quantityOnHand ?? 0) > 0).every((v) => variantPublicStockSignal(v) === "pocas")) return "pocas";
+  if (colors && colors.filter((v) => (variantStock(v) ?? 0) > 0).every((v) => variantPublicStockSignal(v) === "pocas")) return "pocas";
   return "disponible";
 }
 
@@ -2044,8 +2435,11 @@ function publicPricesByTier(
   if (!store?.priceTiers || !product.prices) return undefined;
   const prices: Record<string, number> = {};
   for (const t of tiersForStore(store)) {
-    const value = product.prices[t.id];
-    if (typeof value === "number") prices[t.id] = value;
+    const values = product.variants?.length
+      ? product.variants.map((variant) => variantEffectivePrice(variant, t.id, product))
+      : [product.prices[t.id]];
+    const available = values.filter((value): value is number => typeof value === "number" && Number.isFinite(value) && value > 0);
+    if (available.length) prices[t.id] = Math.min(...available);
   }
   return Object.keys(prices).length ? prices : undefined;
 }
@@ -2113,7 +2507,7 @@ export function projectPublicProductSummary(
     sortOrder: product.sortOrder ?? 0,
     stockSignal: publicStockSignal(product),
   };
-  const variants = publicVariants(product);
+  const variants = publicVariants(product, pricing);
   if (variants) summary.variants = variants;
   const resolved = publicPrice(product, pricing?.defaultTierId);
   if (typeof resolved === "number") summary.price = resolved;
@@ -2163,7 +2557,7 @@ export function projectPublicProductDetail(
     categories: named,
     stockSignal: publicStockSignal(product),
   };
-  const variants = publicVariants(product);
+  const variants = publicVariants(product, pricing);
   if (variants) detail.variants = variants;
   const resolved = publicPrice(product, pricing?.defaultTierId);
   if (typeof resolved === "number") detail.price = resolved;
@@ -2225,12 +2619,26 @@ function publicStockPatch(current: Product, existing: Record<string, unknown>, s
   const availability = publicAvailabilityValue({ availability: current.availability, stockSignal }, storeType);
   if (availability !== existing.availability) patch.availability = availability;
 
-  const signals = new Map((publicVariants(current) ?? []).map((variant) => [variant.id, variant.stockSignal]));
+  const signals = new Map((publicVariants(current) ?? []).map((variant) => [variant.id, variant]));
   if (signals.size && Array.isArray(existing.variants)) {
-    const variants = existing.variants as Array<{ id: string; stockSignal?: string }>;
+    const variants = existing.variants as Array<{ id: string; stockSignal?: string; sizes?: Array<{ id: string; stockSignal?: string }> }>;
     const next = variants.map((variant) => {
-      const signal = signals.get(variant.id);
-      return signal && signal !== variant.stockSignal ? { ...variant, stockSignal: signal } : variant;
+      const fresh = signals.get(variant.id);
+      if (!fresh) return variant;
+      let updated = variant;
+      if (fresh.stockSignal !== variant.stockSignal) updated = { ...updated, stockSignal: fresh.stockSignal };
+      // #461: a reception moves ONE combination's shelf — its public signal
+      // refreshes in place with the same coarse policy (structural size edits
+      // travel through the full republish, not this targeted patch).
+      if (fresh.sizes?.length && Array.isArray(variant.sizes)) {
+        const freshSizes = new Map(fresh.sizes.map((s) => [s.id, s.stockSignal]));
+        const sizes = variant.sizes.map((s) => {
+          const signal = freshSizes.get(s.id);
+          return signal && signal !== s.stockSignal ? { ...s, stockSignal: signal } : s;
+        });
+        if (sizes.some((s, index) => s !== variant.sizes![index])) updated = { ...updated, sizes };
+      }
+      return updated;
     });
     if (next.some((variant, index) => variant !== variants[index])) patch.variants = next;
   }
@@ -2258,11 +2666,29 @@ function preservePublicAvailability(
         .filter((v) => typeof v.id === "string" && typeof v.stockSignal === "string")
         .map((v) => [v.id as string, v.stockSignal as string])
     );
-    const variants = (next.variants as Array<Record<string, unknown>>).map((variant) =>
-      typeof variant.id === "string" && priorSignals.has(variant.id) && priorSignals.get(variant.id) !== variant.stockSignal
-        ? { ...variant, stockSignal: priorSignals.get(variant.id) }
-        : variant
+    // #461: prior per-combination signals are evidence the same way — a stale
+    // snapshot must not regress a freshly published size signal either.
+    const priorSizeSignals = new Map(
+      (prior.variants as Array<{ id?: string; sizes?: Array<{ id?: string; stockSignal?: string }> }>)
+        .filter((v) => typeof v.id === "string")
+        .map((v) => [v.id as string, new Map((v.sizes ?? []).filter((s) => typeof s.id === "string" && typeof s.stockSignal === "string").map((s) => [s.id as string, s.stockSignal as string]))])
     );
+    const variants = (next.variants as Array<Record<string, unknown>>).map((variant) => {
+      if (typeof variant.id !== "string") return variant;
+      let mergedVariant = priorSignals.has(variant.id) && priorSignals.get(variant.id) !== variant.stockSignal
+        ? { ...variant, stockSignal: priorSignals.get(variant.id) }
+        : variant;
+      const priorSizes = priorSizeSignals.get(variant.id);
+      if (priorSizes?.size && Array.isArray(variant.sizes)) {
+        const sizes = (variant.sizes as Array<Record<string, unknown>>).map((size) =>
+          typeof size.id === "string" && priorSizes.has(size.id) && priorSizes.get(size.id) !== size.stockSignal
+            ? { ...size, stockSignal: priorSizes.get(size.id) }
+            : size
+        );
+        if (sizes.some((size, index) => size !== (variant.sizes as unknown[])[index])) mergedVariant = { ...mergedVariant, sizes };
+      }
+      return mergedVariant;
+    });
     if (variants.some((variant, index) => variant !== (next.variants as unknown[])[index])) merged.variants = variants;
   }
   // A legacy summary without a signal has no evidence that the caller's
@@ -2576,6 +3002,209 @@ export async function rebuildPublicCatalog(
   });
 }
 
+// --- #461: assisted conversion of separated fichas into one design ----------
+
+/** The shelf moved or the ficha vanished since the preview — nothing was
+ * written; re-open the conversion on fresh data. */
+export class ConversionStaleError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ConversionStaleError";
+  }
+}
+
+/** Pending movements or structural problems — the conversion stops WHOLE and
+ * names what to resolve. */
+export class ConversionBlockedError extends Error {
+  constructor(readonly reasons: string[]) {
+    super(reasons.join(" "));
+    this.name = "ConversionBlockedError";
+  }
+}
+
+/**
+ * #461: one transaction moves every origin's shelf onto its exact combination
+ * in the main design and retires the origins from sale (archived + fusion
+ * note). Blockers and freshness are re-verified against the FRESH store data
+ * inside the transaction — a stale preview can never move pieces. Reads: main
+ * + origins + candidate orders + purchases (incidents ride inside orders);
+ * writes: the unified ficha, retired origins and affected order reservations.
+ * The public side (origin links withdrawn,
+ * unified ficha republished) is finished by convertProductVariants —
+ * idempotently, so a retry after a failed publish never re-moves stock.
+ */
+export async function convertProductVariantsTx(params: {
+  storeId: string;
+  mainId: string;
+  mappings: ConversionMapping[];
+  allStoreProducts: Product[];
+  allStorePointEntries?: PointEntry[];
+  expected: Record<string, { physical?: number; quarantine: number }>;
+}): Promise<ConversionResult> {
+  const { db } = getFirebase();
+  return runTransaction(db, async (tx) => {
+    const mainSnap = await tx.get(doc(db, "products", params.mainId));
+    if (!mainSnap.exists()) throw new ConversionStaleError("La ficha principal ya no existe; vuelve a abrir la conversión.");
+    const freshMain = { ...mainSnap.data(), id: mainSnap.id } as Product;
+    const freshSources: Product[] = [];
+    for (const mapping of params.mappings) {
+      const snap = await tx.get(doc(db, "products", mapping.productId));
+      if (!snap.exists()) throw new ConversionStaleError("Una ficha origen ya no existe; vuelve a abrir la conversión.");
+      freshSources.push({ ...snap.data(), id: snap.id } as Product);
+    }
+    // Freshness: the existence the preview showed must still be the existence now.
+    for (const source of freshSources) {
+      const seen = params.expected[source.id];
+      if (!seen) continue;
+      const physical = typeof source.quantityOnHand === "number" ? source.quantityOnHand : undefined;
+      if (physical !== seen.physical || (source.quantityQuarantined ?? 0) !== seen.quarantine) {
+        throw new ConversionStaleError(`${source.name} cambió de existencia desde la vista previa; revisa la conversión de nuevo.`);
+      }
+    }
+    // Re-read the catalog entries that could hold a conflicting clave inside
+    // this transaction, then give the preview the same store-wide view as the
+    // operator saw. The prior preview checked these keys, but this transaction
+    // used to omit `products` and could silently admit an existing collision.
+    const sourceIds = new Set([params.mainId, ...params.mappings.map((mapping) => mapping.productId)]);
+    const freshStoreProducts: Product[] = [freshMain, ...freshSources];
+    for (const candidate of params.allStoreProducts) {
+      if (candidate.storeId !== params.storeId || sourceIds.has(candidate.id)) continue;
+      const snap = await tx.get(doc(db, "products", candidate.id));
+      if (snap.exists()) {
+        const current = { ...snap.data(), id: snap.id } as Product;
+        if (current.storeId === params.storeId) freshStoreProducts.push(current);
+      }
+    }
+    const freshPointEntries: PointEntry[] = [];
+    for (const entry of params.allStorePointEntries ?? []) {
+      if (entry.storeId !== params.storeId || !sourceIds.has(entry.productId) || entry.productId === params.mainId) continue;
+      const snap = await tx.get(doc(db, "pointEntries", entry.id));
+      if (snap.exists()) {
+        const current = { ...snap.data(), id: snap.id } as PointEntry;
+        if (current.storeId === params.storeId) freshPointEntries.push(current);
+      }
+    }
+    // Find candidate reservations with a store query, then re-read each
+    // affected order in the transaction before routing it. Purchases and
+    // incidents remain blockers; order reservations have an explicit mapping.
+    const ordersSnap = await getDocs(query(collection(db, "orders"), where("storeId", "==", params.storeId)));
+    const purchasesSnap = await getDocs(query(collection(db, "purchases"), where("storeId", "==", params.storeId)));
+    let orders = ordersSnap.docs.map((d) => ({ ...d.data(), id: d.id })) as Order[];
+    const purchases = purchasesSnap.docs.map((d) => ({ ...d.data(), id: d.id })) as Purchase[];
+    const initialPreview = buildConversionPreview(freshMain, freshSources, params.mappings, {
+      orders, purchases, incidents: orders.flatMap((order) => order.incidents ?? []), products: freshStoreProducts, pointEntries: freshPointEntries,
+    });
+    const routeOrderIds = [...new Set(initialPreview.reservationRoutes.map((route) => route.orderId))];
+    const freshRoutedOrders = new Map<string, Order>();
+    for (const orderId of routeOrderIds) {
+      const orderSnap = await tx.get(doc(db, "orders", orderId));
+      if (!orderSnap.exists()) throw new ConversionStaleError("Un pedido con piezas comprometidas cambió desde la vista previa; vuelve a abrir la conversión.");
+      freshRoutedOrders.set(orderId, migrateOrder({ ...orderSnap.data(), id: orderId }));
+    }
+    orders = orders.map((order) => freshRoutedOrders.get(order.id) ?? order);
+    const preview = buildConversionPreview(freshMain, freshSources, params.mappings, {
+      orders, purchases, incidents: orders.flatMap((order) => order.incidents ?? []), products: freshStoreProducts, pointEntries: freshPointEntries,
+    });
+    if (!preview.canConvert) throw new ConversionBlockedError(preview.blockers);
+
+    const result = applyConversion(freshMain, freshSources, params.mappings);
+    const routedOrderIds = new Set(preview.reservationRoutes.map((route) => route.orderId));
+    if (routedOrderIds.size + result.sources.length + 1 > 500) {
+      throw new ConversionBlockedError([
+        "La conversión excede el límite técnico de 500 documentos por operación debido a sus pedidos activos. Divide el trabajo con una ruta segura antes de continuar.",
+      ]);
+    }
+    for (const orderId of routedOrderIds) {
+      const order = freshRoutedOrders.get(orderId);
+      if (!order) throw new ConversionStaleError("Un pedido con piezas comprometidas cambió desde la vista previa; vuelve a abrir la conversión.");
+      const routed = routeReservationsForConversion(order, result.main, params.mappings);
+      const { id, ...data } = routed;
+      tx.update(doc(db, "orders", id), stripUndefined({
+        items: data.items,
+        ...(data.deliveries ? { deliveries: data.deliveries } : {}),
+        revision: data.revision,
+        updatedAt: data.updatedAt,
+      }) as Record<string, unknown>);
+    }
+    const { id: mainId, ...mainData } = result.main;
+    tx.set(doc(db, "products", mainId), stripUndefined(mainData) as Record<string, unknown>, { merge: true });
+    for (const source of result.sources) {
+      const { id, ...data } = source;
+      const clean = stripUndefined(data) as Record<string, unknown>;
+      // The tracked shelf moved to the unified ficha — none stays here (an
+      // untracked origin keeps its untracked state, never zero).
+      clean.quantityOnHand = typeof source.quantityOnHand === "number" ? 0 : deleteField();
+      tx.set(doc(db, "products", id), clean, { merge: true });
+    }
+    return result;
+  });
+}
+
+/**
+ * #461 wrapper: transaction + public side. The public withdrawal of the
+ * absorbed fichas' links and the republication of the unified one are
+ * idempotent — after a failed publish, RETRYING finishes them without
+ * re-running the stock transaction (already-merged origins are detected and
+ * skipped). No silent partial states: a failure here leaves the inventory
+ * correct and names exactly what remains to finish.
+ */
+export async function convertProductVariants(params: {
+  store: Pick<Store, "id" | "slug"> & PublicPricingSource;
+  categories: Category[];
+  allStoreProducts: Product[];
+  allStorePointEntries?: PointEntry[];
+  mainId: string;
+  mappings: ConversionMapping[];
+  expected: Record<string, { physical?: number; quarantine: number }>;
+}): Promise<ConversionResult> {
+  const { db } = getFirebase();
+  // Retry detection: read the origins fresh.
+  const originSnaps = await Promise.all(params.mappings.map((m) => getDoc(doc(db, "products", m.productId))));
+  const origins = originSnaps.map((snap) => (snap.exists() ? ({ ...snap.data(), id: snap.id } as Product) : null));
+  const allMerged = origins.every((o) => o?.mergedInto);
+  let result: ConversionResult;
+  let freshMain: Product;
+  if (allMerged) {
+    // Stock already moved (a previous run committed the transaction): finish
+    // the public side only — never move pieces twice.
+    const mainSnap = await getDoc(doc(db, "products", params.mainId));
+    if (!mainSnap.exists()) throw new ConversionStaleError("La ficha principal ya no existe.");
+    freshMain = { ...mainSnap.data(), id: mainSnap.id } as Product;
+    result = { main: freshMain, sources: origins.filter((o): o is Product => !!o) };
+  } else {
+    if (origins.some((o) => o?.mergedInto)) {
+      throw new ConversionStaleError("La conversión quedó a medias (algunas fichas ya están fusionadas). Vuelve a abrir la conversión desde la ficha principal.");
+    }
+    result = await convertProductVariantsTx({
+      storeId: params.store.id,
+      mainId: params.mainId,
+      mappings: params.mappings,
+      allStoreProducts: params.allStoreProducts,
+      allStorePointEntries: params.allStorePointEntries,
+      expected: params.expected,
+    });
+    const mainSnap = await getDoc(doc(db, "products", params.mainId));
+    freshMain = mainSnap.exists() ? ({ ...mainSnap.data(), id: mainSnap.id } as Product) : result.main;
+  }
+  // Public side — idempotent: delete is a no-op when the doc is gone.
+  const mergedById = new Map(result.sources.map((s) => [s.id, s]));
+  const nextProducts = params.allStoreProducts.map((p) => (p.id === freshMain.id ? freshMain : mergedById.get(p.id) ?? p));
+  try {
+    for (const source of result.sources) {
+      if (source.slug) await removePublicProductDoc(source.storeId, source.slug);
+    }
+    await upsertPublicProduct(freshMain, params.store.slug, nextProducts, params.categories, params.store);
+  } catch {
+    // The inventory side is already committed and stays right. Name the one
+    // step left instead of surfacing a raw error that invites unifying again
+    // (review 23-nov: the sheet no longer offers the merged origins).
+    throw new ConversionStaleError(
+      "Las fichas quedaron unificadas, pero el catálogo público no se actualizó. En Tienda → configuración, «Republicar catálogo» termina el paso (solo la dueña o la administración pueden hacerlo); no hace falta volver a unificar estas fichas."
+    );
+  }
+  return { ...result, main: freshMain };
+}
+
 /**
  * #203: open an incident on an order — appends the incident (with its
  * `opened` event) atomically. No inventory effect yet: the piece is still
@@ -2595,6 +3224,8 @@ export async function openIncidentTx(params: {
     const data = snap.data() as Record<string, unknown>;
     if ((data.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
     if (data.orderStatus === "cancelled") throw new Error("Un pedido cancelado no admite incidencias.");
+    // #563: a converted order's merchandise moves live in the point's cut.
+    assertOrderNotConverted(data);
     const incidents = Array.isArray(data.incidents) ? [...(data.incidents as OrderIncident[])] : [];
     if (incidents.some((existing) => existing.id === incident.id)) return migrateOrder({ ...data, id: orderId });
     if (!incident.events?.some((event) => event.kind === "opened")) {
@@ -2638,6 +3269,8 @@ export async function applyIncidentEventTx(params: {
     if (!snap.exists()) throw new Error("No se encontró el pedido.");
     const data = snap.data() as Record<string, unknown>;
     if ((data.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
+    // #563: a converted order is history — this transaction is closed for it.
+    assertOrderNotConverted(data);
     const incidents = Array.isArray(data.incidents) ? (data.incidents as OrderIncident[]) : [];
     const index = incidents.findIndex((existing) => existing.id === incidentId);
     if (index < 0) throw new Error("No se encontró la incidencia.");
@@ -2667,8 +3300,43 @@ export async function applyIncidentEventTx(params: {
         throw new Error("Escribe el motivo del cierre: la clienta desistió del cambio antes de que ocurriera algo.");
       }
     }
+    if (kind === "resolution_agreed" && state.resolution && !state.confirmed) {
+      // Review 23-nov (#461): an agreement that gets superseded leaves the
+      // terms it replaced on the new event — the history keeps what was
+      // agreed before. Runs before the re-agreement validation below so the
+      // superseded evidence rides the event that survives it.
+      const superseded = incident.replacement;
+      event.detail = {
+        ...(event.detail ?? {}),
+        supersededResolution: state.resolution.kind,
+        ...(superseded
+          ? {
+              supersededReplacementPriceCents: superseded.unitPriceCents,
+              supersededReplacementChargeDifference: superseded.chargeDifference ? 1 : 0,
+              ...(superseded.productId ? { supersededReplacementProductId: superseded.productId } : {}),
+              ...(superseded.variantId ? { supersededReplacementColorId: superseded.variantId } : {}),
+              ...(superseded.variantSizeId ? { supersededReplacementSizeId: superseded.variantSizeId } : {}),
+            }
+          : {}),
+      };
+    }
     if (kind === "resolution_agreed" && (state.resolution || !state.opened)) {
-      throw new Error("Esta incidencia ya tiene una resolución acordada.");
+      // #461 (review 23-nov): a solution that can no longer be handed over —
+      // the ficha changed after it was agreed — may be agreed again, read from
+      // the FRESH product doc. A solution that can is append-only, as always.
+      let stuck = false;
+      if (state.opened && state.resolution && !state.confirmed) {
+        const target = incident.resolution?.kind === "wait_restock"
+          ? { productId: incident.productId }
+          : { productId: incident.replacement?.productId };
+        if (target?.productId) {
+          const targetSnap = await tx.get(doc(db, "products", target.productId));
+          stuck = agreedSolutionStuckReason(incident, targetSnap.exists() ? [{ ...targetSnap.data(), id: targetSnap.id } as Product] : []) !== null;
+        } else {
+          stuck = agreedSolutionStuckReason(incident, []) !== null;
+        }
+      }
+      if (!state.opened || !stuck) throw new Error("Esta incidencia ya tiene una resolución acordada.");
     }
     // #203 r2: the AUTHORITATIVE money reconciliation happens HERE, against
     // the fresh order doc — the UI's numbers are only an estimate. The stored
@@ -2767,8 +3435,14 @@ export async function applyIncidentEventTx(params: {
       // #212 F4: wait_restock hands the restocked piece over at confirm — the
       // SAME piece leaves stock at its real stored cost, shortage included.
       // #364: the SAME COLOR when the incident is on a color line.
+      // #461: the restocked piece is the incident's exact combination.
       const effectiveTarget = agreed?.kind === "wait_restock"
-        ? (target ?? { productId: incident.productId, productName: incident.productName, unitPriceCents: incident.originalUnitPriceCents, unitCostCents: 0, chargeDifference: false, ...(incident.variantId ? { variantId: incident.variantId } : {}) })
+        ? (target ?? {
+            productId: incident.productId, productName: incident.productName,
+            unitPriceCents: incident.originalUnitPriceCents, unitCostCents: 0, chargeDifference: false,
+            ...(incident.variantId ? { variantId: incident.variantId } : {}),
+            ...(incident.variantSizeId ? { variantSizeId: incident.variantSizeId } : {}),
+          })
         : target;
       if (quarantineProduct) {
         const productSnap = await tx.get(quarantineProduct);
@@ -2793,9 +3467,32 @@ export async function applyIncidentEventTx(params: {
             // actionable error, no movement, never another color.
             throw new Error("El reemplazo se vende por color y esta resolución no dice cuál. Ajusta la existencia del color desde el catálogo y registra esta entrega manualmente.");
           }
-          const onHand = typeof variant.quantityOnHand === "number" ? variant.quantityOnHand : 0;
-          if (onHand < quantity) throw new Error(`Solo hay ${onHand} pieza(s) disponible(s) del color ${variant.color}.`);
-          const nextVariants = applyVariantDelta({ variants }, variant.id, -quantity, event.at);
+          // #461: a color that sells by size hands over ONE combination — the
+          // talla is required (never guessed) and the shelf it leaves is its own.
+          const sizeId = effectiveTarget.variantSizeId ?? (agreed?.kind === "wait_restock" ? incident.variantSizeId : undefined);
+          const sellsBySize = variantHasSizes(variant);
+          if (sellsBySize && !sizeId) {
+            throw new Error(
+              `Esta solución se acordó sin talla y el color ${variant.color} ahora se vende por talla: no se puede confirmar así. Vuelve a acordar la solución eligiendo la talla que entregas.`
+            );
+          }
+          if (!sellsBySize && sizeId) {
+            throw new Error("Esa talla ya no se vende en ese color; revisa la incidencia.");
+          }
+          let nextVariants: Product["variants"] | null;
+          if (sizeId) {
+            const size = variant.sizes?.find((candidate) => candidate.id === sizeId);
+            if (!size) throw new Error(`La talla elegida ya no existe en el color ${variant.color}.`);
+            const onHand = typeof size.quantityOnHand === "number" ? size.quantityOnHand : 0;
+            if (onHand < quantity) {
+              throw new Error(`Solo hay ${onHand} pieza(s) disponible(s) de la talla ${size.size} del color ${variant.color}.`);
+            }
+            nextVariants = applyCombinationDelta({ variants }, variant.id, sizeId, -quantity, event.at);
+          } else {
+            const onHand = typeof variant.quantityOnHand === "number" ? variant.quantityOnHand : 0;
+            if (onHand < quantity) throw new Error(`Solo hay ${onHand} pieza(s) disponible(s) del color ${variant.color}.`);
+            nextVariants = applyVariantDelta({ variants }, variant.id, -quantity, event.at);
+          }
           if (!nextVariants) throw new Error("El color del reemplazo ya no existe en este diseño.");
           replacementVariants = nextVariants;
         } else {
@@ -2825,12 +3522,21 @@ export async function applyIncidentEventTx(params: {
       const productSnap = await tx.get(quarantineProduct);
       const data = (productSnap.exists() ? productSnap.data() : {}) as Record<string, unknown>;
       const variants = data.variants as Product["variants"];
-      const nextVariants = incident.variantId
-        ? applyVariantDelta({ variants }, incident.variantId, quantity, event.at)
-        : null;
+      // #461: a piece sold with talla returns to ITS combination; one sold
+      // without talla on a color that now sells by size returns «sin talla» to
+      // the color (the ficha asks to distribute it) — never an invented talla.
+      const nextVariants = incident.variantSizeId
+        ? applyCombinationDelta({ variants }, incident.variantId!, incident.variantSizeId, quantity, event.at)
+        : incident.variantId
+          ? applyVariantDelta({ variants }, incident.variantId, quantity, event.at)
+          : null;
       if (incident.variantId || isVariantProduct({ variants })) {
         if (!nextVariants) {
-          throw new Error(`El diseño se vende por color y ${incident.variantId ? `el color ${incident.variantColor ?? "registrado"} ya no existe` : "esta incidencia no tiene color"}. No se puede devolver la pieza a la venta automáticamente: ajusta la existencia del color desde el catálogo y da de baja la pieza aquí.`);
+          throw new Error(
+            incident.variantSizeId
+              ? `La talla ${incident.variantSize ?? "registrada"} del color ${incident.variantColor ?? "registrado"} ya no existe en este diseño. No se puede devolver la pieza a la venta automáticamente: ajusta la existencia de la talla desde el catálogo y da de baja la pieza aquí.`
+              : `El diseño se vende por color y ${incident.variantId ? `el color ${incident.variantColor ?? "registrado"} ya no existe` : "esta incidencia no tiene color"}. No se puede devolver la pieza a la venta automáticamente: ajusta la existencia del color desde el catálogo y da de baja la pieza aquí.`
+          );
         }
         tx.update(quarantineProduct, { variants: nextVariants, quantityQuarantined: increment(-quantity), updatedAt: event.at });
       } else {
@@ -2872,10 +3578,15 @@ export async function applyIncidentEventTx(params: {
     }
 
     // ── Order doc: append the event (and the agreed resolution, once). ──
+    // Review 23-nov: a new agreement that hands over no replacement piece
+    // (refund, wait for restock) drops the stored one — keeping it left the
+    // incident pointing at a piece that can no longer be delivered.
+    const replacesAgreement = kind === "resolution_agreed" && !!resolution;
     const updated: OrderIncident = {
       ...incident,
-      ...(kind === "resolution_agreed" && resolution ? { resolution } : {}),
-      ...(kind === "resolution_agreed" && replacement ? { replacement } : {}),
+      ...(replacesAgreement ? { resolution } : {}),
+      ...(replacesAgreement && replacement ? { replacement } : {}),
+      ...(replacesAgreement && !replacement ? { replacement: undefined } : {}),
       events: [...(incident.events ?? []), event],
     };
     const nextIncidents = incidents.map((existing, i) => (i === index ? updated : existing));
@@ -3025,6 +3736,8 @@ export async function assignExpenseTx(params: {
       if (!orderSnap.exists()) throw new Error("No se encontró el pedido.");
       const orderData = orderSnap.data() as Record<string, unknown>;
       if ((orderData.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
+      // #563: a converted order is history — this transaction is closed for it.
+      assertOrderNotConverted(orderData);
       const charge: OrderSaleExpense = {
         id: `asg_${assignment.id}`,
         at: assignment.at,
@@ -3081,6 +3794,8 @@ export async function consumeSupplyTx(params: {
       if (!orderSnap.exists()) throw new Error("No se encontró el pedido.");
       const orderData = orderSnap.data() as Record<string, unknown>;
       if ((orderData.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
+      // #563: a converted order is history — this transaction is closed for it.
+      assertOrderNotConverted(orderData);
     }
     const updatedAt = consumption.at;
     const nextSupply = {
@@ -3130,6 +3845,8 @@ export async function registerDeliveryTx(params: {
     if (!snap.exists()) throw new Error("No se encontró el pedido.");
     const data = snap.data() as Record<string, unknown>;
     if ((data.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
+    // #563: a converted order is history — this transaction is closed for it.
+    assertOrderNotConverted(data);
     if (data.orderStatus === "cancelled") throw new Error("Un pedido cancelado no admite entregas.");
     const deliveries = Array.isArray(data.deliveries) ? [...(data.deliveries as OrderDelivery[])] : [];
     // Idempotent retry: the same intent id already landed — nothing to do.
@@ -3425,12 +4142,58 @@ export async function revokeSupplierLinkTx(storeId: string, supplierId: string, 
  * the monthly close preview collects cobros by their real date. One getDocs
  * per order (no listener); only the preview's own action pays for it.
  */
-export async function loadOrderPaymentsDocs(orderIds: string[]): Promise<Record<string, OrderPayment[]>> {
+// ─── #630 r2: adopted (frozen) transition cost bases ─────────────────────────
+
+/** #630: a store's ADOPTED transition cost base for one (product, variant)
+ * dimension — the catalog cost that governed when the recognized line first
+ * adopted it. Deterministic id `${storeId}__${productId}__${variantId ?? "-"}`;
+ * create-only and immutable by rule: the base never tracks the live catalog
+ * afterwards (a later catalog edit must not rewrite historical utility). */
+export type AdoptedCostBaseDoc = {
+  id: string;
+  storeId: string;
+  productId: string;
+  variantId: string | null;
+  unitCost: number;
+  provenance: "catalog_at_adoption";
+  adoptedAt: string;
+  adoptedBy: string;
+};
+
+export function adoptedCostBaseDocId(storeId: string, productId: string, variantId?: string): string {
+  return `${storeId}__${productId}__${variantId ?? "-"}`;
+}
+
+export async function loadAdoptedCostBases(storeId: string, fromServer = false): Promise<Array<AdoptedCostBaseDoc & { id: string }>> {
+  const { db } = getFirebase();
+  const snap = await (fromServer ? getDocsFromServer : getDocs)(query(collection(db, "costBases"), where("storeId", "==", storeId)));
+  if (fromServer && snap.metadata.hasPendingWrites) throw new CloseSourcesConflict();
+  return snap.docs.map((entry) => ({ ...(entry.data() as AdoptedCostBaseDoc), id: entry.id }));
+}
+
+/** Seal the adoption ONCE — idempotent: when the doc already exists (another
+ * session raced) the EXISTING frozen base returns untouched, never edited. */
+export async function adoptCostBase(base: AdoptedCostBaseDoc): Promise<AdoptedCostBaseDoc & { id: string }> {
+  const { db } = getFirebase();
+  const ref = doc(db, "costBases", base.id);
+  return runTransaction(db, async (tx) => {
+    const current = await tx.get(ref);
+    if (current.exists()) return { ...(current.data() as AdoptedCostBaseDoc), id: current.id };
+    tx.set(ref, base as unknown as Record<string, unknown>);
+    return base;
+  });
+}
+
+export async function loadOrderPaymentsDocs(orderIds: string[], fromServer = false): Promise<Record<string, OrderPayment[]>> {
   const { db } = getFirebase();
   const result: Record<string, OrderPayment[]> = {};
-  for (const orderId of orderIds) {
-    const snap = await getDocs(query(collection(db, "orders", orderId, "payments")));
-    result[orderId] = snap.docs.map((doc) => ({ ...(doc.data() as OrderPayment), id: doc.id }));
+  const batchSize = fromServer ? 8 : 1;
+  for (let start = 0; start < orderIds.length; start += batchSize) {
+    await Promise.all(orderIds.slice(start, start + batchSize).map(async (orderId) => {
+      const snap = await (fromServer ? getDocsFromServer : getDocs)(collection(db, "orders", orderId, "payments"));
+      if (fromServer && snap.metadata.hasPendingWrites) throw new CloseSourcesConflict();
+      result[orderId] = snap.docs.map((doc) => ({ ...(doc.data() as OrderPayment), id: doc.id }));
+    }));
   }
   return result;
 }
@@ -3478,6 +4241,8 @@ export function rankingConfirmationId(storeId: string, year: number, month: numb
  * checks the call shape so an obvious client bug fails fast with a clear
  * message instead of a callable round-trip. Idempotent per intentId: a
  * retry after success reports alreadyConverted and writes nothing.
+ * #568 (PO 28-nov): when the order carries a delivery ledger, the callable
+ * requires Fer's explicit confirmation that every piece stayed at the point.
  */
 export async function convertOrderToFirstSurtidoTx(params: {
   storeId: string;
@@ -3485,13 +4250,75 @@ export async function convertOrderToFirstSurtidoTx(params: {
   orderId: string;
   physicalDate: string;
   intentId: string;
+  piecesStayedAtPoint?: boolean;
 }): Promise<ConvertOrderResult> {
-  const { storeId, pointId, orderId, physicalDate, intentId } = params;
+  const { storeId, pointId, orderId, physicalDate, intentId, piecesStayedAtPoint } = params;
   if (!storeId || !pointId || !orderId || !intentId) {
     throw new Error("La conversión necesita tienda, punto, pedido e identificador de intento.");
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(physicalDate)) {
     throw new Error("La fecha física de entrega no es válida.");
   }
-  return convertOrderTrusted({ storeId, pointId, orderId, physicalDate, intentId });
+  return convertOrderTrusted({
+    storeId,
+    pointId,
+    orderId,
+    physicalDate,
+    intentId,
+    ...(piecesStayedAtPoint === undefined ? {} : { piecesStayedAtPoint }),
+  });
+}
+
+/** #631: load the period's reconciliation (null = sin cotejar todavía). */
+export async function loadCloseReconciliation(
+  storeId: string,
+  period: string,
+  fromServer = false,
+): Promise<CloseReconciliationDoc | null> {
+  const { db } = getFirebase();
+  const snap = await (fromServer ? getDocFromServer : getDoc)(doc(db, "closeReconciliations", closeReconciliationDocId(storeId, period)));
+  if (fromServer && snap.metadata.hasPendingWrites) throw new CloseSourcesConflict();
+  if (!snap.exists()) return null;
+  return { ...(snap.data() as CloseReconciliationDoc), id: snap.id };
+}
+
+/** #631: save the reconciliation with optimistic concurrency (#373 idiom) —
+ * a save from a stale clone throws a typed conflict instead of silently
+ * winning. Rules enforce owner-only writes for the store. */
+export async function saveCloseReconciliation(
+  doc_: CloseReconciliationDoc & { deleteFields?: Array<"observed" | "personalCardCharges" | "priorDistributionTransfers"> }
+): Promise<CloseReconciliationDoc> {
+  const { db } = getFirebase();
+  const ref = doc(db, "closeReconciliations", doc_.id);
+  const saved = await runTransaction(db, async (tx) => {
+    const current = await tx.get(ref);
+    if (current.exists() && (current.get("revision") as number) !== doc_.revision) {
+      throw new Error("CONFLICT: la conciliación cambió en otra sesión; recarga y vuelve a intentar.");
+    }
+    // #632: an older build (e.g. the one still serving production during a
+    // deploy) saves from ITS OWN document shape — a full replace would erase
+    // fields it does not know about, like the statement confirmation. Merge:
+    // keep every stored key this build does not manage, then overlay ours.
+    const currentData = current.exists() ? ((current.data() as Record<string, unknown>) ?? {}) : {};
+    const { deleteFields = [], ...document } = doc_;
+    const next: Record<string, unknown> = { ...currentData, ...document, revision: doc_.revision + 1 };
+    // A known field can be intentionally cleared. Keep forward-compatible
+    // unknown keys by default, but honor explicit deletions from this editor.
+    for (const field of deleteFields) delete next[field];
+    tx.set(ref, next as unknown as Record<string, unknown>);
+    return next;
+  });
+  return saved as CloseReconciliationDoc;
+}
+
+/** #632: every reconciliation of the store (for the card-cycle view: personal
+ * charges and statement confirmations across periods). */
+export async function loadCloseReconciliations(
+  storeId: string
+): Promise<Array<CloseReconciliationDoc>> {
+  const { db } = getFirebase();
+  const snap = await getDocs(
+    query(collection(db, "closeReconciliations"), where("storeId", "==", storeId))
+  );
+  return snap.docs.map((d) => ({ ...(d.data() as CloseReconciliationDoc), id: d.id }));
 }

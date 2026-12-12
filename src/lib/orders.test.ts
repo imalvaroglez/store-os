@@ -7,11 +7,31 @@ import {
   migrateOrders,
   orderBucket,
   orderCountsTowardToPay,
+  invalidOrderQuantityIndexes,
   orderReference,
   orderTotals,
   paymentStatusForOrder,
   tierWarning,
 } from "./orders";
+
+describe("invalidOrderQuantityIndexes (#714)", () => {
+  it("rejects zero, empty, fractional, non-finite, and non-numeric item quantities", () => {
+    const order = { items: [0, "", 1.5, Number.NaN, "2", 2].map((quantity) => ({ quantity })) };
+    expect(invalidOrderQuantityIndexes(order)).toEqual([0, 1, 2, 3, 4]);
+  });
+
+  it("accepts only positive safe integer quantities", () => {
+    expect(invalidOrderQuantityIndexes({ items: [{ quantity: 1 }, { quantity: Number.MAX_SAFE_INTEGER }] })).toEqual([]);
+  });
+
+  it("rejects malformed quantities on legacy single-product orders before migration", () => {
+    for (const quantity of [0, "", 1.5, Number.NaN, "2"]) {
+      expect(invalidOrderQuantityIndexes({ productName: "Anillo", quantity } as never)).toEqual([0]);
+    }
+    expect(invalidOrderQuantityIndexes({ productId: "p1", quantity: 2 } as never)).toEqual([]);
+    expect(invalidOrderQuantityIndexes({ orderStatus: "asked" } as never)).toEqual([]);
+  });
+});
 
 const base = (patch: Partial<Order> = {}): Order => ({
   id: "order_abc-123",
@@ -212,6 +232,21 @@ describe("migrateOrder conserva la evidencia de entregas (#333)", () => {
       deliveries: [{ id: "", orderId: "o2", storeId: "s1", deliveredAt: "2026-13-45", recordedAt: "", by: "", lines: [] }],
     });
     expect(migrated.deliveries).toBeUndefined();
+  });
+
+  it("conserva la ficha de origen del renglón de reserva encaminado", () => {
+    const migrated = migrateOrder({
+      id: "converted-order", storeId: "s1", customerId: "c1",
+      items: [{ lineId: "l1", productId: "unified", convertedFromProductId: "old-product", productName: "Pieza", quantity: 2, unitPrice: 100, subtotal: 200 }],
+      deposit: 0, orderStatus: "confirmed", paymentStatus: "unpaid",
+      deliveries: [{
+        id: "delivery-1", orderId: "converted-order", storeId: "s1", deliveredAt: "2026-11-10", recordedAt: "2026-11-10T12:00:00Z", by: "u1",
+        lines: [{ productId: "old-product", variantId: "v1", variantSizeId: "z1", quantity: 1 }],
+      }],
+    });
+
+    expect(migrated.items[0].convertedFromProductId).toBe("old-product");
+    expect(migrated.deliveries?.[0].lines[0]).toMatchObject({ productId: "old-product", variantId: "v1", variantSizeId: "z1" });
   });
 });
 

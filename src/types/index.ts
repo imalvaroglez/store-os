@@ -1,3 +1,5 @@
+import { moneyToCents } from "../lib/money";
+
 // Store OS data model. Verbatim from the product brief.
 // Code/types in English; UI labels in Spanish (Mexico).
 
@@ -220,6 +222,29 @@ export type ProductVariant = {
   lowStockAt?: number;
   createdAt: string;
   updatedAt: string;
+  /** #461 (PO 22-nov): optional sizes under this color. When present, stock
+   * lives PER COMBINATION here and the color's own quantityOnHand is ignored
+   * (derived via lib/variants.variantStock) — never double-written. */
+  sizes?: VariantSize[];
+};
+
+/** #461 (PO 22-nov, opción A): one sellable combination (color × size) with
+ * its own identity, clave and CONFIRMED acquisition cost. Untracked stock
+ * (undefined) stays distinct from zero — a missing datum never reads as 0. */
+export type VariantSize = {
+  /** Stable identity of the combination; order lines keep this exact id. */
+  id: string;
+  /** Size shown to clients ("4"…"10", "Chica") — distinct within its color. */
+  size: string;
+  /** Editable key suffix for the combination's clave. */
+  skuSuffix?: string;
+  /** Materialized full clave of the combination. */
+  sku?: string;
+  /** Confirmed acquisition cost; a color's known cost is only a suggestion. */
+  cost?: number;
+  quantityOnHand?: number;
+  createdAt: string;
+  updatedAt: string;
 };
 
 export type ProductStatus = "draft" | "published" | "archived";
@@ -281,6 +306,11 @@ export type Product = {
   // Schema version for the idempotent migration. Absent = not yet migrated.
   schemaVersion?: number;
 
+  /** #461: this ficha was absorbed by the assisted conversion — it retired
+   * from sale (status "archived", public routes withdrawn) keeping identity
+   * and history; the note links internally to the unified design. */
+  mergedInto?: { productId: string; variantId: string; sizeId: string; at: string };
+
   createdAt: string;
   updatedAt: string;
 };
@@ -324,11 +354,20 @@ export type OrderItem = {
   /** OLI-012: frozen category at capture time, powers grouping and the ticket. */
   categorySnapshot?: { id: string; name: string };
   productId?: string;
+  /** #461: source ficha ID retained when an active reservation is routed to
+   * its exact combination during conversion. */
+  convertedFromProductId?: string;
   // #124: the exact color this line sold/reserves. Snapshots keep tickets
   // and history readable even if the variety is later edited or removed.
   variantId?: string;
   variantColor?: string;
   variantSku?: string;
+  /** #461: the exact color×size combination this line sold/reserves. The
+   * snapshot keeps tickets and history readable even if the size is later
+   * edited or removed; the id drives per-combination stock. */
+  variantSizeId?: string;
+  variantSize?: string;
+  variantSizeSku?: string;
   productName: string;
   quantity: number;
   priceTier?: string;
@@ -467,8 +506,11 @@ export type PointOfSale = {
   name: string;
   /** Label price level used when stocking the point (pilot: Regular). */
   priceTierId?: string;
-  /** Suggested commission fraction (0–1) confirmed per corte; pilot: 20%. */
+  /** Suggested commission fraction (0–1) confirmed per corte; pilot: 20%.
+   * Editing it (#599) is prospective only: registered cortes keep their own. */
   commissionRate?: number;
+  /** #599: the suggestion as its exact decimal text ("0.58"), once edited from the ficha. */
+  commissionRateDecimal?: string;
   active: boolean;
   createdAt: string;
   updatedAt: string;
@@ -492,10 +534,16 @@ export type PointOperation = {
   entryCount?: number;
   units?: number;
   // corte
+  observations?: string;
   effectiveDate?: string;
+  /** The rate this corte was registered with — its historic rate (#599). */
   commissionRate?: number;
-  lines?: Array<{ productId: string; variantId?: string; markedPriceCents: number; soldQty: number }>;
-  writeOffs?: Array<{ productId: string; variantId?: string; markedPriceCents: number; qty: number; reason: string }>;
+  /** #599: that rate as its exact decimal text ("0.58"); absent before #599. */
+  commissionRateDecimal?: string;
+  /** #461: lines/write-offs carry the exact color×talla combination they
+   * moved — same dimension key as the point entries they consume. */
+  lines?: Array<{ productId: string; variantId?: string; variantSizeId?: string; markedPriceCents: number; soldQty: number }>;
+  writeOffs?: Array<{ productId: string; variantId?: string; variantSizeId?: string; markedPriceCents?: number; qty: number; reason: string }>;
   saleAllocations?: Array<{ lineIndex: number; allocations: Array<{ entryId: string; quantity: number }> }>;
   writeOffAllocations?: Array<{ lineIndex: number; allocations: Array<{ entryId: string; quantity: number }> }>;
   totals?: {
@@ -537,6 +585,13 @@ export type PointEntry = {
   pointId: string;
   productId: string;
   variantId?: string;
+  /** #461: the exact color×talla combination these pieces belong to. The
+   * snapshots keep the point's history readable even after the combination
+   * is edited or removed; the id drives per-combination consumption, and an
+   * absent id means color-only (or plain-product) pieces. */
+  variantSizeId?: string;
+  variantSize?: string;
+  variantSizeSku?: string;
   /** Snapshots keep point history readable after renames (OrderItem idiom). */
   productName: string;
   variantColor?: string;
@@ -614,6 +669,9 @@ export type OrderDepositCorrection = {
 export type OrderDeliveryLine = {
   productId: string;
   variantId?: string;
+  /** #461: the delivered combination — a partial delivery discounts its OWN
+   * size dimension, never a sibling's. */
+  variantSizeId?: string;
   /** Integer pieces delivered in THIS event; strictly positive. */
   quantity: number;
 };
@@ -713,6 +771,10 @@ export type OrderIncident = {
   variantId?: string;
   variantColor?: string;
   variantSku?: string;
+  /** #461: the exact talla the incident is about (kept from the line). */
+  variantSizeId?: string;
+  variantSize?: string;
+  variantSizeSku?: string;
   productName: string;
   quantity: number;
   reason: string;
@@ -753,6 +815,12 @@ export type OrderIncident = {
     variantId?: string;
     variantColor?: string;
     variantSku?: string;
+    /** #461: the exact talla handed over, REQUIRED when the replacement's
+     * color sells by size — ITS combination moves at confirm. Confirming
+     * without it fails closed instead of guessing a talla. */
+    variantSizeId?: string;
+    variantSize?: string;
+    variantSizeSku?: string;
   };
   /** append-only history; every state is DERIVED from it, never stored twice. */
   events: OrderIncidentEvent[];
@@ -812,6 +880,10 @@ export type PurchaseLine = {
   /** #124 (decisión 2): the exact color this line bought — reception adjusts
    * THAT color's cost and shelf. Absent = whole-product line (legacy). */
   variantId?: string;
+  /** #461: the exact color×talla combination this line bought — reception
+   * adjusts THAT combination's shelf and confirmed cost. Required when the
+   * color sells by size (fail closed like #124/H2). */
+  variantSizeId?: string;
   name: string; // snapshot at purchase time
   quantity: number;
   unitCost: number;
@@ -931,6 +1003,9 @@ export type CardPayment = {
   storeId: string;
   /** Real payment date (YYYY-MM-DD). */
   date: string;
+  /** Explicit cycle allocation when the payment evidence names that cycle. */
+  cyclePeriod?: string;
+  cycleEvidence?: string;
   amountCents: number;
   note?: string;
   createdAt: string;
@@ -1113,7 +1188,7 @@ export function purchaseConfirmedTotal(p: Pick<Purchase, "totalConfirmed" | "tic
 export function purchaseSourcingExpenseTotal(p: Pick<Purchase, "sourcingExpenses">): number {
   const cents = (p.sourcingExpenses ?? []).reduce((sum, expense) => {
     if (!Number.isFinite(expense.amount) || expense.amount <= 0) return sum;
-    return sum + Math.round(expense.amount * 100);
+    return sum + moneyToCents(expense.amount);
   }, 0);
   return cents / 100;
 }
@@ -1122,7 +1197,7 @@ export function purchaseSourcingExpenseTotal(p: Pick<Purchase, "sourcingExpenses
 export function purchaseAdjustmentTotal(p: Pick<Purchase, "saleCostAdjustments">): number {
   const cents = (p.saleCostAdjustments ?? []).reduce((sum, entry) => {
     if (!Number.isFinite(entry.amount) || entry.amount <= 0) return sum;
-    return sum + Math.round(entry.amount * 100);
+    return sum + moneyToCents(entry.amount);
   }, 0);
   return cents / 100;
 }

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../design-system";
+import { InsufficientStockError } from "../../app/firebase/firestoreData";
 import { OrderForm } from "./OrderForm";
 import type { Order, Purchase } from "../../types";
 
@@ -77,6 +78,72 @@ describe("foto del producto en la línea", () => {
     fireEvent.change(screen.getByLabelText("Producto"), { target: { value: "Pieza personalizada" } });
     expect(screen.queryByRole("img", { name: /Collar azul/ })).not.toBeInTheDocument();
     state.products.pop();
+  });
+});
+
+describe("resumen fijo móvil del pedido (#662)", () => {
+  let orderNumber = 0;
+  const order = (items: Order["items"]): Order => ({
+    id: `mobile-summary-${++orderNumber}`,
+    storeId: "store_olivia",
+    customerId: "customer_1",
+    items,
+    deposit: 0,
+    orderStatus: "asked",
+    paymentStatus: "unpaid",
+    schemaVersion: 2,
+    createdAt: "",
+    updatedAt: "",
+  });
+
+  function actions() {
+    const save = screen.getByRole("button", { name: "Guardar pedido" });
+    const region = save.closest('[aria-label="Acciones del pedido"]');
+    if (!region) throw new Error("La franja de acciones debe existir");
+    return region;
+  }
+
+  function summaryRows() {
+    return Array.from(actions().querySelectorAll('[role="group"][aria-label="Resumen del pedido"] p'), (row) => row.textContent?.trim().replace(/\s+/g, " "));
+  }
+
+  it("muestra piezas, total y saldo de una línea en la franja de guardar", () => {
+    render(<ToastProvider><OrderForm order={order([
+      { productName: "Arete dorado", quantity: 1, unitPrice: 100, subtotal: 100 },
+    ])} onDone={() => {}} /></ToastProvider>);
+
+    expect(actions().querySelector("button")?.textContent).toBe("Guardar pedido");
+    expect(summaryRows()).toEqual(["Piezas 1 Total $100.00", "Saldo $100.00"]);
+  });
+
+  it("suma muchas líneas y actualiza el resumen al cambiar una cantidad", () => {
+    render(<ToastProvider><OrderForm order={order([
+      { productName: "Arete dorado", quantity: 1, unitPrice: 100, subtotal: 100 },
+      { productName: "Pieza personalizada", quantity: 2, unitPrice: 50, subtotal: 100 },
+    ])} onDone={() => {}} /></ToastProvider>);
+
+    expect(summaryRows()).toEqual(["Piezas 3 Total $200.00", "Saldo $200.00"]);
+    const onePiece = screen.getAllByLabelText("Cantidad").find((input) => (input as HTMLInputElement).value === "1");
+    expect(onePiece).toBeDefined();
+    fireEvent.change(onePiece!, { target: { value: "4" } });
+    expect(summaryRows()).toEqual(["Piezas 6 Total $500.00", "Saldo $500.00"]);
+  });
+
+  it("muestra las cantidades capturadas sin corregir la normalización histórica de importes", () => {
+    render(<ToastProvider><OrderForm order={order([
+      { productName: "Arete dorado", quantity: 1, unitPrice: 100, subtotal: 100 },
+      { productName: "Pieza personalizada", quantity: 2, unitPrice: 50, subtotal: 100 },
+    ])} onDone={() => {}} /></ToastProvider>);
+
+    const onePiece = screen.getAllByLabelText("Cantidad").find((input) => (input as HTMLInputElement).value === "1");
+    expect(onePiece).toBeDefined();
+    fireEvent.change(onePiece!, { target: { value: "0" } });
+    expect(summaryRows()).toEqual(["Piezas 2 Total $100.00", "Saldo $100.00"]);
+    expect(document.querySelector('[aria-label="Resumen detallado del pedido"] .grid .min-w-0')?.textContent).toContain("Piezas2");
+
+    fireEvent.change(onePiece!, { target: { value: "" } });
+    expect(summaryRows()).toEqual(["Piezas 2 Total $100.00", "Saldo $100.00"]);
+    expect(document.querySelector('[aria-label="Resumen detallado del pedido"] .grid .min-w-0')?.textContent).toContain("Piezas2");
   });
 });
 
@@ -215,6 +282,132 @@ describe("retrying a new order after an interruption", () => {
     expect(screen.getByDisplayValue("Anillo")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("button", { name: "Guardar pedido" })).toBeEnabled());
     rendered.unmount();
+  });
+
+  it("adds only a sanitized persistence code to a failed-save message", async () => {
+    localStorage.clear();
+    mockUpsertOrder.mockReset().mockRejectedValueOnce(Object.assign(new Error("private error detail"), { code: "firestore/permission-denied" }));
+    const order = { id: "failed-save-code", storeId: "store_olivia", customerId: "customer_1", items: [{ productName: "Anillo", quantity: 1, unitPrice: 50, subtotal: 50 }], deposit: 0, orderStatus: "asked" as const, paymentStatus: "unpaid" as const, schemaVersion: 2, createdAt: "2026-01-01", updatedAt: "2026-01-01" };
+    render(<ToastProvider><OrderForm order={order} isNew onDone={() => {}} /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
+    expect(await screen.findByText(/Referencia técnica: firestore\/permission-denied/)).toBeInTheDocument();
+    expect(screen.queryByText("private error detail")).toBeNull();
+    expect(screen.getByText(/borrador en este dispositivo/)).toBeInTheDocument();
+  });
+});
+
+describe("availability rejection while recovering an order draft", () => {
+  it("explains the exact out-of-stock line and keeps the recovered capture", async () => {
+    localStorage.clear();
+    const previousProducts = state.products;
+    const freshProduct = {
+      ...previousProducts[0],
+      id: "newly_added_783",
+      name: "Anillo nuevo",
+      sku: "QA-783-NEW",
+      quantityOnHand: 0,
+      prices: { t_retail: 120, t_girly: 90 },
+    } as typeof previousProducts[number];
+    state.products = [...previousProducts, freshProduct];
+    mockUpsertOrder.mockReset().mockRejectedValueOnce(
+      new InsufficientStockError([{ productId: freshProduct.id, missing: 1 }])
+    );
+
+    const order = {
+      id: "recovered-availability-783",
+      storeId: "store_olivia",
+      customerId: "customer_1",
+      items: [{ lineId: "old-line", productId: previousProducts[0].id, productName: previousProducts[0].name, quantity: 1, unitPrice: 100, subtotal: 100 }],
+      deposit: 0,
+      orderStatus: "asked" as const,
+      paymentStatus: "unpaid" as const,
+      schemaVersion: 2,
+      revision: 3,
+      installments: { count: 2, frequency: "monthly", firstDueDate: "2026-12-20", agreedAt: "2026-12-01T10:00:00.000Z", agreedBy: "uid_test" },
+      installmentsReservedAt: "2026-12-01T10:00:00.000Z",
+      createdAt: "2026-12-01T10:00:00.000Z",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+    } as unknown as Order;
+    const { orderDraftKey, saveOrderDraft } = await import("./orderDraft");
+    const key = orderDraftKey(order.storeId, order.id, false, "uid_test");
+    saveOrderDraft(key, {
+      orderUpdatedAt: order.updatedAt,
+      expectedRevision: order.revision,
+      savedAt: "2026-12-09T10:00:00.000Z",
+      customerId: "customer_1",
+      customerQuery: "Cliente Olivia",
+      lines: [
+        { key: "old-line", lineId: "old-line", productId: previousProducts[0].id, productName: previousProducts[0].name, productQuery: previousProducts[0].name, quantity: 1, quantityText: "1", unitPrice: 100, unitPriceText: "100", costText: "" },
+        { key: "fresh-line", productId: freshProduct.id, productName: freshProduct.name, productQuery: freshProduct.name, quantity: 1, quantityText: "1", unitPrice: 120, unitPriceText: "120", costText: "" },
+      ],
+      deposit: "0",
+      promisedDate: "",
+      orderStatus: "asked",
+      notes: "Conservar mientras se surte la pieza",
+      installmentsOn: true,
+      cuotasText: "2",
+      frequency: "monthly",
+      firstDueDate: "2026-12-20",
+    });
+
+    const onDone = vi.fn();
+    try {
+      render(<ToastProvider><OrderForm order={order} onDone={onDone} /></ToastProvider>);
+      expect(screen.getByText("Borrador recuperado")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
+
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(/artículo 2 \(Anillo nuevo\)/i);
+      expect(alert).toHaveTextContent(/falta 1 pieza/i);
+      expect(alert).toHaveTextContent(/Tu captura quedó guardada en este dispositivo/i);
+      expect(alert).not.toHaveTextContent(/No se pudo guardar el pedido/i);
+      expect(onDone).not.toHaveBeenCalled();
+      expect(JSON.parse(localStorage.getItem(key) ?? "{}")).toMatchObject({
+        notes: "Conservar mientras se surte la pieza",
+        lines: expect.arrayContaining([expect.objectContaining({ productId: freshProduct.id })]),
+      });
+    } finally {
+      state.products = previousProducts;
+      mockUpsertOrder.mockReset().mockResolvedValue(undefined);
+      localStorage.clear();
+    }
+  });
+
+  it("does not claim an unavailable local write preserved the capture", async () => {
+    localStorage.clear();
+    mockUpsertOrder.mockReset().mockRejectedValueOnce(
+      new InsufficientStockError([{ productId: "prod_olivia_1", missing: 1 }])
+    );
+    const order = {
+      id: "storage-failure-783",
+      storeId: "store_olivia",
+      customerId: "customer_1",
+      items: [{ lineId: "line-1", productId: "prod_olivia_1", productName: "Arete dorado", quantity: 1, unitPrice: 100, subtotal: 100 }],
+      deposit: 20,
+      orderStatus: "asked" as const,
+      paymentStatus: "partial" as const,
+      schemaVersion: 2,
+      installments: { count: 2, frequency: "monthly" as const, firstDueDate: "2026-12-20", agreedAt: "2026-12-01T10:00:00.000Z", agreedBy: "uid_test" },
+      installmentsReservedAt: "2026-12-01T10:00:00.000Z",
+      createdAt: "2026-12-01T10:00:00.000Z",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+    } as unknown as Order;
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("Quota exceeded", "QuotaExceededError");
+    });
+
+    try {
+      render(<ToastProvider><OrderForm order={order} onDone={() => {}} /></ToastProvider>);
+      fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(/No hay existencias suficientes/i);
+      expect(alert).not.toHaveTextContent(/captura quedó guardada en este dispositivo/i);
+      expect(alert).toHaveTextContent(/Mantén esta pantalla abierta y vuelve a intentar/i);
+    } finally {
+      setItem.mockRestore();
+      mockUpsertOrder.mockReset().mockResolvedValue(undefined);
+      localStorage.clear();
+    }
   });
 });
 
@@ -1325,3 +1518,305 @@ describe("densidad en Revisar por categoría (#345)", () => {
   });
 });
 
+
+// #461 (dictamen QA 23-nov, crítico 1): el formulario de pedido no ofrecía
+// talla; la línea guardaba solo el color y la venta descontaba un estante que
+// el propio modelo ignora. La venta identifica la COMBINACIÓN exacta.
+describe("OrderForm #461 — venta por color y talla exactos", () => {
+  const sizedProduct = () => ({
+    ...state.products[0],
+    id: "design_sizes",
+    name: "Anillo Sol",
+    sku: "SOL",
+    prices: { t_retail: 400 },
+    categoryIds: ["c1"],
+    quantityOnHand: undefined,
+    variants: [
+      {
+        id: "v_gold", color: "Dorado", skuSuffix: "D", sku: "SOL-D", cost: 150, createdAt: "", updatedAt: "",
+        sizes: [
+          { id: "d6", size: "6", sku: "SOL-D-6", cost: 180, quantityOnHand: 4, createdAt: "", updatedAt: "" },
+          { id: "d5", size: "5", sku: "SOL-D-5", cost: 160, quantityOnHand: 0, createdAt: "", updatedAt: "" },
+        ],
+      },
+      { id: "v_silver", color: "Plateado", skuSuffix: "P", sku: "SOL-P", cost: 90, quantityOnHand: 2, createdAt: "", updatedAt: "" },
+    ],
+  } as unknown as typeof state.products[number]);
+  const newOrder = () =>
+    ({ id: "sizes-order", storeId: "store_olivia", customerId: "customer_1", items: [], deposit: 0, orderStatus: "asked" as const, paymentStatus: "unpaid" as const, schemaVersion: 2, createdAt: "", updatedAt: "" }) as Order;
+
+  beforeEach(() => {
+    localStorage.clear();
+    mockUpsertOrder.mockClear();
+    mockUpsertOrder.mockResolvedValue({});
+    state.products = [sizedProduct()];
+    state.categories = [{ id: "c1", storeId: "store_olivia", name: "Anillos", active: true, createdAt: "", updatedAt: "" }] as unknown as typeof state.categories;
+    state.customers = [{ id: "customer_1", storeId: "store_olivia", name: "Cliente Olivia", createdAt: "", updatedAt: "" }] as unknown as typeof state.customers;
+  });
+
+  function pickDesign() {
+    fireEvent.change(screen.getByLabelText("Producto"), { target: { value: "Anillo Sol" } });
+    fireEvent.click(screen.getByRole("option", { name: /Anillo Sol/ }));
+  }
+
+  it("el color con tallas pide la talla: sin elegirla no guarda y dice cuál artículo", async () => {
+    render(<ToastProvider><OrderForm order={newOrder()} isNew onDone={() => {}} /></ToastProvider>);
+    pickDesign();
+    fireEvent.change(await screen.findByLabelText("Color"), { target: { value: "v_gold" } });
+    expect(await screen.findByLabelText("Talla")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
+    expect(await screen.findByText(/Elige la talla del artículo 1/)).toBeTruthy();
+    expect(mockUpsertOrder).not.toHaveBeenCalled();
+  });
+
+  it("las tallas ofrecidas son SOLO las del color, con su existencia: la 6 con 4, la 5 agotada; Plateado·6 nunca aparece", async () => {
+    render(<ToastProvider><OrderForm order={newOrder()} isNew onDone={() => {}} /></ToastProvider>);
+    pickDesign();
+    // La existencia del color con tallas es la suma de SUS tallas (4 + 0), no su campo muerto.
+    const colorSelect = await screen.findByLabelText("Color");
+    expect(screen.getByRole("option", { name: /Dorado \(existencia 4\)/ })).toBeTruthy();
+    fireEvent.change(colorSelect, { target: { value: "v_gold" } });
+    const talla = await screen.findByLabelText("Talla");
+    const labels = within(talla as HTMLElement).getAllByRole("option").map((option) => option.textContent);
+    expect(labels).toEqual(["Elige la talla de este producto", "6 (existencia 4)", "5 — agotada"]);
+    // El color sin tallas no pide talla
+    fireEvent.change(colorSelect, { target: { value: "v_silver" } });
+    expect(screen.queryByLabelText("Talla")).toBeNull();
+  });
+
+  it("permite capturar una talla existente agotada como encargo y conserva la combinación", async () => {
+    render(<ToastProvider><OrderForm order={newOrder()} isNew onDone={() => {}} /></ToastProvider>);
+    pickDesign();
+    fireEvent.change(await screen.findByLabelText("Color"), { target: { value: "v_gold" } });
+    fireEvent.change(await screen.findByLabelText("Talla"), { target: { value: "d5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
+    await waitFor(() => expect(mockUpsertOrder).toHaveBeenCalledTimes(1));
+    const saved = mockUpsertOrder.mock.calls[0][0] as { items: Array<Record<string, unknown>> };
+    expect(saved.items[0]).toMatchObject({
+      productId: "design_sizes", variantId: "v_gold", variantSizeId: "d5", variantSize: "5", variantSizeSku: "SOL-D-5",
+    });
+  });
+
+  it("con talla guarda la combinación exacta: talla, su clave y SU costo (180, no el 150 del color)", async () => {
+    render(<ToastProvider><OrderForm order={newOrder()} isNew onDone={() => {}} /></ToastProvider>);
+    pickDesign();
+    fireEvent.change(await screen.findByLabelText("Color"), { target: { value: "v_gold" } });
+    fireEvent.change(await screen.findByLabelText("Talla"), { target: { value: "d6" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
+    await waitFor(() => expect(mockUpsertOrder).toHaveBeenCalledTimes(1));
+    const saved = mockUpsertOrder.mock.calls[0][0] as { items: Array<Record<string, unknown>> };
+    expect(saved.items[0]).toMatchObject({
+      productId: "design_sizes", variantId: "v_gold", variantColor: "Dorado",
+      variantSizeId: "d6", variantSize: "6", variantSizeSku: "SOL-D-6", cost: 180,
+    });
+  });
+
+  it("cambiar de color limpia la talla elegida: nunca viaja una talla de otro color", async () => {
+    render(<ToastProvider><OrderForm order={newOrder()} isNew onDone={() => {}} /></ToastProvider>);
+    pickDesign();
+    fireEvent.change(await screen.findByLabelText("Color"), { target: { value: "v_gold" } });
+    fireEvent.change(await screen.findByLabelText("Talla"), { target: { value: "d6" } });
+    fireEvent.change(screen.getByLabelText(/^Color/), { target: { value: "v_silver" } });
+    expect(screen.queryByLabelText(/^Talla/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
+    await waitFor(() => expect(mockUpsertOrder).toHaveBeenCalledTimes(1));
+    const saved = mockUpsertOrder.mock.calls[0][0] as { items: Array<Record<string, unknown>> };
+    expect(saved.items[0]).toMatchObject({ variantId: "v_silver", variantColor: "Plateado" });
+    expect(saved.items[0].variantSizeId).toBeUndefined();
+  });
+
+  it("dos tallas del mismo color van como líneas separadas y la revisión nombra cada talla", async () => {
+    render(<ToastProvider><OrderForm order={newOrder()} isNew onDone={() => {}} /></ToastProvider>);
+    pickDesign();
+    fireEvent.change(await screen.findByLabelText("Color"), { target: { value: "v_gold" } });
+    fireEvent.change(await screen.findByLabelText("Talla"), { target: { value: "d6" } });
+    fireEvent.click(screen.getByRole("button", { name: /Agregar línea/ }));
+    const products = screen.getAllByLabelText("Producto");
+    fireEvent.change(products[0], { target: { value: "Anillo Sol" } });
+    fireEvent.click(screen.getAllByRole("option", { name: /Anillo Sol/ })[0]);
+    const colors = await screen.findAllByLabelText("Color");
+    fireEvent.change(colors[0], { target: { value: "v_gold" } });
+    await screen.findAllByLabelText("Talla");
+    fireEvent.change(screen.getAllByLabelText("Talla")[0], { target: { value: "d5" } });
+    fireEvent.change(screen.getAllByLabelText("Cantidad")[0], { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Revisar por categoría" }));
+    expect(screen.getByText(/Anillo Sol · Dorado · 6/)).toBeVisible();
+    expect(screen.getByText(/2 × Anillo Sol · Dorado · 5/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
+    await waitFor(() => expect(mockUpsertOrder).toHaveBeenCalledTimes(1));
+    const saved = mockUpsertOrder.mock.calls[0][0] as { items: Array<Record<string, unknown>> };
+    expect(saved.items).toHaveLength(2);
+    expect(saved.items.map((item) => item.variantSizeId).sort()).toEqual(["d5", "d6"]);
+  });
+
+  it("una línea vendida SIN talla en un color que ya se vende por talla pide la talla al editar", async () => {
+    const order = {
+      ...newOrder(), orderStatus: "confirmed" as const,
+      items: [{ lineId: "l1", productId: "design_sizes", productName: "Anillo Sol", variantId: "v_gold", variantColor: "Dorado", quantity: 1, unitPrice: 400, subtotal: 400 }],
+    } as Order;
+    render(<ToastProvider><OrderForm order={order} onDone={() => {}} /></ToastProvider>);
+    expect(await screen.findByLabelText("Talla")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
+    expect(await screen.findByText(/Elige la talla del artículo 1/)).toBeTruthy();
+    expect(mockUpsertOrder).not.toHaveBeenCalled();
+  });
+
+  it("con una entrega registrada SIN talla la línea se conserva sin talla y el pedido se puede guardar", async () => {
+    const order = {
+      ...newOrder(), orderStatus: "confirmed" as const,
+      items: [{ lineId: "l1", productId: "design_sizes", productName: "Anillo Sol", variantId: "v_gold", variantColor: "Dorado", quantity: 2, unitPrice: 400, subtotal: 800 }],
+      deliveries: [{ id: "d1", orderId: "sizes-order", storeId: "store_olivia", deliveredAt: "2026-11-22", recordedAt: "2026-11-22T10:00:00.000Z", by: "fer", lines: [{ productId: "design_sizes", variantId: "v_gold", quantity: 1 }] }],
+    } as unknown as Order;
+    render(<ToastProvider><OrderForm order={order} onDone={() => {}} /></ToastProvider>);
+    expect(await screen.findByText(/Vendida sin talla/)).toBeVisible();
+    expect(screen.queryByLabelText(/^Talla/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
+    await waitFor(() => expect(mockUpsertOrder).toHaveBeenCalledTimes(1));
+    const saved = mockUpsertOrder.mock.calls[0][0] as { items: Array<Record<string, unknown>> };
+    expect(saved.items[0]).toMatchObject({ variantId: "v_gold" });
+    expect(saved.items[0].variantSizeId).toBeUndefined();
+  });
+});
+
+describe("#714 — el total estimado nunca cobra líneas inválidas como 1 pieza", () => {
+  let n714 = 0;
+  const order714 = (items: Order["items"]): Order => ({
+    id: `invalid-line-${++n714}`,
+    storeId: "store_olivia",
+    customerId: "customer_1",
+    items,
+    deposit: 0,
+    orderStatus: "asked",
+    paymentStatus: "unpaid",
+    schemaVersion: 2,
+    createdAt: "", updatedAt: "",
+  });
+
+  beforeEach(() => {
+    localStorage.clear();
+    mockUpsertOrder.mockClear();
+    mockUpsertOrder.mockResolvedValue({});
+  });
+
+  function franja714(): string {
+    const save = screen.getByRole("button", { name: "Guardar pedido" });
+    const region = save.closest('[aria-label="Acciones del pedido"]');
+    return (region?.textContent ?? "").replace(/\s+/g, " ").trim();
+  }
+
+  it("línea con cantidad 0: subtotal $0 y el total/saldo de la franja cuentan SOLO las líneas válidas", () => {
+    localStorage.clear();
+    render(<ToastProvider><OrderForm order={order714([
+      { productName: "Arete dorado", quantity: 1, unitPrice: 100, subtotal: 100 },
+    ])} onDone={() => {}} /></ToastProvider>);
+    // El repricio por niveles vacía el precio de una línea sin productId:
+    // fijarlo explícitamente (la repro real tenía precios capturados).
+    // Añadir una segunda línea con producto y cantidad 0 (la repro del dictamen).
+    fireEvent.click(screen.getByRole("button", { name: /Agregar línea/i }));
+    const lineas = screen.getAllByLabelText("Producto");
+    fireEvent.change(lineas[lineas.length - 1], { target: { value: "Esclava Perla rosa" } });
+    const precios = screen.getAllByLabelText(/Precio unitario/);
+    fireEvent.change(precios[precios.length - 1], { target: { value: "300" } });
+    const cantidades = screen.getAllByLabelText("Cantidad");
+    fireEvent.change(cantidades[cantidades.length - 1], { target: { value: "0" } });
+    // El repricio por niveles vació el precio de la línea sin productId: fijar
+    // los precios capturados AL FINAL (la repro real los tenía estables).
+    fireEvent.change(screen.getAllByLabelText(/Precio unitario/)[0], { target: { value: "100" } });
+    // Contrato: 1×$100 = $100 — la línea qty-0 aporta $0, jamás su precio completo ($400).
+    const franja = franja714();
+    expect(franja).toContain("Total $100.00");
+    expect(franja).toContain("Saldo $100.00");
+    expect(franja).not.toContain("$400");
+  });
+
+  it("línea con cantidad vacía: mismo contrato (contribuye $0, no unitPrice)", () => {
+    localStorage.clear();
+    render(<ToastProvider><OrderForm order={order714([
+      { productName: "Arete dorado", quantity: 2, unitPrice: 50, subtotal: 100 },
+    ])} onDone={() => {}} /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: /Agregar línea/i }));
+    const lineas = screen.getAllByLabelText("Producto");
+    fireEvent.change(lineas[lineas.length - 1], { target: { value: "Arracadas Rayo rosa" } });
+    const precios = screen.getAllByLabelText(/Precio unitario/);
+    fireEvent.change(precios[precios.length - 1], { target: { value: "120" } });
+    const cantidades = screen.getAllByLabelText("Cantidad");
+    fireEvent.change(cantidades[cantidades.length - 1], { target: { value: "" } });
+    fireEvent.change(screen.getAllByLabelText(/Precio unitario/)[0], { target: { value: "50" } });
+    fireEvent.change(screen.getAllByLabelText("Cantidad")[0], { target: { value: "2" } });
+    const franja = franja714();
+    expect(franja).toContain("Total $100.00");
+    expect(franja).toContain("Saldo $100.00");
+    expect(franja).not.toContain("$220");
+  });
+
+  it("conserva las piezas válidas, bloquea Guardar y retiene los cambios al invalidar una línea", async () => {
+    localStorage.clear();
+    const order = order714([
+      { productName: "Arete dorado", quantity: 2, unitPrice: 50, subtotal: 100 },
+      { productName: "Esclava", quantity: 1, unitPrice: 120, subtotal: 120 },
+    ]);
+    const { loadOrderDraft, orderDraftKey } = await import("./orderDraft");
+    const key = orderDraftKey(order.storeId, order.id, false, "uid_test");
+    render(<ToastProvider><OrderForm order={order} onDone={() => {}} /></ToastProvider>);
+    fireEvent.change(screen.getByLabelText("Notas"), { target: { value: "Conservar para corregir" } });
+    const quantities = screen.getAllByLabelText("Cantidad");
+    fireEvent.change(quantities[1], { target: { value: "" } });
+
+    expect(franja714()).toContain("Piezas 1 Total $120.00");
+    expect(screen.getByRole("button", { name: "Guardar pedido" })).toBeDisabled();
+    expect(screen.getByText(/Corrige la cantidad a un entero positivo o elimina esta línea/i)).toBeInTheDocument();
+    expect(mockUpsertOrder).not.toHaveBeenCalled();
+    await waitFor(() => expect(loadOrderDraft(key, order, false)).toMatchObject({
+      notes: "Conservar para corregir",
+      lines: expect.arrayContaining([expect.objectContaining({ quantityText: "" })]),
+    }));
+  });
+
+  it("no redondea cantidades fraccionarias restauradas ni permite guardarlas", async () => {
+    localStorage.clear();
+    const malformed = order714([{ productName: "Arete", quantity: 2, unitPrice: 50, subtotal: 100 }]);
+    const { saveOrderDraft, orderDraftKey } = await import("./orderDraft");
+    const key = orderDraftKey(malformed.storeId, malformed.id, false, "uid_test");
+    saveOrderDraft(key, {
+      orderUpdatedAt: malformed.updatedAt, savedAt: malformed.updatedAt, customerId: "customer_1", customerQuery: "Cliente Olivia",
+      lines: [
+        { key: "fractional", productName: "Anillo", productQuery: "Anillo", quantity: 1.5, quantityText: "1.5", unitPrice: 100, unitPriceText: "100", costText: "", subtotal: 150 },
+        { key: "valid", productName: "Arete", productQuery: "Arete", quantity: 2, quantityText: "2", unitPrice: 50, unitPriceText: "50", costText: "", subtotal: 100 },
+      ], deposit: "0", promisedDate: "", orderStatus: "asked", notes: "",
+    });
+    render(<ToastProvider><OrderForm order={malformed} onDone={() => {}} /></ToastProvider>);
+    expect(franja714()).toContain("Piezas 2 Total $100.00");
+    expect(screen.getByRole("button", { name: "Guardar pedido" })).toBeDisabled();
+  });
+
+  it("alinea subtotales, piezas, total, saldo y ganancia en resumen y franja con 0 y vacío", () => {
+    localStorage.clear();
+    const order = order714([
+      { productName: "Arete", quantity: 1, unitPrice: 100, subtotal: 100, cost: 40 },
+      { productName: "Esclava", quantity: 1, unitPrice: 300, subtotal: 300, cost: 99 },
+    ]);
+    render(<ToastProvider><OrderForm order={order} onDone={() => {}} /></ToastProvider>);
+    const invalidQuantity = screen.getAllByLabelText("Cantidad")[0];
+    fireEvent.change(invalidQuantity, { target: { value: "0" } });
+
+    const detailed = screen.getByRole("group", { name: "Resumen detallado del pedido" });
+    const stat = (label: string) => within(detailed).getByText(label, { exact: true }).parentElement?.textContent;
+    const assertAligned = () => {
+      const subtotals = screen.getAllByText("Subtotal", { exact: true }).map((label) => label.parentElement?.textContent ?? "");
+      expect(subtotals.some((text) => text.includes("$0.00"))).toBe(true);
+      expect(subtotals.some((text) => text.includes("$100.00"))).toBe(true);
+      expect(stat("Piezas")).toContain("1");
+      expect(stat("Total")).toContain("$100.00");
+      expect(stat("Saldo")).toContain("$100.00");
+      expect(stat("Ganancia")).toContain("$60.00");
+      expect(franja714()).toContain("Piezas 1 Total $100.00");
+      expect(franja714()).toContain("Saldo $100.00");
+    };
+
+    assertAligned();
+    fireEvent.change(invalidQuantity, { target: { value: "" } });
+    assertAligned();
+    expect(screen.getByRole("button", { name: "Guardar pedido" })).toBeDisabled();
+    expect(screen.getByText(/Corrige la cantidad a un entero positivo o elimina esta línea/i)).toBeInTheDocument();
+  });
+});

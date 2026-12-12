@@ -17,7 +17,7 @@ import { orderItems, orderReference, orderTotals, paymentStatusForOrder, effecti
 import { cdmxToday } from "../../lib/monthlyClose";
 import { incidentsSaleAdjustmentCents } from "../../lib/orderMoney";
 import { shortageByDimension } from "../../lib/inventory";
-import { StaleOrderError } from "../../app/firebase/firestoreData";
+import { CONVERTED_ORDER_MESSAGE, ConvertedOrderError, StaleOrderError } from "../../app/firebase/firestoreData";
 import { orderLineLabel, orderTicketData, orderTicketText, receiptFileName } from "./orderTicket";
 import { OrderReceipt } from "./OrderReceipt";
 import { orderProfitBreakdown } from "../../lib/saleProfit";
@@ -31,11 +31,35 @@ import { pendingDeliveries, effectiveDeliveryDate } from "../../lib/deliveries";
 import { PackagingSheet } from "./PackagingSheet";
 import type { Order } from "../../types";
 
-export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void }) {
+function isConfirmedConversionError(error: unknown): boolean {
+  return error instanceof ConvertedOrderError || error instanceof StaleOrderError && Boolean(error.current?.convertedToPointId);
+}
+
+function orderMutationErrorMessage(error: unknown): string {
+  if (error instanceof ConvertedOrderError || error instanceof StaleOrderError && error.current?.convertedToPointId) {
+    return CONVERTED_ORDER_MESSAGE;
+  }
+  return error instanceof StaleOrderError ? error.message : "No se pudo actualizar el pedido.";
+}
+
+function appliedCreditOrigins(order: Order): string[] {
+  const amountByOrigin = new Map<string, number>();
+  for (const entry of order.creditLedger ?? []) {
+    if (!entry.fromOrderId || !Number.isSafeInteger(entry.amountCents) || entry.amountCents <= 0) continue;
+    const amount = entry.kind === "application" ? entry.amountCents : -entry.amountCents;
+    amountByOrigin.set(entry.fromOrderId, (amountByOrigin.get(entry.fromOrderId) ?? 0) + amount);
+  }
+  return [...amountByOrigin]
+    .filter(([, amount]) => amount > 0)
+    .map(([originId]) => `#${orderReference(originId)}`);
+}
+
+export function OrderCard({ order, onEdit, showEditAction = true }: { order: Order; onEdit: () => void; showEditAction?: boolean }) {
   const { upsertOrder, registerOrderPayment, state, activeStore } = useStore();
   // #524: resolved point name for the converted-order badge.
   const pointName = (pointId: string) => state.points?.find((p) => p.id === pointId)?.name;
   const [ticketOpen, setTicketOpen] = useState(false);
+  const [confirmedConvertedPointId, setConfirmedConvertedPointId] = useState<string | null>(null);
   const [paymentsOpen, setPaymentsOpen] = useState(false);
   const [incidentOpen, setIncidentOpen] = useState(false);
   const [deliveryOpen, setDeliveryOpen] = useState(false);
@@ -45,9 +69,20 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
   const [packagingOpen, setPackagingOpen] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const toast = useToast();
+  const displayOrder = confirmedConvertedPointId
+    ? { ...order, convertedToPointId: order.convertedToPointId ?? confirmedConvertedPointId }
+    : order;
+  const isConverted = Boolean(displayOrder.convertedToPointId);
   const customer = state.customers.find((c) => c.id === order.customerId && c.storeId === order.storeId);
+  // #563: does this order already have packaging records to consult? (A
+  // converted order keeps the button ONLY in that case.)
+  const orderHasPackagingRecords = (state.expenses ?? []).some(
+    (expense) => expense.storeId === order.storeId && expense.supply
+      && (expense.supply.consumptions ?? []).some((consumption) => consumption.orderId === order.id)
+  );
   const items = orderItems(order);
   const totals = orderTotals(order);
+  const creditOrigins = appliedCreditOrigins(order);
   const paymentStatus = paymentStatusForOrder(order);
   const status = effectiveOrderStatus(order);
   const verb = nextActionVerb(status);
@@ -107,7 +142,10 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
       await upsertOrder(advanced);
       toast.success(advancedMessage(advanced));
     } catch (error) {
-      toast.error(error instanceof StaleOrderError ? error.message : "No se pudo actualizar el pedido.");
+      if (isConfirmedConversionError(error)) {
+        setConfirmedConvertedPointId(error instanceof StaleOrderError ? error.current?.convertedToPointId ?? "converted" : "converted");
+      }
+      toast.error(orderMutationErrorMessage(error));
     }
   }
 
@@ -142,7 +180,11 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
           setPaymentsOpen(true);
           return;
         }
-        toast.error("No se pudo registrar el cobro.");
+        const convertedConflict = isConfirmedConversionError(error);
+        if (convertedConflict) {
+          setConfirmedConvertedPointId(error instanceof StaleOrderError ? error.current?.convertedToPointId ?? "converted" : "converted");
+        }
+        toast.error(convertedConflict ? CONVERTED_ORDER_MESSAGE : "No se pudo registrar el cobro.");
       }
       return;
     }
@@ -173,18 +215,7 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
 
   return (
     <>
-    <Card
-      onClick={order.convertedToPointId
-        ? () => {
-            // #524 (QA 25-nov, contrato): a converted order's merchandise is
-            // administered in Puntos de venta — the card must not open the
-            // commercial editor (an "Entregado" there would count the sale
-            // twice). Evidence stays readable through the sheets below.
-            toast.info("Este pedido se convirtió en surtido de un punto de venta; su mercancía se administra en Puntos de venta.");
-          }
-        : onEdit}
-      className="p-4 sm:p-5"
-    >
+    <Card className="p-4 sm:p-5">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <h3 className="font-semibold text-ink truncate">#{orderReference(order.id)} · {order.customerName || customer?.name || "Sin cliente"}</h3>
@@ -197,9 +228,11 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
               <Badge tone="info">Pagos por partes</Badge>
               {planView.reserved && <Badge tone="success">Apartado</Badge>}
             </>
-          ) : (
+          ) : !isConverted ? (
             <Badge tone={PAYMENT_STATUS_TONE[paymentStatus]}>{PAYMENT_STATUS_LABELS[paymentStatus]}</Badge>
-          )}
+          ) : null}
+          {/* #563: «Sin anticipo» beside «Mercancía en …» reads as pending
+              collection — its cobro lives in the corte del punto. */}
         </div>
       </div>
 
@@ -236,12 +269,14 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
             );
           })()}
         </div>
-        {planView ? (
+        {status === "cancelled" ? (
+          <StatRow label="Recibido"><Money exact amount={totals.paid} /></StatRow>
+        ) : planView ? (
           <>
             <StatRow label="Recibido"><Money exact amount={planView.receivedCents / 100} /></StatRow>
             <StatRow
-              label={planView.balanceCents > 0 ? "Saldo" : totals.availableCredit > 0 ? "A favor" : "Saldo"}
-              tone={planView.balanceCents > 0 ? "danger" : totals.availableCredit > 0 ? "success" : "default"}
+              label={isConverted ? "Saldo histórico" : planView.balanceCents > 0 ? "Saldo" : totals.availableCredit > 0 ? "A favor" : "Saldo"}
+              tone={planView.balanceCents > 0 && !isConverted ? "danger" : totals.availableCredit > 0 ? "success" : "default"}
             >
               {/* #189: a creditor's real "A favor" is the UNCONSUMED surplus.
                * #357: fully consumed reads "Saldo $0.00", matching Cobros. */}
@@ -252,8 +287,10 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
           <>
             <StatRow label={hasPaymentRecords ? "Recibido" : "Pagado"}><Money exact amount={totals.paid} /></StatRow>
             <StatRow
-              label={totals.availableCredit > 0 ? "A favor" : "Saldo"}
-              tone={totals.balance > 0 ? "danger" : totals.availableCredit > 0 ? "success" : "default"}
+              label={isConverted ? "Saldo histórico" : totals.availableCredit > 0 ? "A favor" : "Saldo"}
+              /* #563: a converted order owes nothing to collect here — its
+                 cobro lives in the point's cut; red would read as pending. */
+              tone={totals.balance > 0 && !isConverted ? "danger" : totals.availableCredit > 0 ? "success" : "default"}
             >
               <Money exact amount={totals.availableCredit > 0 ? totals.availableCredit : totals.balance} />
             </StatRow>
@@ -262,7 +299,10 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
       </div>
       {totals.appliedCredit > 0 && (
         <p className="text-xs text-ink-soft mt-1">
-          Ya se aplicó un saldo a favor de <Money exact amount={totals.appliedCredit} /> de otro pedido de la clienta.
+          Ya se aplicó un saldo a favor de <Money exact amount={totals.appliedCredit} />
+          {creditOrigins.length > 0
+            ? ` originado en ${creditOrigins.length === 1 ? "el pedido" : "los pedidos"} ${creditOrigins.join(", ")}.`
+            : " de otro pedido de la clienta."}
         </p>
       )}
       {profitView && profitView.profitCents != null && (
@@ -277,27 +317,38 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
       {shortages.length > 0 && <Badge tone="warning">Faltan {shortages.reduce((sum, shortage) => sum + shortage.missing, 0)} piezas</Badge>}
       {/* #524: converted order — the merchandise (and its money) lives at a
           point of sale now; history stays readable, commercial actions close. */}
-      {order.convertedToPointId && (
-        <Badge tone="info">Mercancía en {pointName(order.convertedToPointId) ?? "punto de venta"}</Badge>
+      {isConverted && (
+        <Badge tone="info">Mercancía en {pointName(displayOrder.convertedToPointId ?? "") ?? "punto de venta"}</Badge>
       )}
 
-      <div className="mt-3 flex flex-wrap gap-2" onClick={(event) => event.stopPropagation()}>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {showEditAction && !order.convertedToPointId && (
+          <Button variant="ghost" onClick={onEdit}>Editar pedido</Button>
+        )}
         <Button variant="ghost" onClick={() => { setCopyFailed(false); setTicketOpen(true); }}>Ver detalle para compartir</Button>
         <Button variant="ghost" onClick={() => setPaymentsOpen(true)}>Cobros</Button>
-        {order.orderStatus !== "cancelled" && (activeStore?.packaging?.materials.length ?? 0) > 0 && (
+        {/* #563: on a converted order «Empaques» and «Incidencia» exist only
+            to CONSULT records already there — the write flows live in the
+            point's cut, and a button with nothing behind it would promise an
+            action the transaction rejects. */}
+        {order.orderStatus !== "cancelled" && (activeStore?.packaging?.materials.length ?? 0) > 0
+          && (!isConverted || orderHasPackagingRecords) && (
           <Button variant="ghost" onClick={() => setPackagingOpen(true)}>Empaques</Button>
         )}
         {(order.deliveries ?? []).length > 0 && status !== "cancelled" && (
           <Button variant="ghost" onClick={() => setDeliveryOpen(true)}>Entregas</Button>
         )}
-        {(status !== "cancelled" || (order.incidents?.length ?? 0) > 0) && (
+        {/* #563: on a converted order, Incidencia is available only to consult
+            existing records. New incident handling belongs to Puntos de venta. */}
+        {((isConverted && (order.incidents?.length ?? 0) > 0)
+          || (!isConverted && (status !== "cancelled" || (order.incidents?.length ?? 0) > 0))) && (
           <Button variant="ghost" onClick={() => setIncidentOpen(true)}>Incidencia{(order.incidents?.length ?? 0) > 0 ? ` (${order.incidents!.length})` : ""}</Button>
         )}
       </div>
       {/* #369: a cancelled order admits no new cobros — hide the charge row;
           the Cobros sheet stays reachable as read-only evidence. */}
-      {status !== "cancelled" && !order.convertedToPointId && (verb || owed) && (
-        <div className="mt-3 flex flex-col gap-2" onClick={(event) => event.stopPropagation()}>
+      {status !== "cancelled" && !isConverted && (verb || owed) && (
+        <div className="mt-3 flex flex-col gap-2">
           <div className="flex gap-2">
             {verb && (
               <Button
@@ -377,14 +428,24 @@ export function OrderCard({ order, onEdit }: { order: Order; onEdit: () => void 
       </div>
     </Sheet>
     <OrderPaymentsSheet
-      order={order}
+      order={displayOrder}
       open={paymentsOpen}
       onClose={() => setPaymentsOpen(false)}
+      onConverted={(pointId) => setConfirmedConvertedPointId(pointId)}
     />
-    <IncidentSheet order={order} open={incidentOpen} onClose={() => setIncidentOpen(false)} />
-    <DeliverySheet order={order} open={deliveryOpen} onClose={() => setDeliveryOpen(false)} />
-    <PrepareOrderDialog order={prepareOpen ? order : null} onClose={() => setPrepareOpen(false)} />
-    {packagingOpen && <PackagingSheet order={order} onClose={() => setPackagingOpen(false)} />}
+    <IncidentSheet
+      order={displayOrder}
+      open={incidentOpen}
+      onClose={() => setIncidentOpen(false)}
+      onEditOrder={displayOrder.convertedToPointId ? undefined : onEdit}
+    />
+    <DeliverySheet order={displayOrder} open={deliveryOpen} onClose={() => setDeliveryOpen(false)} />
+    <PrepareOrderDialog
+      order={prepareOpen ? order : null}
+      onClose={() => setPrepareOpen(false)}
+      onConverted={(pointId) => setConfirmedConvertedPointId(pointId)}
+    />
+    {packagingOpen && <PackagingSheet order={displayOrder} onClose={() => setPackagingOpen(false)} />}
     </>
   );
 }

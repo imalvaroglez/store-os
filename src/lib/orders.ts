@@ -18,6 +18,25 @@ function tierId(value: unknown): string | undefined {
   return LEGACY_TIER_IDS[value] ?? value;
 }
 
+/** Returns the indexes of malformed persisted order lines without normalizing them. */
+export function invalidOrderQuantityIndexes(order: { items?: unknown; productName?: unknown; productId?: unknown; quantity?: unknown }): number[] {
+  if (Array.isArray(order.items) && order.items.length > 0) {
+    return order.items.flatMap((raw, index) => {
+      const quantity = raw && typeof raw === "object" ? (raw as Record<string, unknown>).quantity : undefined;
+      return typeof quantity === "number" && Number.isSafeInteger(quantity) && quantity > 0 ? [] : [index];
+    });
+  }
+
+  // Legacy single-product orders are migrated into items[] below this guard.
+  // Validate their raw quantity first so migration cannot turn 0/empty/fractional
+  // input into a seemingly valid one-piece order.
+  const hasLegacyLine = (typeof order.productName === "string" && order.productName.trim().length > 0)
+    || (typeof order.productId === "string" && order.productId.length > 0);
+  if (!hasLegacyLine) return [];
+  const quantity = order.quantity;
+  return typeof quantity === "number" && Number.isSafeInteger(quantity) && quantity > 0 ? [] : [0];
+}
+
 /** One compatibility boundary for legacy one-product orders and early items[]. */
 export function orderItems(order: Partial<Order> & Record<string, unknown>): OrderItem[] {
   if (Array.isArray(order.items) && order.items.length > 0) {
@@ -31,11 +50,17 @@ export function orderItems(order: Partial<Order> & Record<string, unknown>): Ord
         ...(item.priceSource === "automatic" || item.priceSource === "manual" ? { priceSource: item.priceSource } : {}),
         ...(typeof category?.id === "string" && category.id && typeof category.name === "string" && category.name ? { categorySnapshot: { id: category.id, name: category.name } } : {}),
         ...(typeof item.productId === "string" && item.productId ? { productId: item.productId } : {}),
+        ...(typeof item.convertedFromProductId === "string" && item.convertedFromProductId ? { convertedFromProductId: item.convertedFromProductId } : {}),
         // #124: the exact color survives every read model (snapshots keep
         // tickets/history readable even if the variety later changes).
         ...(typeof item.variantId === "string" && item.variantId ? { variantId: item.variantId } : {}),
         ...(typeof item.variantColor === "string" && item.variantColor ? { variantColor: item.variantColor } : {}),
         ...(typeof item.variantSku === "string" && item.variantSku ? { variantSku: item.variantSku } : {}),
+        // #461: the exact color×size combination survives every read model,
+        // exactly like the color fields above.
+        ...(typeof item.variantSizeId === "string" && item.variantSizeId ? { variantSizeId: item.variantSizeId } : {}),
+        ...(typeof item.variantSize === "string" && item.variantSize ? { variantSize: item.variantSize } : {}),
+        ...(typeof item.variantSizeSku === "string" && item.variantSizeSku ? { variantSizeSku: item.variantSizeSku } : {}),
         productName: String(item.productName ?? item.name ?? "Producto").trim() || "Producto",
         quantity,
         ...(tierId(item.priceTier) ? { priceTier: tierId(item.priceTier) } : {}),

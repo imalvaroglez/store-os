@@ -18,15 +18,16 @@ import {
 } from "../../design-system";
 import { customersForStore } from "../../lib/selectors";
 import { defaultTier, tiersForStore } from "../../lib/pricing";
-import { isVariantProduct } from "../../lib/variants";
+import { combinationSku, isVariantProduct, variantHasSizes, variantStock } from "../../lib/variants";
+import { lineNeedsSize, lineSoldWithoutSize } from "../../lib/inventory";
 import { variantEffectivePrice } from "../../lib/variantPrice";
-import { formatMoney, parseAmount, sanitizeDecimalInput, sanitizeIntegerInput } from "../../lib/money";
+import { formatMoney, moneyToCents, parseAmount, sanitizeDecimalInput, sanitizeIntegerInput } from "../../lib/money";
 import { effectiveOrderStatus, orderItems, orderReference, orderTotals, paymentStatusForOrder, tierWarning } from "../../lib/orders";
 import { attributeProjectedShortageToLines, orderWillHoldPieces, stockDimensionKey } from "../../lib/inventory";
 import { formatOrderUnitPrice, orderAmountCents } from "../../lib/orderMoney";
 import { itemsProfitBreakdown } from "../../lib/saleProfit";
 import { uid } from "../../lib/ids";
-import { CreditCoverageError, CreditCustomerChangeError, DeliveryWithBalanceError, OrderAlreadySavedError, StaleOrderError } from "../../app/firebase/firestoreData";
+import { CreditCoverageError, CreditCustomerChangeError, DeliveryWithBalanceError, InsufficientStockError, OrderAlreadySavedError, StaleOrderError } from "../../app/firebase/firestoreData";
 import { IncidentEvidenceError, incidentClosedNoChange } from "./incidents";
 import { DeliveryEvidenceError, deliveredByDimension, deliveryEvidenceError, pendingDeliveries } from "../../lib/deliveries";
 import { orderDraftKey, loadOrderDraft, saveOrderDraft, clearOrderDraft, type OrderDraftSnapshot } from "./orderDraft";
@@ -70,6 +71,9 @@ function lineFromItem(item?: OrderItem): DraftLine {
     variantId: item?.variantId,
     variantColor: item?.variantColor,
     variantSku: item?.variantSku,
+    variantSizeId: item?.variantSizeId,
+    variantSize: item?.variantSize,
+    variantSizeSku: item?.variantSizeSku,
     productName: item?.productName ?? "",
     productQuery: item?.productName ?? "",
     quantity,
@@ -83,8 +87,37 @@ function lineFromItem(item?: OrderItem): DraftLine {
   };
 }
 
+/** #461: the exact color and talla a draft line names — ONE builder for the
+ * totals, the profit estimate and the saved item, so they can never disagree. */
+function lineDimensionFields(
+  line: Pick<DraftLine, "variantId" | "variantColor" | "variantSku" | "variantSizeId" | "variantSize" | "variantSizeSku">
+): Pick<OrderItem, "variantId" | "variantColor" | "variantSku" | "variantSizeId" | "variantSize" | "variantSizeSku"> {
+  if (!line.variantId) return {};
+  return {
+    variantId: line.variantId,
+    variantColor: line.variantColor,
+    variantSku: line.variantSku,
+    ...(line.variantSizeId
+      ? { variantSizeId: line.variantSizeId, variantSize: line.variantSize, variantSizeSku: line.variantSizeSku }
+      : {}),
+  };
+}
+
 function numberFromText(value: string): number {
   return Math.max(0, parseAmount(value) ?? 0);
+}
+
+function safePersistenceErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== "object" || !("code" in error)) return undefined;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" && /^[A-Za-z][A-Za-z0-9_-]*(?:\/[A-Za-z][A-Za-z0-9_-]*)?$/.test(code)
+    ? code
+    : undefined;
+}
+
+function quantityFromText(value: string): number | null {
+  const quantity = parseAmount(value);
+  return quantity != null && Number.isSafeInteger(quantity) && quantity > 0 ? quantity : null;
 }
 
 // "T00:00:00" is load-bearing: a bare yyyy-mm-dd parses as UTC and shows the
@@ -134,6 +167,21 @@ export function OrderForm({
   const [lines, setLines] = useState<DraftLine[]>(() =>
     restoredDraft?.lines as DraftLine[] ?? (initialItems.length ? initialItems.map(lineFromItem) : [lineFromItem()])
   );
+  const actionBarRef = useRef<HTMLDivElement | null>(null);
+  const actionSpacerRef = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const actionBar = actionBarRef.current;
+    const spacer = actionSpacerRef.current;
+    if (!actionBar || !spacer) return;
+    const measure = () => {
+      spacer.style.height = `${actionBar.getBoundingClientRect().height + 16}px`;
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(actionBar);
+    return () => observer.disconnect();
+  }, []);
   const [customerId, setCustomerId] = useState(restoredDraft?.customerId ?? order.customerId);
   const [customerQuery, setCustomerQuery] = useState(
     () => restoredDraft?.customerQuery ?? customers.find((c) => c.id === order.customerId)?.name ?? ""
@@ -346,16 +394,22 @@ export function OrderForm({
     try {
       return orderTotals({
         ...order,
-        items: lines.map((line) => ({
-          productId: line.productId,
-          ...(line.variantId ? { variantId: line.variantId, variantColor: line.variantColor, variantSku: line.variantSku } : {}),
-          productName: line.productName,
-          quantity: Math.max(0, Math.round(numberFromText(line.quantityText))),
-          priceTier: line.priceTier,
-          unitPrice: numberFromText(line.unitPriceText),
-          subtotal: orderAmountCents(numberFromText(line.unitPriceText), Math.max(0, Math.round(numberFromText(line.quantityText)))) / 100,
-          cost: line.cost,
-        })),
+        // Invalid draft quantities contribute nothing to the estimate, while
+        // valid lines preserve the exact variant dimensions selected by #461.
+        items: lines.flatMap((line) => {
+          const quantity = quantityFromText(line.quantityText);
+          if (quantity == null) return [];
+          return [{
+            productId: line.productId,
+            ...lineDimensionFields(line),
+            productName: line.productName,
+            quantity,
+            priceTier: line.priceTier,
+            unitPrice: numberFromText(line.unitPriceText),
+            subtotal: orderAmountCents(numberFromText(line.unitPriceText), quantity) / 100,
+            cost: line.cost,
+          }];
+        }),
         deposit: numberFromText(deposit),
       });
     } catch (error) {
@@ -363,6 +417,16 @@ export function OrderForm({
       throw error;
     }
   }, [deposit, lines, order]);
+  const draftPieces = useMemo(() => {
+    let pieces = 0;
+    for (const line of lines) {
+      const quantity = quantityFromText(line.quantityText);
+      if (quantity == null) continue;
+      pieces += quantity;
+      if (!Number.isSafeInteger(pieces)) return null;
+    }
+    return pieces;
+  }, [lines]);
   // #309 + #325: per-line shortage from the SHARED canonical derivation —
   // PROJECTED onto the draft in progress. The SAVED order's holds return to
   // the shelf first, and the gate uses the DRAFT's lifecycle state: a draft
@@ -395,7 +459,7 @@ export function OrderForm({
     if (delivered.size === 0) return byLine;
     for (const line of lines) {
       if (!line.productId) continue;
-      const quantity = delivered.get(stockDimensionKey(line.productId, line.variantId)) ?? 0;
+      const quantity = delivered.get(stockDimensionKey(line.productId, line.variantId, line.variantSizeId)) ?? 0;
       if (quantity > 0) byLine.set(line.key, quantity);
     }
     return byLine;
@@ -407,7 +471,8 @@ export function OrderForm({
           key: line.key,
           ...(line.productId ? { productId: line.productId } : {}),
           ...(line.variantId ? { variantId: line.variantId } : {}),
-          quantity: Math.max(0, Math.round(numberFromText(line.quantityText))),
+          ...(line.variantSizeId ? { variantSizeId: line.variantSizeId } : {}),
+          quantity: quantityFromText(line.quantityText) ?? 0,
         })),
         order,
         draftWillHold,
@@ -447,12 +512,12 @@ export function OrderForm({
     try {
       return itemsProfitBreakdown(
         lines
-          .filter((line) => line.productId || line.productName.trim())
+          .filter((line) => (line.productId || line.productName.trim()) && quantityFromText(line.quantityText) != null)
           .map((line) => ({
             ...(line.productId ? { productId: line.productId } : {}),
-            ...(line.variantId ? { variantId: line.variantId, variantColor: line.variantColor, variantSku: line.variantSku } : {}),
+            ...lineDimensionFields(line),
             productName: line.productName,
-            quantity: Math.max(0, Math.round(numberFromText(line.quantityText))),
+            quantity: quantityFromText(line.quantityText) ?? 0,
             unitPrice: numberFromText(line.unitPriceText),
             subtotal: 0,
             ...(line.cost != null && line.cost >= 0 ? { cost: line.cost } : {}),
@@ -537,9 +602,13 @@ export function OrderForm({
       priceSource: manualTier || (firstLink && currentPrice > 0) ? "manual" : "automatic",
       // #124: the color choice belongs to the new product; a design sold by
       // color starts unchosen (mandatory) and per-color cost lands on pick.
+      // #461: so does the talla — the exact combination is chosen per product.
       variantId: undefined,
       variantColor: undefined,
       variantSku: undefined,
+      variantSizeId: undefined,
+      variantSize: undefined,
+      variantSizeSku: undefined,
       categorySnapshot,
       productName: product.name,
       productQuery: product.name,
@@ -558,7 +627,7 @@ export function OrderForm({
     if (!product) return;
     const variant = product.variants?.find((v) => v.id === variantId);
     if (!variant) {
-      updateLine(line.key, { variantId: undefined, variantColor: undefined, variantSku: undefined });
+      updateLine(line.key, { variantId: undefined, variantColor: undefined, variantSku: undefined, variantSizeId: undefined, variantSize: undefined, variantSizeSku: undefined });
       return;
     }
     // #467: selecting a color re-prices the AUTOMATIC line with the color's
@@ -580,8 +649,31 @@ export function OrderForm({
       variantId: variant.id,
       variantColor: variant.color,
       variantSku: variant.sku ?? (variant.skuSuffix ? `${product.sku ?? ""}-${variant.skuSuffix}` : undefined),
+      // #461: a talla belongs to ITS color — changing the color never carries
+      // the previous talla over (Plateado · 6 may not exist).
+      variantSizeId: undefined,
+      variantSize: undefined,
+      variantSizeSku: undefined,
       ...(variant.cost != null ? { cost: variant.cost, costText: String(variant.cost) } : {}),
       ...reprice,
+    });
+  }
+
+  /** #461: choosing the exact talla — snapshots talla and clave and adopts
+   * the combination's OWN confirmed cost (it may differ from the color's). */
+  function selectSize(line: DraftLine, sizeId: string) {
+    const product = products.find((item) => item.id === line.productId);
+    const variant = product?.variants?.find((v) => v.id === line.variantId);
+    const size = variant?.sizes?.find((s) => s.id === sizeId);
+    if (!product || !variant || !size) {
+      updateLine(line.key, { variantSizeId: undefined, variantSize: undefined, variantSizeSku: undefined });
+      return;
+    }
+    updateLine(line.key, {
+      variantSizeId: size.id,
+      variantSize: size.size,
+      variantSizeSku: size.sku ?? combinationSku(product.sku, variant, size),
+      ...(size.cost != null ? { cost: size.cost, costText: String(size.cost) } : {}),
     });
   }
 
@@ -606,6 +698,9 @@ export function OrderForm({
       variantId: undefined,
       variantColor: undefined,
       variantSku: undefined,
+      variantSizeId: undefined,
+      variantSize: undefined,
+      variantSizeSku: undefined,
       ...(line.productId ? { priceSource: "automatic", priceTier: undefined, unitPriceText: "", cost: undefined, costText: "" } : {}),
     });
   }
@@ -655,6 +750,14 @@ export function OrderForm({
         toast.error(`Elige el color del artículo ${index + 1} (${product.name}).`);
         return;
       }
+      // #461 (decisión: la pieza se identifica por color y talla): a color that
+      // sells by size needs its exact talla — without it no combination is
+      // reserved and the sale could not discount the right shelf.
+      if (product && lineNeedsSize(order, line, product)) {
+        const variant = product.variants?.find((v) => v.id === line.variantId);
+        toast.error(`Elige la talla del artículo ${index + 1} (${variant?.color ?? product.name}).`);
+        return;
+      }
     }
     const normalizedItems: OrderItem[] = [];
     for (const line of lines) {
@@ -678,7 +781,7 @@ export function OrderForm({
         // line keeps the lineId it was loaded with.
         lineId: line.lineId ?? line.key,
         ...(line.productId ? { productId: line.productId } : {}),
-        ...(line.variantId ? { variantId: line.variantId, variantColor: line.variantColor, variantSku: line.variantSku } : {}),
+        ...lineDimensionFields(line),
         priceSource: line.productId ? (line.priceSource ?? "manual") : "manual",
         ...(line.categorySnapshot ? { categorySnapshot: line.categorySnapshot } : {}),
         productName,
@@ -803,7 +906,9 @@ export function OrderForm({
       onDone();
     } catch (error) {
       if (error instanceof StaleOrderError) {
-        toast.error(error.message);
+        toast.error(error.current?.convertedToPointId
+          ? "El pedido se convirtió en surtido de un punto de venta. Tu captura se conservó; el cobro se administra en Puntos de venta."
+          : error.message);
         // #552: the canonical current version travels in the error — offer it
         // read-only so she can reconcile WITHOUT losing her capture. The edit
         // stays blocked (never auto-adopts a foreign revision).
@@ -860,9 +965,45 @@ export function OrderForm({
         setPendingDeliveryCents(error.balanceCents);
         return;
       }
+      if (error instanceof InsufficientStockError) {
+        const shortages = error.shortages.map((shortage) => {
+          const lineIndex = next.items.findIndex((item) =>
+            item.productId === shortage.productId &&
+            (shortage.variantId ? item.variantId === shortage.variantId : !item.variantId) &&
+            (shortage.variantSizeId ? item.variantSizeId === shortage.variantSizeId : !item.variantSizeId)
+          );
+          const line = lineIndex >= 0 ? next.items[lineIndex] : undefined;
+          const product = products.find((candidate) => candidate.id === shortage.productId);
+          const variant = shortage.variantId
+            ? product?.variants?.find((candidate) => candidate.id === shortage.variantId)
+            : undefined;
+          const size = shortage.variantSizeId
+            ? variant?.sizes?.find((candidate) => candidate.id === shortage.variantSizeId)
+            : undefined;
+          const dimension = [
+            line?.variantColor ?? variant?.color,
+            line?.variantSize ?? size?.size,
+          ].filter(Boolean).join(" · ");
+          const name = line?.productName || product?.name || "producto";
+          const label = lineIndex >= 0
+            ? `artículo ${lineIndex + 1} (${name}${dimension ? ` · ${dimension}` : ""})`
+            : `${name}${dimension ? ` · ${dimension}` : ""}`;
+          const pieces = shortage.missing === 1 ? "1 pieza" : `${shortage.missing} piezas`;
+          return `${label}: falta${shortage.missing === 1 ? "" : "n"} ${pieces}`;
+        });
+        const captureStatus = draftSaved.current
+          ? "Tu captura quedó guardada en este dispositivo."
+          : "No se pudo guardar el borrador en este dispositivo. Mantén esta pantalla abierta y vuelve a intentar.";
+        toast.error(`No hay existencias suficientes para ampliar la reserva de este pedido: ${shortages.join("; ")}. Surte inventario y vuelve a guardar. ${captureStatus}`);
+        return;
+      }
       // The capture is NOT lost: it lives on as a local draft (persisted by the
       // effect above) and will be offered again on the next visit.
-      toast.error(draftSaved.current ? "No se pudo guardar el pedido. Tu captura quedó como borrador en este dispositivo." : "No se pudo guardar el pedido ni conservar el borrador. Mantén esta pantalla abierta y vuelve a intentar.");
+      const baseMessage = draftSaved.current
+        ? "No se pudo guardar el pedido. Tu captura quedó como borrador en este dispositivo."
+        : "No se pudo guardar el pedido ni conservar el borrador. Mantén esta pantalla abierta y vuelve a intentar.";
+      const errorCode = safePersistenceErrorCode(error);
+      toast.error(errorCode ? `${baseMessage} Referencia técnica: ${errorCode}.` : baseMessage);
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -951,14 +1092,14 @@ export function OrderForm({
                 // ~700px gap between the name and the actions (density standard
                 // #315) — mobile keeps the one-line row.
                 const unitPrice = numberFromText(line.unitPriceText);
-                const reviewQty = Math.max(0, Math.round(numberFromText(line.quantityText)));
+                const reviewQty = quantityFromText(line.quantityText) ?? 0;
                 let reviewSubtotal: number | null;
                 try { reviewSubtotal = orderAmountCents(unitPrice, reviewQty) / 100; } catch { reviewSubtotal = null; }
                 return (
                   <div key={line.key} className="flex items-center justify-between gap-3">
                     <span className="flex min-w-0 items-center gap-2.5">
                       <OrderLinePhoto products={products} productId={line.productId} variantId={line.variantId} className="h-10 w-10 shrink-0" />
-                      <span className="min-w-0 wrap-break-word">{line.quantityText} × {line.productName || "Producto sin nombre"}{line.variantColor ? ` · ${line.variantColor}` : ""}</span>
+                      <span className="min-w-0 wrap-break-word">{line.quantityText} × {line.productName || "Producto sin nombre"}{line.variantColor ? ` · ${line.variantColor}` : ""}{line.variantSize ? ` · ${line.variantSize}` : ""}</span>
                     </span>
                     <span className="ml-auto hidden items-baseline gap-2 text-sm text-ink-soft md:flex tabular-nums">
                       {unitPrice > 0 && <>{formatOrderUnitPrice(unitPrice)} × {reviewQty} =</>}
@@ -982,7 +1123,8 @@ export function OrderForm({
           <Button variant="secondary" size="sm" onClick={addLine}>+ Agregar línea</Button>
         </div>
         {lines.map((line, captureIndex) => ({ line, captureIndex })).reverse().map(({ line, captureIndex }) => {
-          const currentQuantity = Math.max(0, Math.round(numberFromText(line.quantityText)));
+          const currentQuantity = quantityFromText(line.quantityText) ?? 0;
+          const quantityError = currentQuantity > 0 ? undefined : "Corrige la cantidad a un entero positivo o elimina esta línea.";
           const currentPrice = numberFromText(line.unitPriceText);
           let lineSubtotal: number | null;
           try { lineSubtotal = orderAmountCents(currentPrice, currentQuantity) / 100; }
@@ -1065,23 +1207,50 @@ export function OrderForm({
                 const product = products.find((item) => item.id === line.productId);
                 if (!product || !isVariantProduct(product)) return null;
                 const selected = product.variants!.find((v) => v.id === line.variantId);
+                const existence = (stock: number | null, soldOut: "agotado" | "agotada" = "agotado") =>
+                  stock == null ? " (sin rastreo)" : stock <= 0 ? ` — ${soldOut}` : ` (existencia ${stock})`;
+                // #461: a color that sells by size asks for the exact talla.
+                const chosenSize = selected?.sizes?.find((s) => s.id === line.variantSizeId);
+                const soldWithoutSize = lineSoldWithoutSize(order, line);
                 return (
-                  <SelectField
-                    label="Color"
-                    aria-required="true"
-                    value={line.variantId ?? ""}
-                    onChange={(value) => selectVariant(line, value)}
-                    hint={selected?.sku ? `Clave: ${selected.sku}.` : undefined}
-                    options={[
-                      { value: "", label: "Elige el color de este producto" },
-                      ...product.variants!.map((variant) => ({
-                        value: variant.id,
-                        label:
-                          variant.color +
-                          (typeof variant.quantityOnHand === "number" ? ` (existencia ${variant.quantityOnHand})` : ""),
-                      })),
-                    ]}
-                  />
+                  <>
+                    <SelectField
+                      label="Color"
+                      aria-required="true"
+                      value={line.variantId ?? ""}
+                      onChange={(value) => selectVariant(line, value)}
+                      hint={selected?.sku ? `Clave: ${selected.sku}.` : undefined}
+                      options={[
+                        { value: "", label: "Elige el color de este producto" },
+                        ...product.variants!.map((variant) => ({
+                          value: variant.id,
+                          // With tallas the color's shelf is the sum of its combinations.
+                          label: variant.color + existence(variantHasSizes(variant) ? variantStock(variant) : (variant.quantityOnHand ?? null)),
+                        })),
+                      ]}
+                    />
+                    {selected && variantHasSizes(selected) && !soldWithoutSize && (
+                      <SelectField
+                        label="Talla"
+                        aria-required="true"
+                        value={line.variantSizeId ?? ""}
+                        onChange={(value) => selectSize(line, value)}
+                        hint={chosenSize?.sku ? `Clave: ${chosenSize.sku}.` : undefined}
+                        options={[
+                          { value: "", label: "Elige la talla de este producto" },
+                          ...selected.sizes!.map((size) => ({
+                            value: size.id,
+                            label: size.size + existence(typeof size.quantityOnHand === "number" ? size.quantityOnHand : null, "agotada"),
+                          })),
+                        ]}
+                      />
+                    )}
+                    {selected && variantHasSizes(selected) && soldWithoutSize && (
+                      <p className="text-xs text-on-surface-soft">
+                        Vendida sin talla: la entrega registrada de este artículo se hizo sin talla y se conserva así.
+                      </p>
+                    )}
+                  </>
                 );
               })()}
               {/* #467: the badge marks a price Fer actually TYPED — a manual
@@ -1092,6 +1261,8 @@ export function OrderForm({
               <div className="grid grid-cols-2 gap-3 md:grid-cols-[minmax(7rem,0.65fr)_minmax(9rem,1fr)_minmax(10rem,1fr)_minmax(8rem,0.9fr)]">
                 <TextField
                   label="Cantidad"
+                  error={quantityError}
+                  aria-invalid={!!quantityError}
                   type="text"
                   inputMode="numeric"
                   pattern="[0-9]*"
@@ -1240,9 +1411,9 @@ export function OrderForm({
       <SelectField label="Estado del pedido" value={orderStatus} onChange={setOrderStatus} options={STATUS_OPTIONS} />
       <TextArea label="Notas" value={notes} onChange={(event) => setNotes(event.target.value)} />
 
-      <div className="sticky bottom-3 z-10 rounded-xl border border-edge bg-paper/95 p-4 shadow-lift backdrop-blur-sm">
+    <div role="group" aria-label="Resumen detallado del pedido" className="md:sticky md:bottom-3 z-10 rounded-xl border border-edge bg-paper/95 p-4 shadow-lift backdrop-blur-sm">
         <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:grid-cols-3 lg:grid-cols-5">
-          <StatRow label="Piezas">{totals?.pieces ?? "—"}</StatRow>
+          <StatRow label="Piezas">{draftPieces ?? "—"}</StatRow>
           <StatRow label="Total">{totals ? <Money exact amount={totals.estimatedTotal} /> : "—"}</StatRow>
           <StatRow label="Recibido">{totals ? <Money exact amount={totals.paid} /> : "—"}</StatRow>
           <StatRow label="Saldo" tone={totals && totals.balance > 0 ? "danger" : "success"}>{totals ? <Money exact amount={totals.balance} /> : "—"}</StatRow>
@@ -1263,8 +1434,8 @@ export function OrderForm({
           storeId={order.storeId}
           customerId={customerId ?? undefined}
           currentOrderId={restoredDraft?.orderId ?? order.id}
-          currentPendingCents={totals ? Math.round(totals.balance * 100) : 0}
-          currentCreditCents={totals ? Math.round(totals.availableCredit * 100) : 0}
+          currentPendingCents={totals ? moneyToCents(totals.balance) : 0}
+          currentCreditCents={totals ? moneyToCents(totals.availableCredit) : 0}
           pendingSync
           onVisitOrder={(orderId) => navigate(`/pedidos/${orderId}`)}
         />
@@ -1282,21 +1453,23 @@ export function OrderForm({
           sticks above the bottom nav while the form scrolls (md: the row stays
           in its natural place at the end).
         */}
-        <div className="fixed inset-x-0 bottom-15 md:static md:inset-auto z-20 mt-4 border-t border-edge bg-paper/95 backdrop-blur-sm px-4 py-2.5 shadow-lift md:border-0 md:bg-transparent md:px-0 md:py-0 md:shadow-none md:backdrop-blur-none" aria-label="Acciones del pedido">
-          <div className="flex items-center gap-3">
-            <div className="min-w-0 flex-1 md:hidden">
-              <p className="text-xs text-ink-soft">Total {totals ? <Money exact amount={totals.estimatedTotal} /> : "—"}</p>
-              <p className="text-xs truncate">Saldo {totals ? <Money exact amount={totals.balance} /> : "—"}</p>
+        <div ref={actionBarRef} className="fixed inset-x-0 bottom-[var(--bottom-nav-height,4.75rem)] md:static md:inset-auto z-20 mt-4 mb-0 border-t border-edge bg-paper/95 backdrop-blur-sm px-4 py-2.5 shadow-lift md:border-0 md:bg-transparent md:px-0 md:py-0 md:shadow-none md:backdrop-blur-none" aria-label="Acciones del pedido">
+          <div className="flex flex-col gap-2 md:flex-row md:items-center md:gap-3">
+            <div role="group" aria-label="Resumen del pedido" className="space-y-0.5 text-xs md:hidden">
+              <p className="flex justify-between gap-2"><span>Piezas {draftPieces ?? "—"}</span>{" "}<span className="flex justify-between gap-1"><span>Total</span>{" "}{totals ? <Money exact amount={totals.estimatedTotal} /> : "—"}</span></p>
+              <p className="flex justify-between gap-2"><span>Saldo</span>{" "}{totals ? <Money exact amount={totals.balance} /> : "—"}</p>
             </div>
-            {onCancel && <Button variant="ghost" full onClick={onCancel}>Cancelar</Button>}
-            <Button full size="lg" onClick={submit} disabled={saving || !!conflictingDraft || !customerId || lines.length === 0 || !totals}>Guardar pedido</Button>
+            <div className="flex w-full gap-3 md:flex-1">
+              {onCancel && <Button variant="ghost" full onClick={onCancel}>Cancelar</Button>}
+              <Button full size="lg" onClick={submit} disabled={saving || !!conflictingDraft || !customerId || lines.length === 0 || lines.some((line) => quantityFromText(line.quantityText) == null) || !totals}>Guardar pedido</Button>
+            </div>
             {!customerId && (
               <p className="text-xs text-on-surface-soft -mt-2">Elige o crea una clienta para poder guardar.</p>
             )}
           </div>
         </div>
-        {/* Room so the fixed bar (mobile) never covers the last form fields. */}
-        <div className="h-16 md:hidden" aria-hidden="true" />
+        {/* The fixed bar's measured height keeps the final form fields reachable. */}
+        <div ref={actionSpacerRef} className="md:hidden" aria-hidden="true" />
 
       <Dialog open={!!pendingCustomer} title="Cambiar cliente" onClose={() => { setPendingCustomer(null); setCustomerQuery(selectedCustomer?.name ?? ""); }} footer={<div className="flex w-full flex-col gap-2">
         <Button full onClick={() => pendingCustomer && applyCustomer(pendingCustomer, true)}>Aplicar precios de {pendingCustomer?.name}</Button>
@@ -1359,11 +1532,18 @@ export function OrderForm({
       {savedVersion && (
         <Dialog
           open
-          title={savedVersion.kind === "already-saved" ? "Este pedido ya está guardado" : "Versión vigente del pedido"}
+          title={savedVersion.kind === "already-saved"
+            ? "Este pedido ya está guardado"
+            : savedVersion.order.convertedToPointId ? "Pedido convertido a surtido" : "Versión vigente del pedido"}
           onClose={() => setSavedVersion(null)}
           footer={
             savedVersion.kind === "already-saved" ? (
               <Button variant="ghost" onClick={() => setSavedVersion(null)}>Seguir con mi captura</Button>
+            ) : savedVersion.order.convertedToPointId ? (
+              <div className="flex w-full flex-col gap-2">
+                <Button full onClick={() => { setSavedVersion(null); navigate("/ventas/puntos"); }}>Ir a Puntos de venta</Button>
+                <Button full variant="secondary" onClick={() => setSavedVersion(null)}>Conservar captura abierta</Button>
+              </div>
             ) : undefined
           }
         >
@@ -1371,7 +1551,9 @@ export function OrderForm({
             <p className="text-sm text-on-surface-soft">
               {savedVersion.kind === "already-saved"
                 ? "Tu captura anterior ya quedó guardada como este pedido. No se creó un duplicado ni se descartó tu captura nueva: al volver a guardar, la versión guardada tomará tus cambios."
-                : "Tu captura parte de una revisión anterior; esta es la versión vigente del pedido. Tu captura sigue abierta en el formulario."}
+                : savedVersion.order.convertedToPointId
+                  ? "El pedido se convirtió en surtido después de que abriste esta captura. Se conserva sin aplicar; la mercancía y su cobro se administran en Puntos de venta."
+                  : "Tu captura parte de una revisión anterior; esta es la versión vigente del pedido. Tu captura sigue abierta en el formulario."}
             </p>
             <p className="text-sm text-on-surface-soft">
               {orderReference(savedVersion.order.id)} · {savedVersion.order.customerName ?? savedVersion.order.customerId ?? "clienta"} ·{" "}

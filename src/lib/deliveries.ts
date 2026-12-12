@@ -1,4 +1,4 @@
-import type { Order, OrderDelivery, OrderItem } from "../types";
+import type { Order, OrderDelivery, OrderDeliveryLine, OrderItem } from "../types";
 import { orderItems } from "./orders";
 import { deliveredByDimension, stockDimensionKey } from "./inventory";
 
@@ -14,6 +14,9 @@ export type PendingDeliveryLine = {
   key: string;
   productId: string;
   variantId?: string;
+  /** #461: the exact talla of the pending pieces when the color sells by
+   * size — two tallas of one color are two separate pending lines. */
+  variantSizeId?: string;
   quantity: number;
 };
 
@@ -25,7 +28,9 @@ function orderedDimensions(order: Order): Map<string, PendingDeliveryLine> {
   const ordered = new Map<string, PendingDeliveryLine>();
   for (const item of orderItems(order)) {
     if (!item.productId) continue;
-    const key = stockDimensionKey(item.productId, item.variantId);
+    // #461: the dimension is the exact combination — a talla of a color
+    // never merges with a sibling talla (the same key the reservation uses).
+    const key = stockDimensionKey(item.productId, item.variantId, item.variantSizeId);
     const current = ordered.get(key);
     if (current) current.quantity += item.quantity;
     else
@@ -33,6 +38,7 @@ function orderedDimensions(order: Order): Map<string, PendingDeliveryLine> {
         key,
         productId: item.productId,
         ...(item.variantId ? { variantId: item.variantId } : {}),
+        ...(item.variantSizeId ? { variantSizeId: item.variantSizeId } : {}),
         quantity: item.quantity,
       });
   }
@@ -77,7 +83,7 @@ export function deliveryValidationError(order: Order, event: Pick<OrderDelivery,
   const requested = new Map<string, number>();
   for (const line of event.lines) {
     if (!Number.isInteger(line.quantity) || line.quantity <= 0) return "Las cantidades entregadas deben ser piezas enteras mayores a cero.";
-    const key = stockDimensionKey(line.productId, line.variantId);
+    const key = stockDimensionKey(line.productId, line.variantId, line.variantSizeId);
     if (!pending.has(key)) return "Esa pieza ya está entregada por completo o no pertenece al pedido.";
     requested.set(key, (requested.get(key) ?? 0) + line.quantity);
   }
@@ -85,6 +91,15 @@ export function deliveryValidationError(order: Order, event: Pick<OrderDelivery,
     if (quantity > (pending.get(key) ?? 0)) return "No puedes entregar más piezas de las que siguen pendientes.";
   }
   return null;
+}
+
+/** The financial close historically resolves delivery lines by product and variant. */
+export function deliveryValuationItem(
+  items: OrderItem[],
+  line: Pick<OrderDeliveryLine, "productId" | "variantId">
+): OrderItem | undefined {
+  const key = stockDimensionKey(line.productId, line.variantId);
+  return items.find((item) => stockDimensionKey(item.productId ?? "", item.variantId) === key);
 }
 
 /** #584: the save was rejected because a line with delivered pieces would be
@@ -112,12 +127,14 @@ export function deliveryEvidenceError(
   if (delivered.size === 0) return null;
   const savedItems = orderItems(previous);
   const savedDimensions = new Set(
-    savedItems.flatMap((item) => (item.productId ? [stockDimensionKey(item.productId, item.variantId)] : []))
+    savedItems.flatMap((item) =>
+      item.productId ? [stockDimensionKey(item.productId, item.variantId, item.variantSizeId)] : []
+    )
   );
   const orderedNext = new Map<string, number>();
   for (const item of nextItems) {
     if (!item.productId) continue;
-    const key = stockDimensionKey(item.productId, item.variantId);
+    const key = stockDimensionKey(item.productId, item.variantId, item.variantSizeId);
     orderedNext.set(key, (orderedNext.get(key) ?? 0) + item.quantity);
   }
   for (const [key, quantity] of delivered) {
@@ -126,10 +143,32 @@ export function deliveryEvidenceError(
     if (!savedDimensions.has(key)) continue;
     if ((orderedNext.get(key) ?? 0) >= quantity) continue;
     const line = savedItems.find(
-      (item) => item.productId && stockDimensionKey(item.productId, item.variantId) === key
+      (item) => item.productId && stockDimensionKey(item.productId, item.variantId, item.variantSizeId) === key
     );
-    const where = `${line?.productName ?? "La pieza"}${line?.variantColor ? ` · ${line.variantColor}` : ""}`;
+    if (line && !line.variantSizeId) {
+      const sameVariant = (item: OrderItem) => item.productId === line.productId && item.variantId === line.variantId;
+      const nextUnSizedQuantity = nextItems
+        .filter((item) => sameVariant(item) && !item.variantSizeId)
+        .reduce((total, item) => total + item.quantity, 0);
+      const assigningSize = nextItems.some((item) => sameVariant(item) && Boolean(item.variantSizeId));
+      if (assigningSize && nextUnSizedQuantity < quantity) {
+        return "Este pedido tiene una entrega registrada sin talla. Para asignar la talla, ajusta la existencia de esa talla desde la ficha del producto; el pedido conserva su registro de entrega.";
+      }
+    }
+    const where = `${line?.productName ?? "La pieza"}${line?.variantColor ? ` · ${line.variantColor}` : ""}${line?.variantSize ? ` · talla ${line.variantSize}` : ""}`;
     return `«${where}» ya tiene ${quantity} ${quantity === 1 ? "pieza entregada" : "piezas entregadas"}: no se puede quitar la línea ni bajar la cantidad por debajo de lo entregado, porque la entrega quedaría sin respaldo. Si esas piezas no se entregaron, registra la diferencia desde la incidencia del pedido.`;
+  }
+  // Preserve the exact inputs read by the close. The quantity guard above
+  // cannot detect repricing, recosting or reordering same-product lines.
+  for (const event of previous.deliveries ?? []) {
+    for (const line of event.lines) {
+      const before = deliveryValuationItem(savedItems, line);
+      const after = deliveryValuationItem(nextItems, line);
+      if (!before || !after) continue;
+      if (before.unitPrice !== after.unitPrice || before.cost !== after.cost) {
+        return `«${before.productName}» tiene una entrega registrada. El precio y el costo de esa entrega deben conservarse. Registra cualquier ajuste desde la incidencia del pedido.`;
+      }
+    }
   }
   return null;
 }

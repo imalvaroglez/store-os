@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { render, screen, within, fireEvent, waitFor, cleanup } from "@testing-library/react";
+import { act, render, screen, within, fireEvent, waitFor, cleanup } from "@testing-library/react";
 import { OliviaStorefront } from "./OliviaStorefront";
 import { OLIVIA_CONTENT } from "../../lib/oliviaContent";
-import { PublicCatalogNotFoundError, PublicCatalogUnpublishedError } from "../../app/firebase/publicCatalog";
+import { PublicCatalogNotFoundError, PublicCatalogUnpublishedError, PublicProductNotFoundError } from "../../app/firebase/publicCatalog";
 import type {
   PublicStore,
   PublicCatalog,
@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   saveStorefront: vi.fn(),
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
+  beforePassiveEffects: null as (() => void) | null,
 }));
 vi.mock("../../design-system", async (importOriginal) => ({
   ...await importOriginal<object>(),
@@ -47,7 +48,24 @@ vi.mock("../../app/firebase/publicCatalog", () => ({
       super(`El catálogo de "${slug}" aún no está publicado.`);
     }
   },
+  PublicProductNotFoundError: class PublicProductNotFoundError extends Error {
+    constructor(public productSlug: string) {
+      super(`No hay producto público para "${productSlug}".`);
+      this.name = "PublicProductNotFoundError";
+    }
+  },
 }));
+vi.mock("./useSeo", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./useSeo")>();
+  const { useLayoutEffect } = await import("react");
+  return {
+    ...actual,
+    useSeo: (input: Parameters<typeof actual.useSeo>[0]) => {
+      actual.useSeo(input);
+      useLayoutEffect(() => { mocks.beforePassiveEffects?.(); });
+    },
+  };
+});
 
 const store: PublicStore = {
   storeId: "store_olivia",
@@ -119,6 +137,7 @@ async function openDrawer() {
 }
 
 beforeEach(() => {
+  mocks.beforePassiveEffects = null;
   if (typeof globalThis.localStorage === "undefined") {
     const entries = new Map<string, string>();
     Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
@@ -165,14 +184,53 @@ describe("filtro por acabado", () => {
     const grid = within(view.container);
     await grid.findByRole("article", { name: "Anillo Blossom" });
     expect(grid.getByLabelText("Acabado")).toBeTruthy();
-    fireEvent.change(grid.getByLabelText("Acabado"), { target: { value: "plateado" } });
+    // #544 r3: capture the LIVE select node at event time — if the failure
+    // comes with a DIFFERENT node, the surface REMOUNTED (a data refresh
+    // flicker resets the filter state); the same node with value="" is a
+    // controlled clamp or an in-place reset. Decisive next-occurrence
+    // evidence the value/options alone could not tell apart.
+    const selectAtEvent = grid.getByLabelText("Acabado") as HTMLSelectElement;
+    fireEvent.change(selectAtEvent, { target: { value: "plateado" } });
     expect(grid.getByRole("article", { name: "Aretes Luna" })).toBeTruthy();
     // The list re-renders asynchronously after the filter change — wait for the
     // filtered-out card to leave the DOM instead of asserting synchronously.
     // #252: CI runners can take longer than the default 1s to settle that
     // re-render; an explicit generous timeout removes the flake without
     // weakening the assertion.
-    await waitFor(() => expect(grid.queryByRole("article", { name: "Anillo Blossom" })).toBeNull(), { timeout: 5000 });
+    // #544 (3rd reopened flake): the failure itself carries the deciding
+    // evidence — if the filtered card is still there, the error embeds the
+    // select's live value and option count, telling a controlled-select clamp
+    // (value="" opts=1: options missing at event time) apart from a filter
+    // that applied and was reset (value="plateado" opts=3).
+    await waitFor(() => {
+      if (grid.queryByRole("article", { name: "Anillo Blossom" })) {
+        // Read the ACABADO select by its label — a bare querySelector("select")
+        // grabbed «Ordenar por» (the first select in the DOM) and the evidence
+        // described the wrong control (dictamen #550, 28-nov).
+        const select = grid.queryByLabelText("Acabado") as HTMLSelectElement | null;
+        const remounted = select !== null && select !== selectAtEvent;
+        throw new Error(`#544 flake diag: filtered card still present. remount=${remounted} acabado=${select ? `value="${select.value}" opts=${[...select.options].map((o) => o.value).join(",")}` : "none"}`);
+      }
+    }, { timeout: 5000 });
+  });
+
+  it("conserva una selección hecha al montar después de que el catálogo ya cargó", async () => {
+    let resolveStore!: (value: PublicStore) => void;
+    mocks.loadPublicStore.mockImplementationOnce(() => new Promise((resolve) => { resolveStore = resolve; }));
+    mocks.beforePassiveEffects = () => {
+      const select = screen.queryByLabelText("Acabado") as HTMLSelectElement | null;
+      if (!select) return;
+      mocks.beforePassiveEffects = null;
+      act(() => fireEvent.change(select, { target: { value: "plateado" } }));
+    };
+
+    const view = render(<OliviaStorefront route={categoryRoute} />);
+    await act(async () => { resolveStore(store); });
+    const grid = within(view.container);
+
+    expect(await grid.findByRole("article", { name: "Aretes Luna" })).toBeTruthy();
+    expect(grid.getByLabelText("Acabado")).toHaveProperty("value", "plateado");
+    expect(grid.queryByRole("article", { name: "Anillo Blossom" })).toBeNull();
   });
 });
 
@@ -918,6 +976,17 @@ describe("#359 logo por omisión con URL versionada", () => {
   });
 });
 
+describe("#461 enlace público de ficha absorbida", () => {
+  it("explica que la ficha retirada ya no está disponible y conserva la ruta", async () => {
+    mocks.loadPublicProduct.mockRejectedValue(new PublicProductNotFoundError("anillo-origen"));
+    render(<OliviaStorefront route={{ name: "public_product", params: { slug: "olivia", productSlug: "anillo-origen" } }} />);
+
+    expect(await screen.findByText("Esta pieza ya no está disponible")).toBeTruthy();
+    expect(mocks.loadPublicProduct).toHaveBeenCalledWith("olivia", "anillo-origen", store);
+    expect(screen.getByRole("link", { name: "Volver al catálogo" }).getAttribute("href")).toBe("/catalogo/olivia");
+  });
+});
+
 describe("carrito — filas por tarifa (#442, revisión)", () => {
   it("la ayuda «?» solo en tarifas POSTERIORES a la activa: una tachada nunca invita a peor precio", async () => {
     // H-2: 3 piezas R$500/G$400/I$350 → Iconic califica ($1,050 ≥ $1,000) y es
@@ -1006,6 +1075,87 @@ it("#489 preserves the chosen color in quantity, saved cart and WhatsApp", async
   fireEvent.change(screen.getByRole("combobox", { name: "Color" }), { target: { value: "gold" } });
   expect(screen.getByText("Agotado")).toBeTruthy();
   expect(screen.getByRole("link", { name: /Preguntar por esta pieza/ })).toBeTruthy();
+});
+
+describe("#461 detalle — selección exacta color × talla (Dorado 4–7, Plateado 8–10)", () => {
+  const sizedDetail: PublicProductDetail = {
+    ...detail,
+    variants: [
+      { id: "v_dorado", color: "Dorado", imageUrl: null, stockSignal: "disponible", prices: { t_retail: 150, t_girly: 130, t_iconic: 100 }, sizes: [
+        { id: "d4", size: "4", stockSignal: "disponible" },
+        { id: "d5", size: "5", stockSignal: "disponible" },
+        { id: "d6", size: "6", stockSignal: "disponible" },
+        { id: "d7", size: "7", stockSignal: "disponible" },
+      ] },
+      { id: "v_plateado", color: "Plateado", imageUrl: null, stockSignal: "disponible", prices: { t_retail: 190, t_girly: 170, t_iconic: 140 }, sizes: [
+        { id: "p8", size: "8", stockSignal: "disponible" },
+        { id: "p9", size: "9", stockSignal: "disponible" },
+        { id: "p10", size: "10", stockSignal: "disponible" },
+      ] },
+    ],
+  };
+
+  async function openDetail(product: PublicProductDetail = sizedDetail) {
+    mocks.loadPublicProduct.mockResolvedValue({ product, store });
+    const view = render(<OliviaStorefront route={productRoute} />);
+    await screen.findByRole("heading", { name: product.name });
+    return view;
+  }
+
+  it("el color ofrece sólo SUS tallas y la línea agregada es la combinación exacta", async () => {
+    await openDetail();
+    const talla = screen.getByRole("combobox", { name: "Talla" });
+    const options = within(talla as HTMLElement).getAllByRole("option").map((o) => o.textContent);
+    expect(options).toEqual(["4", "5", "6", "7"]); // Dorado por defecto; 8–10 no existen aquí
+    fireEvent.change(talla, { target: { value: "d6" } });
+    fireEvent.click(screen.getByRole("button", { name: "Agregar al carrito" }));
+    const saved = JSON.parse(localStorage.getItem(cartKey)!);
+    expect(saved.lines[0]).toMatchObject({
+      productSlug: "anillo-blossom~v_dorado~d6",
+      name: "Anillo Blossom · Dorado · 6",
+      unitPrices: { t_retail: 150, t_girly: 130, t_iconic: 100 },
+    });
+  });
+
+  it("muestra el precio del color elegido y conserva esos niveles en la bolsa", async () => {
+    await openDetail();
+    const prices = screen.getByRole("region", { name: "Precios por pieza" });
+    expect(within(prices).getByText("$150")).toBeTruthy();
+    fireEvent.change(screen.getByRole("combobox", { name: "Color" }), { target: { value: "v_plateado" } });
+    expect(within(prices).getByText("$190")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Agregar al carrito" }));
+    const saved = JSON.parse(localStorage.getItem(cartKey)!);
+    expect(saved.lines[0]).toMatchObject({
+      productSlug: "anillo-blossom~v_plateado~p8",
+      unitPrices: { t_retail: 190, t_girly: 170, t_iconic: 140 },
+    });
+  });
+
+  it("cambiar de color conserva la talla sólo si sigue siendo válida y re-verifica su disponibilidad", async () => {
+    await openDetail();
+    fireEvent.change(screen.getByRole("combobox", { name: "Talla" }), { target: { value: "d6" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Color" }), { target: { value: "v_plateado" } });
+    // 6 no existe en Plateado → cae a su primera talla (8), nunca a una inventada
+    expect((screen.getByRole("combobox", { name: "Talla" }) as HTMLSelectElement).value).toBe("p8");
+    // Dorado de nuevo: la etiqueta 6 se recuerda y reaparece
+    fireEvent.change(screen.getByRole("combobox", { name: "Color" }), { target: { value: "v_dorado" } });
+    expect((screen.getByRole("combobox", { name: "Talla" }) as HTMLSelectElement).value).toBe("d6");
+  });
+
+  it("talla agotada marca Agotado y la compra pasa a preguntar", async () => {
+    const agotada: PublicProductDetail = {
+      ...sizedDetail,
+      canInquire: true, // #135: la pieza sigue solicitable por encargo
+      variants: sizedDetail.variants!.map((v) => v.id === "v_dorado" ? { ...v, sizes: v.sizes!.map((s) => s.id === "d6" ? { ...s, stockSignal: "agotado" as const } : s) } : v),
+    };
+    await openDetail(agotada);
+    fireEvent.change(screen.getByRole("combobox", { name: "Talla" }), { target: { value: "d6" } });
+    expect(screen.getByText("Agotado")).toBeTruthy();
+    expect(screen.getByText(/Preguntar por esta pieza/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Agregar al carrito" }));
+    const saved = JSON.parse(localStorage.getItem(cartKey)!);
+    expect(saved.lines[0]).toMatchObject({ productSlug: "anillo-blossom~v_dorado~d6", inquire: true });
+  });
 });
 describe("#219 — contratos de captura del catálogo público (auditoría)", () => {
   async function openNamedDrawer() {

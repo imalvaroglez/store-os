@@ -10,6 +10,8 @@
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { getFirestore, FieldValue } from "firebase-admin/firestore";
 import { planCortePort, summarizeCutAllocations } from "./pointCutMath.mjs";
+import { ANNUL_FIXED_WRITES, CORRECTION_FIXED_WRITES, MAX_TRANSACTION_WRITES } from "./firestoreBudget.mjs";
+import { markPointOperationIntentRefused } from "./pointOperationIntents.mjs";
 
 // Mirrors firestore.rules isAllowlistedSuperAdmin (see applyCredit.mjs).
 const PLATFORM_ADMIN_EMAILS = new Set([
@@ -18,8 +20,10 @@ const PLATFORM_ADMIN_EMAILS = new Set([
 ]);
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const NO_WRITE_CODES = new Set(["failed-precondition", "invalid-argument", "permission-denied", "not-found", "unauthenticated", "aborted"]);
+const COUNTER_REQUIRES_SUPPORT = "No se realizó la operación. El contador de piezas no coincide con los movimientos registrados; requiere revisión de soporte.";
 
-async function requireOperator(db, storeId, auth) {
+async function requireOperator(tx, db, storeId, auth) {
   const uid = auth?.uid;
   if (!uid) throw new HttpsError("unauthenticated", "Inicia sesión.");
   const email = String(auth?.token?.email ?? "").toLowerCase();
@@ -27,7 +31,9 @@ async function requireOperator(db, storeId, auth) {
   // the same condition firestore.rules demands from super_admin. An
   // unverified account claiming the address falls through to membership.
   if (PLATFORM_ADMIN_EMAILS.has(email) && auth?.token?.email_verified === true) return;
-  const snap = await db.collection("adminStores").doc(storeId).get();
+  // Keep authorization in the same transaction as the movement. A concurrent
+  // membership revocation then conflicts and retries against the new record.
+  const snap = await tx.get(db.collection("adminStores").doc(storeId));
   const members = snap.get("memberUids") ?? [];
   const owner = snap.get("ownerUid");
   if (!members.includes(uid) && owner !== uid) {
@@ -57,21 +63,80 @@ async function readPoint(tx, db, storeId, pointId) {
   return snap;
 }
 
+/** #598: the selection travels as the allocations the operator reviewed. A
+ * malformed expectation is refused as an argument, never compared as if it
+ * were one. */
+function validExpectedGroups(groups) {
+  return Array.isArray(groups) && groups.every((group) =>
+    Number.isSafeInteger(group?.lineIndex) && Array.isArray(group?.allocations) &&
+    group.allocations.every((allocation) =>
+      typeof allocation?.entryId === "string" && Number.isSafeInteger(allocation.quantity) && allocation.quantity > 0));
+}
+
+function cutIntentPayload({ effectiveDate, commissionRate, commissionRateDecimal, observations, lines, writeOffs, expectedSaleAllocations, expectedWriteOffAllocations }) {
+  const lineKey = (line) => [line.productId, line.variantId ?? "", line.markedPriceCents, line.soldQty];
+  const writeOffKey = (line) => [line.productId, line.variantId ?? "", line.qty, line.reason];
+  const allocationGroupsKey = (groups) => groups.map((group) => [
+    group.lineIndex, group.allocations.map(({ entryId, quantity }) => [entryId, quantity]),
+  ]);
+  return JSON.stringify({
+    effectiveDate,
+    commissionRate,
+    commissionRateDecimal: commissionRateDecimal ?? "",
+    observations: observations?.trim() ?? "",
+    lines: lines.map(lineKey),
+    writeOffs: writeOffs.map(writeOffKey),
+    expectedSaleAllocations: allocationGroupsKey(expectedSaleAllocations),
+    expectedWriteOffAllocations: allocationGroupsKey(expectedWriteOffAllocations),
+  });
+}
+
+function savedCutIntentPayload(saved) {
+  const payload = saved.get("intentPayload") ?? cutIntentPayload({
+    effectiveDate: saved.get("effectiveDate"),
+    commissionRate: saved.get("commissionRate"),
+    commissionRateDecimal: saved.get("commissionRateDecimal"),
+    observations: saved.get("observations") ?? "",
+    lines: saved.get("lines") ?? [],
+    writeOffs: saved.get("writeOffs") ?? [],
+    expectedSaleAllocations: saved.get("saleAllocations") ?? [],
+    expectedWriteOffAllocations: saved.get("writeOffAllocations") ?? [],
+  });
+  return normalizeCutIntentPayload(payload);
+}
+
+// Old cuts persisted the same intent before commissionRateDecimal existed.
+// Normalize that one absent field so an identical retry stays idempotent.
+function normalizeCutIntentPayload(payload) {
+  const value = JSON.parse(payload);
+  if (Object.hasOwn(value, "commissionRateDecimal")) return payload;
+  const { effectiveDate, commissionRate, ...rest } = value;
+  return JSON.stringify({ effectiveDate, commissionRate, commissionRateDecimal: "", ...rest });
+}
+
 function validateLines(lines, writeOffs) {
   for (const line of lines ?? []) {
     if (typeof line?.productId !== "string" || !line.productId) {
       throw new HttpsError("invalid-argument", "Cada línea de venta necesita su producto.");
     }
+    // #461: the talla is optional but, when present, must be an id — the
+    // plan consumes entries of THAT exact combination only.
+    if (line.variantSizeId !== undefined && typeof line.variantSizeId !== "string") {
+      throw new HttpsError("invalid-argument", "La talla de la línea de venta no es válida.");
+    }
     if (!Number.isSafeInteger(line.markedPriceCents) || line.markedPriceCents <= 0) {
       throw new HttpsError("invalid-argument", "Cada línea de venta necesita el precio marcado de las piezas vendidas.");
     }
-    if (!Number.isSafeInteger(line.soldQty) || line.soldQty < 0) {
-      throw new HttpsError("invalid-argument", "Las cantidades vendidas deben ser enteras no negativas.");
+    if (!Number.isSafeInteger(line.soldQty) || line.soldQty <= 0) {
+      throw new HttpsError("invalid-argument", "La cantidad vendida debe ser entera y mayor a cero.");
     }
   }
   for (const writeOff of writeOffs ?? []) {
     if (typeof writeOff?.productId !== "string" || !writeOff.productId) {
       throw new HttpsError("invalid-argument", "Cada baja necesita su producto.");
+    }
+    if (writeOff.variantSizeId !== undefined && typeof writeOff.variantSizeId !== "string") {
+      throw new HttpsError("invalid-argument", "La talla de la baja no es válida.");
     }
     if (!Number.isSafeInteger(writeOff.qty) || writeOff.qty <= 0) {
       throw new HttpsError("invalid-argument", "Cada baja necesita una cantidad mayor a cero.");
@@ -82,11 +147,47 @@ function validateLines(lines, writeOffs) {
   }
 }
 
+async function validateCutProducts(tx, db, storeId, lines, writeOffs) {
+  const requested = [...lines, ...writeOffs];
+  const ids = [...new Set(requested.map((line) => line.productId))];
+  const snaps = await Promise.all(ids.map((id) => tx.get(db.collection("products").doc(id))));
+  const products = new Map(ids.map((id, index) => [id, snaps[index]]));
+  for (const line of requested) {
+    const product = products.get(line.productId);
+    if (!product?.exists || product.get("storeId") !== storeId) {
+      throw new HttpsError("failed-precondition", "El producto del corte ya no pertenece a esta tienda.");
+    }
+    if (product.get("status") === "archived") {
+      throw new HttpsError("failed-precondition", "El producto está archivado y ya no se puede usar en este corte.");
+    }
+    const variants = Array.isArray(product.get("variants")) ? product.get("variants") : [];
+    if (variants.length > 0 && !line.variantId) {
+      throw new HttpsError("failed-precondition", "La línea necesita el color elegido del diseño.");
+    }
+    if (line.variantId && !variants.some((variant) => variant?.id === line.variantId)) {
+      throw new HttpsError("failed-precondition", "La variante elegida ya no existe en el diseño del producto.");
+    }
+    if (line.variantSizeId) {
+      const variant = variants.find((candidate) => candidate?.id === line.variantId);
+      const size = Array.isArray(variant?.sizes)
+        ? variant.sizes.find((candidate) => candidate?.id === line.variantSizeId)
+        : undefined;
+      if (!size) {
+        throw new HttpsError(
+          "failed-precondition",
+          `La talla ${line.variantSize ?? line.variantSizeId} ya no existe en el color ${variant?.color ?? ""}; revisa el diseño antes de registrar el corte.`
+        );
+      }
+    }
+  }
+}
+
 /**
  * Register a point's corte (visit): sold quantities + write-offs + the
  * confirmed commission rate, on an EFFECTIVE date (the month that collects
  * the sale, even when the payment lands later).
  * data: { storeId, pointId, intentId, effectiveDate, commissionRate,
+ *         commissionRateDecimal?,
  *         lines: [{productId, variantId?, markedPriceCents, soldQty}],
  *         writeOffs: [{productId, variantId?, qty, reason}] }
  */
@@ -111,34 +212,65 @@ function bumpPointCloseRevision(tx, db, storeId, date) {
   tx.set(ref, { revision: FieldValue.increment(1) }, { merge: true });
 }
 
+/** #599: the corte's commission — the historic stored number, or the exact
+ * decimal text the client sends alongside it (it must read the same as the
+ * number). Zero is valid. Returns what the exact math consumes. */
+function requireCutCommission(rate, decimal) {
+  if (typeof rate !== "number" || !Number.isFinite(rate) || rate < 0 || rate > 1) {
+    throw new HttpsError("invalid-argument", "La comisión debe estar entre 0% y 100%.");
+  }
+  if (decimal !== undefined && (typeof decimal !== "string" ||
+    !/^(?:0(?:\.\d{1,26})?|1(?:\.0{1,26})?)$/.test(decimal) || Number(decimal) !== rate)) {
+    throw new HttpsError("invalid-argument", "Revisa el porcentaje de comisión.");
+  }
+  return decimal ?? rate;
+}
+
 export const registerPointCut = onCall(
   { region: "us-east1", maxInstances: 3, retry: false, memory: "256MiB", timeoutSeconds: 30, minInstances: 0 },
   async (req) => {
-    const { storeId, pointId, intentId, effectiveDate, commissionRate } = req.data ?? {};
+    const { storeId, pointId, intentId, effectiveDate, commissionRate, commissionRateDecimal, observations, expectedSaleAllocations, expectedWriteOffAllocations } = req.data ?? {};
     const lines = Array.isArray(req.data?.lines) ? req.data.lines : [];
     const writeOffs = Array.isArray(req.data?.writeOffs) ? req.data.writeOffs : [];
     if (typeof storeId !== "string" || !storeId) throw new HttpsError("invalid-argument", "Falta la tienda.");
     if (typeof pointId !== "string" || !pointId) throw new HttpsError("invalid-argument", "Falta el punto de venta.");
     if (typeof intentId !== "string" || !intentId) throw new HttpsError("invalid-argument", "Falta el identificador de intento.");
     if (!isRealDate(effectiveDate)) throw new HttpsError("invalid-argument", "La fecha efectiva del corte no es una fecha real.");
-    if (typeof commissionRate !== "number" || !Number.isFinite(commissionRate) || commissionRate < 0 || commissionRate > 1) {
-      throw new HttpsError("invalid-argument", "La comisión debe ser una fracción entre 0 y 1.");
-    }
+    const effectiveRate = requireCutCommission(commissionRate, commissionRateDecimal);
     if (lines.length === 0 && writeOffs.length === 0) {
       throw new HttpsError("invalid-argument", "El corte no tiene ventas ni bajas.");
     }
+    if (observations !== undefined && (typeof observations !== "string" || observations.length > 500)) {
+      throw new HttpsError("invalid-argument", "Las observaciones admiten hasta 500 caracteres.");
+    }
     validateLines(lines, writeOffs);
+    if (!validExpectedGroups(expectedSaleAllocations) || !validExpectedGroups(expectedWriteOffAllocations)) {
+      throw new HttpsError("invalid-argument", "Revisa las entradas seleccionadas.");
+    }
+    const intentPayload = cutIntentPayload({
+      effectiveDate, commissionRate, commissionRateDecimal, observations, lines, writeOffs, expectedSaleAllocations, expectedWriteOffAllocations,
+    });
 
     const db = getFirestore();
-    await requireOperator(db, storeId, req.auth);
-
     const opId = `corte_${intentId}`;
-    return db.runTransaction(async (tx) => {
+    try {
+      return await db.runTransaction(async (tx) => {
+      await requireOperator(tx, db, storeId, req.auth);
       // Idempotency first: this exact intent already landed → nothing to do.
       const opRef = db.collection("pointOperations").doc(opId);
       const saved = await tx.get(opRef);
       if (saved.exists) {
         checkIntent(saved, storeId, pointId);
+        if (savedCutIntentPayload(saved) !== intentPayload) {
+          const units = (saved.get("lines") ?? []).reduce((sum, line) => sum + line.soldQty, 0) +
+            (saved.get("writeOffs") ?? []).reduce((sum, writeOff) => sum + writeOff.qty, 0);
+          return {
+            registered: false,
+            alreadyRegistered: false,
+            intentMismatch: true,
+            existingOperation: { id: opId, units },
+          };
+        }
         return { registered: false, alreadyRegistered: true, corteId: opId, totals: saved.get("totals") };
       }
       // #524 QA r2/M1: idempotency runs BEFORE the sealed-month guard — a
@@ -150,10 +282,24 @@ export const registerPointCut = onCall(
 
       // Fresh evidence — the plan is re-derived server-side, never trusted.
       const entriesSnap = await tx.get(db.collection("pointEntries").where("pointId", "==", pointId));
-      const entries = entriesSnap.docs.map((docSnap) => docSnap.data());
-      const plan = planCortePort(entries, lines, writeOffs, commissionRate, effectiveDate);
+      const entries = entriesSnap.docs
+        .filter((docSnap) => docSnap.get("storeId") === storeId)
+        .map((docSnap) => ({ ...docSnap.data(), id: docSnap.id }));
+      await validateCutProducts(tx, db, storeId, lines, writeOffs);
+      const plan = planCortePort(entries, lines, writeOffs, effectiveRate, effectiveDate);
       if (plan.errors.length > 0) {
         throw new HttpsError("failed-precondition", plan.errors.join(" "));
+      }
+
+      for (const [expectedGroups, groups] of [
+        [expectedSaleAllocations, plan.saleAllocations], [expectedWriteOffAllocations, plan.writeOffAllocations],
+      ]) {
+        const allocationKeys = (groups) => groups.map((group) => [
+          group.lineIndex, group.allocations.map(({ entryId, quantity }) => [entryId, quantity]),
+        ]);
+        if (JSON.stringify(allocationKeys(expectedGroups)) !== JSON.stringify(allocationKeys(groups))) {
+          throw new HttpsError("failed-precondition", "Cambió el inventario del corte. Vuelve a la selección y revisa las piezas antes de confirmar.");
+        }
       }
 
       const at = isoNow();
@@ -181,9 +327,12 @@ export const registerPointCut = onCall(
         kind: "corte",
         intentionId: intentId,
         effectiveDate,
+        ...(observations?.trim() ? { observations: observations.trim() } : {}),
         commissionRate,
+        ...(commissionRateDecimal === undefined ? {} : { commissionRateDecimal }),
         lines,
         writeOffs,
+        intentPayload,
         saleAllocations: plan.saleAllocations,
         writeOffAllocations: plan.writeOffAllocations,
         totals,
@@ -194,8 +343,14 @@ export const registerPointCut = onCall(
         confirmedAt: at,
       });
       bumpPointCloseRevision(tx, db, storeId, effectiveDate);
-      return { registered: true, corteId: opId, totals };
-    });
+        return { registered: true, corteId: opId, totals };
+      });
+    } catch (error) {
+      if (NO_WRITE_CODES.has(error?.code)) {
+        await markPointOperationIntentRefused({ uid: req.auth?.uid, storeId, pointId, kind: "cut", intentId });
+      }
+      throw error;
+    }
   }
 );
 
@@ -216,14 +371,15 @@ export const registerPointCutPayment = onCall(
     if (!isRealDate(date)) throw new HttpsError("invalid-argument", "La fecha real del cobro no es una fecha real.");
 
     const db = getFirestore();
-    await requireOperator(db, storeId, req.auth);
-
     const paymentOpId = `cobro_${intentId}`;
+    const paymentPayload = paymentIntentPayload(corteId, method, date);
     return db.runTransaction(async (tx) => {
+      await requireOperator(tx, db, storeId, req.auth);
       const paymentRef = db.collection("pointOperations").doc(paymentOpId);
       const savedPayment = await tx.get(paymentRef);
       if (savedPayment.exists) {
         checkIntent(savedPayment, storeId, pointId, corteId);
+        assertSamePayload(savedPayment, paymentPayload);
         return { registered: false, alreadyRegistered: true, amountCents: savedPayment.get("amountCents") };
       }
       // #524 QA r2/M1: idempotency first; the sealed guard follows.
@@ -260,6 +416,7 @@ export const registerPointCutPayment = onCall(
         amountCents,
         method,
         date,
+        intentPayload: paymentPayload,
         confirmedBy: by,
         confirmedAt: at,
       });
@@ -314,6 +471,7 @@ function readCutAllocations(corte, entries, storeId, pointId, otherMovements) {
         const entry = byId.get(entryId);
         if (!entry || entry.storeId !== storeId || entry.pointId !== pointId ||
           entry.productId !== line.productId || (entry.variantId ?? "") !== (line.variantId ?? "") ||
+          (entry.variantSizeId ?? "") !== (line.variantSizeId ?? "") ||
           (requiresPrice && entry.markedPriceCents !== line.markedPriceCents) ||
           !Number.isSafeInteger(quantity) || quantity < 1) {
           throw new HttpsError("failed-precondition", `No se pudo comprobar la entrada ${entryId} de este corte.`);
@@ -336,16 +494,16 @@ function readCutAllocations(corte, entries, storeId, pointId, otherMovements) {
     const entry = byId.get(entryId);
     if (!Number.isSafeInteger(entry.consumedQty) || !Number.isSafeInteger(entry.quantity) ||
       entry.consumedQty < quantity || entry.consumedQty > entry.quantity) {
-      throw new HttpsError("failed-precondition", `La cantidad registrada en la entrada ${entryId} requiere revisión.`);
+      throw new HttpsError("failed-precondition", COUNTER_REQUIRES_SUPPORT);
     }
     if (entry.consumedQty - quantity < heldByOtherMovements(entryId, otherMovements)) {
-      throw new HttpsError("failed-precondition", PIECES_HELD_BY_OTHERS);
+      throw new HttpsError("failed-precondition", COUNTER_REQUIRES_SUPPORT);
     }
   }
   return { restored, sale, losses };
 }
 
-/** Keep the first recorded allocations, releasing only the unneeded tail. */
+/** Keep recorded allocations first and report any additional quantity to plan. */
 function retainAllocations(originalLines, groups, replacementLines, keyFor, quantityFor) {
   const byKey = new Map();
   for (const group of groups) {
@@ -355,6 +513,7 @@ function retainAllocations(originalLines, groups, replacementLines, keyFor, quan
     byKey.set(key, allocations);
   }
   const retained = [];
+  const additional = [];
   for (const [lineIndex, line] of replacementLines.entries()) {
     let remaining = quantityFor(line);
     const allocations = [];
@@ -366,18 +525,89 @@ function retainAllocations(originalLines, groups, replacementLines, keyFor, quan
       original.quantity -= quantity;
       remaining -= quantity;
     }
-    if (remaining > 0) return null;
     if (allocations.length > 0) retained.push({ lineIndex, allocations });
+    if (remaining > 0) additional.push({ lineIndex, quantity: remaining });
   }
-  return retained;
+  return { retained, additional };
+}
+
+function combineAllocations(retained, planned, originalIndexes) {
+  const byLine = new Map();
+  const append = (lineIndex, additions) => {
+    const quantities = new Map((byLine.get(lineIndex) ?? []).map(({ entryId, quantity }) => [entryId, quantity]));
+    for (const { entryId, quantity } of additions) {
+      quantities.set(entryId, (quantities.get(entryId) ?? 0) + quantity);
+    }
+    byLine.set(lineIndex, [...quantities.entries()].map(([entryId, quantity]) => ({ entryId, quantity })));
+  };
+  for (const group of retained) append(group.lineIndex, group.allocations);
+  for (const group of planned) {
+    const lineIndex = originalIndexes[group.lineIndex];
+    append(lineIndex, group.allocations);
+  }
+  return [...byLine.entries()].sort(([left], [right]) => left - right)
+    .map(([lineIndex, allocations]) => ({ lineIndex, allocations }));
 }
 
 function cutSaleKey(line) {
-  return JSON.stringify([line.productId, line.variantId ?? "", line.markedPriceCents]);
+  return JSON.stringify([line.productId, line.variantId ?? "", line.markedPriceCents, ...(line.variantSizeId ? [line.variantSizeId] : [])]);
 }
 
 function cutLossKey(line) {
-  return JSON.stringify([line.productId, line.variantId ?? "", line.reason.trim()]);
+  return JSON.stringify([line.productId, line.variantId ?? "", line.reason.trim(), ...(line.variantSizeId ? [line.variantSizeId] : [])]);
+}
+
+// #617: the idempotent answer must match store, point AND payload — a
+// repeated intent carrying a different load is refused (already-exists),
+// never blessed as "already applied". Saved docs from before the payload
+// was stored reconstruct it from their own fields.
+function paymentIntentPayload(corteId, method, date) {
+  return JSON.stringify({ corteId, method, date });
+}
+
+function annulIntentPayload(corteId, motive) {
+  return JSON.stringify({ corteId, motive: motive.trim() });
+}
+
+function correctionIntentPayload(corteId, lines, writeOffs, motive, observations, commissionRate, commissionRateDecimal) {
+  const payload = {
+    corteId,
+    lines: lines.map((line) => [line.productId, line.variantId ?? "", line.markedPriceCents, line.soldQty, ...(line.variantSizeId ? [line.variantSizeId] : [])]),
+    writeOffs: writeOffs.map((line) => [line.productId, line.variantId ?? "", line.qty, line.reason, ...(line.variantSizeId ? [line.variantSizeId] : [])]),
+    motive: motive.trim(),
+  };
+  const note = typeof observations === "string" ? observations.trim() : "";
+  if (note) payload.observations = note;
+  if (commissionRate !== undefined) {
+    payload.commissionRate = commissionRate;
+    payload.commissionRateDecimal = commissionRateDecimal ?? "";
+  }
+  return JSON.stringify(payload);
+}
+
+function assertSamePayload(saved, intentPayload, savedReplacement) {
+  const stored = saved.get("intentPayload") ?? intentPayloadOfSaved(saved, savedReplacement);
+  if (stored !== intentPayload) {
+    throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
+  }
+}
+
+function intentPayloadOfSaved(saved, savedReplacement) {
+  const kind = saved.get("kind");
+  if (kind === "cobro") return paymentIntentPayload(saved.get("corteId"), saved.get("method"), saved.get("date"));
+  if (kind === "anulacion") return annulIntentPayload(saved.get("corteId"), saved.get("motive"));
+  if (kind === "correccion") {
+    // Corrections predate stored intent payloads; their replacement corte is
+    // the durable source for the corrected quantities and write-offs.
+    const lines = saved.get("lines") ?? savedReplacement?.get("lines") ?? [];
+    const writeOffs = saved.get("writeOffs") ?? savedReplacement?.get("writeOffs") ?? [];
+    return correctionIntentPayload(saved.get("corteId"),
+      lines.map((line) => ({ ...line, soldQty: line.soldQty ?? line.qty })),
+      writeOffs.map((line) => ({ ...line })),
+      saved.get("motive"), saved.get("observations"),
+      saved.get("commissionRate"), saved.get("commissionRateDecimal"));
+  }
+  return "";
 }
 
 function checkIntent(snap, storeId, pointId, corteId) {
@@ -399,10 +629,10 @@ export const annulPointCut = onCall(
     if (typeof motive !== "string" || !motive.trim()) throw new HttpsError("invalid-argument", "La anulación necesita su motivo.");
 
     const db = getFirestore();
-    await requireOperator(db, storeId, req.auth);
-
     const annulmentOpId = `anul_${intentId}`;
+    const annulPayload = annulIntentPayload(corteId, motive);
     return db.runTransaction(async (tx) => {
+      await requireOperator(tx, db, storeId, req.auth);
       // #524 QA (mayor): an authorized close fixed this month's money — its
       // cuts cannot be annulled; the recomposition would stop reconciling
       // with the close and its profit distribution.
@@ -411,6 +641,7 @@ export const annulPointCut = onCall(
       const savedAnnul = await tx.get(annulRef);
       if (savedAnnul.exists) {
         checkIntent(savedAnnul, storeId, pointId, corteId);
+        assertSamePayload(savedAnnul, annulPayload);
         return { registered: false, alreadyRegistered: true };
       }
       await readPoint(tx, db, storeId, pointId);
@@ -446,6 +677,13 @@ export const annulPointCut = onCall(
 
       const at = isoNow();
       const by = req.auth.uid;
+      // #605 (H2): the restore is ONE transaction — per-entry updates plus
+      // three fixed docs. Refuse in Spanish before staging any write
+      // (creation caps keep this unreachable for new cortes; pre-cap data
+      // still deserves a readable answer, never a mid-flight abort).
+      if (consumption.size + ANNUL_FIXED_WRITES > MAX_TRANSACTION_WRITES) {
+        throw new HttpsError("failed-precondition", "Este corte toca demasiadas entregas para anularlo en un solo paso; repórtalo para conciliarlo.");
+      }
       for (const [entryId, quantity] of consumption) {
         tx.update(db.collection("pointEntries").doc(entryId), {
           consumedQty: FieldValue.increment(-quantity),
@@ -460,6 +698,7 @@ export const annulPointCut = onCall(
         intentionId: intentId,
         corteId,
         motive: motive.trim(),
+        intentPayload: annulPayload,
         restoredAllocations: corteSnap.get("saleAllocations") ?? [],
         restoredWriteOffAllocations: corteSnap.get("writeOffAllocations") ?? [],
         confirmedBy: by,
@@ -498,17 +737,20 @@ function cutChain(corteId, cut, operationsById) {
  * the original turns «anulado» linked to its replacement, the entries go
  * back to exactly what the operator sees (restore + new plan applied as a
  * single net delta), and the motive + responsable ride on the correction
- * evidence. The effective date and commission stay the ORIGINAL's (no new
- * monetary rules); supports reducing an earlier cut while retaining its lots. The cut must be
- * unpaid and its month open. Idempotent per intentId.
- * data: { storeId, pointId, corteId, intentId, motive,
+ * evidence. The effective date stays the ORIGINAL's, and so does its
+ * commission unless the caller supplies a new one (#599: the historic rate
+ * of a corte is editable — never the point's current suggestion); no other
+ * monetary rule changes. Supports reducing an earlier cut while retaining its
+ * lots. The cut must be unpaid and its month open. Idempotent per intentId.
+ * data: { storeId, pointId, corteId, intentId, motive, observations?,
+ *         commissionRate?, commissionRateDecimal?,
  *         lines: [{productId, variantId?, markedPriceCents, soldQty}],
  *         writeOffs: [{productId, variantId?, qty, reason}] }
  */
 export const correctPointCut = onCall(
   { region: "us-east1", maxInstances: 3, retry: false, memory: "256MiB", timeoutSeconds: 30, minInstances: 0 },
   async (req) => {
-    const { storeId, pointId, corteId, intentId, motive } = req.data ?? {};
+    const { storeId, pointId, corteId, intentId, motive, observations } = req.data ?? {};
     const lines = Array.isArray(req.data?.lines) ? req.data.lines : [];
     const writeOffs = Array.isArray(req.data?.writeOffs) ? req.data.writeOffs : [];
     if (typeof storeId !== "string" || !storeId) throw new HttpsError("invalid-argument", "Falta la tienda.");
@@ -516,22 +758,36 @@ export const correctPointCut = onCall(
     if (typeof corteId !== "string" || !corteId) throw new HttpsError("invalid-argument", "Falta el corte.");
     if (typeof intentId !== "string" || !intentId) throw new HttpsError("invalid-argument", "Falta el identificador de intento.");
     if (typeof motive !== "string" || !motive.trim()) throw new HttpsError("invalid-argument", "La corrección necesita su motivo.");
+    if (observations !== undefined && (typeof observations !== "string" || observations.length > 500)) {
+      throw new HttpsError("invalid-argument", "Las observaciones admiten hasta 500 caracteres.");
+    }
+    if (req.data?.commissionRate === null) {
+      throw new HttpsError("invalid-argument", "La comisión debe omitirse para conservar la tasa histórica o enviarse como número válido.");
+    }
     if (lines.length === 0 && writeOffs.length === 0) {
       throw new HttpsError("invalid-argument", "El corte no tiene ventas ni bajas.");
     }
     validateLines(lines, writeOffs);
 
     const db = getFirestore();
-    await requireOperator(db, storeId, req.auth);
-
     const corrOpId = `corr_${intentId}`;
     const newCorteId = `corte_corr_${intentId}`;
+    const corrPayload = correctionIntentPayload(corteId, lines, writeOffs, motive, observations, req.data.commissionRate, req.data.commissionRateDecimal);
     return db.runTransaction(async (tx) => {
+      await requireOperator(tx, db, storeId, req.auth);
       // Idempotency first: this exact intent already landed → nothing to do.
       const corrRef = db.collection("pointOperations").doc(corrOpId);
       const savedCorr = await tx.get(corrRef);
       if (savedCorr.exists) {
         checkIntent(savedCorr, storeId, pointId, corteId);
+        let savedReplacement;
+        if (savedCorr.get("intentPayload") === undefined) {
+          const replacementId = savedCorr.get("newCorteId");
+          if (typeof replacementId === "string" && replacementId) {
+            savedReplacement = await tx.get(db.collection("pointOperations").doc(replacementId));
+          }
+        }
+        assertSamePayload(savedCorr, corrPayload, savedReplacement);
         return { corrected: false, alreadyApplied: true, corteId: savedCorr.get("newCorteId") };
       }
       await readPoint(tx, db, storeId, pointId);
@@ -551,10 +807,12 @@ export const correctPointCut = onCall(
       // that month keeps both sides out of reach (cierre cut parity).
       const sealed = await sealedPeriods(tx, db, storeId);
       assertOpenPeriod(sealed, corteSnap.get("effectiveDate"), "corregir un corte de un mes cerrado");
-      const commissionRate = corteSnap.get("commissionRate");
-      if (typeof commissionRate !== "number" || !Number.isFinite(commissionRate) || commissionRate < 0 || commissionRate > 1) {
-        throw new HttpsError("failed-precondition", "El corte original no conserva una comisión válida; no se puede corregir.");
-      }
+      const suppliedRate = req.data.commissionRate;
+      const commissionRate = suppliedRate ?? corteSnap.get("commissionRate");
+      const commissionRateDecimal = suppliedRate === undefined
+        ? corteSnap.get("commissionRateDecimal")
+        : req.data.commissionRateDecimal;
+      const effectiveRate = requireCutCommission(commissionRate, commissionRateDecimal);
 
       const cut = corteSnap.data();
       const ops = await tx.get(db.collection("pointOperations").where("pointId", "==", pointId));
@@ -568,34 +826,42 @@ export const correctPointCut = onCall(
       const entries = entriesSnap.docs
         .filter((doc) => doc.get("storeId") === storeId)
         .map((doc) => ({ ...doc.data(), id: doc.id }));
+      await validateCutProducts(tx, db, storeId, lines, writeOffs);
       const { restored, sale, losses } = readCutAllocations(cut, entries, storeId, pointId, otherMovements);
-      const saleAllocations = retainAllocations(cut.lines, sale, lines, cutSaleKey, (line) => line.soldQty);
-      const writeOffAllocations = retainAllocations(cut.writeOffs, losses, writeOffs, cutLossKey, (line) => line.qty);
+      const retainedSales = retainAllocations(cut.lines, sale, lines, cutSaleKey, (line) => line.soldQty);
+      const retainedWriteOffs = retainAllocations(cut.writeOffs, losses, writeOffs, cutLossKey, (line) => line.qty);
       const adjusted = entries.map((entry) => ({
         ...entry,
         consumedQty: entry.consumedQty - (restored.get(entry.id) ?? 0),
       }));
 
-      let plan;
-      if (saleAllocations && writeOffAllocations) {
-        const totalAvailable = adjusted.reduce((sum, entry) => sum + entry.quantity - entry.consumedQty, 0);
-        const consumed = lines.reduce((sum, line) => sum + line.soldQty, 0) + writeOffs.reduce((sum, line) => sum + line.qty, 0);
-        plan = summarizeCutAllocations(entries, lines, saleAllocations, writeOffAllocations, commissionRate, totalAvailable - consumed);
-      } else {
-        // The chain's own steps (annulled originals and their corrections)
-        // are not later movements of the cut being corrected.
-        const { positionAt, own } = cutChain(corteId, cut, new Map(otherMovements.map((op) => [op.id, op])));
-        const laterMovement = others.some((doc) =>
-          doc.get("kind") !== "cobro" &&
-          !own.has(doc.id) &&
-          !(doc.get("kind") === "correccion" && own.has(doc.get("corteId"))) &&
-          (doc.get("confirmedAt") ?? "") > positionAt
-        );
-        if (laterMovement) {
-          throw new HttpsError("failed-precondition", "Hay movimientos posteriores. Solo puedes reducir las piezas registradas de este corte.");
+      const extraSaleIndexes = retainedSales.additional.map(({ lineIndex }) => lineIndex);
+      const extraWriteOffIndexes = retainedWriteOffs.additional.map(({ lineIndex }) => lineIndex);
+      const extraLines = retainedSales.additional.map(({ lineIndex, quantity }) => ({ ...lines[lineIndex], soldQty: quantity }));
+      const extraWriteOffs = retainedWriteOffs.additional.map(({ lineIndex, quantity }) => ({ ...writeOffs[lineIndex], qty: quantity }));
+      const retainedByEntry = new Map();
+      for (const group of [...retainedSales.retained, ...retainedWriteOffs.retained]) {
+        for (const allocation of group.allocations) {
+          retainedByEntry.set(allocation.entryId, (retainedByEntry.get(allocation.entryId) ?? 0) + allocation.quantity);
         }
-        plan = planCortePort(adjusted, lines, writeOffs, commissionRate, cut.effectiveDate);
       }
+      const availableForAdditional = adjusted.map((entry) => ({
+        ...entry,
+        consumedQty: entry.consumedQty + (retainedByEntry.get(entry.id) ?? 0),
+      }));
+      // The original quantities keep their exact recorded entry references.
+      // Only the increase is allocated from stock currently available after
+      // releasing this cut; subsequent operations remain consumed in `adjusted`.
+      const extraPlan = planCortePort(availableForAdditional, extraLines, extraWriteOffs, effectiveRate, cut.effectiveDate);
+      const plan = summarizeCutAllocations(
+        entries,
+        lines,
+        combineAllocations(retainedSales.retained, extraPlan.saleAllocations, extraSaleIndexes),
+        combineAllocations(retainedWriteOffs.retained, extraPlan.writeOffAllocations, extraWriteOffIndexes),
+        effectiveRate,
+        extraPlan.totals.remainingUnits,
+        extraPlan.errors,
+      );
       if (plan.errors.length > 0) {
         throw new HttpsError("failed-precondition", plan.errors.join(" "));
       }
@@ -609,6 +875,12 @@ export const correctPointCut = onCall(
         for (const allocation of group.allocations) {
           delta.set(allocation.entryId, (delta.get(allocation.entryId) ?? 0) + allocation.quantity);
         }
+      }
+      // #605 (H2): the whole correction is ONE transaction — per-entry net
+      // delta plus four fixed docs. Refuse in Spanish before staging any
+      // write; the engine's own abort would leave the operator blind.
+      if (delta.size + CORRECTION_FIXED_WRITES > MAX_TRANSACTION_WRITES) {
+        throw new HttpsError("failed-precondition", "Esta corrección toca demasiadas entregas distintas para un solo paso; reduce las piezas de esta corrección.");
       }
       for (const [entryId, quantity] of delta) {
         if (quantity === 0) continue;
@@ -629,6 +901,8 @@ export const correctPointCut = onCall(
         replacesCorteId: corteId,
         effectiveDate: corteSnap.get("effectiveDate"),
         commissionRate,
+        ...(commissionRateDecimal === undefined ? {} : { commissionRateDecimal }),
+        ...(typeof observations === "string" && observations.trim() ? { observations: observations.trim() } : {}),
         lines,
         writeOffs,
         saleAllocations: plan.saleAllocations,
@@ -647,6 +921,12 @@ export const correctPointCut = onCall(
         corteId,
         newCorteId,
         motive: motive.trim(),
+        ...(typeof observations === "string" && observations.trim() ? { observations: observations.trim() } : {}),
+        ...(req.data.commissionRate === undefined ? {} : {
+          commissionRate: req.data.commissionRate,
+          ...(req.data.commissionRateDecimal === undefined ? {} : { commissionRateDecimal: req.data.commissionRateDecimal }),
+        }),
+        intentPayload: corrPayload,
         restoredAllocations: corteSnap.get("saleAllocations") ?? [],
         restoredWriteOffAllocations: corteSnap.get("writeOffAllocations") ?? [],
         confirmedBy: by,

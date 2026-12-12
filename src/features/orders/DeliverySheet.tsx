@@ -3,12 +3,15 @@ import type { Order, OrderDeliveryLine } from "../../types";
 import { Badge, Button, Dialog, Money, Sheet, StatRow, TextField, useToast } from "../../design-system";
 import { useStore } from "../../app/StoreProvider";
 import { pendingDeliveries, pendingDeliveryPieces, deliveryValidationError } from "../../lib/deliveries";
-import { orderItems, orderTotals } from "../../lib/orders";
+import { stockDimensionKey } from "../../lib/inventory";
+import { orderItems, orderReference, orderTotals } from "../../lib/orders";
+import { variantHasSizes } from "../../lib/variants";
 import { todayIso, formatDate } from "../../lib/dates";
 import { uid } from "../../lib/ids";
 import { sanitizeIntegerInput } from "../../lib/money";
 import { DeliveryWithBalanceError } from "../../app/firebase/firestoreData";
 import { formatMoneyExact } from "../../lib/money";
+import { navigate } from "../../lib/router";
 
 // #333: registering WHAT was handed to the clienta — one append-only event
 // per entrega with its EFFECTIVE date (a late capture keeps the real date and
@@ -17,6 +20,9 @@ import { formatMoneyExact } from "../../lib/money";
 // uncovered saldo demands the operator's explicit confirmation (#165/#168).
 export function DeliverySheet({ order, open, onClose }: { order: Order; open: boolean; onClose: () => void }) {
   const { registerDelivery, state } = useStore();
+  const customerName = order.customerName || state.customers.find((customer) =>
+    customer.id === order.customerId && customer.storeId === order.storeId
+  )?.name || "Sin cliente";
   const toast = useToast();
   const pending = pendingDeliveries(order);
   const totals = orderTotals(order);
@@ -44,10 +50,23 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
   }, [open]);
   const quantityFor = (key: string, remaining: number) => quantityText[key] ?? String(remaining);
 
-  const nameFor = (productId: string, variantId?: string): string => {
+  // #461: the piece exactly as sold — the line's own snapshots first (color
+  // and talla stay readable even after the ficha changes), the catalog after.
+  const snapshots = new Map(
+    orderItems(order).map((item) => [stockDimensionKey(item.productId ?? "", item.variantId, item.variantSizeId), item])
+  );
+  const nameFor = (productId: string, variantId?: string, variantSizeId?: string): string => {
     const product = state.products.find((candidate) => candidate.id === productId);
     const variant = variantId ? product?.variants?.find((candidate) => candidate.id === variantId) : undefined;
-    return [product?.name ?? "Pieza", variant?.color].filter(Boolean).join(" · ");
+    const snapshot = snapshots.get(stockDimensionKey(productId, variantId, variantSizeId));
+    const color = snapshot?.variantColor ?? variant?.color;
+    const size = variantSizeId
+      ? snapshot?.variantSize ?? variant?.sizes?.find((candidate) => candidate.id === variantSizeId)?.size
+      : undefined;
+    const name = [product?.name ?? snapshot?.productName ?? "Pieza", color, size].filter(Boolean).join(" · ");
+    // A piece sold without talla on a color that now sells by size is
+    // delivered as it was sold — said out loud, never re-assigned here.
+    return variant && variantHasSizes(variant) && !variantSizeId ? `${name} (vendida sin talla)` : name;
   };
 
   async function submit(confirmDeliveredWithBalance = false) {
@@ -59,6 +78,8 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
       .map((line) => ({
         productId: line.productId,
         ...(line.variantId ? { variantId: line.variantId } : {}),
+        // #461: the exact talla — a partial delivery discounts ITS combination.
+        ...(line.variantSizeId ? { variantSizeId: line.variantSizeId } : {}),
         quantity: Math.max(0, Math.round(Number(quantityFor(line.key, line.quantity)) || 0)),
       }))
       .filter((line) => line.quantity > 0);
@@ -70,7 +91,7 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
     setSaving(true);
     try {
       await registerDelivery(order, { id: attemptIdRef.current, lines, deliveredAt: date }, { confirmDeliveredWithBalance });
-      const entered = new Map(lines.map((line) => [`${line.productId}${line.variantId ? `:${line.variantId}` : ""}`, line.quantity]));
+      const entered = new Map(lines.map((line) => [stockDimensionKey(line.productId, line.variantId, line.variantSizeId), line.quantity]));
       const completes = pending.every((line) => entered.get(line.key) === line.quantity);
       toast.success(completes ? "Entrega registrada. Pedido entregado por completo." : "Entrega parcial registrada.");
       // A NEW attempt gets a NEW id: the next delivery from this card must be
@@ -91,16 +112,23 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
   }
 
   return (
-    <Sheet open={open} onClose={onClose} title="Entrega del pedido">
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title={order.convertedToPointId ? "Historial de entregas" : `Entrega del pedido #${orderReference(order.id)} · ${customerName}`}
+    >
       <div className="space-y-4">
         <div className="grid grid-cols-3 gap-3">
           <StatRow label="Piezas del pedido">{orderedPieces}</StatRow>
           <StatRow label="Entregadas">{orderedPieces - pendingPieces}</StatRow>
-          <StatRow label="Pendientes" tone={pendingPieces > 0 ? "danger" : "success"}>{pendingPieces}</StatRow>
+          <StatRow
+            label={order.convertedToPointId ? "Pendientes al convertir" : "Pendientes"}
+            tone={order.convertedToPointId ? "default" : pendingPieces > 0 ? "danger" : "success"}
+          >{pendingPieces}</StatRow>
         </div>
         <div className="grid grid-cols-2 gap-3">
           <StatRow label="Total">{<Money exact amount={totals.estimatedTotal} />}</StatRow>
-          <StatRow label="Saldo" tone={totals.balance > 0 ? "danger" : "success"}>{<Money exact amount={Math.abs(totals.balance)} />}</StatRow>
+          <StatRow label={order.convertedToPointId ? "Saldo histórico" : "Saldo"} tone={order.convertedToPointId ? "default" : totals.balance > 0 ? "danger" : "success"}>{<Money exact amount={Math.abs(totals.balance)} />}</StatRow>
         </div>
         {(order.deliveries ?? []).length > 0 && (
           <ul className="divide-y divide-edge" aria-label="Entregas registradas">
@@ -109,7 +137,7 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
                 <div className="min-w-0">
                   <p className="text-sm text-on-surface">{formatDate(event.deliveredAt)}</p>
                   <p className="text-xs text-on-surface-soft">
-                    {event.lines.map((line) => `${line.quantity} × ${nameFor(line.productId, line.variantId)}`).join(", ")}
+                    {event.lines.map((line) => `${line.quantity} × ${nameFor(line.productId, line.variantId, line.variantSizeId)}`).join(", ")}
                   </p>
                 </div>
                 <Badge tone="neutral">registrada el {formatDate(event.recordedAt.slice(0, 10))}</Badge>
@@ -117,11 +145,15 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
             ))}
           </ul>
         )}
+        {/* #563: a converted order's delivery evidence is history — the
+            sheet consults; registering new deliveries belongs to the
+            merchandise's real whereabouts (the point), not this pedido. */}
+        {!order.convertedToPointId && (
         <div className="space-y-3 rounded-xl bg-surface p-3 ring-1 ring-edge">
           {pending.map((line) => (
             <div key={line.key} className="flex items-end justify-between gap-3">
               <div className="min-w-0">
-                <p className="text-sm text-on-surface wrap-break-word">{nameFor(line.productId, line.variantId)}</p>
+                <p className="text-sm text-on-surface wrap-break-word">{nameFor(line.productId, line.variantId, line.variantSizeId)}</p>
                 <p className="text-xs text-on-surface-soft">Pendientes: {line.quantity}</p>
               </div>
               <div className="w-28 shrink-0">
@@ -147,9 +179,20 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
             </>
           )}
         </div>
-        <Button full disabled={saving || pending.length === 0} onClick={() => void submit()}>
-          {saving ? "Registrando…" : "Registrar entrega"}
-        </Button>
+        )}
+        {!order.convertedToPointId && (
+          <Button full disabled={saving || pending.length === 0} onClick={() => void submit()}>
+            {saving ? "Registrando…" : "Registrar entrega"}
+          </Button>
+        )}
+        {order.convertedToPointId && (
+          <div className="space-y-2">
+            <p className="text-sm text-on-surface-soft">
+              Este conteo y el saldo son históricos del pedido al convertirse; las ventas y entregas posteriores de la mercancía se administran en Puntos de venta.
+            </p>
+            <Button full variant="ghost" onClick={() => { onClose(); navigate("/ventas/puntos"); }}>Ir a Puntos de venta</Button>
+          </div>
+        )}
         <Dialog
           open={balanceConfirmCents !== null}
           title="Entregar con saldo pendiente"
@@ -180,6 +223,7 @@ export function deliveryProgressLabel(order: Order): string | null {
     .reduce((sum, item) => sum + item.quantity, 0);
   const pending = pendingDeliveryPieces(order);
   if (ordered === 0 || (order.deliveries ?? []).length === 0) return null;
+  if (order.convertedToPointId) return `Historial al convertir: ${ordered - pending} de ${ordered} piezas entregadas`;
   if (pending === 0) return "Entregado por completo";
   return `Entregadas ${ordered - pending} de ${ordered} piezas`;
 }

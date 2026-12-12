@@ -6,14 +6,18 @@
 import { useMemo, useState } from "react";
 import { useStore } from "../../app/StoreProvider";
 import { Button, Dialog, Sheet, TextField, useToast } from "../../design-system";
-import { supplyAvailableQuantity, supplyUnitCostCents } from "../../lib/expenses";
+import { supplyAvailableQuantity, supplyAverageUnitCostCents } from "../../lib/expenses";
 import { formatMoneyExact } from "../../lib/money";
 import { uid } from "../../lib/ids";
+import { orderReference } from "../../lib/orders";
 import { suggestOrderPackaging, type PackagingSuggestionLine } from "../../lib/packaging";
 import type { Order } from "../../types";
 
 export function PackagingSheet({ order, onClose }: { order: Order; onClose: () => void }) {
   const { state, activeStore, consumeSupply } = useStore();
+  const customerName = order.customerName || state.customers.find((customer) =>
+    customer.id === order.customerId && customer.storeId === order.storeId
+  )?.name || "Sin cliente";
   const toast = useToast();
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -102,8 +106,16 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
   }
 
   return (
-    <Sheet open onClose={onClose} title="Empaques del pedido">
+    <Sheet open onClose={onClose} title={`Empaques del pedido #${orderReference(order.id)} · ${customerName}`}>
       <div className="space-y-4">
+        {/* #563: a converted order's packaging records are history — the
+            sheet consults what was consumed; new consumptions would charge
+            sale expenses to a pedido whose sale lives in the point's cut. */}
+        {order.convertedToPointId && (
+          <p className="text-sm text-on-surface-soft">
+            Este pedido se convirtió en surtido de un punto de venta; su mercancía se administra en Puntos de venta.
+          </p>
+        )}
         {suggestion.lines.length === 0 ? (
           <p className="text-sm text-on-surface-soft">
             No hay materiales sugeridos para los niveles de este pedido. Configura los perfiles en
@@ -124,7 +136,7 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                 // supply, availability shown can lag one consumption behind;
                 // the transaction re-validates and reports the real remainder.
                 const available = expense ? supplyAvailableQuantity(expense) : null;
-                const unitCost = expense ? supplyUnitCostCents(expense) : null;
+                const unitCost = expense ? supplyAverageUnitCostCents(expense) : null;
                 return (
                   <li key={line.materialId} className="space-y-1 rounded-lg border border-edge bg-surface px-3 py-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -138,6 +150,7 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                       ) : null}
                     </div>
                     <div className="flex flex-wrap items-end gap-2">
+                      {!order.convertedToPointId && (
                       <div className="w-28">
                         <TextField
                           label="Unidades"
@@ -152,6 +165,7 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                           }
                         />
                       </div>
+                      )}
                       <p className="pb-2 text-xs text-on-surface-soft">
                         {already > 0 ? `ya consumidos ${already} · ` : ""}
                         {expense
@@ -165,9 +179,11 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                 );
               })}
             </ul>
-            <Button full disabled={busy} onClick={() => setConfirming(true)}>
-              {busy ? "Consumiendo…" : "Consumir materiales"}
-            </Button>
+            {!order.convertedToPointId && (
+              <Button full disabled={busy} onClick={() => setConfirming(true)}>
+                {busy ? "Consumiendo…" : "Consumir materiales"}
+              </Button>
+            )}
           </>
         )}
       </div>

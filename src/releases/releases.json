@@ -1,5 +1,170 @@
 [
   {
+    "version": "1.33.0",
+    "date": "2026.12.11",
+    "title": "Avisos accionables al ampliar pedidos y liberación más confiable",
+    "notes": [
+      "Al agregar piezas a un pedido pagado por partes, si no hay existencia suficiente el aviso dice qué renglón, producto, color y talla la necesitan y cuánto falta; y solo confirma que tu captura quedó en este dispositivo cuando de verdad se guardó.",
+      "Las liberaciones diarias arrancan en cuanto la revisión completa de la app termina en verde (a partir de las 06:00), sin esperar al horario fijo.",
+      "Más revisiones automáticas del ciclo del dinero antes de cada liberación: las suites obligatorias se validan contra un manifiesto."
+    ]
+  },
+  {
+    "version": "1.32.1",
+    "date": "2026.12.09",
+    "title": "Recepción de compras por color y talla",
+    "notes": [
+      "En una compra vinculada a productos por color o talla, la selección vacía queda visible y permite completar la variante exacta antes de recibir la mercancía."
+    ]
+  },
+  {
+    "version": "1.32.0",
+    "date": "2026.12.09",
+    "title": "Dinero protegido al centavo y pedidos convertidos que quedan en historial",
+    "notes": [
+      "Sin el historial completo de pagos, la app ya no ofrece autorizar repartos: la autorización exige evidencia disponible.",
+      "Toda cifra financiera muestra si su fuente está completa; lo incompleto no se presenta como final.",
+      "La aritmética de costos conserva la precisión exacta en centavos al capturar y validar.",
+      "Un pedido convertido a punto de venta queda como historial en Cobros, Entregas e incidencias: nada lo modifica después.",
+      "Cobros, Entregas y Empaques muestran el folio del pedido con el que trabajas, para no operar el equivocado.",
+      "Productos: busca por nombre, clave o variante y filtra por categoría, existencias, precio y más.",
+      "La app carga menos datos al entrar: solo los de la tienda activa.",
+      "Más pruebas automáticas de todo el ciclo del dinero: cuidado por dentro."
+    ]
+  },
+  {
+    "version": "1.31.6",
+    "date": "2026.12.07",
+    "title": "Cierre mensual: liquidaciones acreditadas y desglose de ventas",
+    "notes": [
+      "El desglose de ventas se presenta por clienta: cada pedido con su folio, fecha de liquidación e importe, con subtotales por clienta y el total que cuadra con la cifra del cierre.",
+      "Un pedido que recibió menos que su precio registrado no cuenta como venta: lo recibido aparece como anticipo y la diferencia como saldo por cobrar, sin bloquear el cierre.",
+      "Las liquidaciones acreditadas de pedidos de meses anteriores dejan de aparecer como pendientes de verificar."
+    ]
+  },
+  {
+    "version": "1.31.5",
+    "date": "2026.12.07",
+    "title": "Cierre por liquidación total de pedidos",
+    "notes": [
+      "En la tienda habilitada, las ventas y sus costos se reconocen al quedar liquidado el pedido. El dinero recibido conserva su fecha y los anticipos se muestran por separado.",
+      "El cierre distingue las partidas que pueden mover el resultado de los pendientes exclusivos de conciliación."
+    ]
+  },
+  {
+    "version": "1.31.4",
+    "date": "2026.12.07",
+    "title": "Regularizaciones históricas en el cierre mensual",
+    "notes": [
+      "El cierre mensual muestra las entregas históricas por mes cuando ese periodo está acreditado y refleja los ajustes contables por surtidos internos."
+    ]
+  },
+  {
+    "version": "1.31.3",
+    "date": "2026.12.07",
+    "title": "Verificación de fuentes antes del cierre",
+    "notes": [
+      "El cierre espera lecturas completas de sus fuentes financieras. Si no se pueden verificar los datos o cambian después de la revisión, el periodo queda en revisión."
+    ]
+  },
+  {
+    "version": "1.31.2",
+    "date": "2026.12.07",
+    "title": "Protección de importes de pedidos entregados",
+    "notes": [
+      "Al editar un pedido se conserva el precio y el costo que respaldan sus entregas registradas. Las líneas pendientes se pueden editar."
+    ]
+  },
+  {
+    "version": "1.31.1",
+    "date": "2026.12.07",
+    "title": "Consulta de pedidos desde el cierre mensual",
+    "notes": [
+      "El detalle del cierre muestra el mismo folio que Pedidos. La acción Ver abre la consulta del pedido correspondiente."
+    ]
+  },
+  {
+    "version": "1.31.0",
+    "date": "2026.12.07",
+    "title": "Puntos de venta al centavo y precios por categoría sin salir de Estrategia",
+    "notes": [
+      "Puntos de venta. El inventario del punto se ve consolidado por producto, color y talla: puedes buscar y ver sólo las filas con cambios sin perder lo que ya elegiste.",
+      "Puntos de venta. El corte y el retiro se registran desde ese mismo inventario; el retiro toma primero las piezas más antiguas y nunca mezcla colores ni tallas distintas.",
+      "Puntos de venta. La comisión de un corte se calcula al centavo; al corregir un corte se conserva la comisión guardada, el original queda como historial consultable y su reemplazo queda vinculado.",
+      "Puntos de venta. Las observaciones del corte se consultan en el detalle y siguen ahí tras recargar; el detalle muestra cifras por pieza y por lote.",
+      "Puntos de venta. Ampliar un corte pasado usa sólo las piezas realmente disponibles a esa fecha; si el inventario o los precios cambiaron te avisa antes de reasignar, y una fila sin precio ya no se queda fuera del corte: se avisa al guardar.",
+      "Estrategia de precios. Editas y aplicas los precios de una categoría sin salir de la pantalla: eliges los productos, simulas el efecto y aplicas con revisión; puedes guardar el borrador y retomarlo.",
+      "Mantenimiento interno: auditoría de permisos y reporte de versiones del sistema; sin botones nuevos por ese lado."
+    ]
+  },
+  {
+    "version": "1.30.0",
+    "date": "2026.12.06",
+    "title": "Colores y tallas por diseño, pedidos que exigen la talla y hojas de incidencia sin confusiones",
+    "notes": [
+      "Productos. Un diseño con variantes se administra en una sola ficha: cada color agrupa sus tallas y cada combinación tiene su propia existencia (disponible, comprometida y física).",
+      "Productos. Al activar tallas repartes exactamente lo contado; las piezas vendidas sin talla quedan a la vista y la ficha te pide repartirlas. Las fotos y los precios por nivel se capturan una vez por color.",
+      "Productos. Las fichas repetidas por color se pueden unir en un solo diseño con la conversión asistida: si los precios no coinciden, se detiene y te muestra ambas cifras antes de continuar.",
+      "Productos. Buscas fichas por nombre o clave y el buscador se recuerda al volver; el catálogo público también tiene buscador con conteo de resultados.",
+      "Pedidos. Al agregar un producto con variantes se exige elegir color y talla disponibles; dos tallas del mismo color van como renglones separados.",
+      "Pedidos. Compras, entregas, cancelaciones y posventa identifican la combinación exacta de cada pieza; cancelar devuelve sólo lo pendiente de cada talla.",
+      "Catálogo. La clienta ve una ficha por diseño: al elegir color cambian la foto y las tallas, y el mensaje de WhatsApp lleva producto, color, talla y cantidad. Una talla agotada se puede dejar como encargo.",
+      "Pedidos. La hoja de incidencia de una tarjeta cancelada corresponde a su propio pedido; antes podía abrir la de otro."
+    ]
+  },
+  {
+    "version": "1.29.0",
+    "date": "2026.12.05",
+    "title": "Historial verificable de existencias, empaques con suministros y dinero mejor protegido",
+    "notes": [
+      "Productos. Cada producto con existencias muestra su historial verificable: entradas, salidas y movimientos con su origen legible (pedido, compra o punto de venta), para conciliar sin adivinar.",
+      "Empaques. Configuras los empaques desde los suministros ya registrados: varios niveles en una sola selección, costo promedio como estimación y regreso directo a tu categoría en Estrategia de precios. La captura sobrevive salir y volver.",
+      "Cierre mensual. Un gasto con fecha que no se puede interpretar ya no bloquea el cierre completo: queda señalado y fuera de las cifras hasta que lo revises, y la autorización espera a eso.",
+      "Pedidos. Un pedido ya convertido a punto de venta queda protegido: ninguna vía puede registrarle cobros nuevos y su saldo se conserva como historial. Los cobros ya hechos no cambian.",
+      "Pedidos. El total estimado ya no suma líneas con cantidad 0 o vacía: cuentan sólo las piezas que realmente se pidieron.",
+      "Posventa. Cerrar una incidencia sin cambio y corregir el saldo quedaron claros: cada paso explica qué pasa con el dinero antes de confirmar.",
+      "Tiendas. Al renombrar tu tienda, la app te avisa antes de cambiar el enlace público del catálogo y te muestra el enlace nuevo y el anterior.",
+      "Puntos de venta. «Usar como surtido inicial» ya no se rechaza cuando hay pedidos confirmados que aún no registran su entrega.",
+      "Puntos de venta. El motivo de un rechazo se guarda limpio, sin sufijos repetidos, y los nombres con caracteres invisibles dejan de confundir.",
+      "Avisos. Ningún aviso tapa tus botones ni la navegación, ni siquiera al final del scroll.",
+      "Escritorio. El foco del teclado es visible en toda la navegación."
+    ]
+  },
+  {
+    "version": "1.28.0",
+    "date": "2026.12.04",
+    "title": "Costos heredados sin tickets antiguos y precios mejor asegurados",
+    "notes": [
+      "Puntos de venta. Puedes usar como surtido inicial un pedido que ya registra su entrega completa: la app te pide confirmar que todas las piezas quedaron en ese punto para venderse después y así lo incorpora a tu primer corte. Las piezas ya vendidas, los cobros y los cierres autorizados conservan sus protecciones.",
+      "Puntos de venta. Si el contador de piezas consumidas no cuadra con lo que hay en el punto, no se mueve nada: la app te explica que hace falta una revisión antes de continuar y cómo se revisa sin arriesgar tu información.",
+      "Cierre. Las piezas que entraron antes de los costos históricos aceptan su costo existente como base heredada, sin pedir tickets antiguos: el margen del mes se calcula con ese costo y el detalle lo aclara. Las ventas ya reconocidas y los cierres sellados no cambian.",
+      "Pedidos. En el celular, la franja de abajo muestra siempre Piezas, Total y Saldo mientras capturas o revisas, sin tapar el botón de guardar ni los campos del formulario.",
+      "Móvil. La barra inferior gana contraste legible en tema claro y oscuro, y tocar de nuevo la pestaña activa te regresa al inicio de esa sección sin cambiar de pantalla.",
+      "Productos. Los costos por color y talla conservan los centavos al capturar y al reabrir; los costos negativos se rechazan y un decimal mal escrito se avisa sin borrar lo que ya tenías.",
+      "Estrategia de precios. Tu propuesta se guarda intacta tal como la capturaste, las contribuciones se recalculan en vivo al mover niveles o precios y los rangos quedan asegurados; confirmar o cancelar una inversión conserva tu borrador.",
+      "Mantenimiento interno: la prueba automatizada de compra por ticket espera correctamente su proyección pública, con menos falsos avisos de fallo."
+    ]
+  },
+  {
+    "version": "1.27.0",
+    "date": "2026.12.03",
+    "title": "Inicio más enfocado, barra móvil renovada y punto de venta más fino",
+    "notes": [
+      "Inicio. Prioriza lo que requiere atención hoy (por entregar, cobrar o surtir) sin perder de vista el resumen financiero del mes.",
+      "Pedidos. Al abrir un pedido desde Inicio entras primero en modo consulta para revisarlo sin riesgo de editarlo por accidente, con acceso directo a editar cuando lo necesites.",
+      "Móvil. La barra inferior tiene cinco destinos de una línea —Inicio, Ventas, Inventario, Compras y Más— sin letras cortadas y sin tapar el último renglón de las listas.",
+      "Puntos de venta. Si sales de la ficha con un corte a medio capturar, la app pregunta antes de descartarlo; «Surtir piezas» avisa mientras guarda sin abandonar la captura y reintentar un envío que falló no cobra ni retira dos veces.",
+      "Puntos de venta. «Retirar» muestra el nombre completo del producto y su variante en cada fila, para no confundir piezas del mismo modelo.",
+      "Puntos de venta. En «Nuevo punto» y «Editar punto», Enter guarda igual que el botón.",
+      "Puntos de venta. Al corregir, la app explica qué bloquea la corrección y deja de mostrar resúmenes vacíos.",
+      "Compras. Cada ticket de una compra puede declarar su forma de pago (efectivo, tarjeta…); el resumen del mes clasifica por ticket y no mezcla lo pagado distinto.",
+      "Compras. Los tickets se capturan a mano. Los comprobantes de compras anteriores siguen disponibles en «Ver documento original».",
+      "Pedidos. Una línea con entrega registrada ya no se puede quitar ni reducir por debajo de lo entregado.",
+      "Mantenimiento interno: la ventana diaria de liberación vigila su propia corrida, los accesos de plataforma exigen correo verificado, el despliegue verifica que respondan los servicios que utiliza la app y se reforzaron las pruebas de compras y puntos de venta.",
+      "Cierre. La conciliación de cobros del mes es guiada y por medio de pago: coteja lo cobrado contra lo registrado, se invalida si los cobros cambian y puede rehacerse antes de sellar el cierre."
+    ]
+  },
+  {
     "version": "1.26.0",
     "date": "2026.11.30",
     "title": "Corrige o anula cortes anteriores de tu punto",

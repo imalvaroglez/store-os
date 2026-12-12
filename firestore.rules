@@ -280,9 +280,10 @@ service cloud.firestore {
       // (same null-safe pattern as orders/products).
       allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
       allow list: if canOperateStore(resource.data.storeId);
-      allow create: if isOwner(request.resource.data.storeId)
-        && request.resource.data.id == id
-        && request.resource.data.createdBy == request.auth.uid;
+      // Financial authorization is revalidated against the current closed
+      // period and existing intents by the trusted callable. Never accept a
+      // client SDK create that can bypass the review flow or forge its limits.
+      allow create: if false;
       allow update, delete: if false;
     }
 
@@ -294,6 +295,44 @@ service cloud.firestore {
         && request.resource.data.id == id
         && request.resource.data.createdBy == request.auth.uid;
       allow update, delete: if false;
+    }
+
+    // #630: adopted transition cost bases — the FROZEN catalog cost that
+    // governed when a recognized line of pre-policy merchandise first adopted
+    // it. Create-only by the store's own operators; immutable afterwards
+    // (update/delete denied by rule): a later catalog edit never rewrites a
+    // historical utility through this door.
+    match /costBases/{id} {
+      // A transaction must be allowed to read a missing target before it can
+      // create the frozen base. Scope that missing-document read using the
+      // store prefix encoded by adoptedCostBaseDocId; existing docs remain
+      // authorized by their persisted storeId.
+      allow get: if (resource == null && canOperateStore(id.split('__')[0]))
+        || canOperateStore(resource.data.storeId);
+      allow list: if canOperateStore(resource.data.storeId);
+      allow create: if canOperateStore(request.resource.data.storeId)
+        && request.resource.data.id == id
+        && request.resource.data.provenance == "catalog_at_adoption";
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // #631: the period's collections reconciliation — Fer's observed totals
+    // per medium plus personal-card-charge and prior-distribution-transfer
+    // annotations. Members read; only the OWNER writes (money evidence), and
+    // the doc is editable while the period lives with client-side
+    // revision-based optimistic concurrency (delete keeps evidence honest:
+    // a reconciliation is superseded by saving, never erased).
+    match /closeReconciliations/{id} {
+      allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
+      allow list: if canOperateStore(resource.data.storeId);
+      allow create: if isOwner(request.resource.data.storeId)
+        && request.resource.data.id == id
+        && request.resource.data.updatedBy == request.auth.uid;
+      allow update: if isOwner(resource.data.storeId)
+        && isOwner(request.resource.data.storeId)
+        && request.resource.data.updatedBy == request.auth.uid;
+      allow delete: if false;
     }
 
     // #211: confirmed supplier-code → product associations. Store-scoped
@@ -376,6 +415,11 @@ service cloud.firestore {
       allow list: if canOperateStore(resource.data.storeId);
       allow create, update, delete: if false;
     }
+    // #598 durable recovery intent: read/write only through the authenticated
+    // callable, never by direct client mutation or collection enumeration.
+    match /pointOperationIntents/{id} {
+      allow read, write: if false;
+    }
     // #524 pointExhibitors/{id} — Exhibidores tab evidence, same contract as
     // pointEntries/pointOperations: one doc per fixture piece, readable by the
     // store's members and written ONLY by the authenticated callables (Admin
@@ -457,9 +501,13 @@ service cloud.firestore {
         || isOwner(order.storeId)
         || isSuperAdmin();
     }
-        function validReceipt(data, orderId, paymentId) {
+    function validReceipt(data, orderId, paymentId) {
+      let order = get(/databases/$(database)/documents/orders/$(orderId)).data;
       return data.id == paymentId && data.orderId == orderId
         && data.createdBy == request.auth.uid
+        // #716: a converted order is historical. Direct SDK clients cannot
+        // append payment evidence while preserving its conversion link.
+        && !('convertedToPointId' in order)
         // #369: no new cobros on a CANCELLED order — the money has no exit
         // path (compensations exclude cancelled, incidents reject them).
         // Signed adjustments stay valid evidence for the PO's future exit.
@@ -468,7 +516,7 @@ service cloud.firestore {
             // of money received BEFORE the cancellation, not a new cobro —
             // the close still counts that cash, so it stays fechable.
             || paymentId == 'inherited_deposit'
-            || get(/databases/$(database)/documents/orders/$(orderId)).data.get('orderStatus', get(/databases/$(database)/documents/orders/$(orderId)).data.get('status', '')) != 'cancelled')
+            || order.get('orderStatus', order.get('status', '')) != 'cancelled')
         && data.createdAt is string && data.createdAt.size() > 0
         && data.amount is number && data.amount != 0
         && math.abs(data.amount) <= 9000000000000
@@ -493,6 +541,7 @@ service cloud.firestore {
       let path = /databases/$(database)/documents/orders/$(orderId)/payments/inherited_deposit;
       let receipt = getAfter(path).data;
       return before.get('inheritedDepositMaterialized', false) == false
+        && !('convertedToPointId' in before)
         && after.get('inheritedDepositMaterialized', false) == true
         && !exists(path)
         && before.get('deposit', 0) > 0 && receipt.amount == before.deposit
@@ -655,7 +704,7 @@ service cloud.firestore {
       allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
       allow list: if canOperateStore(resource.data.storeId);
       allow create: if canOperateStore(request.resource.data.storeId)
-        && !request.resource.data.keys().hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision', 'depositCorrections', 'deliveries'])
+        && !request.resource.data.keys().hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision', 'depositCorrections', 'deliveries', 'convertedToPointId'])
         // #380 (revisión r2, CRÍTICO): a fabricated create must not arrive
         // with credit either — cancellation would launder it into real,
         // spendable saldo a favor. Same deny-list discipline as money.
@@ -663,6 +712,10 @@ service cloud.firestore {
       allow update: if canOperateStore(resource.data.storeId)
         && canOperateStore(request.resource.data.storeId)
         && resource.data.storeId == request.resource.data.storeId
+        // #716: only the trusted conversion callable may create the point link.
+        // Once present, the source order is immutable historical evidence.
+        && !('convertedToPointId' in resource.data)
+        && !('convertedToPointId' in request.resource.data)
         // #380 prototype: saldo a favor moves ONLY through the trusted
         // applyCredit/releaseCredit callables. The Admin SDK bypasses rules
         // (IAM), so the FINAL protection is this total client-side lock:
@@ -757,6 +810,7 @@ service cloud.firestore {
       // consumed her credit) or consumed (this order BACKS credit a sister
       // already applied). A fully released order (both zero) deletes normally.
       allow delete: if canOperateStore(resource.data.storeId)
+        && !('convertedToPointId' in resource.data)
         && !('paymentsReceivedCents' in resource.data)
         && !('installmentsReservedAt' in resource.data)
         && !('deliveries' in resource.data)
@@ -812,6 +866,11 @@ service cloud.firestore {
         && request.resource.data.amountCents > 0
         && request.resource.data.amountCents < 9007199254740991
         && request.resource.data.date is string
+        && (!request.resource.data.keys().hasAny(['cyclePeriod'])
+          || (request.resource.data.cyclePeriod is string
+            && request.resource.data.cyclePeriod.matches('^[0-9]{4}-(0[1-9]|1[0-2])$')
+            && request.resource.data.cycleEvidence is string
+            && request.resource.data.cycleEvidence.matches('.*\\S.*')))
         && request.resource.data.createdAt is string
         && request.resource.data.createdBy == request.auth.uid;
       allow update, delete: if false;

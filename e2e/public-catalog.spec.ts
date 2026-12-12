@@ -48,7 +48,12 @@ async function decodeWithEvidence(locator: import("@playwright/test").Locator) {
 async function wipePublicProjection() {
   const seed = await mintUserToken();
   const auth = { Authorization: `Bearer ${seed.token}` };
-  for (const col of ["publicProducts", "publicStores", "publicCatalogs"]) {
+  // Slug reservations are intentionally not listable. Remove only this spec's
+  // known fixtures so a Playwright worker restart can seed them again safely.
+  for (const slug of ["santi", "joyeria"]) {
+    await fetch(`${FS}/slugs/${slug}`, { method: "DELETE", headers: auth });
+  }
+  for (const col of ["publicProducts", "publicStores", "publicCatalogs", "slugs"]) {
     try {
       // List via the authenticated REST endpoint (read rules require auth).
       const res = await fetch(`${FS}/${col}`, { headers: auth });
@@ -77,7 +82,8 @@ async function seedPublicProjection() {
 
   const stores = [
     { slug: "santi", storeId: "store_santi", name: "Santi", type: "on_demand", whatsappPhone: "5215512345678", storefront: null },
-    { slug: "joyeria", storeId: "store_joyeria", name: "Joyería", type: "inventory_tiered", whatsappPhone: null, storefront: null },
+    { slug: "joyeria", storeId: "store_joyeria", name: "Joyería", type: "inventory_tiered", whatsappPhone: null, storefront: null,
+      priceTiers: [{ id: "t_retail", label: "Regular", order: 1 }], defaultTierId: "t_retail" },
   ];
   // Product summaries live INSIDE publicCatalogs (the grid source).
   const summary = (productSlug: string, name: string, storeSlug: string, extra: Record<string, unknown> = {}) => ({
@@ -97,7 +103,13 @@ async function seedPublicProjection() {
       slug: "joyeria", storeId: "store_joyeria", storeSlug: "joyeria",
       categories: [],
       products: [
-        summary("cadena-de-plata-925", "Cadena de plata 925", "joyeria", { prices: { retail: 1800 } }),
+        summary("cadena-de-plata-925", "Cadena de plata 925", "joyeria", {
+          prices: { t_retail: 1800 },
+          variants: [
+            { id: "gold", color: "Dorado", imageUrl: null, stockSignal: "disponible", prices: { t_retail: 1800 } },
+            { id: "silver", color: "Plateado", imageUrl: null, stockSignal: "disponible", prices: { t_retail: 2200 } },
+          ],
+        }),
       ],
     },
   ];
@@ -106,12 +118,26 @@ async function seedPublicProjection() {
     const res = await fetch(`${FS}/${path}`, { method: "PATCH", headers: auth, body: JSON.stringify(body) });
     if (!res.ok) throw new Error(`seed write failed for ${path}: ${res.status} ${await res.text()}`);
   };
+  const reserveSlug = async (store: (typeof stores)[number]) => {
+    const path = `slugs/${store.slug}`;
+    const existing = await fetch(`${FS}/${path}`, { headers: auth });
+    if (existing.ok) {
+      const document = await existing.json() as { fields?: { storeId?: { stringValue?: string } } };
+      if (document.fields?.storeId?.stringValue !== store.storeId) {
+        throw new Error(`fixture slug ${store.slug} belongs to another store`);
+      }
+      return;
+    }
+    if (existing.status !== 404) throw new Error(`could not read fixture slug ${store.slug}: ${existing.status}`);
+    await patch(path, { fields: toFields({ storeId: store.storeId, ownerUid: seed.uid, claimedAt: 0 }) });
+  };
   await patch(`users/${seed.uid}`, { fields: toFields({ email: ADMIN_EMAIL, emailNormalized: ADMIN_EMAIL.toLowerCase(), emailVerified: true, role: "super_admin" }) });
   for (const store of stores) {
     await patch(`adminStores/${store.storeId}`, {
       fields: toFields({ ...store, ownerUid: seed.uid, memberUids: [seed.uid], pendingInvites: [] }),
     });
     await patch(`stores/${store.storeId}`, { fields: toFields({ ...store, ownerUid: seed.uid, memberUids: [seed.uid] }) });
+    await reserveSlug(store);
   }
   for (const s of stores) await patch(`publicStores/${s.slug}`, { fields: toFields(s) });
   for (const c of catalogs) await patch(`publicCatalogs/${c.slug}`, { fields: toFields(c) });
@@ -235,6 +261,27 @@ test("generic public catalog accumulates pieces and sends one WhatsApp order", a
   const text = decodeURIComponent(href.split("text=")[1]);
   expect(text).toContain("• 1× Perfume Baccarat Rouge 540");
   expect(text).toContain("• 1× Tenis Jordan 1 Retro");
+  await ctx.close();
+});
+
+test("public color choice updates its price and keeps that price in the cart", async ({ browser }) => {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const anon = await ctx.newPage();
+  await openCatalogAnonymous(anon, "joyeria");
+  await expect(anon.getByText("Cadena de plata 925")).toBeVisible();
+  await expect(anon.getByText("$1,800")).toBeVisible();
+  await anon.getByRole("button", { name: "Plateado" }).click();
+  await expect(anon.getByText("$2,200")).toBeVisible();
+  await anon.getByRole("button", { name: "Agregar al carrito" }).click();
+  const line = await anon.evaluate(() => {
+    const saved = JSON.parse(localStorage.getItem("store-os:cart:joyeria") ?? "{}");
+    return saved.lines?.[0];
+  });
+  expect(line).toMatchObject({
+    productSlug: "cadena-de-plata-925~silver",
+    name: "Cadena de plata 925 · Plateado",
+    unitPrices: { t_retail: 2200 },
+  });
   await ctx.close();
 });
 

@@ -16,12 +16,18 @@ const EXPLAINED_REFUSALS = new Set([
   "functions/not-found", "functions/failed-precondition", "functions/invalid-argument",
 ]);
 
-/** The reason to show next to the name: the callable's own when it gave one. */
+/** The reason to show next to the name: the callable's own when it gave one.
+ * #611: the Functions SDK appends the HTTP status to the server's message
+ * ("No tienes acceso… [403]") and, without one, writes the code's own name
+ * ("not-found") — neither belongs on screen. Strip the suffix; a message that
+ * is only the code's name gets the screen's own generic text. */
 export function pointIdentityRefusal(error: unknown, fallback: string): string {
   if (error instanceof PointNameTakenError) return error.message;
   const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
-  return typeof code === "string" && EXPLAINED_REFUSALS.has(code) && typeof message === "string" && message.trim()
-    ? message : fallback;
+  if (typeof code !== "string" || !EXPLAINED_REFUSALS.has(code) || typeof message !== "string") return fallback;
+  const bareCode = code.replace(/^functions\//, "");
+  const reason = message.replace(/\s*\[\d+\]\s*$/, "").trim();
+  return reason && reason !== bareCode ? reason : fallback;
 }
 
 export class PointNameTakenError extends Error {
@@ -58,6 +64,9 @@ export interface ConvertOrderParams {
   /** Physical delivery date (YYYY-MM-DD) the pieces entered the point. */
   physicalDate: string;
   intentId: string;
+  /** #568 (PO 28-nov): required when the order carries a delivery ledger —
+   * Fer's explicit confirmation that every piece stayed at the point. */
+  piecesStayedAtPoint?: boolean;
 }
 
 export interface ConvertOrderResult {
@@ -74,21 +83,51 @@ export async function convertOrderTrusted(params: ConvertOrderParams): Promise<C
   return res.data;
 }
 
+export type ExpectedPointAllocation = { entryId: string; quantity: number };
+
 export interface RegisterPointCutParams {
   storeId: string;
   pointId: string;
   intentId: string;
   effectiveDate: string;
   commissionRate: number;
-  lines: Array<{ productId: string; variantId?: string; markedPriceCents: number; soldQty: number }>;
-  writeOffs: Array<{ productId: string; variantId?: string; qty: number; reason: string }>;
+  observations?: string;
+  expectedWriteOffAllocations: Array<{ lineIndex: number; allocations: ExpectedPointAllocation[] }>;
+  expectedSaleAllocations: Array<{ lineIndex: number; allocations: ExpectedPointAllocation[] }>;
+  commissionRateDecimal?: string;
+  /** #461: lines/write-offs carry the exact color×talla combination they
+   * moved — consumption targets entries of THAT combination only. */
+  lines: Array<{ productId: string; variantId?: string; variantSizeId?: string; markedPriceCents: number; soldQty: number }>;
+  writeOffs: Array<{ productId: string; variantId?: string; variantSizeId?: string; qty: number; reason: string }>;
 }
 
 export interface RegisterPointCutResult {
   registered: boolean;
   alreadyRegistered?: boolean;
+  intentMismatch?: boolean;
+  existingOperation?: { id: string; units: number };
   corteId?: string;
   totals?: RegisterPointCutParams extends never ? never : Record<string, unknown>;
+}
+
+export type PointOperationIntentKind = "cut" | "withdraw";
+export interface PointOperationIntent<TPayload extends object = Record<string, unknown>> {
+  storeId: string;
+  pointId: string;
+  ownerUid: string;
+  kind: PointOperationIntentKind;
+  intentId: string;
+  payload: TPayload;
+  updatedAt?: unknown;
+}
+export async function managePointOperationIntentTrusted<TPayload extends object = Record<string, unknown>>(
+  input: { action: "save"; storeId: string; pointId: string; kind: PointOperationIntentKind; payload: TPayload } |
+    { action: "load"; storeId: string; pointId: string; kind: PointOperationIntentKind } |
+    { action: "clear"; storeId: string; pointId: string; kind: PointOperationIntentKind; intentId: string }
+): Promise<{ saved?: true; cleared?: true; intent?: PointOperationIntent<TPayload> | null }> {
+  const call = httpsCallable(functionsInstance(), "managePointOperationIntent");
+  const res = await call(input);
+  return res.data as { saved?: true; cleared?: true; intent?: PointOperationIntent<TPayload> | null };
 }
 
 export async function registerPointCutTrusted(params: RegisterPointCutParams): Promise<RegisterPointCutResult> {
@@ -145,8 +184,11 @@ export interface CorrectPointCutParams {
   corteId: string;
   intentId: string;
   motive: string;
-  lines: Array<{ productId: string; variantId?: string; markedPriceCents: number; soldQty: number }>;
-  writeOffs: Array<{ productId: string; variantId?: string; qty: number; reason: string }>;
+  observations?: string;
+  commissionRate?: number;
+  commissionRateDecimal?: string;
+  lines: Array<{ productId: string; variantId?: string; variantSizeId?: string; markedPriceCents: number; soldQty: number }>;
+  writeOffs: Array<{ productId: string; variantId?: string; variantSizeId?: string; qty: number; reason: string }>;
 }
 
 export interface CorrectPointCutResult {
@@ -165,6 +207,9 @@ export async function correctPointCutTrusted(params: CorrectPointCutParams): Pro
 export interface StockPointLine {
   productId: string;
   variantId?: string;
+  /** #461: the exact color×talla combination the line surts; the callable
+   * moves only that combination's shelf and the entry keeps its identity. */
+  variantSizeId?: string;
   qty: number;
   markedPriceCents: number;
   unitCostCents?: number;
@@ -192,21 +237,29 @@ export async function stockPointTrusted(params: {
 export interface WithdrawLine {
   productId: string;
   variantId?: string;
+  /** #461: the exact combination the returned pieces belong to; absent =
+   * color-only (or plain) pieces returning to their own shelf. */
+  variantSizeId?: string;
   qty: number;
 }
 
 export interface WithdrawResult {
   withdrawn: boolean;
   alreadyWithdrawn?: boolean;
+  intentMismatch?: boolean;
+  existingOperation?: { id: string; units: number };
   units?: number;
 }
 
-export async function withdrawFromPointTrusted(params: {
+export interface WithdrawFromPointParams {
   storeId: string;
   pointId: string;
   intentId: string;
   lines: WithdrawLine[];
-}): Promise<WithdrawResult> {
+  expectedAllocations: ExpectedPointAllocation[];
+}
+
+export async function withdrawFromPointTrusted(params: WithdrawFromPointParams): Promise<WithdrawResult> {
   const call = httpsCallable<Parameters<typeof withdrawFromPointTrusted>[0], WithdrawResult>(functionsInstance(), "withdrawFromPoint");
   const res = await call(params);
   return res.data;

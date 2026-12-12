@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   state: null as ReturnType<typeof fixtureState> | null,
   saveCategoryPricingRules: vi.fn(),
   upsertProduct: vi.fn(),
+  applyProductPrices: vi.fn(),
 }));
 
 vi.mock("../../app/StoreProvider", async (importOriginal) => {
@@ -29,6 +30,7 @@ vi.mock("../../app/StoreProvider", async (importOriginal) => {
       activeStore: mocks.state?.stores.find((s) => s.id === mocks.state?.activeStoreId) ?? null,
       saveCategoryPricingRules: mocks.saveCategoryPricingRules,
       upsertProduct: mocks.upsertProduct,
+      applyProductPrices: mocks.applyProductPrices,
     }),
   };
 });
@@ -127,9 +129,29 @@ beforeEach(() => {
   mocks.saveCategoryPricingRules.mockResolvedValue(undefined);
   mocks.upsertProduct.mockReset();
   mocks.upsertProduct.mockResolvedValue(undefined);
+  mocks.applyProductPrices.mockReset();
+  mocks.applyProductPrices.mockResolvedValue(undefined);
 });
 
 describe("PricingStrategyScreen (#280)", () => {
+  it("regresa al punto de revisión de la categoría después de configurar empaques", async () => {
+    window.history.replaceState({}, "", `/productos/estrategia?categoria=${CAT}&revisar=empaques`);
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scrollIntoView });
+
+    try {
+      mount();
+      await waitFor(() => expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth" }));
+      expect(document.getElementById("pricing-review-point")).toBeTruthy();
+      expect(screen.getByLabelText("Categoría")).toHaveValue(CAT);
+      expect(window.location.search).toBe(`?categoria=${CAT}`);
+    } finally {
+      if (original) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
+      else delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
+    }
+  });
+
   it("propone, edita y guarda SOLO esta categoría: tres reglas bands con límites idénticos y ningún precio de producto", async () => {
     mount();
     selectCategory();
@@ -200,6 +222,31 @@ describe("PricingStrategyScreen (#280)", () => {
     expect((rules as Record<string, { bands: Array<{ price: number }> }>).t_retail.bands[0].price).toBe(300);
   });
 
+  it("revisa y aplica la tabla persistida en Estrategia; Guardar tabla no escribe precios", async () => {
+    state.stores[0].packaging = {
+      materials: [{ id: "bag", name: "Bolsa", estimatedCost: 0.57 }],
+      byTier: Object.fromEntries(["t_retail", "t_girly", "t_iconic"].map((id) => [id, { perPiece: [{ materialId: "bag", units: 1 }], perOrder: [] }])),
+    };
+    state.stores[0].pricingRules = {
+      byTier: {},
+      byCategory: { [CAT]: Object.fromEntries(([
+        ["t_retail", 120], ["t_girly", 90], ["t_iconic", 60],
+      ] as Array<[string, number]>).map(([id, price]) => [id, { kind: "bands", bands: [{ min: 0, max: 29.36, price }, { min: 29.36, price: 200 }], rounding: "none" }])) },
+    };
+    state.products = [product(27.63, { t_retail: 125, t_girly: 95, t_iconic: 45 })];
+    mount();
+    selectCategory();
+    fireEvent.click(screen.getByRole("button", { name: /Revisar cambios/ }));
+    expect(screen.getByRole("region", { name: "Impacto de precios de la categoría" }).textContent).toContain("Regular: $125.00 → $120.00");
+    fireEvent.click(screen.getByRole("button", { name: /Aplicar 3 precios/ }));
+    expect(mocks.applyProductPrices).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("button", { name: /Confirmar y aplicar/ }));
+    await waitFor(() => expect(mocks.applyProductPrices).toHaveBeenCalledTimes(1));
+    expect(mocks.applyProductPrices.mock.calls[0][0][0].prices).toEqual({ t_retail: 120, t_girly: 90, t_iconic: 60 });
+    expect(state.products[0].cost).toBe(27.63);
+    expect(state.products[0].quantityOnHand).toBe(1);
+  });
+
   it("detecta cambios concurrentes de otra sesión sin sobrescribir el draft", () => {
     state.stores[0].pricingRules = {
       byTier: {},
@@ -264,7 +311,7 @@ describe("PricingStrategyScreen (#280)", () => {
     expect(
       screen.getAllByText((_, element) => !!element?.textContent?.includes(`${outlier.name} — Iconic $170 vs costo base $190 · con existencia`)).length
     ).toBeGreaterThan(0);
-    expect(screen.getByText(/no se aplica; requiere excepción|se omiten solas/)).toBeTruthy();
+    expect(screen.getByText(/Los precios bajo costo no entran en cambios seguros/)).toBeTruthy();
   });
 
   it("elimina la tabla guardada con confirmación explícita", async () => {
@@ -305,16 +352,14 @@ describe("puente a Reglas con contexto (#289)", () => {
     },
   };
 
-  it("con tabla guardada y cambios pendientes ofrece 'Revisar precios pendientes de esta categoría (N)'", async () => {
+  it("con tabla guardada ofrece revisar el impacto en esta misma vista", async () => {
     state.stores[0].pricingRules = JSON.parse(JSON.stringify(SAVED));
     // 16 de 20 piezas cambiarían (clúster barato); la 21 con categoría secundaria también cuenta.
     const secondary = { ...product(70, pricey), categoryIds: ["otra", CAT] };
     state.products = [...clusterProducts(), secondary];
     mount();
     selectCategory();
-    expect(
-      await screen.findByRole("button", { name: /Revisar precios pendientes de esta categoría \(21\)/ })
-    ).toBeTruthy();
+    expect(await screen.findByRole("button", { name: /Revisar cambios/ })).toBeTruthy();
   });
 
   it("piezas con la categoría en posición SECUNDARIA cuentan en la revisión (igual que resolveRule)", () => {
@@ -324,7 +369,7 @@ describe("puente a Reglas con contexto (#289)", () => {
     mount();
     selectCategory();
     // La pieza de $70 caería en la banda alta (Iconic 180 ≠ actual 170): debe estar en el conteo.
-    expect(screen.getByRole("button", { name: /Revisar precios pendientes de esta categoría \(21\)/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Revisar cambios/ })).toBeTruthy();
   });
 });
 
@@ -334,7 +379,7 @@ describe("#402 limpieza de ruido en Estrategia de precios", () => {
       { id: "m1", name: "Caja", unit: "pieza" as const, estimatedCost: 8, createdAt: "", updatedAt: "" },
       { id: "m2", name: "Bolsa", unit: "pieza" as const, estimatedCost: 3, createdAt: "", updatedAt: "" },
     ],
-    byTier: Object.fromEntries(configured.map((tierId) => [tierId, { perPiece: [{ materialId: "m1", quantity: 1 }] }])),
+    byTier: Object.fromEntries(configured.map((tierId) => [tierId, { perPiece: [{ materialId: "m1", units: 1 }] }])),
   }) as unknown as StorePackaging;
 
   it("estado 1 — todos sin configurar: EXACTAMENTE un aviso neutro, sin rojo informativo, con acción a Empaques", async () => {
@@ -462,6 +507,9 @@ describe("#219 — contratos de captura de Estrategia (auditoría)", () => {
     fireEvent.change(screen.getAllByLabelText(/Iconic \(pesos\)/)[0], { target: { value: "131072.02" } });
     expect(screen.queryByText(/máximo dos decimales/i)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Guardar tabla/ }));
+    if (screen.queryByRole("dialog", { name: /niveles en orden invertido/i })) {
+      fireEvent.click(screen.getByRole("button", { name: "Guardar pese a la diferencia" }));
+    }
     expect(await screen.findByText("Tabla guardada. Los precios de tus productos no cambiaron.")).toBeTruthy();
     const [, rules] = mocks.saveCategoryPricingRules.mock.calls[0];
     expect((rules as Record<string, { bands: Array<{ price: number }> }>).t_iconic.bands[0].price).toBe(131072.02);
@@ -659,6 +707,20 @@ describe("#531 evidencia por banda con la tabla real", () => {
     // contribución usa el precio del borrador contra el peor costo (95).
     expect(screen.getByText(/Piezas en esta banda \(9\)/)).toBeTruthy();
     expect(screen.getByText(/Contribución mínima/).textContent).toMatch(/Regular \$195/);
+  });
+
+  it("explica cuando una banda editada no contiene piezas", async () => {
+    state.products = [
+      ...Array.from({ length: 5 }, () => product(20, cheap)),
+      ...Array.from({ length: 4 }, () => product(95, pricey)),
+    ];
+    mount();
+    selectCategory();
+    await screen.findByText("Propuesta");
+    fireEvent.click(screen.getByRole("button", { name: "Editar esta propuesta" }));
+    fireEvent.change(screen.getAllByLabelText("Desde $")[1], { target: { value: "100" } });
+
+    expect(screen.getByText("Sin piezas en este rango")).toBeTruthy();
   });
 
   it("«Dividir» sin corte posible queda deshabilitado con su motivo visible", async () => {
@@ -1476,5 +1538,170 @@ describe("#538 r2 — alcance y frescura del reintento", () => {
     const { rulesSignature } = await import("../../lib/pricingRules");
     const expected = rulesSignature((savedTableWith(290).stores[0].pricingRules as { byCategory: Record<string, Record<string, import("../../types").PricingRule>> }).byCategory[CAT]);
     expect(second[2]).toBe(expected);
+  });
+});
+
+describe("#424 — seguridad y claridad de la tabla de precios", () => {
+  it("adoptar la propuesta que ya está guardada muestra Sin cambios y no repite la escritura", async () => {
+    const storageKey = `store-os:strategy-draft:u-fer:store_olivia:${CAT}`;
+    const view = mount();
+    selectCategory();
+    fireEvent.click(screen.getByRole("button", { name: /Editar esta propuesta/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Guardar tabla" }));
+    await screen.findByText("Tabla guardada. Los precios de tus productos no cambiaron.");
+
+    const [, savedRules] = mocks.saveCategoryPricingRules.mock.calls[0];
+    state.stores[0].pricingRules = { byTier: {}, byCategory: { [CAT]: savedRules as Record<string, PricingRule> } };
+    view.rerender(<ToastProvider><PricingStrategyScreen /></ToastProvider>);
+    await screen.findByRole("button", { name: "Sin cambios" });
+    fireEvent.click(screen.getByRole("button", { name: "Restaurar propuesta" }));
+
+    const save = screen.getByRole("button", { name: "Sin cambios" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    expect(localStorage.getItem(storageKey)).toBeNull();
+    expect(mocks.saveCategoryPricingRules).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    mount();
+    selectCategory();
+    expect(screen.queryByText(/Recuperamos tus cambios sin guardar/)).toBeNull();
+    expect(localStorage.getItem(storageKey)).toBeNull();
+  });
+
+  it("explica qué niveles faltan cuando el precio pendiente bloquea guardar", async () => {
+    state.stores[0].priceTiers = [
+      { id: "t_retail", label: "Menudeo", order: 1 },
+      { id: "t_girly", label: "Mayoreo", order: 2 },
+      { id: "t_iconic", label: "Emprendedora", order: 3 },
+    ];
+    state.products = clusterProducts().map((item) => ({
+      ...item,
+      prices: { t_retail: item.prices?.t_retail ?? 1 },
+    }));
+    mount();
+    selectCategory();
+    fireEvent.click(screen.getByRole("button", { name: /Editar esta propuesta/ }));
+
+    expect(screen.getByText("Completa Mayoreo y Emprendedora para guardar.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Guardar tabla/ })).toBeDisabled();
+  });
+
+  it("lista las piezas que el tope de la última banda dejaría fuera, incluida la igualdad", async () => {
+    const boundary = product(100, cheap);
+    const above = product(120, cheap);
+    state.products = [...clusterProducts(), boundary, above];
+    mount();
+    selectCategory();
+    fireEvent.click(screen.getByRole("button", { name: /Editar esta propuesta/ }));
+
+    expect(screen.queryByText(/quedan fuera de la última banda/i)).toBeNull();
+    const maxFields = screen.getAllByLabelText("Hasta $");
+    fireEvent.change(maxFields[maxFields.length - 1], { target: { value: "100" } });
+    expect(screen.getByText(/2 piezas quedan fuera de la última banda/i)).toBeTruthy();
+    fireEvent.click(screen.getByText(/Ver las piezas que quedan fuera/));
+    expect(screen.getByText((_, element) => element?.tagName === "LI" && element.textContent?.includes(`${boundary.name} — costo $100`))).toBeTruthy();
+    expect(screen.getByText((_, element) => element?.tagName === "LI" && element.textContent?.includes(`${above.name} — costo $120`))).toBeTruthy();
+  });
+
+  it("advierte y pide confirmación para inversiones canónicas; cancelar conserva el draft", async () => {
+    mount();
+    selectCategory();
+    fireEvent.click(screen.getByRole("button", { name: /Editar esta propuesta/ }));
+    const regularPrices = screen.getAllByLabelText(/Regular \(pesos\)/);
+    fireEvent.change(regularPrices[0], { target: { value: "200" } });
+    fireEvent.change(regularPrices[1], { target: { value: "200" } });
+    expect(screen.getByText((_, element) => element?.tagName === "P" && /Banda 1: Regular \$200 queda por debajo de Girly/.test(element.textContent ?? ""))).toBeTruthy();
+    expect(screen.getByText((_, element) => element?.tagName === "P" && /Banda 2: Regular \$200 queda por debajo de Girly/.test(element.textContent ?? ""))).toBeTruthy();
+    expect(screen.getByText("Revisa estas diferencias antes de guardar:")).toBeTruthy();
+    expect(screen.getByText((_, element) => element?.tagName === "LI" && /Banda 1 \(desde \$0, hasta menos de \$60\): Regular \$200 queda por debajo de Girly/.test(element.textContent ?? ""))).toBeTruthy();
+    expect(screen.getByText((_, element) => element?.tagName === "LI" && /Banda 2 \(desde \$60, sin tope\): Regular \$200 queda por debajo de Girly/.test(element.textContent ?? ""))).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Guardar tabla" }));
+    expect(screen.getByText(/¿Guardar con niveles en orden invertido\?/)).toBeTruthy();
+    expect(mocks.saveCategoryPricingRules).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancelar" }));
+    expect((screen.getAllByLabelText(/Regular \(pesos\)/)[0] as HTMLInputElement).value).toBe("200");
+    expect(mocks.saveCategoryPricingRules).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Guardar tabla" }));
+    fireEvent.click(screen.getByRole("button", { name: "Guardar pese a la diferencia" }));
+    expect(await screen.findByText("Tabla guardada. Los precios de tus productos no cambiaron.")).toBeTruthy();
+    expect(mocks.saveCategoryPricingRules).toHaveBeenCalledTimes(1);
+  });
+
+  it("detalla banda, rango y precios del borrador al confirmar una inversión 65/120/65", async () => {
+    state.categories[0].name = "Anillos";
+    mount();
+    selectCategory();
+    fireEvent.click(screen.getByRole("button", { name: /Editar esta propuesta/ }));
+
+    fireEvent.change(screen.getAllByLabelText(/Regular \(pesos\)/)[1], { target: { value: "65" } });
+    fireEvent.change(screen.getAllByLabelText(/Girly \(pesos\)/)[1], { target: { value: "120" } });
+    fireEvent.change(screen.getAllByLabelText(/Iconic \(pesos\)/)[1], { target: { value: "65" } });
+    expect(screen.getByText((_, element) => element?.tagName === "P" && /Banda 2: Regular \$65 queda por debajo de Girly \$120/.test(element.textContent ?? ""))).toBeTruthy();
+    expect(screen.queryByText((_, element) => element?.tagName === "P" && /Banda 2: Girly \$120 queda por debajo de Iconic \$65/.test(element.textContent ?? ""))).toBeNull();
+    expect(screen.getByText((_, element) => element?.tagName === "LI" && /Banda 2 \(desde \$60, sin tope\): Regular \$65 queda por debajo de Girly \$120/.test(element.textContent ?? ""))).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Guardar tabla" }));
+    const confirmation = screen.getByRole("dialog", { name: "¿Guardar con niveles en orden invertido?" });
+    expect(confirmation).toHaveTextContent(/Banda 2 \(desde \$60, sin tope\)/);
+    expect(confirmation).toHaveTextContent(/Precios del borrador: Regular \$65 · Girly \$120 · Iconic \$65/);
+    expect(confirmation).toHaveTextContent(/Regular \$65 queda por debajo de Girly \$120/);
+    expect(mocks.saveCategoryPricingRules).not.toHaveBeenCalled();
+  });
+
+  it("detecta y resume Girly menor que Iconic dentro del borrador", async () => {
+    state.categories[0].name = "Anillos";
+    mount();
+    selectCategory();
+    fireEvent.click(screen.getByRole("button", { name: /Editar esta propuesta/ }));
+
+    fireEvent.change(screen.getAllByLabelText(/Regular \(pesos\)/)[1], { target: { value: "100" } });
+    fireEvent.change(screen.getAllByLabelText(/Girly \(pesos\)/)[1], { target: { value: "80" } });
+    fireEvent.change(screen.getAllByLabelText(/Iconic \(pesos\)/)[1], { target: { value: "90" } });
+
+    expect(screen.getByText((_, element) => element?.tagName === "P" && /Banda 2: Girly \$80 queda por debajo de Iconic \$90/.test(element.textContent ?? ""))).toBeTruthy();
+    expect(screen.getByText((_, element) => element?.tagName === "LI" && /Banda 2 \(desde \$60, sin tope\): Girly \$80 queda por debajo de Iconic \$90/.test(element.textContent ?? ""))).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Guardar tabla" }));
+    const confirmation = screen.getByRole("dialog", { name: "¿Guardar con niveles en orden invertido?" });
+    expect(confirmation).toHaveTextContent(/Precios del borrador: Regular \$100 · Girly \$80 · Iconic \$90/);
+    expect(confirmation).toHaveTextContent(/Girly \$80 queda por debajo de Iconic \$90/);
+    expect(mocks.saveCategoryPricingRules).not.toHaveBeenCalled();
+  });
+
+  it("permite igualdad entre niveles canónicos sin confirmación y no aplica la advertencia a otros nombres", async () => {
+    mount();
+    selectCategory();
+    fireEvent.click(screen.getByRole("button", { name: /Editar esta propuesta/ }));
+    const regular = screen.getAllByLabelText(/Regular \(pesos\)/)[0] as HTMLInputElement;
+    const girly = screen.getAllByLabelText(/Girly \(pesos\)/)[0] as HTMLInputElement;
+    fireEvent.change(regular, { target: { value: girly.value } });
+    expect(screen.queryByText(/niveles en orden invertido/i)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Guardar tabla" }));
+    expect(await screen.findByText("Tabla guardada. Los precios de tus productos no cambiaron.")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: /niveles en orden invertido/i })).toBeNull();
+    cleanup();
+
+    const other = oliviaStore();
+    other.priceTiers = [
+      { id: "t_retail", label: "Nivel A", order: 1 },
+      { id: "t_girly", label: "Nivel B", order: 2 },
+      { id: "t_iconic", label: "Nivel C", order: 3 },
+    ];
+    state.stores[0] = other;
+    mount();
+    selectCategory();
+    fireEvent.click(screen.getByRole("button", { name: /Editar esta propuesta/ }));
+    fireEvent.change(screen.getAllByLabelText(/Nivel A \(pesos\)/)[0], { target: { value: "1" } });
+    expect(screen.queryByText(/niveles en orden invertido/i)).toBeNull();
+  });
+
+  it("mantiene un solo resumen de empaque y no repite la nota preliminar en cada banda", async () => {
+    mount();
+    selectCategory();
+    fireEvent.click(screen.getByRole("button", { name: /Editar esta propuesta/ }));
+
+    expect(screen.getByText(/Empaques por pieza pendientes/)).toBeTruthy();
+    expect(screen.queryByText(/preliminar: falta costo de empaque/i)).toBeNull();
   });
 });

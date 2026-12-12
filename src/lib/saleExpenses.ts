@@ -4,6 +4,7 @@
 // zero extra Firestore reads and no listeners. Registering standalone
 // (trip-less) expenses is NOT here: it waits for the assignment rule the PO
 // must approve (see issue #184).
+import { moneyToCents } from "./money";
 import {
   PURCHASE_EXPENSE_CATEGORY_LABEL,
   SALE_EXPENSE_CATEGORIES,
@@ -31,7 +32,7 @@ export type SaleExpensePeriodTotals = {
   lines: SaleExpenseLine[];
 };
 
-const cents = (pesos: number) => Math.round(pesos * 100);
+const cents = moneyToCents;
 
 /** "YYYY-MM-DD" of an ISO instant in the Mexico City calendar (business tz). */
 function dateCdmx(iso: string): string {

@@ -2,11 +2,19 @@
 
 Background engineering guide. The normative workflow lives in root `LOOPS.md`; this document is guidance, not a gate.
 
+## Classify work before choosing a loop
+
+The product loops below apply to product changes. Project governance and administration take effect when the PO explicitly approves them; versioned policy files still use repository change control, without waiting for an app release. Operations and incidents separate immediate authorized recovery from root-cause diagnosis, permanent fixes, and prevention. Do not delay a safe, verifiable, reversible recovery for a code-improvement PR. Operational-tool code remains versioned and receives risk-proportional checks and review. Security, privacy, permissions, production-data integrity, and zero-cost limits apply in every category. No role or session may read or write production data; Release may verify deployment metadata only (version, deployment identity, and SHA).
+
+Current preferred assignments: Codex handles Development; ZCode performs independent Testing; ZCode handles Release in a separate session. These are role assignments, not model requirements. All session coordination/delegation follows [AGENTS.md](../AGENTS.md) and [Continuity and handoffs](agent-operating-model.md#continuidad-y-handoffs): explicit PO authorization is required, and the PO assigns/activates sessions. Model, reasoning, speed, and credit limits remain in the operating model. Preserve existing release times and publication mechanisms.
+
+The requested task authorizes ordinary commits, task-branch pushes, PR create/updates, and CI runs through existing workflows. Avoid redundant pushes and runs. New sessions, model/resource escalation, new paid services, expanded billable capacity, and extraordinary resources still require express PO authorization; Testing and Release gates remain mandatory. See the central [authorization policy](agent-operating-model.md).
+
 ## 1. Why loops
 
 "Done" is not "I wrote the code." Done means:
 
-- The **real user flow** works in a real browser, end to end.
+- The **affected user flow** works end to end in a real browser when applicable.
 - `build`, `test`, and `e2e` pass.
 - **Release blockers** are known and stated — none hidden.
 - **Risks** are reported honestly, including the ones you did not fix.
@@ -20,11 +28,11 @@ Five loops nest. Know which one you're running.
 - **Execution Loop** — the innermost cycle: **inspect → edit → validate → observe failure → fix → repeat.** Run this for every change, however small. Never declare a change done without one validation pass.
 - **Task Loop** — one bounded task: a **goal**, **acceptance criteria**, **validation commands**, **minimal fixes only**, and a **final report**. A task is one logical change, not a batch.
 - **Release QA Loop** — full verification **before Vercel**: real browser flows, bug classification (blocker / non-blocker), fix blockers, repeat until clean. See §4–§6.
-- **Product Loop** — **human decides capability → spec → agent implements → QA → deploy → feedback → next step.** No feature starts without a spec the human signed off on.
+- **Product Loop** — **human decides capability → spec → agent implements → QA → deploy → feedback → next step.** The approved issue holds the acceptance criteria and any explicit PO decisions.
 - **Oversight Loop** — **human-owned.** Sets goals, limits scope, stops runaway complexity. **The human stays in this loop.**
   Reconciliation (2026-11-08): the PO granted the agent standing release
-  authority under hard gates (full green CI, context-free independent review
-  per PR, release guard). The loop keeps its goal/limit role; releases no
+  authority under hard gates (full green CI, independent Testing approval
+  for the current SHA, release guard). The loop keeps its goal/limit role; releases no
   longer require per-release human approval.
 
 > Scope creep stops here: if a change starts pulling in a new capability, halt and return to the Product Loop for a spec.
@@ -51,22 +59,17 @@ npm run deploy:rules     # writes only to store-os-dev; production uses the appr
 
 > **`npm run verify` does NOT exist in this repo.** If asked to run it, **report that it is not defined** — do not pretend success and do not invent a substitute. The closest real equivalent is `npm run build && npm run test && npm run e2e`. Same rule for any other missing script: **say it's missing, don't fake it.**
 
-## 4. Draft PR ready for human review
+## 4. Development handoff and independent Testing
 
-A draft PR is reviewable only when CI (`build-test` + `rules-and-e2e`) is green and this checklist holds:
-
-- `npm run build` passes
-- `npm run test` passes
-- `npm run e2e` passes
-- App runs locally (`npm run dev`)
-- **No release blockers** (see §5)
-- Admin flows work (stores, products, customers, orders)
-- Public catalog works (`/catalogo/:slug` against the dev emulator)
-- Store isolation works (no cross-store leak)
-- No secrets committed (no keys, tokens, service accounts in the diff)
-- Env requirements documented (which vars Vercel needs)
-
-If any one fails, report the exact blocker. The only successful verdict is **DRAFT PR GREEN — READY FOR HUMAN REVIEW**.
+Follow [the root delivery loop](../LOOPS.md) for the handoff and the CI gate.
+Before opening a product PR, Development must pass `npm run typecheck`,
+`npm run test`, and `npm run build`; risk-based selection does not waive this
+baseline. Add focused checks for affected surfaces. Development opens a draft
+PR, starts CI and moves the issue to Testing when evidence is available. Code
+and UX reviews are read-only and performed by different reviewers, separate
+from each other and from Development, without author conclusions or the other
+review findings. Testing exercises affected workflows/regressions and confirms full
+green CI; if review independence cannot be maintained, approval is blocked.
 
 ### Environment synchronization (STRICT, non-negotiable)
 
@@ -87,11 +90,19 @@ release destination:
 - **The promotion order is fixed and linear:** local development → Preview
   (validated by Fer as a real user) → Production. Reconciliation (2026-11-08):
   releases go through CI only — by a person, or by the agent under the PO's
-  standing release authority with its hard gates (full green CI, context-free
-  independent review per PR, release guard). Data is never promoted.
+  standing release authority with its hard gates (full green CI, independent
+  Testing approval for the current SHA, release guard). Data is never promoted.
 - **Data is never promoted.** Test data and seeds stay in dev
   (`scripts/seed-dev.cjs`, which aborts unless `projectId === 'store-os-dev'`).
   Production is never seeded.
+- **Testing environment preference:** use connected `store-os-dev` and the
+  permanent Olivia QA store for operator missions, end-to-end/integrated
+  checks, and cross-module regressions. Olivia QA uses representative synthetic
+  data, commercial history, and reusable complex scenarios. Emulators are
+  primarily for TDD, CI, deterministic checks, controlled concurrency, and
+  volume. Testing covers complete commercial cycles and their effects on money,
+  inventory, obligations, and history. Preserve privacy, version/structure
+  compatibility, production isolation, and zero cost; keep all test data in dev.
 
 Every Firebase CLI command that can choose a project must specify its target.
 `.firebaserc` defaults to `store-os-dev`; no project or emulator namespace is
@@ -226,6 +237,6 @@ Required flows: <the §6 list, checked off>
 Bug severity:
   - blocker: <must fix before deploy, see §5>
   - non-blocker: <log, ship, report>
-Fix policy: fix blockers with minimal diffs; do not expand scope
-Final verdict: DRAFT PR GREEN — READY FOR HUMAN REVIEW / <exact blocker>
+Fix policy: return reproducible blockers to Development in the original PR
+Final verdict: record independent QA evidence and CI for the reviewed SHA
 ```

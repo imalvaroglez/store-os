@@ -1,5 +1,5 @@
 import type { Order, OrderItem } from "../../types";
-import { formatMoneyPlain } from "../../lib/money";
+import { formatMoneyPlain, moneyToCents } from "../../lib/money";
 import { orderAmountCents } from "../../lib/orderMoney";
 import { effectiveOrderStatus, orderItems, orderReference, orderTotals } from "../../lib/orders";
 import { groupOrderLines } from "./orderGrouping";
@@ -24,9 +24,12 @@ const clean = (value: string) => value.replace(/\*/g, "").replace(/\s+/g, " ").t
  * recorded. Homonymous fichas (individual vs. color design) stay tellable
  * apart in the orders list, the receipt and the shared text even if the
  * catalog ficha is later edited or removed; lines without a color (legacy
- * or free text) render exactly as before. */
+ * or free text) render exactly as before.
+ * #461: the talla too — two tallas of one color are two different pieces. */
 export function orderLineLabel(item: OrderItem): string {
-  return `${clean(item.productName)}${item.variantColor ? ` · ${clean(item.variantColor)}` : ""}`;
+  return `${clean(item.productName)}${item.variantColor ? ` · ${clean(item.variantColor)}` : ""}${
+    item.variantSize ? ` · ${clean(item.variantSize)}` : ""
+  }`;
 }
 
 export function orderTicketText(order: Order, storeName: string, currentCustomerName?: string): string {
@@ -37,7 +40,7 @@ export function orderTicketText(order: Order, storeName: string, currentCustomer
   // never a hand-rolled subtraction (which overstated debt after refunds or
   // credit). "Total" stays the sum of the listed pieces.
   const totals = orderTotals(order);
-  const balanceCents = Math.round(totals.balance * 100);
+  const balanceCents = moneyToCents(totals.balance);
   // #306: a fresh order with nothing received owes exactly the Total — the
   // Saldo line would just repeat it. Show Saldo only when money/credit already
   // moved (partial), and a real surplus as "A tu favor" (#306 Fer-reader
@@ -48,7 +51,7 @@ export function orderTicketText(order: Order, storeName: string, currentCustomer
   // incident without cash changes the real debt — that Saldo must show.
   const saldoDiffers = balanceCents !== totalCents;
   const showSaldo = balanceCents > 0 && (moneyMoved || saldoDiffers);
-  const favorCents = Math.round(totals.availableCredit * 100);
+  const favorCents = moneyToCents(totals.availableCredit);
   const date = order.createdAt ? longDate(order.createdAt) : "";
 
   const lines: string[] = [
@@ -137,8 +140,8 @@ export function orderTicketData(order: Order, storeName: string, currentCustomer
   // Canonical balance (#168 F4 + #189 + #203): net of applied saldo a favor
   // and posventa adjustments — never a hand-rolled subtraction. The Saldo
   // hides only when it would repeat the Total verbatim (#306 review P1).
-  const balanceCents = Math.round(totals.balance * 100);
-  const favorCents = Math.round(totals.availableCredit * 100);
+  const balanceCents = moneyToCents(totals.balance);
+  const favorCents = moneyToCents(totals.availableCredit);
   const showSaldo = balanceCents > 0 && (moneyMoved || balanceCents !== totalCents);
   return {
     storeName,

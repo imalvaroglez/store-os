@@ -15,6 +15,7 @@ import { ordersForStore, productsToRestock, customersForStore } from "../../lib/
 import { monthRanking, currentMonth } from "../../lib/resellerRanking";
 import { stockAlertLevel, stockAlertText } from "../../lib/inventory";
 import { orderProfitBreakdown } from "../../lib/saleProfit";
+import { moneyToCents } from "../../lib/money";
 import { effectiveOrderStatus, orderCountsTowardToPay, orderItems, orderReference, orderTotals } from "../../lib/orders";
 import { setReturnOrigin } from "../../lib/returnOrigin";
 import { StaleOrderError } from "../../app/firebase/firestoreData";
@@ -46,9 +47,13 @@ export function HomeScreen() {
   // its own — it confirms first, naming the order and the exact step. The
   // dialog is shared with the Pedidos list (QA verdict: one contract).
   const [prepareOrderId, setPrepareOrderId] = useState<string | null>(null);
+  const [confirmedConvertedPointIds, setConfirmedConvertedPointIds] = useState<Record<string, string>>({});
   if (!activeStore) return null;
   const isTiered = activeStore.type === "inventory_tiered";
-  const orders = ordersForStore(state.orders, activeStore.id);
+  const orders = ordersForStore(state.orders, activeStore.id).map((order) => {
+    const pointId = confirmedConvertedPointIds[order.id];
+    return pointId && !order.convertedToPointId ? { ...order, convertedToPointId: pointId } : order;
+  });
   const paymentsOrder = paymentsOrderId ? orders.find((o) => o.id === paymentsOrderId) ?? null : null;
   // Inicio keeps every actionable unpaid order visible, including asked/quoted
   // orders. Completed and cancelled orders belong in the dedicated list only.
@@ -98,11 +103,12 @@ export function HomeScreen() {
         .sort((a, b) => a.status!.until.localeCompare(b.status!.until))
     : [];
 
-  /** Opens the EXACT order and remembers Inicio as the way back: the editor's
-   * back action returns here (#463 origin contract), not to the orders list. */
+  /** #668: touching the card OPENS the exact order in a read-only
+   * consultation (nothing is edited by consulting); Inicio stays the way
+   * back. The consultation offers the explicit «Editar pedido». */
   function openOrder(orderId: string) {
     setReturnOrigin(orderId, "/");
-    navigate(`/pedidos/${orderId}`);
+    navigate(`/pedidos/${orderId}/ver`);
   }
 
   // The order the «Preparar» confirmation names. One that left the store
@@ -134,7 +140,7 @@ export function HomeScreen() {
     const o = orders.find((x) => x.id === orderId);
     if (!o) return;
     const { balance } = orderTotals(o);
-    setExpressPrefillCents(balance > 0 ? Math.round(balance * 100) : null);
+    setExpressPrefillCents(balance > 0 ? moneyToCents(balance) : null);
     setPaymentsOrderId(o.id);
   }
 
@@ -154,87 +160,14 @@ export function HomeScreen() {
         }
       />
 
-      <Reveal>
-        <div className="grid grid-cols-2 gap-4 mb-5">
-          <Card>
-            <StatRow label="Falta cobrar" tone="danger">
-              {/* #406 r2: while orders load, a dash — never a $0 that looks
-                  final. The first real value paints directly (no 0-count). */}
-              {stateStatus !== "ready"
-                ? <span aria-label="Cargando" className="serif-display tnum text-[1.6rem] leading-tight">—</span>
-                : <AnimatedNumber value={toPay} format="currency" className="text-[1.6rem] leading-tight" />}
-            </StatRow>
-          </Card>
-          <Card>
-            <StatRow label="Ganancia esperada" tone="success">
-              {stateStatus !== "ready"
-                ? <span aria-label="Cargando" className="serif-display tnum text-[1.6rem] leading-tight">—</span>
-                : <AnimatedNumber value={expectedProfit} format="currency" className="text-[1.6rem] leading-tight" />}
-            </StatRow>
-          </Card>
-        </div>
-      </Reveal>
-
-      <Reveal>
-        <FinancialPositionCard />
-      </Reveal>
-
-      {iconicRenewals.length > 0 && (
-        <Card className="mb-5 bg-terracotta-soft/60! ring-terracotta/20">
-          <h3 className="font-semibold text-terracotta text-sm">⏳ Iconic por renovar</h3>
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            {iconicRenewals.map(({ customer, status }) => (
-              <Badge key={customer.id} tone="warning">
-                {customer.name} · vence {formatDate(status!.until)}
-              </Badge>
-            ))}
-          </div>
-          <Button variant="ghost" className="mt-2 px-0!" onClick={() => navigate("/clientes")}>
-            Ver clientas →
-          </Button>
-        </Card>
-      )}
-
-      {rankingPendingReview && (
-        <Card className="mb-5">
-          <div className="flex items-baseline justify-between gap-3">
-            <div>
-              <h3 className="font-semibold text-ink text-sm">🏆 Top emprendedoras listo para tu revisión</h3>
-              <p className="text-xs text-on-surface-soft mt-0.5">
-                El ranking del mes pasado está listo: revísalo y confirma el resultado antes de comunicar incentivos.
-              </p>
-            </div>
-            <Button size="sm" variant="ghost" onClick={() => navigate("/productos/ranking")}>Ver top →</Button>
-          </div>
-        </Card>
-      )}
-
-      {restock.length > 0 && (
-        <Card className="mb-5">
-          <div className="flex items-baseline justify-between">
-            <h3 className="font-semibold text-ink text-sm">⚠️ Por surtir</h3>
-            {/* #337: the count is PRODUCTS in alert, not missing pieces — say so,
-                or a store with 40 products / 280 missing pieces reads backwards. */}
-            <span className="text-xs text-ink-soft/70">
-              {restock.length} {restock.length === 1 ? "producto" : "productos"}
-            </span>
-          </div>
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            {restock.map((p) => (
-              <Badge key={p.id} tone={stockAlertLevel(p) === "out" ? "danger" : "warning"}>
-                {p.name} · {stockAlertText(p)}
-              </Badge>
-            ))}
-          </div>
-          <Button variant="ghost" full onClick={() => navigate("/productos")} className="py-2 mt-3">
-            Ver catálogo →
-          </Button>
-        </Card>
-      )}
-
       <div className="flex items-baseline justify-between mb-2 mt-1">
         <h2 className="serif-display text-lg font-semibold text-ink">Pedidos activos</h2>
-        <span className="text-xs text-ink-soft/70">{active.length}</span>
+        {/* #665: the count is a FIGURE tied to the header — not a faint
+            ornament; it names its own unit. */}
+        <span className="inline-flex items-baseline gap-1 rounded-full bg-surface-muted px-2.5 py-0.5 text-sm font-semibold text-ink">
+          <span className="tnum">{active.length}</span>
+          <span className="text-xs font-normal text-on-surface-soft">{active.length === 1 ? "pedido" : "pedidos"}</span>
+        </span>
       </div>
       <div className="rule mb-5" />
       {active.length === 0 ? (
@@ -326,13 +259,21 @@ export function HomeScreen() {
                       </Button>
                     ) : null}
                   </div>
-                  {/* The wide row earns its width: money up front, not a void. */}
-                  <div className="mt-2 grid grid-cols-2 gap-3">
+                  {/* #665: the SAME triple Pedidos shows — Total, Pagado (o
+                      Recibido) y Saldo (o A favor) — same names, order, exact
+                      values and source (orderTotals). */}
+                  <div className="mt-2 grid grid-cols-3 gap-3">
                     <StatRow label="Total">
-                      <Money amount={totals.estimatedTotal} />
+                      <Money exact amount={totals.estimatedTotal} />
                     </StatRow>
-                    <StatRow label="Saldo" tone={totals.balance > 0 ? "danger" : "success"}>
-                      <Money amount={totals.balance} />
+                    <StatRow label={typeof o.paymentsReceivedCents === "number" ? "Recibido" : "Pagado"}>
+                      <Money exact amount={totals.paid} />
+                    </StatRow>
+                    <StatRow
+                      label={totals.availableCredit > 0 ? "A favor" : "Saldo"}
+                      tone={totals.balance > 0 ? "danger" : totals.availableCredit > 0 ? "success" : "default"}
+                    >
+                      <Money exact amount={totals.availableCredit > 0 ? totals.availableCredit : totals.balance} />
                     </StatRow>
                   </div>
                 </Card>
@@ -352,6 +293,85 @@ export function HomeScreen() {
         </div>
       )}
 
+
+      {iconicRenewals.length > 0 && (
+        <Card className="mb-5 bg-terracotta-soft/60! ring-terracotta/20">
+          <h3 className="font-semibold text-terracotta text-sm">⏳ Iconic por renovar</h3>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {iconicRenewals.map(({ customer, status }) => (
+              <Badge key={customer.id} tone="warning">
+                {customer.name} · vence {formatDate(status!.until)}
+              </Badge>
+            ))}
+          </div>
+          <Button variant="ghost" className="mt-2 px-0!" onClick={() => navigate("/clientes")}>
+            Ver clientas →
+          </Button>
+        </Card>
+      )}
+
+      {rankingPendingReview && (
+        <Card className="mb-5">
+          <div className="flex items-baseline justify-between gap-3">
+            <div>
+              <h3 className="font-semibold text-ink text-sm">🏆 Top emprendedoras listo para tu revisión</h3>
+              <p className="text-xs text-on-surface-soft mt-0.5">
+                El ranking del mes pasado está listo: revísalo y confirma el resultado antes de comunicar incentivos.
+              </p>
+            </div>
+            <Button size="sm" variant="ghost" onClick={() => navigate("/productos/ranking")}>Ver top →</Button>
+          </div>
+        </Card>
+      )}
+
+      {restock.length > 0 && (
+        <Card className="mb-5">
+          <div className="flex items-baseline justify-between">
+            <h3 className="font-semibold text-ink text-sm">⚠️ Por surtir</h3>
+            {/* #337: the count is PRODUCTS in alert, not missing pieces — say so,
+                or a store with 40 products / 280 missing pieces reads backwards. */}
+            <span className="text-xs text-ink-soft/70">
+              {restock.length} {restock.length === 1 ? "producto" : "productos"}
+            </span>
+          </div>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {restock.map((p) => (
+              <Badge key={p.id} tone={stockAlertLevel(p) === "out" ? "danger" : "warning"}>
+                {p.name} · {stockAlertText(p)}
+              </Badge>
+            ))}
+          </div>
+          <Button variant="ghost" full onClick={() => navigate("/productos")} className="py-2 mt-3">
+            Ver catálogo →
+          </Button>
+        </Card>
+      )}
+
+      <Reveal>
+        <div className="grid grid-cols-2 gap-4 mb-5">
+          <Card>
+            <StatRow label="Falta cobrar" tone="danger">
+              {/* #406 r2: while orders load, a dash — never a $0 that looks
+                  final. The first real value paints directly (no 0-count). */}
+              {stateStatus !== "ready"
+                ? <span aria-label="Cargando" className="serif-display tnum text-[1.6rem] leading-tight">—</span>
+                : <AnimatedNumber value={toPay} format="currency" className="text-[1.6rem] leading-tight" />}
+            </StatRow>
+          </Card>
+          <Card>
+            <StatRow label="Ganancia esperada" tone="success">
+              {stateStatus !== "ready"
+                ? <span aria-label="Cargando" className="serif-display tnum text-[1.6rem] leading-tight">—</span>
+                : <AnimatedNumber value={expectedProfit} format="currency" className="text-[1.6rem] leading-tight" />}
+            </StatRow>
+          </Card>
+        </div>
+      </Reveal>
+
+      <Reveal>
+        <FinancialPositionCard />
+      </Reveal>
+
     </Screen>
       {deliveryOrderId && (() => {
         const deliveryOrder = orders.find((x) => x.id === deliveryOrderId);
@@ -364,7 +384,14 @@ export function HomeScreen() {
       })()}
       {/* #539: the confirmation names the order and the exact step; on confirm
           the CURRENT state decides (shared with the Pedidos list). */}
-      <PrepareOrderDialog order={prepareOrder} onClose={() => setPrepareOrderId(null)} />
+      <PrepareOrderDialog
+        order={prepareOrder}
+        onClose={() => setPrepareOrderId(null)}
+        onConverted={(pointId) => {
+          if (prepareOrderId) setConfirmedConvertedPointIds((current) => ({ ...current, [prepareOrderId]: pointId }));
+          setPrepareOrderId(null);
+        }}
+      />
 
     {paymentsOrder && (
       <OrderPaymentsSheet
@@ -372,6 +399,9 @@ export function HomeScreen() {
         open
         onClose={() => { setPaymentsOrderId(null); setExpressPrefillCents(null); }}
         prefillAmountCents={expressPrefillCents}
+        onConverted={(pointId) => {
+          if (paymentsOrderId) setConfirmedConvertedPointIds((current) => ({ ...current, [paymentsOrderId]: pointId }));
+        }}
       />
     )}
     </>

@@ -1,22 +1,54 @@
 # Runbook — Ventana diaria de liberación (#317)
 
-Mecanismo: `.github/workflows/release-window.yml`. Orquestador programado que
-**despacha el botón que ya existía** (`ci.yml` con `release_production=true`
-sobre un SHA congelado de `main`). No abre gates nuevos; no relaja ninguno.
+Mecanismo: `.github/workflows/release-window.yml`. Orquesta una ventana diaria
+con tres entradas: cron, fallback al terminar CI exitoso de `main` y despacho
+manual. Los tres congelan un SHA de `main`, comprueban guard de versión/notas
+y usan el pipeline `ci.yml` con `release_production=true`. No abre gates de
+producto ni relaja los existentes.
 
 ## Horario
 
 - **Cron `30 13 * * *` UTC = 07:30 `America/Mexico_City`** (UTC-6 fijo; México
   no tiene DST; calendario del guardián diario de liberación, PO 2026-11-16).
-  GitHub Actions puede encolar el arranque (típico 0–15 min).
+  GitHub Actions puede retrasar el inicio; el cron sigue como respaldo y ya no
+  es la única entrada.
 - Duración medida del release dispatch: **18–25 min** (suites + deploy-rules +
   deploy + verificación). Objetivo: verificado ~08:00, al arranque de Fer.
-- El scheduler SOLO INICIA a esa hora; si la cola retrasa, la ventana corre
-  tarde pero completa — nunca se salta pruebas por el reloj.
+- El scheduler y los eventos de GitHub no ofrecen SLA de inicio o conclusión.
+  Si el cron se retrasa, el fallback puede iniciar al terminar CI de `main`
+  después de las 06:00 CDMX. Si no hay un evento de CI elegible, queda el
+  despacho manual; ninguna vía salta pruebas.
+
+## Entradas y selección del candidato
+
+- **`schedule`:** inicia la comprobación diaria a las 07:30 CDMX.
+- **`workflow_run`:** escucha solo el workflow `CI` completado. El job acepta
+  únicamente `event=push`, rama `main` y conclusión exitosa. No descarga
+  artefactos ni ejecuta el código del payload: hace checkout del workflow en
+  la rama predeterminada y compara el SHA del evento con la punta actual de
+  `origin/main`. El corte de preparación es 06:00 CDMX; una corrida previa
+  al corte no se publica por esta vía.
+- **`workflow_dispatch`:** respaldo manual ya existente; `dry_run=true`
+  evalúa guards sin despachar ni escribir tags.
+- **Máximo una publicación verificada por día CDMX:** después de que el
+  endpoint productivo sirve la versión esperada, se escribe el tag
+  `release-window/AAAA-MM-DD` junto con `release/<versión>` y `release/last`.
+  Las entradas posteriores ese día terminan como no-op. El tag diario no se
+  escribe antes de verificar el endpoint.
+- **Reuso sin segunda suite:** antes de despachar, el orquestador consulta el
+  verificador fail-closed de CI existente. `release_reuse_ci=true` solo se
+  envía si un run de `.github/workflows/ci.yml` está completo y exitoso para
+  ese SHA exacto, en `push` de `main`, y sus jobs únicos `build-test` y
+  `rules-and-e2e` concluyeron `success`. La CI de release vuelve a verificar
+  esa evidencia y aún ejecuta release guard, Functions, reglas/paridad,
+  despliegue de Vercel y posverificación. Si no hay evidencia exacta o la API
+  falla, se despacha CI completo; no se omite ningún gate.
 
 ## Qué hace la ventana, en orden
 
-1. **Congela el candidato**: SHA de `origin/main` al arranque; los guards se
+1. **Evalúa la entrada y congela el candidato**: schedule/manual usan la punta
+   de `origin/main`; `workflow_run` requiere que el SHA de ese run siga siendo
+   la punta actual. Los guards se
    evalúan con checkout explícito de ese SHA. El despacho va por la RAMA
    `main` (los jobs deploy de `ci.yml` exigen `ref_name == 'main'`) y el run
    resultante se verifica contra el SHA congelado: si `main` se movió en la
@@ -28,16 +60,18 @@ sobre un SHA congelado de `main`). No abre gates nuevos; no relaja ninguno.
    probe a producción. "Ya sirve esa versión" → NO-OP. Versión/notas
    inválidas → **fail-closed**.
 4. **Despacho congelado**: `gh workflow run ci.yml --ref main -f
-   release_production=true` (por la RAMA: los jobs deploy exigen
-   `ref_name == 'main'`; el run se verifica contra el SHA congelado) — el run
-   construye EXACTO ese commit (suites completas, deploy-rules con paridad,
-   release guard, deploy Vercel prod).
+   release_production=true`. Si el verificador aprobó las suites exactas se
+   añade `release_reuse_ci=true`; de lo contrario, el run las ejecuta. El
+   workflow de release confirma que el SHA despachado es la punta de `main`.
+   Ambos caminos conservan el release guard, deploy de Functions, reglas con
+   paridad y deploy de Vercel Production.
 5. **Espera el run** (`gh run watch --exit-status`, timeout 75 min). Gate en
    rojo → la ventana FALLA; **sin auto-reintento**.
 6. **Verificación posdeploy**: sondea el `<meta name="store-os-version">` de
    `https://store-os-alpha.vercel.app` hasta coincidir con la versión del
    candidato; sin coincidencia → fail-closed.
-7. **Trazabilidad**: tags `release/<versión>` y `release/last` sobre el SHA.
+7. **Trazabilidad**: tras la posverificación, tags `release/<versión>`,
+   `release/last` y `release-window/AAAA-MM-DD` sobre el SHA.
 
 Anti-carreras: `concurrency: release-window` (una ventana a la vez; una
 ventana tardía jamás cancela la anterior). Anti-duplicado: guard de versión
@@ -48,9 +82,10 @@ contra lo servido + tag `release/last`.
 | Síntoma | Acción |
 |---|---|
 | Gate del run en rojo (suite/deploy) | La ventana se detiene sola (fail-closed). Revisar el run; si es un flake conocido (ver #291), `gh run rerun <id> --failed` y luego **despacho manual** (abajo). Si es real: corregir en rama+PR; la historia queda Por liberar para la siguiente ventana. |
-| El scheduler no arrancó / corrido tarde | **Despacho manual de respaldo**: Actions → `release-window` → Run workflow (sin dry_run). Idéntico camino y gates. Alternativa última: el despacho directo de siempre (`ci.yml` → `release_production=true`). |
+| El cron no arrancó / corrió tarde | CI exitoso elegible de `main` después de las 06:00 activa la ventana por evento. Si no hubo tal evento o también se retrasó, usar **despacho manual**: Actions → `release-window` → Run workflow (sin `dry_run`). Conserva los mismos guards y gates. |
 | Ventana anterior aún corriendo | `concurrency` encola la nueva; no hay acción. |
 | «main se movió tras el congelamiento» | El orquestador canceló el run y NO liberó nada. Reintentar con despacho manual en cuanto main esté quieto (segundos). |
+| Ya existe `release-window/AAAA-MM-DD` | La publicación verificada de ese día está registrada; las entradas siguientes son no-op. No borrar el tag para repetir una publicación ordinaria. |
 | Producción no sirve la versión tras el deploy | La ventana falla en verificación. NO reintentar a ciegas: revisar el deploy en Vercel y el log del run; recuperar por despacho manual tras entender la causa. |
 
 Ninguna recuperación salta pruebas: siempre reusa el camino completo del
@@ -59,7 +94,7 @@ del runbook Sev-1).
 
 ## Qué NO hace la ventana
 
-- No toca issues ni el tablero: el cierre `Por liberar → Hecho` lo reconcilia
+- No toca issues ni el tablero: el cierre `Por liberar → Done` lo reconcilia
   la sesión ejecutora tras leer el resultado y el tag, con evidencia.
 - No construye desde ramas arbitrarias (solo SHAs de `main`).
 - No escribe datos/seeds productivos; no crea versiones vacías.
@@ -79,7 +114,7 @@ del runbook Sev-1).
 
 ## Primera vez / adopción
 
-1. Mergear este workflow con sus dos revisiones.
+1. Integrar el workflow tras la aprobación de Testing independiente y CI completo en verde.
 2. **Dry-run**: Actions → `release-window` → Run workflow → `dry_run=true`.
    Debe imprimir candidato+versión y "NO se despachó nada".
 3. **Ventana manual real** (bautismo): Run workflow sin dry_run con un

@@ -22,7 +22,7 @@ import {
 } from "../../design-system";
 import { formatDate } from "../../lib/dates";
 import { uid } from "../../lib/ids";
-import { sanitizeMoneyInput, formatMoneyExact } from "../../lib/money";
+import { moneyToCents, sanitizeMoneyInput, formatMoneyExact } from "../../lib/money";
 import { lastPaymentMethodUsed, PURCHASE_PAYMENT_METHOD_LABEL } from "../financial/position";
 import type { PurchasePaymentMethod } from "../../types";
 import { orderAmountCents } from "../../lib/orderMoney";
@@ -40,7 +40,7 @@ import {
   supplyChargeCents,
   planAllocation,
   supplyAvailableQuantity,
-  supplyUnitCostCents,
+  supplyAverageUnitCostCents,
 } from "../../lib/expenses";
 
 export function ExpensesScreen() {
@@ -254,7 +254,7 @@ export function ExpensesScreen() {
               onChange={(e) => setQuantityText(e.target.value.replace(/[^0-9]/g, ""))}
               hint={amountText && Number(quantityText) > 0
                   ? (() => {
-                      const total = Math.round(Number(amountText) * 100);
+                      const total = moneyToCents(Number(amountText));
                       const units = Math.round(Number(quantityText));
                       if (units <= 0) return undefined;
                       const unitCost = Math.floor(total / units);
@@ -325,7 +325,7 @@ function ExpenseCard({ expense, purchases, orders, onEdit }: { expense: LooseExp
         <StatRow label="Importe"><Money exact amount={expense.amount} /></StatRow>
         {isSupply && (
           <StatRow label="Disponible">
-            {supplyAvailableQuantity(expense)} × {formatMoneyExact(supplyUnitCostCents(expense) / 100)}
+            {supplyAvailableQuantity(expense)} × {formatMoneyExact(supplyAverageUnitCostCents(expense) / 100)}
           </StatRow>
         )}
       </div>
@@ -408,7 +408,7 @@ function AssignSheet({ expense, purchases, orders, onClose, onAssign }: {
     return (order?.items ?? []).map((item) => ({ lineId: item.lineId ?? "", name: item.productName, quantity: item.quantity, unitPriceCents: orderAmountCents(item.unitPrice) }));
   }, [kind, purchaseId, orderId, openPurchases, storeOrders]);
 
-  const amountCents = Math.round(Number(amountText) * 100);
+  const amountCents = moneyToCents(Number(amountText));
   const plan = mode === "units" || mode === "value" ? planAllocation(amountCents, targetLines, mode) : [];
 
   const valid = Number.isFinite(amountCents) && amountCents > 0 && amountCents <= pending
@@ -509,7 +509,7 @@ function ConsumeSheet({ expense, orders, onClose, onConsume }: {
   onConsume: (consumption: { id: string; quantity: number; orderId?: string }, description?: string) => Promise<void>;
 }) {
   const available = supplyAvailableQuantity(expense);
-  const unit = supplyUnitCostCents(expense);
+  const unit = supplyAverageUnitCostCents(expense);
   // Estimate uses the SAME cumulative math as the transaction (the charge is
   // recomputed against the fresh document on save).
   const estimateCharge = (q: number) => supplyChargeCents({ id: "__estimate__", at: "", by: "", quantity: q }, expense);

@@ -54,6 +54,52 @@ describe("cdmxMonthKey / monthKeyOf (#129)", () => {
 });
 
 describe("monthlyClose (#129 etapa lista)", () => {
+  it("#568: una entrega convertida a punto no vuelve a sumar venta ni costo del pedido", () => {
+    const converted = order({
+      id: "o-converted",
+      orderStatus: "delivered",
+      convertedToPointId: "s1__mostrador",
+      items: [{ lineId: "l1", productId: "p1", productName: "Reloj", quantity: 2, unitPrice: 1400, subtotal: 2800, cost: 900 }],
+      deliveries: [{
+        id: "d-converted", orderId: "o-converted", storeId: "s1", deliveredAt: "2026-10-14",
+        recordedAt: "2026-10-14T12:00:00.000Z", by: "u1", lines: [{ productId: "p1", quantity: 2 }],
+      }],
+    });
+    const close = monthlyClose(inputs({ month: { year: 2026, month: 10 }, orders: [converted] }));
+    expect(close.salesCents).toBe(0);
+    expect(close.costCents).toBe(0);
+    expect(close.details.sales).toEqual([]);
+    expect(close.details.costs).toEqual([]);
+    expect(close.coverage.deliveredWithoutDate).toEqual([]);
+  });
+
+  it("#568: un pedido legado convertido sin fecha no bloquea cobertura ni vuelve a sumar cobros o posventa", () => {
+    const converted = order({
+      id: "o-converted-legacy",
+      orderStatus: "delivered",
+      convertedToPointId: "s1__mostrador",
+      items: [{ lineId: "l1", productId: "p1", productName: "Reloj", quantity: 1, unitPrice: 500, subtotal: 500, cost: 200 }],
+      incidents: [{
+        id: "i1", productId: "p1", productName: "Reloj", quantity: 1,
+        originalUnitPriceCents: 50000,
+        resolution: { kind: "refund", destination: "refund_pending", saleAdjustmentUnitCents: 50000, refundOwedCents: 50000 },
+        events: [{ id: "e1", kind: "confirmed", at: "2026-11-20T12:00:00.000Z", by: "u1", detail: { refundExecutedCents: 50000 } }],
+      } as unknown as NonNullable<Order["incidents"]>[number]],
+    });
+    const close = monthlyClose(inputs({
+      month: { year: 2026, month: 11 },
+      orders: [converted],
+      paymentsByOrder: { [converted.id]: [payment("pay-converted", 500, "2026-11-20")] },
+    }));
+    expect(close.salesCents).toBe(0);
+    expect(close.costCents).toBe(0);
+    expect(close.collectionsCents).toBe(0);
+    expect(close.coverage.deliveredWithoutDate).toEqual([]);
+    expect(close.coverage.unconfirmedCollections).toEqual([]);
+    expect(close.details.sales).toEqual([]);
+    expect(close.details.collections).toEqual([]);
+  });
+
   it("el caso del contrato: $500 entregados en diciembre con costo $200; cobros en sus meses reales", () => {
     const o = order({
       id: "o1",
@@ -134,6 +180,25 @@ describe("monthlyClose (#129 etapa lista)", () => {
     expect(nov.salesCents).toBe(0);
   });
 
+  it("cierra costos de color en centavos y conserva el costo legítimo de $2,625", () => {
+    const o = order({
+      id: "o_variants",
+      orderStatus: "delivered",
+      items: [
+        { lineId: "gold", productId: "ring", variantId: "v_gold", variantColor: "Dorado", productName: "Anillo Sol", quantity: 1, unitPrice: 40, subtotal: 40, cost: 26.25 },
+        { lineId: "silver", productId: "ring", variantId: "v_silver", variantColor: "Plateado", productName: "Anillo Sol", quantity: 1, unitPrice: 3000, subtotal: 3000, cost: 2625 },
+      ],
+      deliveries: [{
+        id: "d_variants", orderId: "o_variants", storeId: "s1", deliveredAt: "2026-12-05",
+        recordedAt: "2026-12-05T12:00:00.000Z", by: "u1",
+        lines: [{ productId: "ring", variantId: "v_gold", quantity: 1 }, { productId: "ring", variantId: "v_silver", quantity: 1 }],
+      }],
+    });
+    const result = monthlyClose(inputs({ orders: [o] }));
+    expect(result.costCents).toBe(265125);
+    expect(result.details.costs.map((row) => row.amountCents)).toEqual([-2625, -262500]);
+  });
+
   it("un abono registrado ANTES de la entrega es cobro de su mes; la venta espera a la entrega", () => {
     const o = order({
       id: "o_abono",
@@ -165,6 +230,40 @@ describe("monthlyClose (#129 etapa lista)", () => {
     expect(res.collectionsCents).toBe(0);
     expect(res.coverage.unconfirmedCollections).toHaveLength(1);
     expect(res.coverage.unconfirmedCollections[0]).toMatchObject({ amountCents: 15000, paymentId: "anticipo_sin_recibo" });
+    expect(res.coverage.complete).toBe(false);
+  });
+
+  it("#716 conserva en la cola de conciliación un anticipo heredado no fechado de un pedido convertido, fuera de los totales", () => {
+    const converted = order({
+      id: "o_converted_legacy_deposit",
+      orderStatus: "confirmed",
+      convertedToPointId: "s1__mostrador",
+      deposit: 150,
+      items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 500, subtotal: 500 }],
+    });
+    const res = monthlyClose(inputs({
+      month: { year: 2026, month: 11 },
+      orders: [converted],
+      paymentsByOrder: { [converted.id]: [] },
+    }));
+    expect(res.salesCents).toBe(0);
+    expect(res.collectionsCents).toBe(0);
+    expect(res.collectionsByMedium.undatedCents).toBe(15000);
+    expect(res.coverage.unconfirmedCollections).toEqual([
+      expect.objectContaining({
+        orderId: converted.id,
+        paymentId: "anticipo_sin_recibo",
+        amountCents: 15000,
+        convertedOrder: true,
+      }),
+    ]);
+    expect(res.details.excludedCollections).toEqual([
+      expect.objectContaining({
+        orderId: converted.id,
+        amountCents: 15000,
+        cause: expect.stringContaining("conciliación"),
+      }),
+    ]);
     expect(res.coverage.complete).toBe(false);
   });
 
@@ -288,7 +387,7 @@ describe("#456 — detalles trazables y conciliación", () => {
     expect(dec.costCents).toBe(20000);
     // Detalle de ventas: UNA fila con fecha efectiva, folio y producto.
     expect(dec.details.sales).toHaveLength(1);
-    expect(dec.details.sales[0]).toMatchObject({ amountCents: 50000, date: "2026-12-15", productName: "Collar", reference: "#NOV" });
+    expect(dec.details.sales[0]).toMatchObject({ amountCents: 50000, date: "2026-12-15", productName: "Collar", reference: "#DERNOV" });
     expect(dec.details.costs[0]).toMatchObject({ amountCents: -20000, date: "2026-12-15" });
     // Noviembre: sin ventas NI costos; el anticipo SÍ es cobro del mes.
     const nov = monthlyClose({ ...inputs, month: M(2026, 11) });
@@ -394,6 +493,31 @@ describe("#456 — detalles trazables y conciliación", () => {
     });
     expect(close.expensesCents).toBe(1500); // $15 UNA vez
     expect(close.details.expenses).toHaveLength(1);
+  });
+
+  it("el cierre sigue disponible si un suministro consumido trae fecha no serializada y deja el gasto pendiente", () => {
+    const consumedSupply = {
+      id: "sup_consumido",
+      storeId: "s1",
+      amount: 341,
+      date: new Date("2026-12-01T12:00:00.000Z"),
+      category: "supplies",
+      supply: { quantityInitial: 600, consumptions: [{ id: "c1", at: "2026-12-20T12:00:00.000Z", by: "u1", quantity: 1, orderId: "order_nov" }] },
+    } as unknown as LooseExpense;
+    const consumedOrder = order({
+      id: "order_nov",
+      saleExpenses: [{
+        id: "sup_c1", at: "2026-12-20T12:00:00.000Z", by: "u1", amountCents: 57,
+        description: "Bolsas", expenseId: "sup_consumido", supplyConsumptionId: "c1",
+      }],
+    });
+
+    const close = monthlyClose(inputs({ orders: [consumedOrder], expenses: [consumedSupply] }));
+
+    expect(close.expensesCents).toBe(0);
+    expect(close.details.expenses).toHaveLength(0);
+    expect(close.coverage.complete).toBe(false);
+    expect(close.coverage.unreadableExpenses).toEqual([{ expenseId: "sup_consumido", reason: "fecha no interpretable" }]);
   });
 
   it("fixture 6: línea sin costo → la fila de costo NO existe (nunca $0 que infle margen) y el periodo queda marcado parcial", () => {
@@ -653,6 +777,8 @@ describe("monthlyClose + puntos de venta (#524)", () => {
     expect(close.salesCents).toBe(0);
     expect(close.collectionsCents).toBe(40000);
     expect(close.details.collections.some((row) => row.concept.includes("efectivo") || row.concept.includes("Efectivo"))).toBe(true);
+    expect(close.details.collections[0].reference).toBe("Cobro en Mostrador centro · 2026-12-03");
+    expect(close.details.collections[0].reference).not.toContain("cobro_c1");
     const group = close.collectionGroups.find((g) => g.group === "cobros_de_puntos");
     expect(group?.totalCents).toBe(40000);
   });
@@ -674,4 +800,383 @@ describe("monthlyClose + puntos de venta (#524)", () => {
     expect(close.coverage.pointCortesWithoutCost[0].corteId).toBe("corte_x");
     expect(close.costCoverage.partialByMissingCost).toBe(true);
   });
+});
+
+
+// #630 — costos heredados de transición: la mercancía registrada ANTES de la
+// política de costos históricos (#457 regla 4, 1.21.0 · 2026-11-18) acepta su
+// costo de catálogo como base de transición cuando no existe captura
+// histórica; la registrada DESPUÉS conserva la política estricta.
+describe("#630 — base heredada de transición para mercancía previa al hito", () => {
+  const legacyProduct = (overrides: Partial<{ id: string; createdAt: string; cost?: number; variants?: Array<{ id: string; cost?: number }> }> = {}) => ({
+    id: "p_legado",
+    storeId: "s1",
+    createdAt: "2026-10-05T10:00:00.000Z", // ANTES del hito 2026-11-18
+    cost: 80,
+    ...overrides,
+  });
+  const deliveredOrder = (itemCost: number | undefined) => order({
+    id: "o1",
+    orderStatus: "delivered",
+    items: [{ lineId: "l1", productId: "p_legado", productName: "Aro plata", quantity: 1, unitPrice: 150, subtotal: 150, ...(itemCost !== undefined ? { cost: itemCost } : {}) }],
+    deliveries: [{
+      id: "d1", orderId: "o1", storeId: "s1",
+      deliveredAt: "2026-12-10", recordedAt: "2026-12-10T12:00:00.000Z", by: "u1",
+      lines: [{ productId: "p_legado", quantity: 1 }],
+    }],
+  });
+
+  it("pieza anterior al hito sin captura histórica adopta el costo de catálogo ($80) con procedencia visible", () => {
+    const dic = monthlyClose(inputs({
+      month: { year: 2026, month: 12 },
+      orders: [deliveredOrder(undefined)],
+      products: [legacyProduct()],
+    }));
+    // Venta $150 − costo $80 = margen $70: el ejemplo del contrato.
+    expect(dic.salesCents).toBe(15000);
+    expect(dic.costCents).toBe(8000);
+    expect(dic.grossMarginCents).toBe(7000);
+    // Ya no es un pendiente: queda como línea con base heredada, visible.
+    expect(dic.coverage.linesWithoutCost).toHaveLength(0);
+    expect(dic.coverage.linesWithInheritedCost).toEqual([
+      expect.objectContaining({ orderId: "o1", productName: "Aro plata", quantity: 1, unitCost: 80 }),
+    ]);
+    // La cobertura sigue completa y la estimación no es «parcial por costo».
+    expect(dic.coverage.complete).toBe(true);
+    expect(dic.costCoverage.partialByMissingCost).toBe(false);
+    // El detalle explica la base adoptada.
+    const costRow = dic.details.costs.find((row) => row.concept.includes("Aro plata"));
+    expect(costRow).toBeDefined();
+    expect(costRow!.concept).toContain("base heredada de transición");
+    expect(costRow!.evidence).toBe("inherited");
+  });
+
+  it("un costo histórico verificable ($75) NUNCA se sustituye por el catálogo", () => {
+    const dic = monthlyClose(inputs({
+      month: { year: 2026, month: 12 },
+      orders: [deliveredOrder(75)],
+      products: [legacyProduct()],
+    }));
+    expect(dic.costCents).toBe(7500);
+    expect(dic.coverage.linesWithInheritedCost).toHaveLength(0);
+  });
+
+  it("pieza registrada DESPUÉS del hito con costo desconocido NO adopta el catálogo: queda como incidencia", () => {
+    const dic = monthlyClose(inputs({
+      month: { year: 2026, month: 12 },
+      orders: [deliveredOrder(undefined)],
+      products: [legacyProduct({ id: "p_legado", createdAt: "2026-11-25T09:00:00.000Z", cost: 80 })],
+    }));
+    expect(dic.costCents).toBe(0);
+    expect(dic.coverage.linesWithoutCost).toHaveLength(1);
+    expect(dic.coverage.linesWithInheritedCost).toHaveLength(0);
+    expect(dic.costCoverage.partialByMissingCost).toBe(true);
+  });
+
+  it("sin costo de catálogo no hay base que adoptar: el pendiente se conserva (nunca costo cero)", () => {
+    const dic = monthlyClose(inputs({
+      month: { year: 2026, month: 12 },
+      orders: [deliveredOrder(undefined)],
+      products: [legacyProduct({ cost: undefined })],
+    }));
+    expect(dic.costCents).toBe(0);
+    expect(dic.coverage.linesWithoutCost).toHaveLength(1);
+  });
+
+  it("el costo de la variante exacta es la base cuando el diseño vende por color", () => {
+    const o = order({
+      id: "o1",
+      orderStatus: "delivered",
+      items: [{ lineId: "l1", productId: "p_variante", variantId: "v_amatel", productName: "Collar amatl", quantity: 2, unitPrice: 150, subtotal: 300 }],
+      deliveries: [{
+        id: "d1", orderId: "o1", storeId: "s1",
+        deliveredAt: "2026-12-10", recordedAt: "2026-12-10T12:00:00.000Z", by: "u1",
+        lines: [{ productId: "p_variante", variantId: "v_amatel", quantity: 2 }],
+      }],
+    });
+    const dic = monthlyClose(inputs({
+      month: { year: 2026, month: 12 },
+      orders: [o],
+      products: [{
+        id: "p_variante", storeId: "s1", createdAt: "2026-10-05T10:00:00.000Z",
+        variants: [{ id: "v_amatel", cost: 60 }, { id: "v_jade", cost: 90 }],
+      }],
+    }));
+    expect(dic.costCents).toBe(12000); // 2 × $60 de SU variante
+    expect(dic.coverage.linesWithInheritedCost).toEqual([
+      expect.objectContaining({ productName: "Collar amatl", quantity: 2, unitCost: 60 }),
+    ]);
+  });
+});
+
+describe("#630 r2 — la base adoptada se congela (hallazgo Testing)", () => {
+  const legacyProduct = (overrides: Partial<{ createdAt: string; cost?: number; variants?: Array<{ id: string; cost?: number }> }> = {}) => ({
+    id: "p_legado",
+    storeId: "s1",
+    createdAt: "2026-10-05T10:00:00.000Z", // ANTES del hito 2026-11-18
+    cost: 80,
+    ...overrides,
+  });
+  const deliveredOrder = (itemCost: number | undefined) => order({
+    id: "o1",
+    orderStatus: "delivered",
+    items: [{ lineId: "l1", productId: "p_legado", productName: "Aro plata", quantity: 1, unitPrice: 150, subtotal: 150, ...(itemCost !== undefined ? { cost: itemCost } : {}) }],
+    deliveries: [{
+      id: "d1", orderId: "o1", storeId: "s1",
+      deliveredAt: "2026-12-10", recordedAt: "2026-12-10T12:00:00.000Z", by: "u1",
+      lines: [{ productId: "p_legado", quantity: 1 }],
+    }],
+  });
+
+  it("editar el costo de catálogo DESPUÉS de adoptar no altera el costo histórico del cierre", () => {
+    // La venta ya fue reconocida con base $80; el catálogo se editó a $100.
+    const dic = monthlyClose(inputs({
+      month: { year: 2026, month: 12 },
+      orders: [deliveredOrder(undefined)],
+      products: [legacyProduct({ cost: 100 })],
+      adoptedCostBases: [{ productId: "p_legado", unitCost: 80 }],
+    }));
+    expect(dic.costCents).toBe(8000); // no 10000
+    expect(dic.coverage.linesWithInheritedCost[0].unitCost).toBe(80);
+  });
+
+  it("la base congelada aplica por variante con su propia clave", () => {
+    const orderVariant = order({
+      id: "o2",
+      orderStatus: "delivered",
+      items: [{ lineId: "l1", productId: "p_legado", variantId: "v_cafe", productName: "Bolso café", quantity: 1, unitPrice: 150, subtotal: 150 }],
+      deliveries: [{
+        id: "d2", orderId: "o2", storeId: "s1",
+        deliveredAt: "2026-12-10", recordedAt: "2026-12-10T12:00:00.000Z", by: "u1",
+        lines: [{ productId: "p_legado", variantId: "v_cafe", quantity: 1 }],
+      }],
+    });
+    const dic = monthlyClose(inputs({
+      month: { year: 2026, month: 12 },
+      orders: [orderVariant],
+      products: [legacyProduct({ cost: 100, variants: [{ id: "v_cafe", cost: 100 }] })],
+      adoptedCostBases: [{ productId: "p_legado", variantId: "v_cafe", unitCost: 60 }],
+    }));
+    expect(dic.costCents).toBe(6000);
+    expect(dic.coverage.linesWithInheritedCost[0]).toMatchObject({ productId: "p_legado", variantId: "v_cafe", unitCost: 60 });
+  });
+
+  it("sin base adoptada sigue el catálogo vigente: la adopción queda pendiente de sellar", () => {
+    const dic = monthlyClose(inputs({
+      month: { year: 2026, month: 12 },
+      orders: [deliveredOrder(undefined)],
+      products: [legacyProduct({ cost: 100 })],
+      adoptedCostBases: [],
+    }));
+    expect(dic.costCents).toBe(10000);
+    expect(dic.coverage.linesWithInheritedCost[0].unitCost).toBe(100);
+  });
+});
+
+// #631 — cobros del periodo por MEDIO: lo que Fer coteja contra su estado de
+// cuenta. Los «Fecha por confirmar» quedan fuera del cotejo, visibles.
+describe("#631 — cobros por medio para la conciliación", () => {
+  it("efectivo y transferencia separados; sin fecha fuera del cotejo", () => {
+    const o = order({ id: "o1", orderStatus: "delivered", items: [], deliveries: [] });
+    const dic = monthlyClose(inputs({
+      month: { year: 2026, month: 12 },
+      orders: [o],
+      paymentsByOrder: {
+        o1: [
+          payment("pay_cash", 300, "2026-12-05"),
+          { ...payment("pay_tr", 600, "2026-12-10"), method: "transfer" },
+          payment("pay_nodate", 170),
+        ],
+      },
+    }));
+    expect(dic.collectionsByMedium).toEqual({ cashCents: 30000, transferCents: 60000, undatedCents: 17000, adjustmentsCents: 0 });
+  });
+});
+
+describe("#631 r2 — ajustes correctivos en el desglose por medio", () => {
+  const M = (y: number, m: number) => ({ year: y, month: m });
+  const NOV = M(2026, 11);
+  const baseOrder = (): Order => ({
+    id: "order_adj", storeId: "s1", customerId: "c1",
+    items: [], deposit: 0, orderStatus: "confirmed", paymentStatus: "partial",
+    createdAt: "", updatedAt: "",
+  } as unknown as Order);
+
+  it("un ajuste con fecha y medio conocido participa FIRMADO en el desglose por medio", () => {
+    const close = monthlyClose({
+      storeId: "s1", month: NOV,
+      orders: [baseOrder()],
+      paymentsByOrder: {
+        order_adj: [
+          { id: "p1", orderId: "order_adj", storeId: "s1", date: "2026-11-05", method: "transfer", kind: "payment", amount: 6000, createdAt: "", createdBy: "u1" },
+          { id: "a1", orderId: "order_adj", storeId: "s1", date: "2026-11-06", method: "transfer", kind: "adjustment", amount: -1500, createdAt: "", createdBy: "u1" },
+          { id: "a2", orderId: "order_adj", storeId: "s1", date: "2026-11-06", method: "cash", kind: "adjustment", amount: -500, createdAt: "", createdBy: "u1" },
+        ],
+      },
+      expenses: [],
+    });
+    // El cotejo por medio debe explicar el total: 6000 − 1500 transfer, −500 efectivo.
+    expect(close.collectionsByMedium).toEqual({ cashCents: -50000, transferCents: 450000, undatedCents: 0, adjustmentsCents: 0 });
+    expect(close.collectionsCents).toBe(400000);
+  });
+
+  it("un ajuste sin medio conocible queda reportado aparte, nunca oculto en un medio", () => {
+    const close = monthlyClose({
+      storeId: "s1", month: NOV,
+      orders: [baseOrder()],
+      paymentsByOrder: {
+        order_adj: [
+          { id: "p1", orderId: "order_adj", storeId: "s1", date: "2026-11-05", method: "cash", kind: "payment", amount: 3000, createdAt: "", createdBy: "u1" },
+          { id: "a1", orderId: "order_adj", storeId: "s1", date: "2026-11-06", method: "unknown", kind: "adjustment", amount: -1500, createdAt: "", createdBy: "u1" },
+        ],
+      },
+      expenses: [],
+    });
+    expect(close.collectionsByMedium).toEqual({ cashCents: 300000, transferCents: 0, undatedCents: 0, adjustmentsCents: -150000 });
+    expect(close.collectionsCents).toBe(150000);
+
+  });
+});
+
+describe("historical financial regularizations", () => {
+  const month = { year: 2026, month: 11 };
+  const legacy = order({ id: "legacy-1", orderStatus: "delivered" });
+  const recognized = {
+    id: "s1__2026-11__legacy-1", storeId: "s1", periodKey: "2026-11", orderId: legacy.id,
+    kind: "historical_delivery" as const, salesCents: 12000, costCents: 3800,
+    createdAt: "2026-12-07T20:00:00Z", createdBy: "owner", evidenceRef: "audit-1",
+  };
+  const bridge = order({
+    id: "bridge-1", orderStatus: "cancelled",
+    items: [{ productId: "p1", productName: "Pulsera", quantity: 2, unitPrice: 80, subtotal: 160, cost: 30 }],
+    deliveries: [{
+      id: "delivery-1", orderId: "bridge-1", storeId: "s1", deliveredAt: "2026-11-18",
+      recordedAt: "2026-11-18T20:00:00Z", by: "owner", lines: [{ productId: "p1", quantity: 2 }],
+    }],
+  });
+  const excluded = {
+    ...recognized, id: "s1__2026-11__bridge-1", orderId: bridge.id, kind: "stock_transfer" as const,
+    salesCents: -8000, costCents: -3000, baselineSalesCents: 16000, baselineCostCents: 6000,
+  };
+
+  it("recognizes a month without a day and excludes only the corroborated transfer", () => {
+    const data = inputs({ month, orders: [legacy, bridge], paymentsByOrder: { [legacy.id]: [payment("p-1", 120, "2026-11-15")] } });
+    const result = monthlyClose({ ...data, historicalAdjustments: [recognized, excluded] });
+    expect(result).toMatchObject({ salesCents: 20000, costCents: 6800, collectionsCents: 12000 });
+    expect(result.coverage.deliveredWithoutDate).toHaveLength(0);
+    expect(result.details.sales).toContainEqual(expect.objectContaining({ date: "2026-11", sourceId: recognized.id, amountCents: 12000 }));
+    expect(result.details.costs.reduce((sum, row) => sum + row.amountCents, 0)).toBe(-6800);
+    expect(result.details.collections).toEqual(monthlyClose(data).details.collections);
+  });
+
+  it("rejects duplicates and changes in the underlying records without fabricating a sale", () => {
+    const data = inputs({ month, orders: [legacy, bridge] });
+    const result = monthlyClose({ ...data, historicalAdjustments: [recognized, recognized, { ...excluded, baselineSalesCents: 9000 }] });
+    expect(result.salesCents).toBe(16000);
+    expect(result.coverage.complete).toBe(false);
+    expect(result.coverage.unreadableData.map((entry) => entry.orderId)).toEqual([legacy.id, bridge.id]);
+    const dated = { ...bridge, id: legacy.id, orderStatus: "delivered" as const };
+    const withDelivery = monthlyClose({ ...data, orders: [dated], historicalAdjustments: [recognized] });
+    expect(withDelivery.salesCents).toBe(16000);
+    expect(withDelivery.coverage.complete).toBe(false);
+    expect(monthlyClose({ ...data, month: { year: 2026, month: 12 }, historicalAdjustments: [recognized, excluded] }).salesCents).toBe(0);
+  });
+});
+
+describe("monthly close by full settlement", () => {
+  const policy = { startsIn: "2026-11", orders: {}, expenses: {}, retainedCosts: {} };
+  const month = { year: 2026, month: 11 };
+  const settled = order({
+    id: "order-paid1", orderStatus: "ready",
+    items: [{ productName: "Pieza archivada", productId: "archived", quantity: 1, subtotal: 300, unitPrice: 300, cost: 100 }],
+  });
+  const outside = { ...settled, id: "order-paid2", orderStatus: "delivered" as const };
+  const cancelled = { ...settled, id: "order-canc1", orderStatus: "cancelled" as const };
+  const receipt = (o: Order, id: string, amount: number, date: string, method: OrderPayment["method"] = "cash"): OrderPayment => ({
+    orderId: o.id, storeId: "s1", id, amount, amountCents: amount * 100, date, method,
+    kind: "payment", createdBy: "u1", createdAt: date,
+  });
+  it("reconciles cash, sales, costs and receivables without using delivery dates", () => {
+    const result = monthlyClose(inputs({
+      month, orders: [settled, outside, cancelled], settlementEvidence: policy,
+      paymentsByOrder: {
+        [settled.id]: [receipt(settled, "one", 100, "2026-10-10"), receipt(settled, "two", 200, "2026-11-30", "transfer")],
+        [outside.id]: [receipt(outside, "three", 100, "2026-11-29"), receipt(outside, "four", 200, "2026-12-01")],
+        [cancelled.id]: [receipt(cancelled, "five", 100, "2026-11-30")],
+      },
+    }));
+    expect(result).toMatchObject({
+      salesCents: 30000, costCents: 10000, collectionsCents: 40000,
+      settlement: { advanceCents: 10000, receivablesCents: 20000, refundExposureCents: 10000 },
+      coverage: { deliveredWithoutDate: [], complete: true },
+    });
+    expect(result.details.sales.map((row) => row.orderId)).toEqual([settled.id]);
+    expect(result.details.costs.map((row) => row.orderId)).toEqual([settled.id]);
+  });
+
+  it("allocates a documented legacy receipt only while it has no separate receipt", () => {
+    const old = { ...settled, orderStatus: "delivered" as const, paymentStatus: "paid" as const, deposit: 300 };
+    const base = inputs({
+      month, orders: [old],
+      settlementEvidence: { ...policy, orders: {
+        [old.id]: { kind: "legacy_receipt", date: "2026-11-01", amountCents: 29500,
+          legacyCents: 30000, orderCents: 30000, method: "transfer", sourceRef: "transfer agrupada" },
+      } },
+    });
+    const verified = monthlyClose(base);
+    expect(verified).toMatchObject({ collectionsCents: 29500, salesCents: 0, collectionsByMedium: { undatedCents: 500 } });
+    expect(verified.details.collections[0].concept).toContain("transfer agrupada");
+    const duplicate = monthlyClose({ ...base, paymentsByOrder: { [old.id]: [receipt(old, "new", 295, "2026-11-01")] } });
+    expect(duplicate.collectionsCents).toBe(29500);
+    expect(duplicate.coverage.complete).toBe(false);
+  });
+
+  it("keeps an order with a documented unpaid remainder out of sales, as an advance that does not block the close", () => {
+    const old = { ...settled, orderStatus: "delivered" as const, paymentStatus: "paid" as const, deposit: 300 };
+    const close = monthlyClose(inputs({
+      month, orders: [old],
+      settlementEvidence: { ...policy, orders: { [old.id]: {
+        kind: "legacy_receipt", date: "2026-11-01", amountCents: 29500, unsettledCents: 500, method: "transfer",
+        sourceRef: "transfer agrupada", legacyCents: 30000, orderCents: 30000,
+      } } },
+    }));
+    // No sale and no cost until the order is really settled; the money received is an advance; the balance stays open.
+    expect(close).toMatchObject({
+      salesCents: 0, costCents: 0, collectionsCents: 29500,
+      settlement: { advanceCents: 29500, receivablesCents: 500 }, coverage: { complete: true, unreadableData: [] },
+    });
+    expect(close.details.sales).toEqual([]);
+    expect(close.collectionsByMedium.undatedCents).toBe(0);
+    // Without the documented remainder the same charge is incomplete evidence: visible and blocking.
+    expect(monthlyClose(inputs({
+      month, orders: [old],
+      settlementEvidence: { ...policy, orders: { [old.id]: {
+        kind: "legacy_receipt", date: "2026-11-01", amountCents: 29500, method: "transfer", legacyCents: 30000, orderCents: 30000,
+      } } },
+    }))).toMatchObject({ salesCents: 0, coverage: { complete: false } });
+  });
+});
+
+it("keeps cash-only reconciliation outstanding without blocking a proven operating close", () => {
+  const month = { year: 2026, month: 11 };
+  const legacy = order({ id: "order-paid5", orderStatus: "delivered", paymentStatus: "paid", deposit: 100,
+    items: [{ productName: "Pieza", quantity: 1, subtotal: 100, unitPrice: 100, cost: 30 }],
+  });
+  const evidence = {
+    startsIn: "2026-11",
+    orders: { [legacy.id]: { kind: "settled" as const, date: "2026-11", orderCents: 10000, legacyCents: 10000 } },
+    retainedCosts: {}, expenses: {},
+    pending: [{ period: "2026-11", reference: "corte-1", reason: "Falta el cobro fechado", scope: "collections" as const }],
+  };
+  const close = monthlyClose(inputs({ month, orders: [legacy], settlementEvidence: evidence }));
+  expect(close).toMatchObject({
+    salesCents: 10000, collectionsCents: 0, coverage: { complete: true },
+    settlement: { reconciliationNotes: [{ reference: "corte-1", reason: "Falta el cobro fechado" }] },
+  });
+  expect(close.coverage.unconfirmedCollections).toHaveLength(1);
+
+  const withoutSettlement = monthlyClose(inputs({
+    month, orders: [legacy], settlementEvidence: { ...evidence, orders: {} },
+  }));
+  expect(withoutSettlement).toMatchObject({ salesCents: 0, coverage: { complete: false } });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProductStockUpdate } from "./inventory";
+import { orderAmountCents } from "./orderMoney";
 import {
   allocateCents,
   effectiveSaleExpenseCents,
@@ -33,7 +34,7 @@ describe("purchase acquisition costs", () => {
     const result = purchaseInventoryUpdates(products, base);
     expect(result.costAllocations).toEqual([{ lineId: "line", merchandiseCents: 70000, supplierAdjustmentCents: 0, sourcingExpenseCents: 4400, saleExpenseCents: 0, totalCents: 74400 }]);
     expect(result.stockUpdates.get("ring")!.quantityOnHand).toBe(80);
-    expect(result.stockUpdates.get("ring")!.cost).toBeCloseTo(744 / 70, 10);
+    expect(result.stockUpdates.get("ring")!.cost).toBe(10.628571428571429);
     expect(base.lines[0].unitCost).toBe(10);
   });
   it("assigns all cents exactly, with stable ties independent of line order", () => {
@@ -43,6 +44,14 @@ describe("purchase acquisition costs", () => {
     expect(result.filter((value) => value === 63)).toHaveLength(60);
     expect(result.filter((value) => value === 62)).toHaveLength(10);
     expect(allocateCents(4400, [...weights].reverse()).reverse()).toEqual(result);
+  });
+  it("uses the canonical decimal conversion rule for purchase amounts", () => {
+    const purchaseWithHalfCent: Purchase = {
+      ...base,
+      lines: [{ ...base.lines[0], quantity: 1, unitCost: 1.005 }],
+    };
+
+    expect(purchaseCostAllocation(purchaseWithHalfCent)[0].merchandiseCents).toBe(101);
   });
   it("allocates 150 pesos of supplier shipping across 100 pieces", () => {
     const purchase: Purchase = { ...base, sourcingExpenses: [], tickets: [{ id: "one", shipping: 150, totalConfirmed: 1150 }], lines: [{ ...base.lines[0], quantity: 100 }] };
@@ -70,8 +79,11 @@ describe("purchase acquisition costs", () => {
   });
   it("rejects invalid quantities, duplicate line identities and excessive discounts", () => {
     expect(() => purchaseCostAllocation({ ...base, lines: [{ ...base.lines[0], quantity: 0 }] })).toThrow(/cantidad/);
+    expect(() => purchaseCostAllocation({ ...base, lines: [{ ...base.lines[0], quantity: 1.5 }] })).toThrow(/cantidad/);
     expect(() => purchaseCostAllocation({ ...base, lines: [...base.lines, ...base.lines] })).toThrow(/repetidos/);
     expect(() => purchaseCostAllocation({ ...base, tickets: [{ id: "one", totalConfirmed: 0, discount: 701 }] })).toThrow(/descuento/);
+    expect(() => purchaseCostAllocation({ ...base, lines: [{ ...base.lines[0], unitCost: -1 }] })).toThrow(/importes/);
+    expect(() => purchaseCostAllocation({ ...base, lines: [{ ...base.lines[0], unitCost: Number.MAX_SAFE_INTEGER }] })).toThrow(/importes/);
   });
   it("allocates discounts and extra tax by product value without negative cheap-item costs", () => {
     const purchase: Purchase = {
@@ -122,7 +134,7 @@ describe("purchase sale expenses (FER-02)", () => {
     // The inventory cost ignores sale expenses: no double count with FER-03.
     expect(allocation[0].totalCents).toBe(74400);
     const result = purchaseInventoryUpdates(products, saleTrip);
-    expect(result.stockUpdates.get("ring")!.cost).toBeCloseTo(744 / 70, 10);
+    expect(result.stockUpdates.get("ring")!.cost).toBe(10.628571428571429);
     // What reception persists is the allocation snapshot the reports read.
     const persisted: Purchase = { ...saleTrip, costAllocations: allocation };
     expect(purchaseSaleExpenseTotalCents(persisted)).toBe(2500);
@@ -252,9 +264,22 @@ describe("#124 recepción por color exacto", () => {
     const gold = update!.variants.find((v) => v.id === "v_gold")!;
     const silver = update!.variants.find((v) => v.id === "v_silver")!;
     expect(gold.quantityOnHand).toBe(4); // 2 + 2
-    expect(gold.cost).toBeCloseTo((2 * 110 + 2 * 120) / 4, 6); // ponderado del COLOR
+    expect(gold.cost).toBe(115); // ponderado del COLOR
     expect(silver.quantityOnHand).toBe(1); // intacto
     expect(silver.cost).toBe(90);
+  });
+
+  it("recibir costo con centavos conserva la unidad en pesos del color", () => {
+    const result = purchaseInventoryUpdates(
+      [design({ variants: [
+        { id: "v_gold", color: "Dorado", cost: 0, quantityOnHand: 0, createdAt: "", updatedAt: "" },
+        { id: "v_silver", color: "Plateado", cost: 2625, quantityOnHand: 0, createdAt: "", updatedAt: "" },
+      ] })],
+      purchase([{ variantId: "v_gold", quantity: 1, unitCost: 26.25 }])
+    );
+    const variants = result.variantUpdates!.get("d1")!.variants;
+    expect(variants.find((variant) => variant.id === "v_gold")!.cost).toBe(26.25);
+    expect(variants.find((variant) => variant.id === "v_silver")!.cost).toBe(2625);
   });
 
   it("líneas mixtas: el diseño sin color sigue a nivel producto y las de color a nivel color", () => {
@@ -312,6 +337,152 @@ describe("#124 H2/H3 — hallazgos de revisión", () => {
     // path keeps unitCost.
     const legacy = purchaseInventoryUpdates([design({})], purchase);
     const gold = legacy.variantUpdates?.get("d1")?.variants.find((v) => v.id === "v_gold")!;
-    expect(gold.cost).toBeCloseTo((2 * 110 + 1 * 100) / 3, 6);
+    expect(gold.cost).toBe(106.66666666666667);
+  });
+});
+
+describe("#461 recepción por combinación color × talla", () => {
+  const design = (overrides: Partial<import("../types").Product>): import("../types").Product =>
+    ({
+      id: "d1", storeId: "s1", name: "Anillo Sol", sku: "SOL", category: "jewelry", isPublic: true, status: "published",
+      cost: 100,
+      variants: [
+        {
+          id: "v_gold", color: "Dorado", skuSuffix: "D", sku: "SOL-D", photos: [], createdAt: "", updatedAt: "",
+          sizes: [
+            { id: "s6", size: "6", skuSuffix: "6", sku: "SOL-D-6", cost: 110, quantityOnHand: 2, createdAt: "", updatedAt: "" },
+            { id: "s7", size: "7", skuSuffix: "7", sku: "SOL-D-7", cost: 111, quantityOnHand: 1, createdAt: "", updatedAt: "" },
+          ],
+        },
+        { id: "v_silver", color: "Plateado", skuSuffix: "P", sku: "SOL-P", cost: 90, quantityOnHand: 1, photos: [], createdAt: "", updatedAt: "" },
+      ],
+      createdAt: "", updatedAt: "",
+      ...overrides,
+    }) as import("../types").Product;
+
+  const purchase = (lines: Array<Partial<import("../types").PurchaseLine>>): import("../types").Purchase =>
+    ({
+      id: "p1", storeId: "s1", supplierId: "sup", supplierName: "Proveedor",
+      lines: lines.map((l, i) => ({ lineId: `l${i}`, productId: "d1", name: "Anillo Sol", quantity: 1, unitCost: 100, ...l })) as import("../types").Purchase["lines"],
+      createdAt: "", updatedAt: "",
+    }) as import("../types").Purchase;
+
+  const sizeOf = (result: ReturnType<typeof purchaseInventoryUpdates>, variantId: string, sizeId: string) =>
+    result.variantUpdates?.get("d1")?.variants.find((v) => v.id === variantId)!.sizes!.find((s) => s.id === sizeId)!;
+
+  it("una línea con talla ajusta SOLO esa combinación: existencia y costo ponderado de la combinación", () => {
+    const result = purchaseInventoryUpdates([design({})], purchase([{ variantId: "v_gold", variantSizeId: "s6", quantity: 2, unitCost: 120 }]));
+    expect(result.stockUpdates.size).toBe(0); // nada a nivel diseño
+    const s6 = sizeOf(result, "v_gold", "s6");
+    const s7 = sizeOf(result, "v_gold", "s7");
+    expect(s6.quantityOnHand).toBe(4); // 2 + 2: SOLO su estante
+    expect(s6.cost).toBe(115); // ponderado de la COMBINACIÓN
+    expect(s7.quantityOnHand).toBe(1); // intacto
+    expect(s7.cost).toBe(111);
+    // el nivel del color sigue derivado: la recepción no lo escribe
+    expect(result.variantUpdates?.get("d1")?.variants.find((v) => v.id === "v_gold")!.quantityOnHand).toBeUndefined();
+    // el color sin tallas sigue intacto
+    expect(result.variantUpdates?.get("d1")?.variants.find((v) => v.id === "v_silver")!.quantityOnHand).toBe(1);
+  });
+
+  it("H2 por talla: línea con color SIN talla sobre un color CON tallas falla cerrado nombrando el producto", () => {
+    expect(() => purchaseInventoryUpdates([design({})], purchase([{ variantId: "v_gold" }]))).toThrow(/Elige la talla comprada de Anillo Sol/);
+  });
+
+  it("talla desaparecida del color: falla cerrado", () => {
+    expect(() => purchaseInventoryUpdates([design({})], purchase([{ variantId: "v_gold", variantSizeId: "ghost" }]))).toThrow(/ya no existe/);
+  });
+
+  it("líneas mixtas: combinación a su estante y color sin tallas a nivel color", () => {
+    const result = purchaseInventoryUpdates([design({})], purchase([
+      { variantId: "v_gold", variantSizeId: "s6", quantity: 1, unitCost: 100 },
+      { variantId: "v_silver", quantity: 1, unitCost: 95 },
+    ]));
+    expect(sizeOf(result, "v_gold", "s6").quantityOnHand).toBe(3);
+    const silver = result.variantUpdates?.get("d1")?.variants.find((v) => v.id === "v_silver")!;
+    expect(silver.quantityOnHand).toBe(2);
+    expect(silver.cost).toBe(92.5);
+  });
+
+  it("dos tallas del mismo color en la MISMA compra: ambos estantes reciben (acumulación por producto)", () => {
+    const result = purchaseInventoryUpdates([design({})], purchase([
+      { variantId: "v_gold", variantSizeId: "s6", quantity: 2, unitCost: 100 },
+      { variantId: "v_gold", variantSizeId: "s7", quantity: 1, unitCost: 105 },
+    ]));
+    expect(sizeOf(result, "v_gold", "s6").quantityOnHand).toBe(4);
+    expect(sizeOf(result, "v_gold", "s7").quantityOnHand).toBe(2);
+  });
+
+  it("dos colores del mismo diseño en la MISMA compra: ambos reciben (regresión de acumulación preexistente)", () => {
+    const plain = design({
+      variants: [
+        { id: "v_a", color: "Dorado", skuSuffix: "D", sku: "SOL-D", cost: 110, quantityOnHand: 2, photos: [], createdAt: "", updatedAt: "" },
+        { id: "v_b", color: "Plateado", skuSuffix: "P", sku: "SOL-P", cost: 90, quantityOnHand: 1, photos: [], createdAt: "", updatedAt: "" },
+      ],
+    });
+    const result = purchaseInventoryUpdates([plain], purchase([
+      { variantId: "v_a", quantity: 2, unitCost: 100 },
+      { variantId: "v_b", quantity: 1, unitCost: 95 },
+    ]));
+    expect(result.variantUpdates?.get("d1")?.variants.find((v) => v.id === "v_a")!.quantityOnHand).toBe(4);
+    expect(result.variantUpdates?.get("d1")?.variants.find((v) => v.id === "v_b")!.quantityOnHand).toBe(2);
+  });
+  it("rechaza el costo desconocido en vez de recibirlo como cero", () => {
+    expect(() => purchaseInventoryUpdates([design({})], purchase([{ variantId: "v_gold", unitCost: undefined }]))).toThrow(/costo .*desconocido/i);
+  });
+
+  it("conserva al centavo el costo de la compra al repartirlo entre las piezas de una variante", () => {
+    const product = design({
+      storeId: base.storeId,
+      cost: 0,
+      variants: [{ id: "v_gold", color: "Dorado", cost: 0, quantityOnHand: 0, photos: [], createdAt: "", updatedAt: "" }],
+    });
+    const purchaseWithShipping: import("../types").Purchase = {
+      ...base,
+      lines: [{ ...base.lines[0], productId: "d1", variantId: "v_gold" }],
+    };
+
+    const result = purchaseInventoryUpdates([product], purchaseWithShipping);
+    const variantCost = result.variantUpdates!.get("d1")!.variants[0].cost!;
+
+    // Oráculo manual: 70 × $10 + $44 de envío = $744.00 = 74,400 centavos.
+    expect(result.costAllocations!.reduce((sum, line) => sum + line.totalCents, 0)).toBe(74400);
+    expect(orderAmountCents(variantCost, 70)).toBe(74400);
+  });
+
+  it("reconcilia compra con descuento, impuesto, envío y dos tallas hasta sus centavos landed", () => {
+    const sizedDesign = design({
+      storeId: base.storeId,
+      cost: 0,
+      variants: [{
+        id: "v_gold", color: "Dorado", cost: 0, quantityOnHand: undefined, photos: [], createdAt: "", updatedAt: "",
+        sizes: [
+          { id: "s6", size: "6", sku: "SOL-D-6", cost: 0, quantityOnHand: 0, createdAt: "", updatedAt: "" },
+          { id: "s7", size: "7", sku: "SOL-D-7", cost: 0, quantityOnHand: 0, createdAt: "", updatedAt: "" },
+        ],
+      }],
+    });
+    const purchaseWithAdjustments: import("../types").Purchase = {
+      ...base,
+      subtotal: 42.01,
+      totalConfirmed: 46.05,
+      tickets: [{ id: "one", supplierName: "Proveedor", totalConfirmed: 46.05, discount: 1.01, tax: 2.03, shipping: 3.02 }],
+      lines: [
+        { ...base.lines[0], lineId: "size-6", productId: "d1", variantId: "v_gold", variantSizeId: "s6", quantity: 2, unitCost: 10.01 },
+        { ...base.lines[0], lineId: "size-7", productId: "d1", variantId: "v_gold", variantSizeId: "s7", quantity: 3, unitCost: 7.33 },
+      ],
+      sourcingExpenses: [{ id: "trip", category: "sourcing_transport", amount: 4.05 }],
+    };
+
+    const result = purchaseInventoryUpdates([sizedDesign], purchaseWithAdjustments);
+    const byLine = result.costAllocations!.map((allocation) => allocation.totalCents);
+    const s6 = result.variantUpdates!.get("d1")!.variants[0].sizes!.find((size) => size.id === "s6")!;
+    const s7 = result.variantUpdates!.get("d1")!.variants[0].sizes!.find((size) => size.id === "s7")!;
+
+    // Manual oracle: ticket $46.05 plus $4.05 trip expense = $50.10 landed.
+    expect(byLine).toEqual([2334, 2676]);
+    expect(byLine[0] + byLine[1]).toBe(5010);
+    expect(orderAmountCents(s6.cost!, 2)).toBe(2334);
+    expect(orderAmountCents(s7.cost!, 3)).toBe(2676);
   });
 });

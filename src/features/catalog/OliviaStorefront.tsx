@@ -1,12 +1,13 @@
 import { publicAvailabilitySignal } from "../../lib/publicAvailability";
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 // Scoped editorial styles travel with the storefront chunk, not the shared barrel.
 import "../../design-system/olivia.css";
 import "../../design-system/olivia-editorial.css";
 import { Button, Badge, EmptyState, SkeletonCard, ProductImage, ProductGallery, TextField, SelectField, OLIVIA_BRAND } from "../../design-system";
-import { loadPublicStore, loadPublicCatalogSummary, loadPublicProduct, PublicCatalogNotFoundError, PublicCatalogUnpublishedError, type PublicStore, type PublicCatalog, type PublicProductSummary, type PublicProductDetail } from "../../app/firebase/publicCatalog";
+import { loadPublicStore, loadPublicCatalogSummary, loadPublicProduct, PublicCatalogNotFoundError, PublicCatalogUnpublishedError, PublicProductNotFoundError, type PublicStore, type PublicCatalog, type PublicProductSummary, type PublicProductDetail } from "../../app/firebase/publicCatalog";
 import { navigate, type RouteMatch } from "../../lib/router";
+import { normalizeCatalogText } from "../../lib/catalogText";
 import { publicPrice } from "../../lib/money";
 import { createStorefrontBuyUrl, createStorefrontContactUrl, createStorefrontResaleUrl } from "../../lib/whatsapp";
 import { OLIVIA_CONTENT } from "../../lib/oliviaContent";
@@ -30,9 +31,6 @@ function isSoldOut(product: Pick<PublicProductSummary, "availability" | "stockSi
   return publicAvailabilitySignal(product, store.type) === "agotado";
 }
 
-function normalizeCatalogText(value: string) {
-  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("es-MX");
-}
 
 // Keep the catalog alive across category/product routes: two reads per visit,
 // then only the detail document when opening a piece. No global/stale cache.
@@ -132,6 +130,7 @@ function StoreView({ store, catalog, focusCategory, editing, patchStorefront, pa
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState("featured");
   const [finishFilter, setFinishFilter] = useState("");
+  const previousFocusCategory = useRef(focusCategory);
   const sf = store.storefront ?? {};
   const hasHeroBanner = !!(sf.hero?.imageUrl || sf.hero?.mobileImageUrl);
   const heroProduct = catalog?.products
@@ -141,7 +140,12 @@ function StoreView({ store, catalog, focusCategory, editing, patchStorefront, pa
   const slug = store.slug;
   const priceLabel = store.priceTiers?.find((tier) => tier.id === store.defaultTierId)?.label || "Precio";
   const category = catalog?.categories.find((item) => item.slug === focusCategory);
-  useEffect(() => { setQuery(""); setFinishFilter(""); }, [focusCategory]);
+  useEffect(() => {
+    if (previousFocusCategory.current === focusCategory) return;
+    previousFocusCategory.current = focusCategory;
+    setQuery("");
+    setFinishFilter("");
+  }, [focusCategory]);
   const finishOptions = useMemo(() => {
     const visibleFinishes = (catalog?.products ?? [])
       .filter((product) => (!category || product.categoryIds?.includes(category.id)) && ((sf.showSoldOut ?? true) || !isSoldOut(product, store)))
@@ -262,12 +266,16 @@ function ProductCard({ p, slug }: { p: PublicProductSummary; slug: string }) {
 function ProductView({ initialStore, productSlug }: { initialStore: PublicStore; productSlug: string }) {
   const [product, setProduct] = useState<PublicProductDetail | null>(null);
   const [store, setStore] = useState(initialStore);
-  const [failed, setFailed] = useState(false);
+  const [loadError, setLoadError] = useState<"missing" | "failed" | null>(null);
   useEffect(() => {
     let cancelled = false;
     loadPublicProduct(initialStore.slug, productSlug, initialStore).then((next) => {
       if (!cancelled) { setProduct(next.product); setStore(next.store); }
-    }).catch(() => { if (!cancelled) setFailed(true); });
+    }).catch((error) => {
+      if (!cancelled) {
+        setLoadError(error instanceof PublicProductNotFoundError || (typeof error === "object" && error !== null && "name" in error && error.name === "PublicProductNotFoundError") ? "missing" : "failed");
+      }
+    });
     return () => { cancelled = true; };
   }, [initialStore, productSlug]);
   useSeo({
@@ -277,7 +285,10 @@ function ProductView({ initialStore, productSlug }: { initialStore: PublicStore;
     ogImageUrl: product?.images[0]?.url,
     jsonLd: product ? { "@context": "https://schema.org", "@type": "Product", name: product.name, description: product.publicDescription, image: product.images.map((i) => i.url), url: `${window.location.origin}/catalogo/${store.slug}/producto/${productSlug}`, ...(typeof publicPrice(product) === "number" ? { offers: { "@type": "Offer", price: String(publicPrice(product)), priceCurrency: "MXN", availability: isSoldOut(product, store) ? "https://schema.org/OutOfStock" : "https://schema.org/InStock" } } : {}) } : undefined,
   });
-  if (failed) return <div className="olv-container olv-empty"><EmptyState title="No se pudo abrir la pieza" subtitle="Puede que ya no esté disponible. Revisa tu conexión o vuelve al catálogo." /><StorefrontLink to={`/catalogo/${store.slug}`} className="olv-link-button">Volver al catálogo</StorefrontLink></div>;
+  if (loadError) return <div className="olv-container olv-empty"><EmptyState
+    title={loadError === "missing" ? "Esta pieza ya no está disponible" : "No se pudo abrir la pieza"}
+    subtitle={loadError === "missing" ? "La pieza ya no forma parte de este catálogo." : "Revisa tu conexión e intenta de nuevo, o vuelve al catálogo."}
+  /><StorefrontLink to={`/catalogo/${store.slug}`} className="olv-link-button">Volver al catálogo</StorefrontLink></div>;
   if (!product) return <div className="olv-container olv-loading"><SkeletonCard /></div>;
   return <ProductDetail key={product.productSlug} product={product} store={store} />;
 }
@@ -285,12 +296,20 @@ function ProductView({ initialStore, productSlug }: { initialStore: PublicStore;
 function ProductDetail({ product, store }: { product: PublicProductDetail; store: PublicStore }) {
   const { add, lines, setQty, notifyAdded } = useCartContext();
   const [chosenColor, setChosenColor] = useState(product.variants?.[0]?.id ?? "");
+  // #461: the exact talla of the chosen color. Saved as a LABEL: switching
+  // color keeps the talla only while it still exists there (same talla in the
+  // new color), else the first talla of that color — never an invented match.
+  const [chosenSize, setChosenSize] = useState<string | null>(null);
   const variant = product.variants?.find((v) => v.id === chosenColor) ?? product.variants?.[0];
-  const lineSlug = variant ? `${product.productSlug}~${variant.id}` : product.productSlug;
+  const sizes = variant?.sizes ?? [];
+  const effectiveSize = sizes.length ? (sizes.find((s) => s.size === chosenSize) ?? sizes[0]) : undefined;
+  const lineSlug = variant && effectiveSize
+    ? `${product.productSlug}~${variant.id}~${effectiveSize.id}`
+    : variant ? `${product.productSlug}~${variant.id}` : product.productSlug;
   const line = cartItemsForPublicProduct(product, store.type).find((item) => item.productSlug === lineSlug)!;
   const quantity = lines.find((item) => item.productSlug === lineSlug)?.qty ?? 0;
   const soldOut = variant
-    ? (store.type !== "inventory_tiered" && isSoldOut(product, store)) || variant.stockSignal === "agotado"
+    ? (store.type !== "inventory_tiered" && isSoldOut(product, store)) || variant.stockSignal === "agotado" || effectiveSize?.stockSignal === "agotado"
     : isSoldOut(product, store);
   const baseImages = [...product.images].sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary));
   const images = variant?.imageUrl
@@ -301,8 +320,13 @@ function ProductDetail({ product, store }: { product: PublicProductDetail; store
     <div className="olv-detail-grid">
       <ProductGallery images={images} name={product.name} thumbnails />
       <div className="olv-detail-info"><p className="olv-eyebrow">Una pieza. Tu manera de llevarla.</p><h1>{product.name}</h1>
-        <PublicTierPrices store={store} product={product} mode="detail" />
+        <PublicTierPrices
+          store={store}
+          product={{ ...product, prices: variant?.prices ?? product.prices, variants: variant ? undefined : product.variants }}
+          mode="detail"
+        />
         {!!product.variants?.length && <SelectField label="Color" value={variant?.id ?? ""} onChange={setChosenColor} options={product.variants.map((v) => ({ value: v.id, label: `${v.color}${v.stockSignal === "agotado" ? " (agotado)" : ""}` }))} />}
+        {sizes.length > 0 && <SelectField label="Talla" value={effectiveSize?.id ?? ""} onChange={(value) => setChosenSize(sizes.find((s) => s.id === value)?.size ?? null)} options={sizes.map((s) => ({ value: s.id, label: `${s.size}${s.stockSignal === "agotado" ? " (agotada)" : ""}` }))} />}
         {soldOut && <Badge tone="neutral">Agotado</Badge>}
         {product.publicDescription && <p className="olv-body-copy">{product.publicDescription}</p>}
         <dl className="olv-specs">{([["Material", product.material], ["Acabado", product.finish], ["Medidas", product.dimensions], ["Cuidados", product.care]] as const).filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
