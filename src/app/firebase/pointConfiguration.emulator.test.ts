@@ -312,6 +312,53 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#670 desactivar y reactiv
     expect(read.active).toBe(false);
   });
 
+  it("exhibidor entregado primero: la desactivación se bloquea con el bloque exacto (criterio 8, orden entrega→desactivar)", async () => {
+    const pointId = `${STORE}__race-exh-first`;
+    await seedPoint(pointId, "Exhibidor primero");
+    const res = await call(operator.app, "deliverPointExhibitors", {
+      storeId: STORE, pointId, intentId: "cfg-dex-1", physicalDate: "2026-12-12", opening: true,
+      lines: [{ name: "Tabla", quantity: 2, unitCostCents: 10400 }],
+    });
+    expect((res.data as Record<string, unknown>).delivered).toBe(true);
+    const status = await statusOf(operator.app, pointId);
+    expect(status.blockers.some((b) => b.kind === "exhibitors")).toBe(true);
+    await expect(deactivate(operator.app, pointId)).rejects.toMatchObject({ code: "functions/failed-precondition" });
+    expect((await pointData(pointId))?.active).toBe(true);
+  });
+
+  it("desactivado primero: la entrega de exhibidores y la aplicación de ajuste pendiente (#601) se rechazan sin escribir", async () => {
+    const pointId = `${STORE}__race-off-exh`;
+    await seedPoint(pointId, "Desactivado exhibidores");
+    await seedCorte(pointId, "corte_cfg-race3", 0);
+    await deactivate(operator.app, pointId);
+    // Seeded after deactivation so the refusal has a pending source to act
+    // on; only the trusted callables may consume it, and they must refuse.
+    await seed(async (fs) => {
+      await setDoc(doc(fs, "pointOperations/corr_cfg-pending"), {
+        id: "corr_cfg-pending", storeId: STORE, pointId, kind: "correccion",
+        financialAdjustment: { status: "pending", sourcePeriod: "2026-11" },
+        createdAt: NOW, updatedAt: NOW,
+      });
+    });
+
+    await expect(call(operator.app, "deliverPointExhibitors", {
+      storeId: STORE, pointId, intentId: "cfg-dex-2", physicalDate: "2026-12-12", opening: true,
+      lines: [{ name: "Tabla", quantity: 1, unitCostCents: 10400 }],
+    })).rejects.toMatchObject({ code: "functions/failed-precondition" });
+    await expect(call(operator.app, "applyPendingPointCutAdjustment", {
+      storeId: STORE, pointId, sourceOperationId: "corr_cfg-pending", intentId: "cfg-adj-1", date: "2026-12-12",
+    })).rejects.toMatchObject({ code: "functions/failed-precondition" });
+
+    // Nothing was written: no pieces, no financial adjustment evidence.
+    const pieces = await seed(async (fs) =>
+      await (fs as any).collection("pointExhibitors").where("pointId", "==", pointId).get());
+    expect(pieces.size).toBe(0);
+    const applied = await seed(async (fs) => await getDoc(doc(fs, "pointOperations/ajuste_financiero_cfg-adj-1")));
+    expect(applied.exists()).toBe(false);
+    const source = await seed(async (fs) => await getDoc(doc(fs, "pointOperations/corr_cfg-pending")));
+    expect(source.get("financialAdjustment")).toMatchObject({ status: "pending" });
+  });
+
   it("reactivar conserva historial; el nombre ocupado por otro punto activo falla", async () => {
     const a = `${STORE}__react-a`;
     const b = `${STORE}__react-b`;
