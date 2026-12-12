@@ -14,12 +14,15 @@ const mocks = vi.hoisted(() => ({
   purchases: [] as Purchase[],
   expenses: [] as LooseExpense[],
   reconciliations: [] as never[],
+  ownerLedgerEvents: [] as Array<import("../../types").OwnerLedgerEvent>,
   loadStoreDistributions: vi.fn(async () => []),
 }));
 
 vi.mock("../../app/firebase/firestoreData", () => ({
   loadCloseReconciliations: vi.fn(async () => mocks.reconciliations),
   loadStoreProfitDistributions: mocks.loadStoreDistributions,
+  // #652: canonical cash also consumes owner reimbursements (bounded read).
+  loadOwnerLedgerEvents: vi.fn(async () => mocks.ownerLedgerEvents ?? []),
 }));
 
 vi.mock("../../app/StoreProvider", () => ({
@@ -147,6 +150,29 @@ describe("FinancialPositionCard (#632 — ciclos de tarjeta y disponibilidad)", 
 });
 
 describe("FinancialPositionCard (#279 frente 1)", () => {
+  // Devolución Testing #652 12-dic (bloqueo 3): un reembolso recibido entra a
+  // la CAJA REGISTRADA canónica en su fecha económica — no a un agregado
+  // aislado — y su reversión lo saca.
+  it("un reembolso recibido aumenta la caja registrada y su reversión la reduce", async () => {
+    mocks.payments = [{ id: "p1", orderId: "o1", storeId: "s1", date: "2026-11-10", method: "cash", kind: "payment", amount: 100, createdAt: "", createdBy: "" }];
+    mocks.ownerLedgerEvents = [
+      { id: "rb1", storeId: "s1", kind: "reimbursement", counterpartyId: "fer", amountCents: 7500, economicDate: "2026-11-12", concept: "Reembolso", createdAt: "", createdBy: "" },
+    ];
+    const { unmount } = render(<ToastProvider><FinancialPositionCard /></ToastProvider>);
+    await waitFor(() => expect(screen.getAllByText(/Caja registrada/).length).toBeGreaterThan(0));
+    await waitFor(() => expect(document.body.textContent).toContain("$175.00")); // $100 cobrados + $75 reembolsados
+    unmount();
+
+    mocks.ownerLedgerEvents = [
+      ...mocks.ownerLedgerEvents,
+      { id: "rev1", storeId: "s1", kind: "reimbursement_reversal", counterpartyId: "fer", amountCents: 7500, economicDate: "2026-11-13", concept: "No llegó", reverses: "rb1", createdAt: "", createdBy: "" },
+    ];
+    render(<ToastProvider><FinancialPositionCard /></ToastProvider>);
+    await waitFor(() => expect(screen.getAllByText(/Caja registrada/).length).toBeGreaterThan(0));
+    await waitFor(() => expect(document.body.textContent).toContain("$100.00"));
+    mocks.payments = []; mocks.ownerLedgerEvents = [];
+  });
+
   it("prueba de aceptación 2: compra $1,000 tarjeta + cobro $2,000 + pago $1,000 → deuda $0, caja $1,000", () => {
     mocks.payments = [{ id: "pay1", orderId: "o1", storeId: "s1", date: "2026-11-10", method: "cash", kind: "payment", amount: 2000, amountCents: 200000, createdAt: "", createdBy: "u" }];
     mocks.purchases = [purchase({ totalConfirmed: 1000, paymentMethod: "credit_card" })];
