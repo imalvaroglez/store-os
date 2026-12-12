@@ -799,6 +799,63 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       expect(await opOf("corte_601_race_cut")).toMatchObject({ status: "pendiente_de_cobro", amountReceivedCents: 5_000, remainingDueCents: 3_000 });
     });
 
+    // Devolución Testing 12-dic (F3, criterio #601.11): cobro por el saldo
+    // restante y corrección del MISMO corte compiten; ninguna vía puede
+    // terminar en "internal" — la que pierde la carrera se reintenta o se
+    // rechaza en español, y el estado final concilia exacto en cualquier
+    // intercalado: una sola corrección, un recibo de $20 y $80 recibidos
+    // contra el nuevo neto de $160.
+    it("#601 compite cobro y corrección del mismo corte sin error interno y concilia en cualquier orden", async () => {
+      const point = await seedPoint("pt601-race-correct", [{ id: "pe601-race-correct", entryDate: "2026-12-01", quantity: 2 }]);
+      await sell(point, "601_racecorr_cut", "2026-12-10", 1);
+      await callCut(operator.app, "registerPointCutPayment", {
+        storeId: point.storeId, pointId: point.pointId, corteId: "corte_601_racecorr_cut", intentId: "601_race_first",
+        amountCents: 6_000, method: "cash", date: "2026-12-11",
+      });
+      const [pay, corr] = await Promise.allSettled([
+        callCut(operator.app, "registerPointCutPayment", {
+          storeId: point.storeId, pointId: point.pointId, corteId: "corte_601_racecorr_cut", intentId: "601_race_second",
+          amountCents: 2_000, method: "cash", date: "2026-12-12",
+        }),
+        callCut(operator.app, "correctPointCut", {
+          storeId: point.storeId, pointId: point.pointId, corteId: "corte_601_racecorr_cut", intentId: "601_race_fix",
+          motive: "Pieza faltante confirmada",
+          lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 2 }], writeOffs: [],
+        }),
+      ]);
+      const replacement = "corte_corr_601_race_fix";
+      if (corr.status !== "fulfilled") throw new Error(`la corrección murió: ${JSON.stringify(corr.reason)}`);
+      expect(resData(corr.value)).toMatchObject({ corrected: true, corteId: replacement });
+      expect(await opOf("corte_601_racecorr_cut")).toMatchObject({ status: "anulado", replacedByCorteId: replacement });
+      expect(await opOf("cobro_601_race_first")).toMatchObject({ amountCents: 6_000, method: "cash" });
+
+      if (pay.status === "fulfilled") {
+        // The $20 receipt landed on the original cut before its replacement:
+        // the correction carried it forward to the new net.
+        expect(resData(pay.value)).toMatchObject({ registered: true, amountCents: 2_000 });
+        expect(await opOf(replacement)).toMatchObject({
+          status: "pendiente_de_cobro", amountReceivedCents: 8_000, remainingDueCents: 8_000, totals: { netCents: 16_000 },
+        });
+      } else {
+        // The replacement committed first: the $20 capture aimed at the
+        // original cut is refused in Spanish (never an internal error) and
+        // the same intent completes the identical balance on the replacement.
+        expect(pay.reason).toMatchObject({ code: "functions/failed-precondition" });
+        const retried = await callCut(operator.app, "registerPointCutPayment", {
+          storeId: point.storeId, pointId: point.pointId, corteId: replacement, intentId: "601_race_second_b",
+          amountCents: 2_000, method: "cash", date: "2026-12-12",
+        });
+        expect(resData(retried)).toMatchObject({ registered: true, amountCents: 2_000 });
+        expect(await opOf(replacement)).toMatchObject({
+          status: "pendiente_de_cobro", amountReceivedCents: 8_000, remainingDueCents: 8_000, totals: { netCents: 16_000 },
+        });
+      }
+
+      const state = await pointState(point);
+      expect(state.operations.filter((op) => op.kind === "correccion")).toHaveLength(1);
+      expect(state.operations.filter((op) => op.kind === "cobro" && op.amountCents === 2_000)).toHaveLength(1);
+    });
+
     it("#601 corrige un corte cobrado conservando su recibo y cobra solo la diferencia", async () => {
       const point = await seedPoint("pt601-paid-correction", [{ id: "pe601-paid-correction", entryDate: "2026-12-01", quantity: 2 }]);
       await sell(point, "601_paid_cut", "2026-12-10", 1);
@@ -1241,7 +1298,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       }
     });
 
-    it("a payment racing the correction: one lands, the other refuses, and the pieces reconcile", async () => {
+    it("a payment racing the correction: the correction always lands and the pieces reconcile", async () => {
+      // A refusal the operator can act on — never an internal error.
+      const payRefusal = (reason: unknown) =>
+        /failed-precondition|not-found|aborted/.test(String((reason as { code?: unknown })?.code ?? ""));
       const point = await seedPoint("pt594j", [{ id: "pe594j", entryDate: "2026-12-01", quantity: 5 }]);
       await sell(point, "j0", "2026-12-10", 2);
       const [paid, corrected] = await Promise.allSettled([
@@ -1253,16 +1313,24 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
           lines: [{ productId: point.productId, markedPriceCents: PRICE, soldQty: 1 }], writeOffs: [],
         }),
       ]);
-      expect([paid, corrected].filter((outcome) => outcome.status === "fulfilled")).toHaveLength(1);
+      // #601: with server-side contention retries the correction can no
+      // longer die as "internal" — it re-reads and lands either way, carrying
+      // the receipt forward when the payment committed first.
+      expect(corrected.status).toBe("fulfilled");
+      if (corrected.status !== "fulfilled") throw new Error(JSON.stringify(corrected.reason));
+      expect(resData(corrected.value)).toMatchObject({ corrected: true, corteId: "corte_corr_j_reduce" });
       const corte = await opOf("corte_j0");
-      const [replacementExists, cobroExists] = await Promise.all([opExists("corte_corr_j_reduce"), opExists("cobro_j_pay")]);
+      expect(corte).toMatchObject({ status: "anulado", replacedByCorteId: "corte_corr_j_reduce" });
+      const replacement = await opOf("corte_corr_j_reduce");
       if (paid.status === "fulfilled") {
-        expect(corte).toMatchObject({ status: "cobrado", paymentOperationId: "cobro_j_pay" });
-        expect([replacementExists, cobroExists]).toEqual([false, true]);
-        expect(await leftOf("pe594j")).toBe(3);
+        expect(resData(paid.value)).toMatchObject({ registered: true });
+        expect(await opOf("cobro_j_pay")).toMatchObject({ amountCents: 16_000 });
+        expect(replacement).toMatchObject({ amountReceivedCents: 16_000, remainingDueCents: 0, status: "cobrado" });
+        expect(await leftOf("pe594j")).toBe(4);
       } else {
-        expect(corte).toMatchObject({ status: "anulado", replacedByCorteId: "corte_corr_j_reduce" });
-        expect([replacementExists, cobroExists]).toEqual([true, false]);
+        expect(payRefusal(paid.reason)).toBe(true);
+        expect(await opExists("cobro_j_pay")).toBe(false);
+        expect(replacement).toMatchObject({ amountReceivedCents: 0, status: "pendiente_de_cobro" });
         expect(await leftOf("pe594j")).toBe(4);
       }
     });

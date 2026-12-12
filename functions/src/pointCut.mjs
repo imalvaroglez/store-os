@@ -12,6 +12,7 @@ import { getFirestore, FieldValue } from "firebase-admin/firestore";
 import { planCortePort, summarizeCutAllocations } from "./pointCutMath.mjs";
 import { ANNUL_FIXED_WRITES, CORRECTION_FIXED_WRITES, MAX_TRANSACTION_WRITES } from "./firestoreBudget.mjs";
 import { markPointOperationIntentRefused } from "./pointOperationIntents.mjs";
+import { runSettledTransaction } from "./transactionRetry.mjs";
 
 // Mirrors firestore.rules isAllowlistedSuperAdmin (see applyCredit.mjs).
 const PLATFORM_ADMIN_EMAILS = new Set([
@@ -452,7 +453,11 @@ export const registerPointCutPayment = onCall(
     const db = getFirestore();
     const paymentOpId = `cobro_${intentId}`;
     const paymentPayload = paymentIntentPayload(corteId, method, date, requestedAmountCents);
-    return db.runTransaction(async (tx) => {
+    // #601: a payment racing a correction/anullment of the same cut loses the
+    // transaction and retries as a FRESH read-write pass; intents are
+    // idempotent, so a retry after success writes nothing.
+    return runSettledTransaction(
+      () => db.runTransaction(async (tx) => {
       await requireOperator(tx, db, storeId, req.auth);
       const paymentRef = db.collection("pointOperations").doc(paymentOpId);
       const savedPayment = await tx.get(paymentRef);
@@ -547,7 +552,9 @@ export const registerPointCutPayment = onCall(
       });
       bumpPointCloseRevision(tx, db, storeId, date);
       return { registered: true, amountCents, remainingDueCents: remainingDueCents - amountCents, date, method };
-    });
+    }),
+      "Otro movimiento de este corte está en curso. Espera un momento y vuelve a intentar."
+    );
   }
 );
 
@@ -1098,7 +1105,11 @@ export const correctPointCut = onCall(
     const corrOpId = `corr_${intentId}`;
     const newCorteId = `corte_corr_${intentId}`;
     const corrPayload = correctionIntentPayload(corteId, lines, writeOffs, motive, observations, req.data.commissionRate, req.data.commissionRateDecimal);
-    return db.runTransaction(async (tx) => {
+    // #601: a correction racing a payment of the same cut loses the
+    // transaction and retries as a FRESH read-write pass; the correction
+    // intent is idempotent, so a retry after success writes nothing.
+    return runSettledTransaction(
+      () => db.runTransaction(async (tx) => {
       await requireOperator(tx, db, storeId, req.auth);
       // Idempotency first: this exact intent already landed → nothing to do.
       const corrRef = db.collection("pointOperations").doc(corrOpId);
@@ -1287,6 +1298,8 @@ export const correctPointCut = onCall(
         totals,
         ...(financialAdjustmentPending ? { financialAdjustmentPending: true, adjustmentId: corrOpId } : {}),
       };
-    });
+    }),
+      "Otro movimiento de este corte está en curso. Espera un momento y vuelve a intentar."
+    );
   }
 );
