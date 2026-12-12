@@ -494,14 +494,15 @@ export type CortePlan = {
 export const MAX_TRANSACTION_WRITES = 500;
 /** A corte creation writes one update per touched entry, the corte document
  * and the close-revision counter; its later anulación adds one more fixed
- * document and a correction up to two more, so creation reserves all four —
+ * document and a correction up to two more, so creation reserves all —
  * the pieces of a corte that exists must always be able to come back. */
-export const CUT_FIXED_WRITES = 4;
+export const CUT_FIXED_WRITES = 5;
 /** A retiro writes one update per distinct product doc, one per consumed
  * entry and the operation document; it has no revert path of its own. */
-export const WITHDRAW_FIXED_WRITES = 1;
-/** A surtido updates distinct warehouse products, creates point entries and records one operation. */
-export const STOCK_FIXED_WRITES = 1;
+export const WITHDRAW_FIXED_WRITES = 2;
+/** A surtido updates distinct warehouse products, creates point entries,
+ * records one operation and stamps the point's shared revision (#670). */
+export const STOCK_FIXED_WRITES = 2;
 
 /** #605 (H2): can this retiro commit in ONE transaction? `distinctProducts`
  * are the product docs its lines restore; `touchedEntries` the entry docs

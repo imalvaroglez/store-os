@@ -492,7 +492,7 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.release_production }}" = "true" ]; then
             P=store-os-f7cf8
           fi
-          for fn in applyCredit releaseCredit convertOrderToFirstSurtido savePointIdentity authorizeProfitDistribution stockPointFromWarehouse withdrawFromPoint registerPointCut registerPointCutPayment annulPointCut correctPointCut deliverPointExhibitors confirmPointExhibitorCost withdrawPointExhibitors managePointOperationIntent refundPointCutCredit applyPointCutCredit applyPendingPointCutAdjustment; do
+          for fn in applyCredit releaseCredit convertOrderToFirstSurtido savePointIdentity configurePoint authorizeProfitDistribution stockPointFromWarehouse withdrawFromPoint registerPointCut registerPointCutPayment annulPointCut correctPointCut deliverPointExhibitors confirmPointExhibitorCost withdrawPointExhibitors managePointOperationIntent refundPointCutCredit applyPointCutCredit applyPendingPointCutAdjustment; do
             URL="https://us-east1-${P}.cloudfunctions.net/${fn}"
             CODE="$(curl -s -o /tmp/fn-body -w '%{http_code}' -X POST "$URL" \
               -H 'Content-Type: application/json' -d '{}')"
