@@ -304,7 +304,12 @@ describe("#455 estados del contrato", () => {
     expect(screen.getByText("No se mostró el resultado porque no se pudo verificar la versión sellada.")).toBeTruthy();
   });
 
-  it("no presenta como sellado un recálculo cuando el snapshot existe pero está incompleto", async () => {
+  it.each([
+    ["cobertura incompleta", false, {}],
+    ["falta un total obligatorio", true, { salesCents: 50000, costCents: 0, expensesCents: 0, operatingResultCents: 50000 }],
+    ["centavos no enteros", true, { salesCents: 50000, costCents: 0.5, expensesCents: 0, operatingResultCents: 49999.5, collectionsCents: 0 }],
+    ["resultado no reconciliado", true, { salesCents: 50000, costCents: 0, expensesCents: 0, operatingResultCents: 49000, collectionsCents: 0 }],
+  ])("no presenta como sellado un snapshot con %s", async (_reason, coverageComplete, totals) => {
     mocks.state.orders = [{
       ...contractOrder,
       items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 500, subtotal: 500 }],
@@ -312,7 +317,7 @@ describe("#455 estados del contrato", () => {
     mocks.loadLatestClose.mockResolvedValue({
       id: "s1__2026-12__v1", storeId: "s1", period: "2026-12", version: 1,
       authorizedByUid: "u_owner", authorizedAt: "2026-12-01T10:00:00.000Z",
-      coverageComplete: false, totals: {},
+      coverageComplete, totals,
     });
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
 
