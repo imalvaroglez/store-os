@@ -78,7 +78,9 @@ test("#690: los nombres editados de altas nuevas persisten tras guardar, reabrir
   await product.nth(2).fill("Collar Nube blanca · nombre del ticket");
   await page.getByRole("tab", { name: "#PROV-690-B · Proveedor B 690" }).click();
   await expect(product).toHaveCount(2);
-  await product.nth(0).fill("PROV-A1805");
+  // Choose the commercial name on the ticket line before creating its linked
+  // product; the mini form intentionally initializes from the captured line.
+  await product.nth(0).fill("Aretes Órbita magenta");
   await page.getByLabel("Producto en Store OS").nth(0).fill("Aretes Órbita magenta");
   await page.getByRole("button", { name: "+ Crear nuevo producto" }).first().click();
   const secondSupplierDialog = page.getByRole("dialog", { name: "Nuevo producto" });
