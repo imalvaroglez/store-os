@@ -1,6 +1,9 @@
 {
   "schemaVersion": 1,
-  "projects": ["store-os-dev", "store-os-f7cf8"],
+  "projects": [
+    "store-os-dev",
+    "store-os-f7cf8"
+  ],
   "runtime": "nodejs22",
   "generation": "GEN_2",
   "region": "us-east1",
@@ -41,6 +44,7 @@
     "releaseCredit",
     "convertOrderToFirstSurtido",
     "savePointIdentity",
+    "authorizeProfitDistribution",
     "stockPointFromWarehouse",
     "withdrawFromPoint",
     "registerPointCut",
