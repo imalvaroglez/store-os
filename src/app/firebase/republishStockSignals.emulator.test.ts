@@ -4,7 +4,7 @@ import { collection, deleteDoc, doc, getDoc, getDocs, query, setDoc, updateDoc, 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Category, Product, Store } from "../../types";
 import { FIREBASE_DEV_PROJECT_ID } from "./projectIds";
-import { segmentDocId } from "../../lib/publicCatalogSegments";
+import { DEFAULT_SEGMENT_LIMITS, segmentDocId } from "../../lib/publicCatalogSegments";
 
 type TestFirestore = ReturnType<RulesTestContext["firestore"]>;
 const config = vi.hoisted(() => ({ db: null as TestFirestore | null, auth: { currentUser: { uid: "stock-member" } } }));
@@ -297,6 +297,34 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("stock projection with Fir
     const segment = (await getDoc(doc(db, "publicCatalogSegments", catalog!.segments[0].id))).data();
     expect(segment?.products.map((entry: { productSlug: string }) => entry.productSlug).sort())
       .toEqual(published.map((candidate) => candidate.slug!).sort());
+  });
+
+  it("paginates cleanup reads and retires every stale public document", async () => {
+    const staleDetails = Array.from({ length: 21 }, (_, index) => `stale-detail-${index}`);
+    const staleSegments = Array.from({ length: 21 }, (_, index) => `stale-segment-${index}`);
+    await env.withSecurityRulesDisabled(async (context) => {
+      const admin = context.firestore();
+      await Promise.all([
+        ...staleDetails.map((id, index) => setDoc(doc(admin, "publicProducts", id), {
+          storeId: store.id, storeSlug: store.slug, productSlug: `stale-${index}`, catalogVersion: "retired",
+        })),
+        ...staleSegments.map((id, index) => setDoc(doc(admin, "publicCatalogSegments", id), {
+          storeId: store.id, storeSlug: store.slug, version: "retired", index, products: [],
+        })),
+      ]);
+    });
+
+    const version = "cleanup-paged-v2";
+    await projectPublicForStore(store, [product], [], {
+      versionId: version,
+      limits: { ...DEFAULT_SEGMENT_LIMITS, maxBatchWrites: 10 },
+    });
+
+    const activeDetails = await getDocs(query(collection(db, "publicProducts"), where("storeSlug", "==", store.slug)));
+    const activeSegments = await getDocs(query(collection(db, "publicCatalogSegments"), where("storeId", "==", store.id)));
+    expect(activeDetails.docs.map((snapshot) => snapshot.get("catalogVersion"))).toEqual([version]);
+    expect(activeSegments.docs.map((snapshot) => snapshot.get("version"))).toEqual([version]);
+    expect((await getDoc(doc(db, "publicCatalogs", store.slug))).get("version")).toBe(version);
   });
 
   it("restores a missing summary and preserves unrelated summaries", async () => {
