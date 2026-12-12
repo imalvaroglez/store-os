@@ -55,6 +55,12 @@ import {
   type Product,
 } from "../../types";
 import { purchaseReviewIssues, ticketAmountKey, type PurchaseReviewIssue } from "./purchaseReview";
+import {
+  costAnomalyWarnings,
+  unconfirmedAnomalyWarnings,
+  verifiedHistoricalUnitCosts,
+  type CostAnomalyKind,
+} from "./costAnomaly";
 import { SupplierForm } from "./SupplierForm";
 
 // Saving only persists the Purchase as a draft.
@@ -218,6 +224,30 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
   const invalidInput = inputIssues.length > 0;
   const missingVariantSelection = reviewIssues.some((issue) => issue.target.startsWith("variant:") || issue.target.startsWith("size:"));
   const fieldError = (key: string) => reviewIssues.find((issue) => issue.target === key && issue.input)?.message;
+  // #651: commercial cost anomalies ALERT without blocking (#764 owns the
+  // blocking arithmetic); receiving requires a traceable reason per anomaly.
+  const anomalyHistory = useMemo(
+    () => verifiedHistoricalUnitCosts(state.purchases.filter((item) => item.id !== draft.id)),
+    [state.purchases, draft.id]
+  );
+  const anomalyWarnings = costAnomalyWarnings(draft, amountDrafts, products, anomalyHistory);
+  const pendingAnomalies = unconfirmedAnomalyWarnings(draft, amountDrafts, products, anomalyHistory);
+  const [anomalyReason, setAnomalyReason] = useState("");
+  function confirmAnomalousCosts() {
+    if (!anomalyReason.trim()) return;
+    const byLine = new Map<string, CostAnomalyKind[]>();
+    for (const warning of anomalyWarnings) {
+      byLine.set(warning.lineId, [...(byLine.get(warning.lineId) ?? []), warning.kind]);
+    }
+    const confirmations = { ...(draft.costAnomalyConfirmations ?? {}) };
+    for (const [lineId, warnings] of byLine) {
+      const warning = anomalyWarnings.find((item) => item.lineId === lineId);
+      if (!warning) continue;
+      confirmations[lineId] = { reason: anomalyReason.trim(), at: nowIso(), unitCost: warning.unitCost, warnings };
+    }
+    setDraft({ ...draft, costAnomalyConfirmations: confirmations });
+    setAnomalyReason("");
+  }
   // The single rule lives in recalcPurchaseStatus; the button just obeys it.
   let allocations: ReturnType<typeof purchaseCostAllocation> = [];
   let productCosts: ReturnType<typeof purchaseProductCosts> = new Map();
@@ -472,6 +502,13 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
     }
     if (receive && !canReceive) {
       toast.error(blockReason ? `No se puede recibir: ${blockReason}.` : "Resuelve la compra antes de recibir.");
+      return;
+    }
+    // #651: an anomalous cost is NOT rejected (the value is preserved); it
+    // only requires an explicit traceable reason before it enters inventory.
+    if (receive && pendingAnomalies.length > 0) {
+      showReview();
+      toast.error("Confirma el motivo de cada costo excepcional antes de recibir.");
       return;
     }
     // Saving persists ONLY the purchase — never products (lifecycle contract).
@@ -1048,6 +1085,29 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
       </>}
       <div className={review ? "space-y-4" : "grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_19rem] gap-4 items-start"}>
       {!review && linesSection}
+        {!locked && pendingAnomalies.length > 0 && (
+          <div className="rounded-lg bg-warning/10 p-3 space-y-2 xl:col-span-2">
+            <p className="text-sm font-medium text-ink">Costos excepcionales por confirmar</p>
+            <ul className="space-y-1">
+              {pendingAnomalies.map((warning) => (
+                <li key={`${warning.lineId}:${warning.kind}`} className="text-sm text-ink">{warning.message}</li>
+              ))}
+            </ul>
+            <TextArea
+              label="Motivo del costo excepcional"
+              placeholder="P. ej. proveedor especial, talla premium…"
+              rows={2}
+              value={anomalyReason}
+              onChange={(e) => setAnomalyReason(e.target.value)}
+            />
+            <Button size="sm" variant="secondary" disabled={!anomalyReason.trim()} onClick={confirmAnomalousCosts}>
+              Confirmar costo excepcional con este motivo
+            </Button>
+            <p className="text-xs text-on-surface-soft">
+              El valor se conserva exactamente como lo capturaste; el motivo queda registrado en la compra.
+            </p>
+          </div>
+        )}
 
       {/* ── Totales y reconciliación (contenido, no footer) ── */}
       {!review && <Card className="space-y-3 xl:sticky xl:top-36">
