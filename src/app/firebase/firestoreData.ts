@@ -2802,10 +2802,25 @@ export async function republishStockSignals(
     })
   ));
   trace(`detail-settled statuses=${details.map((detail) => detail.status).join(",")}`);
+  const detailFailure = details.find((detail) => detail.status === "rejected");
+  if (detailFailure) throw detailFailure.reason;
 
   // Read the current catalog and changed stock in one transaction. A retry
   // must not rewind pricing, categories, or products from a newer publication.
   const catalogRef = doc(db, "publicCatalogs", store.slug);
+  const recoveryCatalog = await getDoc(catalogRef);
+  const recoveryData = recoveryCatalog.data();
+  if (!Array.isArray(recoveryData?.segments) && !Array.isArray(recoveryData?.products)) {
+    // A missing legacy array cannot be recovered as one growing catalog
+    // document. Reuse the versioned segmented publisher so every summary
+    // stays within its segment budget and the complete projection activates
+    // atomically. Total reads still scale with the published candidate set.
+    const canonicalStore = await getDoc(doc(db, "stores", store.id));
+    if (!canonicalStore.exists() || canonicalStore.get("slug") !== store.slug) return;
+    await projectPublicForStore({ ...canonicalStore.data(), id: canonicalStore.id } as Store, products, categories);
+    trace("catalog-recovered-segmented");
+    return;
+  }
   trace("catalog-start");
   await runTransaction(db, async (tx) => {
     const [activeStore, catalog] = await Promise.all([currentStore(tx), tx.get(catalogRef)]);
@@ -2824,9 +2839,17 @@ export async function republishStockSignals(
       // publication (repacking mid-transaction is not size-safe).
       const current = await Promise.all(targets.map((previous) => currentProduct(tx, previous)));
       const currentBySlug = new Map(current.flatMap((product) => (product?.slug ? [[product.slug, product] as const] : [])));
-      for (const meta of segmentMetas) {
-        const segmentRef = doc(db, "publicCatalogSegments", meta.id);
-        const segmentSnap = await tx.get(segmentRef);
+      const segmentOf = catalog.data()?.segmentOf as Record<string, number> | undefined;
+      const affectedIndexes = new Set([...currentBySlug.keys()]
+        .map((slug) => segmentOf?.[slug])
+        .filter((index): index is number => Number.isInteger(index)));
+      const affectedMetas = segmentMetas.filter((meta) => affectedIndexes.has(meta.index));
+      const segmentSnaps = await Promise.all(affectedMetas.map((meta) =>
+        tx.get(doc(db, "publicCatalogSegments", meta.id))
+      ));
+      const segmentUpdates: Array<{ ref: ReturnType<typeof doc>; products: Array<Record<string, unknown>> }> = [];
+      for (const segmentSnap of segmentSnaps) {
+        const segmentRef = segmentSnap.ref;
         const segmentProducts = segmentSnap.get("products") as Array<Record<string, unknown>> | undefined;
         if (!Array.isArray(segmentProducts)) continue;
         let touched = false;
@@ -2838,8 +2861,9 @@ export async function republishStockSignals(
           touched = true;
           return { ...summary, ...patch };
         });
-        if (touched) tx.update(segmentRef, { products: next });
+        if (touched) segmentUpdates.push({ ref: segmentRef, products: next });
       }
+      for (const update of segmentUpdates) tx.update(update.ref, { products: update.products });
       return;
     }
 

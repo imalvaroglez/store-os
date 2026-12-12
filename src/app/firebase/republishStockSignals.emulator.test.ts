@@ -58,6 +58,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("stock projection with Fir
       // always claims before projecting, so the seed mirrors that flow.
       await setDoc(doc(admin, "slugs", store.slug), { storeId: store.id, ownerUid: "stock-member", claimedAt: 0 });
       await setDoc(doc(admin, productPath), product);
+      await setDoc(doc(admin, "publicCatalogs", store.slug), { storeId: store.id, storeSlug: store.slug, products: [] });
     });
   });
 
@@ -122,7 +123,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("stock projection with Fir
     } as any;
 
     await expect(projectPublicForStore(store, [product], [], options)).rejects.toBeInstanceOf(PublicCatalogConflictError);
-    expect((await getDoc(doc(db, "publicCatalogs", store.slug))).exists()).toBe(false);
+    expect((await getDoc(doc(db, "publicCatalogs", store.slug))).data()?.products).toEqual([]);
   });
 
   it("rejects an oversized summary before writing or activating any projection", async () => {
@@ -238,14 +239,19 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("stock projection with Fir
     ]);
   });
 
-  it("leaves retired products out when rebuilding a missing catalog", async () => {
+  it("recovers a missing catalog through segmented publication without retired products", async () => {
     const retired = { ...product, id: "retired", slug: "retired" };
+    await deleteDoc(doc(db, "publicCatalogs", store.slug));
     await setDoc(doc(db, "products", retired.id), { ...retired, status: "draft", isPublic: false });
 
     await republishStockSignals(store, [product, retired], [], [product.id]);
 
     const catalog = (await getDoc(doc(db, "publicCatalogs", store.slug))).data();
-    expect(catalog?.products.map((entry: { productSlug: string }) => entry.productSlug)).toEqual([product.slug]);
+    expect(catalog?.products).toBeUndefined();
+    expect(catalog?.segments).toHaveLength(1);
+    expect(catalog?.segmentOf).toEqual({ [product.slug!]: 0 });
+    const segment = (await getDoc(doc(db, "publicCatalogSegments", catalog!.segments[0].id))).data();
+    expect(segment?.products.map((entry: { productSlug: string }) => entry.productSlug)).toEqual([product.slug]);
   });
 
   it("restores a missing summary and preserves unrelated summaries", async () => {
@@ -488,7 +494,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("stock projection with Fir
     // fails loudly instead of silently leaking a public route.
     await expect(republishStockSignals(store, [], [], [foreign.id])).rejects.toThrow();
     expect((await getDoc(doc(db, "publicProducts", `${store.id}__ajena`))).exists()).toBe(false);
-    expect((await getDoc(doc(db, "publicCatalogs", store.slug))).exists()).toBe(false);
+    expect((await getDoc(doc(db, "publicCatalogs", store.slug))).data()?.products).toEqual([]);
   });
 
   it("updates an active segmented catalog in place instead of writing a stale legacy array", async () => {
@@ -523,6 +529,40 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("stock projection with Fir
     expect(manifest?.products).toBeUndefined();
     expect(manifest?.segments).toHaveLength(1);
     expect(segment?.products[0]).toMatchObject({ productSlug: product.slug, name: "Reloj actualizado", price: 95 });
+  });
+
+  it("reads only the manifest segment selected for the changed product", async () => {
+    const version = "bounded-refresh-v1";
+    const selectedId = segmentDocId(store.slug, version, 0);
+    const foreignStore = { ...store, id: "unrelated-store", slug: "unrelated-store" };
+    await env.withSecurityRulesDisabled(async (context) => {
+      const admin = context.firestore();
+      await setDoc(doc(admin, "adminStores", foreignStore.id), { ownerUid: "someone-else", memberUids: ["someone-else"] });
+      await setDoc(doc(admin, "stores", foreignStore.id), foreignStore);
+      await setDoc(doc(admin, "publicCatalogs", store.slug), {
+        storeId: store.id, storeSlug: store.slug, version,
+        segments: [
+          { id: selectedId, index: 0, count: 1, bytes: 120 },
+          { id: segmentDocId(foreignStore.slug, version, 1), index: 1, count: 1, bytes: 120 },
+        ],
+        segmentOf: { [product.slug!]: 0 },
+      });
+      await setDoc(doc(admin, "publicCatalogSegments", selectedId), {
+        index: 0, storeId: store.id, storeSlug: store.slug, version,
+        products: [{ productSlug: product.slug, name: product.name, stockSignal: "agotado" }],
+      });
+      await setDoc(doc(admin, "publicCatalogSegments", segmentDocId(foreignStore.slug, version, 1)), {
+        index: 1, storeId: foreignStore.id, storeSlug: foreignStore.slug, version,
+        products: [{ productSlug: "privado", name: "No leer" }],
+      });
+      await updateDoc(doc(admin, "products", product.id), { quantityOnHand: 4 });
+    });
+
+    await expect(republishStockSignals(store, [{ ...product, quantityOnHand: 4 }], [], [product.id])).resolves.toBeUndefined();
+
+    expect((await getDoc(doc(db, "publicCatalogSegments", selectedId))).data()?.products[0]).toMatchObject({
+      productSlug: product.slug, stockSignal: "disponible",
+    });
   });
 
   it("keeps untouched segments out of an incremental product update", async () => {
