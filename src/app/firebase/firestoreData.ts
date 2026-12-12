@@ -3335,7 +3335,7 @@ export async function projectPublicForStore(
         // #547 (Code review r8): only delete docs that still exist — a
         // concurrent sweep may have already removed some candidates, and
         // deleting a missing doc trips the rules' null resource.
-        const existing = new Set([...storedDetails.docs, ...storedSegments.docs].map((snapshot) => snapshot.id));
+        const existing = new Set([...storedDetails, ...storedSegments].map((snapshot) => snapshot.id));
         for (const id of [...candidateDetailIds, ...candidateSegmentIds]) {
           if (retained.has(id) || !existing.has(id)) continue;
           cleanup.delete(doc(db, candidateSegmentIds.has(id) ? "publicCatalogSegments" : "publicProducts", id));
