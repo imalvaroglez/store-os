@@ -18,7 +18,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#652 — reglas de cuenta
       firestore: { rules: readFileSync("firestore.rules", "utf8") },
     });
     await env.withSecurityRulesDisabled(async (ctx) => {
-      await setDoc(doc(ctx.firestore(), "adminStores/fin-store"), { ownerUid: "fin-user", memberUids: ["fin-user"] });
+      await setDoc(doc(ctx.firestore(), "adminStores/fin-store"), { ownerUid: "fin-user", memberUids: ["fin-user"], ownerLedgerCounterpartyIds: ["fer"] });
       await setDoc(doc(ctx.firestore(), "users/fin-user"), { role: "member" });
     });
     holder.db = env.authenticatedContext("fin-user").firestore();
@@ -28,7 +28,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#652 — reglas de cuenta
   const validEvent = (id: string) => ({
     id, storeId: "fin-store", kind: "personal_charge_covered", counterpartyId: "fer",
     amountCents: 20000, economicDate: "2026-11-05", concept: "Cargo personal tarjeta",
-    createdAt: NOW, createdBy: "fin-user",
+    originRef: "recon:fin-store__2026-11", createdAt: NOW, createdBy: "fin-user",
   });
 
   it("un miembro registra un evento válido", async () => {
@@ -43,6 +43,40 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#652 — reglas de cuenta
     await expect(setDoc(doc(holder.db, "ownerLedgerEvents/own5"), { ...validEvent("own5"), economicDate: "2026-13-01" })).rejects.toThrow();
     await expect(setDoc(doc(holder.db, "ownerLedgerEvents/own6"), { ...validEvent("own6"), amountCents: -1 })).rejects.toThrow();
     await expect(setDoc(doc(holder.db, "ownerLedgerEvents/own7"), { ...validEvent("own7"), createdBy: "someone-else" })).rejects.toThrow();
+  });
+
+  // Devolución Testing 12-dic: fail-closed sobre los bloqueos P1/P2.
+  it("contraparte NO autorizada por la configuración de la tienda se rechaza", async () => {
+    await expect(setDoc(doc(holder.db, "ownerLedgerEvents/np1"), { ...validEvent("np1"), counterpartyId: "cualquiera" })).rejects.toThrow();
+    // La dueña y los miembros SÍ son contrapartes autorizadas sin configurar.
+    await setDoc(doc(holder.db, "ownerLedgerEvents/np2"), { ...validEvent("np2"), counterpartyId: "fin-user" });
+    expect((await getDoc(doc(holder.db, "ownerLedgerEvents/np2"))).exists()).toBe(true);
+  });
+
+  it("un hecho sin origen vinculado (originRef) se rechaza", async () => {
+    const { originRef: _omit, ...noOrigin } = validEvent("no-orig");
+    await expect(setDoc(doc(holder.db, "ownerLedgerEvents/no-orig"), noOrigin)).rejects.toThrow();
+  });
+
+  it("una reversión sin original existente en la tienda se rechaza (no crea deuda sin revertir)", async () => {
+    await expect(setDoc(doc(holder.db, "ownerLedgerEvents/orph"), {
+      ...validEvent("orph"), kind: "reimbursement_reversal", reverses: "no-existe",
+    })).rejects.toThrow();
+    // Con el original presente, la reversión SÍ pasa (y conserva el original).
+    await setDoc(doc(holder.db, "ownerLedgerEvents/rb-src"), { ...validEvent("rb-src"), kind: "reimbursement" });
+    await setDoc(doc(holder.db, "ownerLedgerEvents/rev-ok"), {
+      ...validEvent("rev-ok"), kind: "reimbursement_reversal", reverses: "rb-src",
+    });
+    expect((await getDoc(doc(holder.db, "ownerLedgerEvents/rev-ok"))).exists()).toBe(true);
+  });
+
+  it("fechas con forma válida pero inexistentes en el calendario se rechazan", async () => {
+    await expect(setDoc(doc(holder.db, "ownerLedgerEvents/d31"), { ...validEvent("d31"), economicDate: "2026-11-31" })).rejects.toThrow();
+    await expect(setDoc(doc(holder.db, "ownerLedgerEvents/f31"), { ...validEvent("f31"), economicDate: "2026-02-31" })).rejects.toThrow();
+    await expect(setDoc(doc(holder.db, "ownerLedgerEvents/f30"), { ...validEvent("f30"), economicDate: "2026-02-30" })).rejects.toThrow();
+    // 29 de febrero en año bisiesto sigue permitido.
+    await setDoc(doc(holder.db, "ownerLedgerEvents/leap"), { ...validEvent("leap"), economicDate: "2028-02-29" });
+    expect((await getDoc(doc(holder.db, "ownerLedgerEvents/leap"))).exists()).toBe(true);
   });
 
   it("la reversión conserva el original: update y delete denegados incluso al miembro", async () => {

@@ -46,6 +46,11 @@ export function StoreSettingsScreen({
   const initialSlug = useRef(store?.slug ?? "").current;
   const initialWhatsapp = useRef(store?.whatsappPhone ?? "").current;
   const [inviteEmail, setInviteEmail] = useState("");
+  // #652 (devolución Testing 12-dic): authorized treasury counterparties —
+  // private store config; only owner/admin edits; append/remove by id.
+  const treasuryParties = store?.ownerLedgerCounterpartyIds ?? [];
+  const [newPartyId, setNewPartyId] = useState("");
+  const [partyError, setPartyError] = useState<string | null>(null);
   const [inviteMsg, setInviteMsg] = useState<string | null>(null);
   const [transferUid, setTransferUid] = useState("");
   const [busy, setBusy] = useState(false);
@@ -380,6 +385,50 @@ export function StoreSettingsScreen({
         )}
         {inviteMsg && <p className="text-xs text-ink-soft">{inviteMsg}</p>}
       </div>
+
+      {isOwnerOrAdmin && (
+        <div className="space-y-2">
+          <h3 className="text-xs font-semibold text-ink-soft uppercase tracking-wide">Contrapartes de tesorería</h3>
+          <p className="text-sm text-ink-soft">
+            Personas o proveedores autorizados para registrar cuentas por cobrar y adelantos, además de la dueña y los miembros.
+          </p>
+          {treasuryParties.map((partyId) => (
+            <div key={partyId} className="flex items-center justify-between bg-surface rounded-md px-3 py-2 ring-1 ring-edge">
+              <span className="text-sm text-ink break-all">{partyId}</span>
+              <Button size="sm" variant="ghost" onClick={async () => {
+                try {
+                  await updateStore({ id: store!.id, ownerLedgerCounterpartyIds: treasuryParties.filter((p) => p !== partyId) });
+                } catch {
+                  toast.error("No se pudo quitar la contraparte. Intenta de nuevo.");
+                }
+              }}>
+                Quitar
+              </Button>
+            </div>
+          ))}
+          <TextField
+            label="Nueva contraparte (id corto)"
+            placeholder="p. ej. proveedor-luz"
+            value={newPartyId}
+            onChange={(e) => setNewPartyId(e.target.value)}
+          />
+          {partyError && <p className="text-xs text-danger">{partyError}</p>}
+          <Button full variant="secondary" disabled={!newPartyId.trim()} onClick={async () => {
+            const id = newPartyId.trim();
+            if (/\s/.test(id)) { setPartyError("El id no puede contener espacios."); return; }
+            if (treasuryParties.includes(id)) { setPartyError("Esa contraparte ya está autorizada."); return; }
+            setPartyError(null);
+            try {
+              await updateStore({ id: store!.id, ownerLedgerCounterpartyIds: [...treasuryParties, id] });
+              setNewPartyId("");
+            } catch {
+              setPartyError("No se pudo autorizar la contraparte. Intenta de nuevo.");
+            }
+          }}>
+            Autorizar contraparte
+          </Button>
+        </div>
+      )}
 
       {isOwnerOrAdmin && (
         <div className="space-y-3">

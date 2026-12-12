@@ -260,7 +260,7 @@ export function stripUndefined(value: unknown): unknown {
 
 export function projectAdminStore(store: { id: string } & Record<string, unknown>) {
   const out: Record<string, unknown> = { storeId: store.id };
-  for (const key of ["name", "slug", "type", "ownerUid", "memberUids", "createdAt", "updatedAt"] as const) {
+  for (const key of ["name", "slug", "type", "ownerUid", "memberUids", "createdAt", "updatedAt", "ownerLedgerCounterpartyIds"] as const) {
     if (store[key] !== undefined) out[key] = store[key];
   }
   // Defaults only when the caller passed membership (a full store object):

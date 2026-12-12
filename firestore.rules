@@ -29,6 +29,16 @@ service cloud.firestore {
     function canOperateStore(storeId) {
       return isSuperAdmin() || isMember(storeId);
     }
+    // #652 (devolución Testing 12-dic): treasury counterparties authorized by
+    // the store's PRIVATE config — owner, members, and the explicit
+    // ownerLedgerCounterpartyIds list (projected from `stores` like the other
+    // membership fields). Free-text counterparties can no longer create debt.
+    function authorizedOwnerCounterparties(storeId, counterpartyId) {
+      let store = adminStore(storeId);
+      return counterpartyId == store.ownerUid
+        || store.get('memberUids', []).hasAny([counterpartyId])
+        || store.get('ownerLedgerCounterpartyIds', []).hasAny([counterpartyId]);
+    }
     function roleIs(r) { return request.resource.data.role == r; }
     // Verified email from the Firebase Auth JWT. The doc-body email field is
     // client-supplied and trivially spoofable, so super_admin escalation MUST be
@@ -881,6 +891,15 @@ service cloud.firestore {
     // arises only from a confirmed fact: explicit authorized counterparty,
     // exact cents, own effective date and a non-empty concept. Corrections
     // are reversal events (reverses); originals are never edited or removed.
+    // Devolución Testing 12-dic: the counterparty must be AUTHORIZED by the
+    // store's private config (owner, members, or the configured
+    // ownerLedgerCounterpartyIds list); a non-reversal event REQUIRES a
+    // non-empty originRef (linked source); a reversal REQUIRES a non-empty
+    // reverses naming an existing event of the same store (an unlinked
+    // reversal would create debt without reverting anything); and the
+    // economic date must be calendar-plausible (no 31st in 30-day months,
+    // no Feb 30/31 — Feb 29 is allowed regardless of leap year, a bounded
+    // residual the client-side full-calendar gate closes).
     match /ownerLedgerEvents/{id} {
       allow get, list: if canOperateStore(resource.data.storeId);
       allow create: if canOperateStore(request.resource.data.storeId)
@@ -889,14 +908,22 @@ service cloud.firestore {
         && request.resource.data.amountCents < 9007199254740991
         && request.resource.data.counterpartyId is string
         && request.resource.data.counterpartyId.matches('^\\S(.*\\S)?$')
+        && authorizedOwnerCounterparties(request.resource.data.storeId, request.resource.data.counterpartyId)
         && request.resource.data.economicDate is string
         && request.resource.data.economicDate.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$')
+        && !request.resource.data.economicDate.matches('^\\d{4}-(0[469]|11)-31$')
+        && !request.resource.data.economicDate.matches('^\\d{4}-02-3[01]$')
         && request.resource.data.concept is string
         && request.resource.data.concept.matches('^\\S(.*\\S)?$')
         && request.resource.data.kind is string
         && request.resource.data.kind in ['personal_charge_covered', 'personal_withdrawal', 'third_party_advance', 'reimbursement', 'advance_settlement', 'reimbursement_reversal']
-        && (!request.resource.data.keys().hasAny(['originRef'])
-          || request.resource.data.originRef is string)
+        && ((request.resource.data.kind != 'reimbursement_reversal'
+            && request.resource.data.originRef is string
+            && request.resource.data.originRef.matches('^\\S(.*\\S)?$'))
+          || (request.resource.data.kind == 'reimbursement_reversal'
+            && request.resource.data.reverses is string
+            && request.resource.data.reverses.matches('^\\S(.*\\S)?$')
+            && get(/databases/$(database)/documents/ownerLedgerEvents/$(request.resource.data.reverses)).data.storeId == request.resource.data.storeId))
         && (!request.resource.data.keys().hasAny(['reverses'])
           || request.resource.data.reverses is string)
         && request.resource.data.createdAt is string

@@ -3,7 +3,7 @@ import { Button, Card, Dialog, Money, SelectField, StatRow, TextField, useToast 
 import { useStore } from "../../app/StoreProvider";
 import { loadOwnerLedgerEvents, saveOwnerLedgerEvent } from "../../app/firebase/firestoreData";
 import { ownerEventsFromLedger, ownerReceivables, type OwnerEventKind } from "../../lib/ownerReceivables";
-import { todayIso } from "../../lib/dates";
+import { isValidCalendarDate, todayIso } from "../../lib/dates";
 import { formatMoneyExact, moneyToCents, parseAmount } from "../../lib/money";
 import { uid } from "../../lib/ids";
 import type { OwnerLedgerEvent } from "../../types";
@@ -53,6 +53,14 @@ export function OwnerReceivablesCard() {
   const [saving, setSaving] = useState(false);
 
   const storeId = activeStore?.id ?? "";
+  // Devolución Testing 12-dic (P1 n.º 2): the counterparty is CHOSEN from the
+  // store's authorized list (owner, members, configured third parties) —
+  // free text can no longer create debt against anyone.
+  const counterparties = [
+    ...(activeStore?.ownerUid ? [{ id: activeStore.ownerUid, label: "Dueña" }] : []),
+    ...(activeStore?.memberUids ?? []).filter((uid_) => uid_ !== activeStore?.ownerUid).map((uid_) => ({ id: uid_, label: `Miembro ${uid_.slice(0, 8)}` })),
+    ...(activeStore?.ownerLedgerCounterpartyIds ?? []).map((id) => ({ id, label: id })),
+  ];
 
   useEffect(() => {
     let alive = true;
@@ -78,10 +86,13 @@ export function OwnerReceivablesCard() {
     const amount = parseAmount(amountText);
     if (hasSubCentFraction(amountText)) { toast.error("Usa máximo dos decimales; no se redondean fracciones de centavo."); return; }
     if (amount == null || amount <= 0) { toast.error("El importe debe ser mayor que cero."); return; }
-    if (!counterpartyId.trim()) { toast.error("Identifica a la contraparte (id corto)."); return; }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(economicDate)) { toast.error("La fecha económica no es válida."); return; }
+    if (!counterpartyId.trim()) { toast.error("Elige la contraparte autorizada."); return; }
+    if (!isValidCalendarDate(economicDate)) { toast.error("La fecha económica no es una fecha de calendario válida."); return; }
     if (!concept.trim()) { toast.error("Agrega el concepto del hecho confirmado."); return; }
     const isReversal = kind === "reimbursement_reversal";
+    // Devolución Testing 12-dic: a confirmed fact carries its linked source —
+    // originRef is required (a reversal carries `reverses` instead).
+    if (!isReversal && !originRef.trim()) { toast.error("Vincula el origen del hecho (cargo, ticket, movimiento, compra)."); return; }
     if (isReversal && !reverses.trim()) { toast.error("Una corrección debe señalar el evento que corrige (id)."); return; }
     setSaving(true);
     try {
@@ -192,14 +203,19 @@ export function OwnerReceivablesCard() {
             </p>
             <SelectField label="Tipo de evento" value={kind} onChange={setKind} options={KIND_OPTIONS.map((o) => ({ value: o.value, label: o.label }))} />
             <div className="grid grid-cols-2 gap-2">
-              <TextField label="Contraparte (id corto)" placeholder="p. ej. fer" value={counterpartyId} onChange={(e) => setCounterpartyId(e.target.value)} />
+              <SelectField
+                label="Contraparte autorizada"
+                value={counterpartyId}
+                onChange={setCounterpartyId}
+                options={counterparties.map((c) => ({ value: c.id, label: c.label }))}
+              />
               <TextField label="Importe" inputMode="decimal" placeholder="0.00" value={amountText} onChange={(e) => setAmountText(e.target.value)} />
             </div>
             <div className="grid grid-cols-2 gap-2">
               <TextField label="Fecha económica" type="date" value={economicDate} onChange={(e) => setEconomicDate(e.target.value)} />
               <TextField label="Concepto" placeholder="p. ej. cargo personal nov" value={concept} onChange={(e) => setConcept(e.target.value)} />
             </div>
-            <TextField label="Origen vinculado (opcional)" placeholder="p. ej. recon:store__2026-11" value={originRef} onChange={(e) => setOriginRef(e.target.value)} />
+            <TextField label="Origen vinculado" placeholder="p. ej. recon:store__2026-11" value={originRef} onChange={(e) => setOriginRef(e.target.value)} />
             {kind === "reimbursement_reversal" && (
               <TextField label="Id del evento corregido" placeholder="p. ej. ownev_xxx" value={reverses} onChange={(e) => setReverses(e.target.value)} />
             )}

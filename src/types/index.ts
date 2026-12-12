@@ -21,6 +21,10 @@ export type Store = {
   ownerUid?: string;
   memberUids?: string[];
   pendingInvites?: string[]; // emails invited but not yet signed up
+  // #652: authorized treasury counterparties (private store config) — the
+  // ids an ownerLedgerEvent counterpartyId may name beyond owner/members.
+  // Absent = only owner and members are authorized counterparties.
+  ownerLedgerCounterpartyIds?: string[];
   // Editable public storefront content. Absent on legacy stores until migrated;
   // screens fall back to defaults via emptyStorefront().
   storefront?: Storefront;

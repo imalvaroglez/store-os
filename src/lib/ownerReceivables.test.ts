@@ -119,6 +119,59 @@ describe("ownerReceivables (#652)", () => {
     expect(result.notes.some((n) => n.includes("exceso"))).toBe(true);
   });
 
+  // Devolución Testing 12-dic, bloqueo P1 n.º 1: los totales NO pueden
+  // depender del orden de llegada de los eventos — las clases de saldo
+  // (por cobrar vs obligación por adelanto) se llevan separadas por
+  // contraparte Y clase, nunca un solo indicador por contraparte.
+  it("misma contraparte con cuenta por cobrar y adelanto: ambas clases coexisten en cualquier orden de carga", () => {
+    const charge = { ...baseEvent, id: "chg-1", kind: "personal_charge_covered" as const, amountCents: 20000, concept: "Cargo personal", originRef: "recon:store-1__2026-11" };
+    const advance = { ...baseEvent, id: "adv-9", kind: "third_party_advance" as const, amountCents: 15000, concept: "Adelanto tercero", originRef: "purchase:p-9" };
+    const ofOrder = (events: OwnerEventInput[]) => ownerReceivables({ storeId: "store-1", events });
+    const a = ofOrder([charge, advance]);
+    const b = ofOrder([advance, charge]);
+    expect(a.totalReceivableCents).toBe(20000);
+    expect(a.totalStoreObligationCents).toBe(15000);
+    expect(b.totalReceivableCents).toBe(20000);
+    expect(b.totalStoreObligationCents).toBe(15000);
+    // La misma contraparte aparece una vez por clase, cada una con su saldo.
+    for (const result of [a, b]) {
+      const receivable = result.counterparties.find((c) => c.counterpartyId === "owner-1" && !c.isStoreObligation);
+      const obligation = result.counterparties.find((c) => c.counterpartyId === "owner-1" && c.isStoreObligation);
+      expect(receivable?.balanceCents).toBe(20000);
+      expect(obligation?.balanceCents).toBe(15000);
+    }
+  });
+
+  it("reembolso y liquidación aplican a su clase: un adelanto liquidado no reduce la cuenta por cobrar", () => {
+    const charge = { ...baseEvent, id: "chg-1", kind: "personal_charge_covered" as const, amountCents: 20000, concept: "Cargo personal" };
+    const advance = { ...baseEvent, id: "adv-9", kind: "third_party_advance" as const, amountCents: 15000, concept: "Adelanto tercero" };
+    const settle = { ...baseEvent, id: "set-1", kind: "advance_settlement" as const, amountCents: 15000, concept: "Liquidación adelanto" };
+    const result = ownerReceivables({ storeId: "store-1", events: [charge, advance, settle] });
+    expect(result.totalReceivableCents).toBe(20000);
+    expect(result.totalStoreObligationCents).toBe(0);
+  });
+
+  // Devolución Testing 12-dic, bloqueo P2 n.º 4: una reversión sin evento
+  // original presente no se aplica — crear deuda sin revertir nada está
+  // prohibido; se rechaza y se hace visible.
+  it("reversión cuyo evento original no existe se rechaza visiblemente y no crea deuda", () => {
+    const orphan = { ...baseEvent, id: "rev-1", kind: "reimbursement_reversal" as const, amountCents: 5000, concept: "Corrección", reverses: "ev-inexistente" };
+    const result = ownerReceivables({ storeId: "store-1", events: [orphan] });
+    expect(result.rejectedEventIds).toContain("rev-1");
+    expect(result.totalReceivableCents).toBe(0);
+    expect(result.cashFromReimbursementsCents).toBe(0);
+    expect(result.notes.some((n) => n.includes("rev-1"))).toBe(true);
+  });
+
+  it("reversión de un reembolso existente restaura el adeudo y resta la caja aportada", () => {
+    const reimbursement = { ...baseEvent, id: "rb-1", kind: "reimbursement" as const, amountCents: 7500, concept: "Reembolso" };
+    const reversal = { ...baseEvent, id: "rev-1", kind: "reimbursement_reversal" as const, amountCents: 7500, concept: "No llegó", reverses: "rb-1" };
+    const charge2 = { ...baseEvent, id: "chg-1", amountCents: 20000 };
+    const result = ownerReceivables({ storeId: "store-1", events: [charge2, reimbursement, reversal] });
+    expect(result.totalReceivableCents).toBe(20000);
+    expect(result.cashFromReimbursementsCents).toBe(0);
+  });
+
   it("la corrección (evento vinculado) conserva el original y el periodo: no borra el adeudo liquidado", () => {
     const result = ownerReceivables({
       storeId: "store-1",

@@ -81,6 +81,10 @@ export type OwnerReceivables = {
   totalStoreObligationCents: number;
   /** Caja aportada SOLO por reembolsos efectivamente recibidos (una vez). */
   cashFromReimbursementsCents: number;
+  /** #652 (devolución Testing, bloqueo 3): each cash-affecting reimbursement
+   * (and reversal of one) with its OWN economic date — the canonical
+   * registered cash box consumes this, not an isolated aggregate. */
+  cashMovements: Array<{ date: string; cents: number }>;
   /** Events whose id repeated with different content — rejected, listed. */
   rejectedEventIds: string[];
   /** True once any confirmed event exists: a no-evidence state ≠ zero balance. */
@@ -127,44 +131,75 @@ export function ownerReceivables(input: OwnerReceivablesInput): OwnerReceivables
     notes.push(`Eventos con el mismo id y contenido distinto fueron rechazados (${rejected.join(", ")}): un id es identidad, no un espacio editable.`);
   }
 
+  // Devolución Testing 12-dic (P1 n.º 1): balance classes are tracked
+  // SEPARATELY per counterparty AND class — a single isObligation flag per
+  // counterparty made the totals depend on event arrival order (the last
+  // class to arrive absorbed the whole balance). A counterparty can hold a
+  // receivable AND a store obligation at once, in any order.
   type Bucket = { charged: number; reimbursed: number; movements: OwnerMovement[]; isObligation: boolean };
-  const byCounterparty = new Map<string, Bucket>();
+  const keyOf = (counterpartyId: string, isObligation: boolean) => `${counterpartyId}|${isObligation ? "obl" : "rec"}`;
+  const byPartyClass = new Map<string, Bucket>();
   const bump = (counterpartyId: string, isObligation: boolean): Bucket => {
-    const bucket = byCounterparty.get(counterpartyId) ?? { charged: 0, reimbursed: 0, movements: [], isObligation };
-    byCounterparty.set(counterpartyId, bucket);
+    const key = keyOf(counterpartyId, isObligation);
+    const bucket = byPartyClass.get(key) ?? { charged: 0, reimbursed: 0, movements: [], isObligation };
+    byPartyClass.set(key, bucket);
     return bucket;
   };
+  const classOf = (event: OwnerEventInput): boolean =>
+    OBLIGATION_KINDS.has(event.kind) || event.kind === "advance_settlement";
 
-  // Reversals apply AFTER the movements they correct (a reversal may be
-  // registered before its target is imported by ordering), so process the
-  // base movements first and keep reversals for a second pass.
+  // Reversals resolve against the movement they correct (two passes: a
+  // reversal may be registered before its target is imported by ordering).
+  // Devolución Testing 12-dic (P2 n.º 4): a reversal whose target does not
+  // exist is REJECTED and surfaced — applying it would create debt without
+  // reverting anything.
   const reversals: OwnerEventInput[] = [];
+  const orphanReversalIds: string[] = [];
+  const cashMovements: Array<{ date: string; cents: number }> = [];
   let cashFromReimbursements = 0;
   for (const event of unique.values()) {
     if (event.kind === "reimbursement_reversal") {
       reversals.push(event);
       continue;
     }
-    const bucket = bump(event.counterpartyId, OBLIGATION_KINDS.has(event.kind));
+    const bucket = bump(event.counterpartyId, classOf(event));
     if (RECEIVABLE_KINDS.has(event.kind) || OBLIGATION_KINDS.has(event.kind)) {
       bucket.charged += event.amountCents;
       bucket.movements.push(toMovement(event, event.amountCents));
     } else if (event.kind === "reimbursement" || event.kind === "advance_settlement") {
       bucket.reimbursed += event.amountCents;
       bucket.movements.push(toMovement(event, -event.amountCents));
-      if (event.kind === "reimbursement") cashFromReimbursements += event.amountCents;
+      if (event.kind === "reimbursement") {
+        cashFromReimbursements += event.amountCents;
+        cashMovements.push({ date: event.economicDate, cents: event.amountCents });
+      }
     }
   }
   let cashReversed = 0;
   for (const reversal of reversals) {
-    const bucket = bump(reversal.counterpartyId, false);
+    const target = unique.get(reversal.reverses ?? "");
+    if (!target || target.storeId !== reversal.storeId) {
+      orphanReversalIds.push(reversal.id);
+      continue;
+    }
+    // The reversal applies to the class of the movement it corrects, under
+    // the REVERSAL's counterparty (the operator correcting their own books).
+    const bucket = bump(reversal.counterpartyId, classOf(target));
     bucket.reimbursed -= reversal.amountCents;
     bucket.movements.push(toMovement(reversal, reversal.amountCents));
-    if (reversal.amountCents > 0) cashReversed += reversal.amountCents;
+    if (target.kind === "reimbursement" && reversal.amountCents > 0) {
+      cashReversed += reversal.amountCents;
+      cashMovements.push({ date: reversal.economicDate, cents: -reversal.amountCents });
+    }
   }
   cashFromReimbursements -= cashReversed;
+  if (orphanReversalIds.length > 0) {
+    rejected.push(...orphanReversalIds);
+    notes.push(`Reversiones sin evento original presente fueron rechazadas (${orphanReversalIds.join(", ")}): una corrección sin original crearía deuda sin revertir nada.`);
+  }
 
-  const counterparties = [...byCounterparty.entries()].map(([counterpartyId, bucket]) => {
+  const counterparties = [...byPartyClass.entries()].map(([key, bucket]) => {
+    const counterpartyId = key.slice(0, key.lastIndexOf("|"));
     const balance = Math.max(0, bucket.charged - bucket.reimbursed);
     const overpayment = Math.max(0, bucket.reimbursed - bucket.charged);
     const state = overpayment > 0 || balance === 0 ? "liquidado" : bucket.reimbursed > 0 ? "parcial" : "pendiente";
@@ -208,6 +243,7 @@ export function ownerReceivables(input: OwnerReceivablesInput): OwnerReceivables
     counterparties,
     totalReceivableCents,
     totalStoreObligationCents,
+    cashMovements,
     cashFromReimbursementsCents: Math.max(0, cashFromReimbursements),
     rejectedEventIds: rejected,
     hasAnyEvidence,

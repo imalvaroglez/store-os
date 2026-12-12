@@ -21,7 +21,7 @@ vi.mock("../../app/firebase/firestoreData", () => ({
 vi.mock("../../app/StoreProvider", () => ({
   useStore: () => ({
     state: {},
-    activeStore: { id: "s1", name: "Luna", type: "inventory_tiered" },
+    activeStore: { id: "s1", name: "Luna", type: "inventory_tiered", ownerUid: "fer", memberUids: ["fer", "u1"], ownerLedgerCounterpartyIds: ["tercero-7"] },
     authUser: { uid: "u1" },
   }),
 }));
@@ -74,10 +74,13 @@ describe("OwnerReceivablesCard (#652)", () => {
     renderCard();
     await waitFor(() => expect(screen.getAllByText(/Sin evidencia registrada/)[0]).toBeInTheDocument());
     fireEvent.click(screen.getByRole("button", { name: "Registrar evento" }));
-    fireEvent.change(screen.getByLabelText(/Contraparte \(id corto\)/), { target: { value: "fer" } });
+    // Devolución Testing 12-dic: la contraparte se ELIGE de la lista
+    // autorizada de la tienda (dueña/miembros/configuradas), nunca texto libre.
+    fireEvent.change(screen.getByLabelText("Contraparte autorizada"), { target: { value: "fer" } });
     fireEvent.change(screen.getByLabelText("Importe"), { target: { value: "200" } });
     fireEvent.change(screen.getByLabelText("Fecha económica"), { target: { value: "2026-11-05" } });
     fireEvent.change(screen.getByLabelText("Concepto"), { target: { value: "Cargo personal tarjeta" } });
+    fireEvent.change(screen.getByLabelText("Origen vinculado"), { target: { value: "recon:s1__2026-11" } });
     fireEvent.click(screen.getByRole("button", { name: "Registrar" }));
     await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(1));
     const saved = mocks.save.mock.calls[0]?.[0] as OwnerLedgerEvent | undefined;
@@ -94,10 +97,38 @@ describe("OwnerReceivablesCard (#652)", () => {
     renderCard();
     await waitFor(() => expect(screen.getAllByText(/Sin evidencia registrada/)[0]).toBeInTheDocument());
     fireEvent.click(screen.getByRole("button", { name: "Registrar evento" }));
-    fireEvent.change(screen.getByLabelText(/Contraparte \(id corto\)/), { target: { value: "" } });
     fireEvent.change(screen.getByLabelText("Importe"), { target: { value: "0" } });
     fireEvent.click(screen.getByRole("button", { name: "Registrar" }));
     await waitFor(() => expect(screen.getByText(/El importe debe ser mayor que cero/)).toBeInTheDocument());
+    expect(mocks.save).not.toHaveBeenCalled();
+  });
+
+  // Devolución Testing 12-dic (P1 n.º 2): sin origen vinculado no persiste.
+  it("un hecho sin origen vinculado no persiste: exige la fuente del adeudo", async () => {
+    renderCard();
+    await waitFor(() => expect(screen.getAllByText(/Sin evidencia registrada/)[0]).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Registrar evento" }));
+    fireEvent.change(screen.getByLabelText("Contraparte autorizada"), { target: { value: "fer" } });
+    fireEvent.change(screen.getByLabelText("Importe"), { target: { value: "200" } });
+    fireEvent.change(screen.getByLabelText("Concepto"), { target: { value: "Cargo" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar" }));
+    await waitFor(() => expect(screen.getByText(/Vincula el origen del hecho/)).toBeInTheDocument());
+    expect(mocks.save).not.toHaveBeenCalled();
+  });
+
+  // Devolución Testing 12-dic (P2 n.º 5): 2026-02-31 tiene forma válida pero
+  // no existe en el calendario.
+  it("una fecha con forma válida pero inexistente (2026-02-31) se rechaza antes de guardar", async () => {
+    renderCard();
+    await waitFor(() => expect(screen.getAllByText(/Sin evidencia registrada/)[0]).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Registrar evento" }));
+    fireEvent.change(screen.getByLabelText("Contraparte autorizada"), { target: { value: "fer" } });
+    fireEvent.change(screen.getByLabelText("Importe"), { target: { value: "200" } });
+    fireEvent.change(screen.getByLabelText("Fecha económica"), { target: { value: "2026-02-31" } });
+    fireEvent.change(screen.getByLabelText("Concepto"), { target: { value: "Cargo" } });
+    fireEvent.change(screen.getByLabelText("Origen vinculado"), { target: { value: "recon:s1__2026-02" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar" }));
+    await waitFor(() => expect(screen.getByText(/no es una fecha de calendario válida/)).toBeInTheDocument());
     expect(mocks.save).not.toHaveBeenCalled();
   });
 
