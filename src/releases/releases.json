@@ -1,5 +1,16 @@
 [
   {
+    "version": "1.35.0",
+    "date": "2026.12.12",
+    "title": "El cierre prepara el mes durante la operación",
+    "notes": [
+      "El cierre ahora prepara el mes mientras se opera: cada dominio muestra su estado y las excepciones pendientes se resuelven desde el cierre, sin recapturar.",
+      "Las correcciones de conciliación preparada por integrante se guardan de verdad (antes podían regresar en silencio) y quedan trazadas.",
+      "Las fechas futuras se rechazan y las correcciones preservan el historial: cada ajuste es una nueva versión trazable.",
+      "Los pagos heredados se comparan en centavos exactos para no disparar diferencias falsas."
+    ]
+  },
+  {
     "version": "1.34.0",
     "date": "2026.12.12",
     "title": "Dinero conciliable en cortes y tarjeta Plata, y pedidos que avisan su preparación",
