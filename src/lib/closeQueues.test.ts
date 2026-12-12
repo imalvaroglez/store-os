@@ -155,7 +155,7 @@ describe("#629 — referencia estimada en la cola de pedidos sin fecha", () => {
         deliveredWithoutDate: [{ orderId: "o1", reference: "#O1" }],
         linesWithoutCost: [], unconfirmedCollections: [], deliveredWithoutLine: [],
         unreadableData: [], unreadableExpenses: [], linesWithInheritedCost: [],
-        pointCortesWithoutCost: [], complete: false,
+        pointCortesWithoutCost: [], pendingPointAdjustments: [], complete: false,
       },
       orders,
       customers: [],
