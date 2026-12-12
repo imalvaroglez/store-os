@@ -835,14 +835,20 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
 
   const resultCents = close.operatingResultCents;
   const sealedCloseReadFailed = sources?.existing.status === "rejected";
-  const displayedResultCents = existingClose?.totals.operatingResultCents ?? resultCents;
+  const sealedCloseResultAvailable = existingClose?.coverageComplete === true
+    && Number.isFinite(existingClose.totals?.operatingResultCents);
+  const sealedCloseResultUnavailable = sealedCloseReadFailed
+    || (existingClose != null && !sealedCloseResultAvailable);
+  const displayedResultCents = sealedCloseResultAvailable
+    ? existingClose.totals.operatingResultCents
+    : resultCents;
   // #455 r2 (revisión): a partial estimate is indeterminate — even a positive
   // result gets the NEUTRAL tone while a cost is missing.
-  const resultTone = sealedCloseReadFailed ? "default"
+  const resultTone = sealedCloseResultUnavailable ? "default"
     : displayedResultCents < 0 ? "danger"
       : displayedResultCents > 0 && (existingClose !== null || !close.costCoverage.partialByMissingCost) ? "success"
         : "default";
-  const heroLabel = sealedCloseReadFailed ? "RESULTADO NO DISPONIBLE"
+  const heroLabel = sealedCloseResultUnavailable ? "RESULTADO NO DISPONIBLE"
     : displayedResultCents < 0 ? "PÉRDIDA OPERATIVA ESTIMADA" : "GANANCIA OPERATIVA ESTIMADA";
 
   return (
@@ -868,11 +874,13 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             {close.costCoverage.partialByMissingCost && <Badge tone="warning">Estimación incompleta</Badge>}
           </p>
           <p className={`serif-display tnum text-4xl leading-tight mt-1 ${resultTone === "success" ? "text-success" : resultTone === "danger" ? "text-danger" : "text-ink"}`}>
-            {loading || sealedCloseReadFailed ? "—" : signedMoney(displayedResultCents)}
+            {loading || sealedCloseResultUnavailable ? "—" : signedMoney(displayedResultCents)}
           </p>
           <p className="text-sm text-on-surface-soft mt-2">
             {sealedCloseReadFailed
               ? "No se mostró el resultado porque no se pudo verificar la versión sellada."
+              : sealedCloseResultUnavailable
+                ? "No se mostró el resultado porque la versión sellada está incompleta."
               : existingClose
               ? "Importe de la versión sellada; los cambios posteriores generan una versión nueva."
               : "Este monto todavía no está autorizado para reparto."}

@@ -277,6 +277,7 @@ describe("#455 estados del contrato", () => {
     mocks.loadLatestClose.mockImplementation(async (storeId, period) => ({
       id: `${storeId}__${period}__v1`, storeId, period, version: 1,
       authorizedByUid: "u_owner", authorizedAt: "2026-12-01T10:00:00.000Z",
+      coverageComplete: true,
       totals: { operatingResultCents: 50000 },
     }));
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
@@ -301,6 +302,25 @@ describe("#455 estados del contrato", () => {
     expect(heroCard?.querySelector(".text-success, .text-danger")).toBeNull();
     expect(screen.getByText("Estimación incompleta")).toBeTruthy();
     expect(screen.getByText("No se mostró el resultado porque no se pudo verificar la versión sellada.")).toBeTruthy();
+  });
+
+  it("no presenta como sellado un recálculo cuando el snapshot existe pero está incompleto", async () => {
+    mocks.state.orders = [{
+      ...contractOrder,
+      items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 500, subtotal: 500 }],
+    }];
+    mocks.loadLatestClose.mockResolvedValue({
+      id: "s1__2026-12__v1", storeId: "s1", period: "2026-12", version: 1,
+      authorizedByUid: "u_owner", authorizedAt: "2026-12-01T10:00:00.000Z",
+      coverageComplete: false, totals: {},
+    });
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+
+    await waitFor(() => expect(screen.getByText("RESULTADO NO DISPONIBLE")).toBeTruthy());
+    const hero = screen.getByText("RESULTADO NO DISPONIBLE").parentElement;
+    expect(hero?.querySelector("p.tnum")?.textContent).toBe("—");
+    expect(hero?.querySelector(".text-success, .text-danger")).toBeNull();
+    expect(screen.getByText("No se mostró el resultado porque la versión sellada está incompleta.")).toBeTruthy();
   });
 
   it("sin pendientes: estado sobrio, sin contenedor de advertencia vacío", async () => {
