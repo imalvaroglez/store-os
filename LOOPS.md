@@ -2,7 +2,7 @@
 
 Este Lean SDLC rige el **desarrollo del producto**. La issue contiene el contrato y el [tablero Store OS](https://github.com/users/imalvaroglez/projects/1) registra su estado.
 
-Durante la etapa de consolidación (PO, 2026-12-08), una funcionalidad nueva sólo se admite con solicitud explícita de Fer y aprobación del PO registradas en la issue; se prioriza terminar el trabajo existente, la integridad financiera, los defectos y la UI/UX. Ver [AGENTS.md](AGENTS.md).
+Durante la etapa de consolidación (PO, 2026-12-08), se prioriza terminar el trabajo existente, la integridad financiera, la estabilidad, los defectos y la UI/UX. Una funcionalidad nueva sólo se admite con solicitud explícita de Fer y aprobación del PO registradas en la issue. Al diseñar recorridos, no trasladar complejidad técnica a la operadora ni añadir obligaciones, revisiones, formularios o capturas manuales sin necesidad demostrada. Los avisos distinguen preparación normal de incidencias accionables, explican concretamente la intervención requerida y preservan la incertidumbre financiera. Los procesos concluidos solo se revisan ante evidencia concreta. Ver [AGENTS.md](AGENTS.md).
 
 ## Clasifica el trabajo antes de elegir el proceso
 
