@@ -11,7 +11,7 @@ const base = {
   appChanged: "true",
   buildTest: "success",
   rulesAndE2e: "success",
-  sev1Verify: "skipped",
+  releaseCiVerify: "skipped",
 };
 
 test("a composed merge candidate passes only when every required suite passes", () => {
@@ -51,10 +51,25 @@ test("only a verified Sev-1 reuse may replace skipped suites", () => {
     sev1Reuse: "true",
     buildTest: "skipped",
     rulesAndE2e: "skipped",
-    sev1Verify: "success",
+    releaseCiVerify: "success",
   };
   assert.equal(evaluateCiRequiredGates(sev1).status, "success");
-  assert.equal(evaluateCiRequiredGates({ ...sev1, sev1Verify: "skipped" }).status, "failure");
+  assert.equal(evaluateCiRequiredGates({ ...sev1, releaseCiVerify: "skipped" }).status, "failure");
+});
+
+test("only a verified daily release CI reuse may replace skipped suites", () => {
+  const release = {
+    ...base,
+    event: "workflow_dispatch",
+    releaseProduction: "true",
+    releaseReuse: "true",
+    buildTest: "skipped",
+    rulesAndE2e: "skipped",
+    releaseCiVerify: "success",
+  };
+  assert.equal(evaluateCiRequiredGates(release).status, "success");
+  assert.equal(evaluateCiRequiredGates({ ...release, releaseCiVerify: "skipped" }).status, "failure");
+  assert.equal(evaluateCiRequiredGates({ ...release, releaseCiVerify: "failure" }).status, "failure");
 });
 
 test("summary carries the candidate SHA, run id, event, and both required results", () => {
@@ -72,7 +87,9 @@ test("CI runs the fail-closed status on merge-group candidates and makes it a de
   assert.match(workflow, /MERGE_GROUP_BASE_SHA:.*github\.event\.merge_group\.base_sha/);
   assert.match(workflow, /BASE_SHA="\$MERGE_GROUP_BASE_SHA"/);
   assert.match(workflow, /ci-required:\n    if: always\(\)/);
-  assert.match(workflow, /needs: \[env-select, build-test, rules-and-e2e, sev1-verify\]/);
+  assert.match(workflow, /needs: \[env-select, build-test, rules-and-e2e, release-ci-verify\]/);
+  assert.match(workflow, /CI_RELEASE_CI_VERIFY: \$\{\{ needs\.release-ci-verify\.result \}\}/);
+  assert.match(workflow, /CI_RELEASE_REUSE: \$\{\{ inputs\.release_reuse_ci \}\}/);
   assert.match(workflow, /needs\.ci-required\.result == 'success'/);
 });
 
