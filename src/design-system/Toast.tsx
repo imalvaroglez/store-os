@@ -33,13 +33,16 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const nextId = useRef(1);
   const timers = useRef<Set<number>>(new Set());
+  const mounted = useRef(true);
 
   const remove = useCallback((id: number) => {
+    if (!mounted.current) return;
     setToasts((t) => t.filter((x) => x.id !== id));
   }, []);
   const push = useCallback(
     (variant: ToastVariant, message: string, opts?: { action?: ToastAction }) => {
       const id = nextId.current++;
+      if (!mounted.current) return id;
       setToasts((t) => [...t, { id, variant, message, action: opts?.action }].slice(-3));
       const handle = window.setTimeout(() => {
         remove(id);
@@ -53,8 +56,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   // Clear any pending timers on unmount so they never fire on a gone provider.
   useEffect(() => {
+    mounted.current = true;
     const live = timers.current;
     return () => {
+      mounted.current = false;
       live.forEach((h) => clearTimeout(h));
       live.clear();
     };

@@ -111,6 +111,33 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("loose expense transaction
     ).rejects.toThrow(/disponibles/i);
   });
 
+  it("#427: a preparation retry with the SAME stable id never double-charges and materialId persists", async () => {
+    await setDoc(doc(holder.db, "expenses/exp2-prep"), {
+      ...expense("exp2-prep", { amount: 15, category: "supplies", description: "Bolsas prep" }),
+      id: "exp2-prep",
+      supply: { quantityInitial: 100, consumptions: [] },
+    });
+    const prep = { id: "prep-exp2-order-mat-bag-0", at: "2026-11-06T12:30:00Z", by: "exp2-user", quantity: 1, orderId: "exp2-order", materialId: "mat-bag" };
+    await consumeSupplyTx({ expenseId: "exp2-prep", storeId: "exp2-store", consumption: prep });
+    // Ambiguous failure → retry with the identical id: dedupe, no second charge.
+    await consumeSupplyTx({ expenseId: "exp2-prep", storeId: "exp2-store", consumption: prep });
+    const stash = (await getDoc(doc(holder.db, "expenses/exp2-prep"))).data()!;
+    expect(stash.supply.consumptions).toHaveLength(1);
+    expect(stash.supply.consumptions[0].materialId).toBe("mat-bag");
+    expect(stash.supply.consumptions[0].orderId).toBe("exp2-order");
+    const order = (await getDoc(doc(holder.db, "orders/exp2-order"))).data()!;
+    const charges = (order.saleExpenses ?? []).filter((charge: { id: string }) => charge.id === `sup_${prep.id}`);
+    expect(charges).toHaveLength(1);
+    // Two materials sharing one lot each get their OWN id → both persist.
+    await consumeSupplyTx({
+      expenseId: "exp2-prep", storeId: "exp2-store",
+      consumption: { ...prep, id: "prep-exp2-order-mat-tissue-0", materialId: "mat-tissue" },
+    });
+    const shared = (await getDoc(doc(holder.db, "expenses/exp2-prep"))).data()!;
+    expect(shared.supply.consumptions).toHaveLength(2);
+    expect(shared.supply.consumptions.map((c: { materialId: string }) => c.materialId).sort()).toEqual(["mat-bag", "mat-tissue"]);
+  });
+
   it("#214 F1: editing the order through the normal save path keeps the direct charges (OrderForm-shaped caller)", async () => {
     const { saveOrderWithStockTx } = await import("./firestoreData");
     const before = (await getDoc(doc(holder.db, "orders/exp2-order"))).data()!;

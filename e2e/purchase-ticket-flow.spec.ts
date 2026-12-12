@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { adminToken, FIRESTORE_REST, ensureStoreActive, gotoClean, loginAsFirstAdmin, writeEmulatorDoc } from "./helpers";
+import { adminToken, FIRESTORE_REST, ensureStoreActive, gotoClean, loginAsFirstAdmin, openCatalog, writeEmulatorDoc } from "./helpers";
 import { classifyProjectionFailure, projectionProbeMarker } from "../src/lib/projectionProbe";
 import { PUBLIC_PROJECTION_WAIT_BUDGET_MS, waitForPublicProjectionResponse } from "../src/lib/publicProjectionWait";
 
@@ -8,6 +8,164 @@ async function openJourney(page: Page) {
   await ensureStoreActive(page, "Joyería");
   await page.getByRole("heading", { name: "Viaje sintético por tickets", exact: true }).click();
 }
+
+test("receiving a newly created product with an uploaded photo increments stock", async ({ page }) => {
+  test.setTimeout(120_000);
+  await loginAsFirstAdmin(page);
+  await ensureStoreActive(page, "Joyería");
+  await openCatalog(page);
+  await page.getByRole("button", { name: "+ Agregar" }).click();
+  await expect(page.getByRole("heading", { name: "Agregar producto" })).toBeVisible();
+
+  const name = `QA recepción foto ${Date.now()}`;
+  await page.getByRole("textbox", { name: "Nombre", exact: true }).fill(name);
+  const encoded = await page.evaluate(async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 32;
+    canvas.height = 32;
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = "#ff6600";
+    ctx.fillRect(0, 0, 32, 32);
+    const blob: Blob = await new Promise((resolve) => canvas.toBlob((value) => resolve(value!), "image/png"));
+    return await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve((reader.result as string).split(",")[1]);
+      reader.readAsDataURL(blob);
+    });
+  });
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "producto.png", mimeType: "image/png", buffer: Buffer.from(encoded, "base64"),
+  });
+  await expect(page.locator('img[src^="blob:"]')).toBeVisible();
+  await page.getByRole("button", { name: "Guardar producto" }).click();
+  await expect(page.getByRole("heading", { name: "Agregar producto" })).toHaveCount(0, { timeout: 20_000 });
+
+  const { token } = await adminToken("admin@store.os", "password123");
+  const headers = { Authorization: `Bearer ${token}` };
+  const list = await fetch(`${FIRESTORE_REST}/products?pageSize=1000`, { headers });
+  expect(list.ok).toBe(true);
+  const products = (await list.json()) as { documents?: Array<{ name: string; fields: Record<string, any> }> };
+  const created = products.documents?.find((item) => item.fields.name?.stringValue === name);
+  expect(created).toBeTruthy();
+  const productId = created!.name.split("/").at(-1)!;
+  expect(created!.fields.quantityOnHand?.integerValue ?? "0").toBe("0");
+  expect(created!.fields.images?.arrayValue?.values?.length).toBeGreaterThan(0);
+
+  const productIds = [productId];
+  const productNames = [name];
+  for (let index = 1; index < 13; index++) {
+    const fixtureId = `qa_photo_batch_${Date.now()}_${index}`;
+    const fixtureName = `QA lote foto ${index} ${Date.now()}`;
+    await writeEmulatorDoc("products", fixtureId, {
+      storeId: "store_joyeria", name: fixtureName, sku: `QAPHOTO${Date.now()}${index}`,
+      category: "jewelry", cost: 20, quantityOnHand: 0,
+      prices: { t_retail: 100 }, isPublic: false, status: "draft",
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    });
+    productIds.push(fixtureId);
+    productNames.push(fixtureName);
+  }
+
+  await gotoClean(page, "/productos/compras");
+  await ensureStoreActive(page, "Joyería");
+  await page.getByRole("button", { name: "+ Nueva compra" }).click();
+  await page.getByLabel("Folio del ticket").fill(`QA-FOTO-${Date.now()}`);
+  await page.getByLabel("Forma de pago").selectOption("cash");
+  const ticketProducts = page.getByLabel("Producto", { exact: true });
+  while (await ticketProducts.count() < productNames.length) {
+    await page.getByRole("button", { name: "+ Agregar línea" }).click();
+  }
+  for (let index = 0; index < productNames.length; index++) {
+    await ticketProducts.nth(index).fill(productNames[index]);
+    await page.getByLabel("Cantidad", { exact: true }).nth(index).fill("6");
+    await page.getByLabel("Costo unitario", { exact: true }).nth(index).fill("20");
+    const linkedProduct = page.getByRole("combobox", { name: "Producto en Store OS" }).nth(index);
+    await linkedProduct.fill(productNames[index]);
+    await expect(page.getByRole("listbox").getByRole("option")).toHaveCount(1);
+    await page.getByRole("listbox").getByRole("option").click();
+  }
+  await page.getByLabel("Total pagado", { exact: true }).fill("1560");
+  await page.getByRole("button", { name: "Recibir mercancía", exact: true }).click();
+  await expect(page.getByText(/el inventario se actualizó/)).toBeVisible({ timeout: 30_000 });
+
+  for (const id of productIds) {
+    const after = await fetch(`${FIRESTORE_REST}/products/${id}`, { headers });
+    expect(after.ok).toBe(true);
+    const updated = (await after.json()) as { fields: Record<string, any> };
+    expect(updated.fields.quantityOnHand.integerValue).toBe("6");
+  }
+  const imageProduct = await fetch(`${FIRESTORE_REST}/products/${productId}`, { headers });
+  const imageRecord = (await imageProduct.json()) as { fields: Record<string, any> };
+  expect(imageRecord.fields.images.arrayValue.values.length).toBeGreaterThan(0);
+});
+
+test("product save handles photo presence across simple/color and draft/published paths", async ({ page }) => {
+  test.setTimeout(360_000);
+  await loginAsFirstAdmin(page);
+  await ensureStoreActive(page, "Joyería");
+
+  const cases = [
+    { kind: "simple", status: "draft", photo: true, saves: true },
+    { kind: "simple", status: "draft", photo: false, saves: true },
+    { kind: "simple", status: "published", photo: true, saves: true },
+    { kind: "simple", status: "published", photo: false, saves: false },
+    { kind: "color", status: "draft", photo: true, saves: true },
+    { kind: "color", status: "draft", photo: false, saves: true },
+    { kind: "color", status: "published", photo: true, saves: true },
+    { kind: "color", status: "published", photo: false, saves: false },
+  ] as const;
+
+  for (const scenario of cases) {
+    const name = `QA ${scenario.kind} ${scenario.status} ${scenario.photo ? "foto" : "sin foto"} ${Date.now()}`;
+    await openCatalog(page);
+    await page.getByRole("button", { name: "+ Agregar" }).click();
+    await expect(page.getByRole("heading", { name: "Agregar producto" })).toBeVisible();
+    await page.getByRole("textbox", { name: "Nombre", exact: true }).fill(name);
+    await page.getByLabel("Estado de publicación").selectOption(scenario.status);
+
+    if (scenario.kind === "color") {
+      await page.getByRole("checkbox", { name: /Se vende por color/ }).check();
+      await page.getByLabel("Color", { exact: true }).fill("Dorado");
+    }
+
+    if (scenario.status === "published") {
+      await page.getByRole("checkbox").first().check();
+      await page.getByLabel(/público/).first().fill("100");
+    }
+
+    if (scenario.photo) {
+      const encoded = await page.evaluate(async () => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 32;
+        canvas.height = 32;
+        const context = canvas.getContext("2d")!;
+        context.fillStyle = "#3366ff";
+        context.fillRect(0, 0, 32, 32);
+        const blob: Blob = await new Promise((resolve) => canvas.toBlob((value) => resolve(value!), "image/png"));
+        return await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve((reader.result as string).split(",")[1]);
+          reader.readAsDataURL(blob);
+        });
+      });
+      const photoInputs = page.locator('input[type="file"]');
+      const inputIndex = scenario.kind === "color" ? 1 : 0;
+      await photoInputs.nth(inputIndex).setInputFiles({
+        name: "producto.png", mimeType: "image/png", buffer: Buffer.from(encoded, "base64"),
+      });
+      await expect(page.locator('img[src^="blob:"]')).toBeVisible();
+    }
+
+    await page.getByRole("button", { name: "Guardar producto" }).click();
+    if (scenario.saves) {
+      await expect(page.getByRole("heading", { name: "Agregar producto" })).toHaveCount(0, { timeout: 20_000 });
+      await expect(page.getByText(name)).toBeVisible();
+    } else {
+      await expect(page.getByRole("alert")).toContainText("Para publicar, agrega una foto de portada.");
+      await gotoClean(page, "/productos");
+    }
+  }
+});
 
 test("seven tickets: capture, targeted errors, save/reopen, one scroll and receipt", async ({ page }, testInfo) => {
   test.setTimeout(120_000);
