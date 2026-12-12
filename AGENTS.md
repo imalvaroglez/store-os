@@ -84,3 +84,9 @@ Before work, inspect accessible issue/spec/backlog/session/worktree/PR context a
 For a meaningful engineering decision, experiment, error, incident, or transferable finding, consult and record a concise learning in `store-os-memory` when available. Separate observed evidence from hypotheses; mark public-writing material as an unapproved editorial candidate. Never store secrets or sensitive identifiable information. Memory is non-blocking, does not replace issues/PRs, and implementer reflections are not passed to independent Testing. Use the memory reflection protocol in [docs/agent-operating-model.md](docs/agent-operating-model.md).
 
 Use brief self-reflection when it yields a transferable lesson; it must not delay handoff. Continue all executable fronts and report only concrete blockers, required approvals, evidence, and next actions. Do not self-approve, merge, deploy, perform productive/destructive/billable operations, or exceed the authorizations stated for the active task.
+
+## Registros confirmados y correcciones auditables
+
+- Los registros operativos confirmados se corrigen mediante operaciones auditables vinculadas al original, no destruyendo ni reescribiendo sus hechos históricos. La regla aplica a compras, pedidos, inventario, puntos de venta, cobros y cierres mensuales.
+- Una corrección conserva motivo, responsable, fechas efectiva y de registro, vínculo al original y diferencias exactas. Las proyecciones pueden actualizarse sólo atómicamente con la evidencia correctiva, con permisos, aislamiento por tienda, idempotencia y conservación de existencias e importes.
+- Esta regla no autoriza por sí sola una corrección ni define elegibilidad, dinero, existencias o permisos; cada dominio conserva sus políticas y compuertas. Contrato técnico: `docs/ARCHITECTURE.md`, sección «Registros confirmados y correcciones auditables».
