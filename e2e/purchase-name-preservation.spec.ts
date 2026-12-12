@@ -75,6 +75,8 @@ test("#690: los nombres editados de altas nuevas persisten tras guardar, reabrir
   const headers = { Authorization: `Bearer ${auth.token}` };
   type FirestoreValue = {
     stringValue?: string;
+    integerValue?: string;
+    doubleValue?: number;
     arrayValue?: { values?: FirestoreValue[] };
     mapValue?: { fields?: Record<string, FirestoreValue> };
   };
@@ -97,6 +99,11 @@ test("#690: los nombres editados de altas nuevas persisten tras guardar, reabrir
     return fields;
   }
 
+  function numeric(fields: Record<string, FirestoreValue>, key: string): number {
+    const value = fields[key];
+    return Number(value?.integerValue ?? value?.doubleValue ?? NaN);
+  }
+
   for (const name of commercialNames) {
     const matchingLines = savedLines.filter((line) => line.name === name);
     expect(matchingLines, `una sola línea conserva «${name}»`).toHaveLength(1);
@@ -104,6 +111,8 @@ test("#690: los nombres editados de altas nuevas persisten tras guardar, reabrir
     expect(line.productId).not.toBe("");
     const productFields = await readProduct(line.productId);
     expect(productFields.name?.stringValue).toBe(name);
+    expect(numeric(productFields, "quantityOnHand"), `existencia recibida para ${name}`).toBe(name === "Anillo Brisa dorada" ? 2 : 1);
+    expect(numeric(productFields, "cost"), `costo unitario recibido para ${name}`).toBe(name === "Anillo Brisa dorada" ? 15 : name === "Aretes Órbita azul" ? 10 : 20);
   }
 
   const existingLine = savedLines.find((line) => line.name === "Collar Existente QA");
@@ -111,4 +120,6 @@ test("#690: los nombres editados de altas nuevas persisten tras guardar, reabrir
   const existingProduct = await readProduct("p690_existing");
   expect(existingProduct.name?.stringValue).toBe("Collar Existente QA");
   expect(existingProduct.sku?.stringValue).toBe("QA-690-EX");
+  expect(numeric(existingProduct, "quantityOnHand"), "la ficha existente suma solo las piezas recibidas").toBe(6);
+  expect(numeric(existingProduct, "cost"), "el costo existente conserva el promedio ponderado aprobado").toBe(40);
 });
