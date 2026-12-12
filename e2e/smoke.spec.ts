@@ -515,6 +515,92 @@ test("orders can be searched and filtered by KPI", async ({ sharedPage: page }) 
   expect(firstTitle!.y - (searchBox!.y + searchBox!.height)).toBeGreaterThanOrEqual(16);
 });
 
+test("#806 repeated order-list hydration keeps each payment total with its source order", async ({ sharedPage: page }) => {
+  const suffix = `qa806-${Date.now()}`;
+  const targetId = `e2e_806_target_${suffix}1`;
+  const neighborId = `e2e_806_neighbor_${suffix}2`;
+  const targetName = `Objetivo ${suffix}`;
+  const now = new Date().toISOString();
+  const order = (id: string, customerName: string, unitPrice: number, receivedCents: number, orderStatus: "confirmed" | "cancelled") => ({
+    id,
+    storeId: "store_santi",
+    customerId: "cust_santi_1",
+    customerName,
+    items: [{ lineId: `${id}-line`, productName: `Producto ${suffix}`, quantity: 1, unitPrice, subtotal: unitPrice }],
+    deposit: 0,
+    paymentsReceivedCents: receivedCents,
+    paymentsRevision: 1,
+    orderStatus,
+    paymentStatus: "paid",
+    createdAt: now,
+    updatedAt: now,
+    schemaVersion: 2,
+  });
+
+  await gotoSantiHome(page);
+  await writeEmulatorDocAsOwner("orders", targetId, order(targetId, targetName, 900, 30000, "confirmed"));
+  await writeEmulatorDocAsOwner("orders", neighborId, order(neighborId, `Vecino ${suffix}`, 500, 50000, "cancelled"));
+
+  const auth = await adminToken("admin@store.os", "password123");
+  const sourceResponse = await fetch(`${FIRESTORE_REST}/orders/${targetId}`, {
+    headers: { Authorization: `Bearer ${auth.token}` },
+  });
+  const sourceText = await sourceResponse.text();
+  expect(sourceResponse.ok, sourceText).toBe(true);
+  const source = JSON.parse(sourceText) as { fields?: Record<string, { integerValue?: string }> };
+  expect(source.fields?.paymentsReceivedCents?.integerValue).toBe("30000");
+  expect(source.fields?.paymentsRevision?.integerValue).toBe("1");
+
+  for (let load = 0; load < 5; load += 1) {
+    await gotoSantiHome(page);
+    await page.evaluate((marker: string) => {
+      const windowWithSamples = window as Window & { __qa806TargetCardSamples?: string[] };
+      windowWithSamples.__qa806TargetCardSamples = [];
+      const capture = () => {
+        for (const heading of document.querySelectorAll("h3")) {
+          if (!heading.textContent?.includes(marker)) continue;
+          const card = heading.closest(".bg-surface");
+          if (card?.textContent && /recibido/i.test(card.textContent)) {
+            windowWithSamples.__qa806TargetCardSamples?.push(card.innerText);
+          }
+        }
+      };
+      new MutationObserver(capture).observe(document.body, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+      });
+      capture();
+    }, targetName);
+    await page.getByRole("button", { name: /^Ventas/ }).click();
+    await page.getByRole("menuitem", { name: "Pedidos", exact: true }).or(page.getByRole("button", { name: "Pedidos", exact: true })).click();
+    await page.getByLabel("Buscar pedidos").fill(suffix);
+    const targetHeading = page.getByRole("heading", {
+      name: `#${orderReference(targetId)} · ${targetName}`,
+    });
+    const neighborHeading = page.getByRole("heading", {
+      name: `#${orderReference(neighborId)} · Vecino ${suffix}`,
+    });
+    await expect(targetHeading).toBeVisible();
+    const targetCard = targetHeading.locator("xpath=ancestor::div[contains(@class, 'bg-surface')][1]");
+    const neighborCard = neighborHeading.locator("xpath=ancestor::div[contains(@class, 'bg-surface')][1]");
+    await expect(neighborCard.getByText("$500.00", { exact: true })).toHaveCount(2);
+    await expect(targetCard.getByText("$300.00", { exact: true })).toBeVisible();
+    await expect(targetCard.getByText("$600.00", { exact: true })).toBeVisible();
+    await expect(targetCard.getByText("$500.00", { exact: true })).toHaveCount(0);
+
+    const samples = await page.evaluate(() =>
+      (window as Window & { __qa806TargetCardSamples?: string[] }).__qa806TargetCardSamples ?? []
+    );
+    expect(samples.length, `load ${load + 1} should capture the target card after its payment rows render`).toBeGreaterThan(0);
+    for (const sample of samples) {
+      expect(sample, `load ${load + 1} transient card sample`).toContain("$300.00");
+      expect(sample, `load ${load + 1} transient card sample`).toContain("$600.00");
+      expect(sample, `load ${load + 1} transient card sample`).not.toContain("$500.00");
+    }
+  }
+});
+
 test("una zona vacía de una tarjeta cancelada no ejecuta la acción del pedido vecino (#715)", async ({ sharedPage: page }, testInfo) => {
   const suffix = `hitbox-${Date.now()}`;
   const cancelledId = `e2e_715_cancelled_${Date.now()}`;
@@ -628,22 +714,20 @@ test("customer price level applies to new order lines", async ({ sharedPage: pag
   await gotoSantiHome(page);
   await page.locator("header button, aside button").filter({ hasText: "▾" }).filter({ visible: true }).first().click();
   await page.getByText("Joyería", { exact: true }).first().click();
+  await gotoClean(page, "/clientes"); // #454: la hoja vive dentro del área Ventas — los flujos navegan por ruta
+  const name = `Precio cliente ${Date.now()}`;
+  await page.getByRole("button", { name: "+ Agregar" }).click();
+  await page.getByLabel("Nombre", { exact: true }).fill(name);
+  await page.getByLabel("Tipo de cliente").selectOption("entrepreneur");
+  await page.getByRole("combobox", { name: "Nivel de precio", exact: true }).selectOption("t_wholesale");
+  await page.getByRole("button", { name: "Guardar cliente" }).click();
+  await expect(page.getByText(name)).toBeVisible();
   await gotoClean(page, "/pedidos"); // #454: la hoja vive dentro del área Ventas — los flujos navegan por ruta
   await page.getByRole("button", { name: "+ Nuevo" }).click();
-  const name = `Precio cliente ${Date.now()}`;
-  // Create the tiered customer inline, within the order's existing store
-  // subscription. This covers customer pricing without navigating away and
-  // waiting for a second Firestore subscription to hydrate the same record.
-  await page.getByRole("button", { name: "+ Nuevo cliente" }).click();
-  const newCustomerDialog = page.getByRole("dialog", { name: "Nuevo cliente" });
-  await newCustomerDialog.getByLabel("Nombre", { exact: true }).fill(name);
-  await newCustomerDialog.getByLabel("Tipo de cliente").selectOption("entrepreneur");
-  await newCustomerDialog.getByLabel("Nivel de precio", { exact: true }).selectOption("t_wholesale");
-  await newCustomerDialog.getByRole("button", { name: "Guardar cliente" }).click();
-  await expect(page.getByRole("combobox", { name: "Cliente", exact: true })).toHaveValue(name);
-  // Search with a unique prefix rather than the exact full name: onChange
-  // auto-binds an exact unique match and can open "Cambiar cliente" before
-  // the option click when a restored draft already has another customer/lines.
+  // Select the freshly created customer explicitly. A partial prefix avoids
+  // the exact-name auto-bind while the cloud customer list hydrates; clearing
+  // first also discards a restored draft's prior customer query.
+  await page.getByLabel("Cliente").fill("");
   await page.getByLabel("Cliente").fill(name.slice(0, -1));
   await page.getByRole("option", { name: new RegExp(name) }).click();
   // A restored draft may require confirmation before applying this customer.
