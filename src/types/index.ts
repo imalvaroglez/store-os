@@ -523,7 +523,7 @@ export type PointOperation = {
   id: string;
   storeId: string;
   pointId: string;
-  kind: "first_surtido" | "surtido" | "retiro" | "corte" | "cobro" | "anulacion" | "correccion";
+  kind: "first_surtido" | "surtido" | "retiro" | "corte" | "cobro" | "anulacion" | "correccion" | "devolucion" | "aplicacion_saldo" | "ajuste_pendiente" | "ajuste_financiero";
   intentionId?: string;
   confirmedBy: string;
   confirmedAt: string;
@@ -560,7 +560,27 @@ export type PointOperation = {
   status?: "pendiente_de_cobro" | "sin_cobro" | "cobrado" | "anulado";
   // cobro
   corteId?: string;
+  creditFromCorteId?: string;
+  creditToCorteId?: string;
+  correctionId?: string;
+  fromCorteId?: string;
+  sourcePeriod?: string;
+  delta?: PointFinancialAdjustmentDelta;
+  financialAdjustment?: {
+    sourcePeriod: string;
+    status: "pending" | "applied";
+    delta: PointFinancialAdjustmentDelta;
+    fromCorteId: string;
+    toCorteId?: string;
+    appliedDate?: string;
+    operationId?: string;
+    appliedBy?: string;
+    appliedAt?: string;
+  };
   amountCents?: number;
+  remainingDueCents?: number;
+  amountReceivedCents?: number;
+  lastPaymentOperationId?: string;
   method?: "cash" | "transfer";
   date?: string;
   // anulacion / correccion
@@ -574,6 +594,15 @@ export type PointOperation = {
   // retiro: which entries the returned pieces left (FIFO evidence).
   entryAllocations?: Array<{ entryId: string; quantity: number }>;
   originOperationId?: string;
+};
+
+/** Signed, exact financial change between two versions of one point cut. */
+export type PointFinancialAdjustmentDelta = {
+  grossSaleCents: number | null;
+  soldCostCents: number | null;
+  commissionCents: number | null;
+  writeOffCostCents: number | null;
+  complete: boolean;
 };
 
 /** One merchandise entry at a point: physical date, quantity, marked price
