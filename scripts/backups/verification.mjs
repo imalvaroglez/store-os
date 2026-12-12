@@ -4,6 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { supervisedCommand } from './supervisor.mjs';
 import { DEV, PROD, assertRecipient, command, fileHash, json, privateDirectory, readJson, verifyDirectory } from './core.mjs';
+import { ageKeygenClassicArgs } from './test-helpers.mjs';
 
 export const VERIFICATION_VERSION = 1;
 export const VERIFICATION_EMULATORS = {
@@ -55,7 +56,7 @@ export async function recoveryKeyProof(config) {
 export async function temporaryIdentity(config, directory, session) {
   await privateDirectory(directory);
   const identity = path.join(directory, 'identity.txt'); const keygen = path.join(path.dirname(config.age), 'age-keygen');
-  await supervisedCommand(session, keygen, ['-o', identity], { cwd: directory, env: verificationEnvironment() });
+  await supervisedCommand(session, keygen, [...ageKeygenClassicArgs(keygen), '-o', identity], { cwd: directory, env: verificationEnvironment() });
   const recipient = (await readFile(identity, 'utf8')).match(/^# public key: (age1[0-9a-z]+)$/m)?.[1];
   assertRecipient(recipient);
   return { identity, recipient };

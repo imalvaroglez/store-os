@@ -628,24 +628,25 @@ test("customer price level applies to new order lines", async ({ sharedPage: pag
   await gotoSantiHome(page);
   await page.locator("header button, aside button").filter({ hasText: "▾" }).filter({ visible: true }).first().click();
   await page.getByText("Joyería", { exact: true }).first().click();
-  await gotoClean(page, "/clientes"); // #454: la hoja vive dentro del área Ventas — los flujos navegan por ruta
-  const name = `Precio cliente ${Date.now()}`;
-  await page.getByRole("button", { name: "+ Agregar" }).click();
-  await page.getByLabel("Nombre", { exact: true }).fill(name);
-  await page.getByLabel("Tipo de cliente").selectOption("entrepreneur");
-  await page.getByRole("combobox", { name: "Nivel de precio", exact: true }).selectOption("t_wholesale");
-  await page.getByRole("button", { name: "Guardar cliente" }).click();
-  await expect(page.getByText(name)).toBeVisible();
   await gotoClean(page, "/pedidos"); // #454: la hoja vive dentro del área Ventas — los flujos navegan por ruta
   await page.getByRole("button", { name: "+ Nuevo" }).click();
-  // Search explicitly without entering the exact full name: onChange auto-binds
-  // an exact unique name, which can open "Cambiar cliente" before the option is
-  // selected when a restored draft already has another customer and line items.
-  // The unique prefix keeps the new customer searchable without matching exactly.
+  const name = `Precio cliente ${Date.now()}`;
+  // Create the tiered customer inline, within the order's existing store
+  // subscription. This covers customer pricing without navigating away and
+  // waiting for a second Firestore subscription to hydrate the same record.
+  await page.getByRole("button", { name: "+ Nuevo cliente" }).click();
+  const newCustomerDialog = page.getByRole("dialog", { name: "Nuevo cliente" });
+  await newCustomerDialog.getByLabel("Nombre", { exact: true }).fill(name);
+  await newCustomerDialog.getByLabel("Tipo de cliente").selectOption("entrepreneur");
+  await newCustomerDialog.getByLabel("Nivel de precio", { exact: true }).selectOption("t_wholesale");
+  await newCustomerDialog.getByRole("button", { name: "Guardar cliente" }).click();
+  await expect(page.getByRole("combobox", { name: "Cliente", exact: true })).toHaveValue(name);
+  // Search with a unique prefix rather than the exact full name: onChange
+  // auto-binds an exact unique match and can open "Cambiar cliente" before
+  // the option click when a restored draft already has another customer/lines.
   await page.getByLabel("Cliente").fill(name.slice(0, -1));
   await page.getByRole("option", { name: new RegExp(name) }).click();
-  // A restored draft of another customer turns this first switch into the
-  // confirmation dialog; applying the new customer's prices is the point.
+  // A restored draft may require confirmation before applying this customer.
   const switchDialog = page.getByRole("dialog", { name: "Cambiar cliente" });
   if (await switchDialog.isVisible({ timeout: 1500 }).catch(() => false)) {
     await switchDialog.getByRole("button", { name: `Aplicar precios de ${name}` }).click();
