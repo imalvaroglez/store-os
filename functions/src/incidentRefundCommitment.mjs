@@ -424,7 +424,12 @@ export const releaseIncidentCreditReservation = onCall(
         && !(storeSnap.get("memberUids") ?? []).includes(req.auth.uid)) {
         throw new HttpsError("permission-denied", "No tienes acceso a esta tienda.");
       }
-      const incidents = Array.isArray(order.incidents) ? order.incidents : [];
+      // #689 contract: the confirm event lives in order.incidentEvents rows
+      // (the client commits the event there); incidentsWithEvents merges the
+      // rows into the incident so the confirmation check reads the same
+      // canonical record the agree path does — the legacy embedded
+      // incident.events alone can no longer prove a confirmation.
+      const incidents = incidentsWithEvents(order);
       const incident = incidents.find((saved) => saved.id === incidentId);
       if (!incident) throw new HttpsError("not-found", "No se encontró la incidencia.");
       if (!(incident.events ?? []).some((saved) => saved.kind === "confirmed")) {

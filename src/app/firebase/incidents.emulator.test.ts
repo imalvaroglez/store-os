@@ -719,7 +719,12 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#742: la reserva cubre la
     await env742.withSecurityRulesDisabled(async (ctx) => {
       const db = ctx.firestore();
       await setDoc(doc(db, "users/" + holder.operatorUid), { role: "member" });
-      await setDoc(doc(db, "adminStores/" + STORE), { ownerUid: holder.operatorUid, memberUids: [holder.operatorUid] });
+      // The shared app signs its callable requests in as the operator of an
+      // EARLIER suite (or the fresh one provisioned above when running alone);
+      // either way the financial callable checks adminStores membership, so
+      // the fixture grants it to the app's real caller (#461's suites do the
+      // same for their stores).
+      await setDoc(doc(db, "adminStores/" + STORE), { ownerUid: holder.operatorUid, memberUids: [holder.operatorUid, holder.appOperatorUid].filter(Boolean) });
       // The confirm quarantines the returned piece — the product card must
       // exist (a blind tx.update on a missing doc throws).
       await setDoc(doc(db, "products/p742"), {

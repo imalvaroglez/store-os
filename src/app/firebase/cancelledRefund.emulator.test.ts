@@ -651,9 +651,15 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("devoluciones de pedidos c
     // Confirmation ends the window: the trusted release empties the
     // reservation (the saldo a favor is now real) and the remaining cash
     // becomes refundable again — no double hold.
+    // #689 contract: the production confirm commits the event to the
+    // canonical incidentEvents rows — exactly one appended row, incidents
+    // untouched (the rules gate a client confirm that way, and the release
+    // callable reads the merged rows through incidentsWithEvents).
     const confirmed = (await getDoc(orderRef)).data()!;
-    confirmed.incidents[0].events.push({ id: `${incidentId}-confirmed`, at: new Date().toISOString(), by: owner.uid, kind: "confirmed" });
-    await updateDoc(orderRef, { incidents: confirmed.incidents });
+    const confirmEvent = { id: `${incidentId}-confirmed`, at: new Date().toISOString(), by: owner.uid, kind: "confirmed" };
+    await updateDoc(orderRef, {
+      incidentEvents: [...(confirmed.incidentEvents ?? []), { incidentId, event: confirmEvent }],
+    });
     const released = await httpsCallable(functionsInstance(), "releaseIncidentCreditReservation")({
       storeId: "refund-store", orderId, incidentId,
     });
