@@ -1,5 +1,18 @@
 [
   {
+    "version": "1.34.0",
+    "date": "2026.12.12",
+    "title": "Dinero conciliable en cortes y tarjeta Plata, y pedidos que avisan su preparación",
+    "notes": [
+      "La tarjeta de la lista de pedidos ya no muestra un RECIBIDO equivocado mientras la información del dinero se actualiza: el valor mostrado siempre concilia con el total del pedido.",
+      "Preparar un pedido ahora muestra qué materiales hacen falta y cuánto queda pendiente de preparación; un pedido con empaques pendientes no se ve como listo.",
+      "Al capturar un producto, colores y tallas se registran en un solo paso, con clave automática, sin claves repetidas y heredando los costos.",
+      "En compras, una línea que conserva el color de una pieza que ya no se vende por color queda señalada al guardar, para corregirla a tiempo.",
+      "El cierre puede conciliar cortes ya cobrados y sus ajustes, incluso de meses ya cerrados, conservando la trazabilidad de cada mes.",
+      "La tarjeta compartida Plata registra sus ciclos nominales y la disponibilidad por ciclo, para conciliar obligaciones sin inventar cifras."
+    ]
+  },
+  {
     "version": "1.33.0",
     "date": "2026.12.11",
     "title": "Avisos accionables al ampliar pedidos y liberación más confiable",
