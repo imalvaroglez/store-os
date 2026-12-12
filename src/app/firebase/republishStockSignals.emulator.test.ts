@@ -273,18 +273,30 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("stock projection with Fir
   });
 
   it("recovers a missing catalog through segmented publication without retired products", async () => {
+    const published = Array.from({ length: 11 }, (_, index): Product => ({
+      ...product,
+      id: `recovery-product-${index}`,
+      slug: `recovery-product-${index}`,
+      name: `Artículo recuperación ${index}`,
+    }));
     const retired = { ...product, id: "retired", slug: "retired" };
     await deleteDoc(doc(db, "publicCatalogs", store.slug));
-    await setDoc(doc(db, "products", retired.id), { ...retired, status: "draft", isPublic: false });
+    await env.withSecurityRulesDisabled(async (context) => {
+      await Promise.all([
+        ...published.map((candidate) => setDoc(doc(context.firestore(), "products", candidate.id), candidate)),
+        setDoc(doc(context.firestore(), "products", retired.id), { ...retired, status: "draft", isPublic: false }),
+      ]);
+    });
 
-    await republishStockSignals(store, [product, retired], [], [product.id]);
+    await republishStockSignals(store, [...published, retired], [], [published[0].id]);
 
     const catalog = (await getDoc(doc(db, "publicCatalogs", store.slug))).data();
     expect(catalog?.products).toBeUndefined();
     expect(catalog?.segments).toHaveLength(1);
-    expect(catalog?.segmentOf).toEqual({ [product.slug!]: 0 });
+    expect(catalog?.segmentOf).toEqual(Object.fromEntries(published.map((candidate) => [candidate.slug!, 0])));
     const segment = (await getDoc(doc(db, "publicCatalogSegments", catalog!.segments[0].id))).data();
-    expect(segment?.products.map((entry: { productSlug: string }) => entry.productSlug)).toEqual([product.slug]);
+    expect(segment?.products.map((entry: { productSlug: string }) => entry.productSlug).sort())
+      .toEqual(published.map((candidate) => candidate.slug!).sort());
   });
 
   it("restores a missing summary and preserves unrelated summaries", async () => {
