@@ -8,6 +8,7 @@ import {
   STATUS_KEYS,
   StatusError,
   labelForKey,
+  planLabelRepair,
   setIssueStatus,
   statusForClosedIssue,
   statusFromLabels,
@@ -156,6 +157,26 @@ describe("setIssueStatus", () => {
     expect([...scratch[5]].sort()).toEqual(["bug", "capa:datos", "status:por-liberar"]);
   });
 
+  it("M2: jamás sobrescribe una transición canónica legítima concurrente", async () => {
+    // Release aplica status:done en la ventana entre nuestro PUT y el
+    // read-after-write: el reintento NO debe pisar ese estado ajeno.
+    const gh = fakeGh({ 8: ["status:por-liberar", "fin:F3"] });
+    const base = gh.replaceLabels.bind(gh);
+    let writes = 0;
+    gh.replaceLabels = async (number, names) => {
+      await base(number, names);
+      writes += 1;
+      if (writes === 1) {
+        // actor concurrente legítimo: sustituye por done preservando lo demás
+        await base(number, ["fin:F3", "status:done"]);
+      }
+    };
+    await expect(setIssueStatus({ gh, number: 8, to: "en-progreso" })).rejects.toMatchObject({
+      code: "CONCURRENT_CHANGE",
+    });
+    expect((await gh.getIssueLabels(8)).sort()).toEqual(["fin:F3", "status:done"]);
+  });
+
   it("falla cerrado ante un conflicto concurrente persistente", async () => {
     const gh = fakeGh({ 6: ["status:testing"] });
     const base = gh.replaceLabels.bind(gh);
@@ -172,6 +193,16 @@ describe("setIssueStatus", () => {
     await setIssueStatus({ gh, number: 7, to: "testing" });
     expect(gh.calls[0].names).toContain("fin:F1");
     expect(gh.calls[0].names).not.toContain("status:en-progreso");
+  });
+});
+
+describe("planLabelRepair (m1)", () => {
+  it("crea ausentes, repara divergentes y conserva vigentes", () => {
+    const def = STATUS_LABELS["por-iniciar"];
+    expect(planLabelRepair(null, def)).toBe("create");
+    expect(planLabelRepair({ name: def.label, color: def.color, description: def.description }, def)).toBe("keep");
+    expect(planLabelRepair({ name: def.label, color: "000000", description: def.description }, def)).toBe("repair");
+    expect(planLabelRepair({ name: def.label, color: def.color, description: "rancia" }, def)).toBe("repair");
   });
 });
 

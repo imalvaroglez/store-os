@@ -197,7 +197,16 @@ export async function setIssueStatus({ gh, number, to, from = undefined, allowIn
 
   const after = await read();
   if (after.status !== to) {
-    // Cambio concurrente: una sola recomposición antes de declarar conflicto.
+    if (after.status !== null) {
+      // M2: una transición canónica legítima concurrente (p. ej. status:done
+      // aplicado por Release) JAMÁS se sobrescribe. Fail-closed inmediato.
+      throw new StatusError(
+        "CONCURRENT_CHANGE",
+        `Conflicto concurrente en #${number}: otra sesión aplicó ${after.status} entre la lectura y la escritura; no se sobrescribe. Revisa la evidencia y reintenta si procede.`,
+      );
+    }
+    // Escritura parcial (la etiqueta de estado desapareció): una sola
+    // recomposición antes de declarar conflicto.
     const merged = [...after.labels.filter((name) => !LABEL_TO_KEY.has(name)), target].sort();
     await gh.replaceLabels(number, merged);
     const retry = await read();
@@ -209,6 +218,16 @@ export async function setIssueStatus({ gh, number, to, from = undefined, allowIn
     }
   }
   return { number, from: status, to, changed: true };
+}
+
+/**
+ * Decide qué hacer con una etiqueta de estado existente: conservarla si
+ * coincide con la definición canónica (color y descripción) o repararla.
+ */
+export function planLabelRepair(current, def) {
+  if (!current) return "create";
+  if (current.color !== def.color || current.description !== def.description) return "repair";
+  return "keep";
 }
 
 /** Deriva el estado de una issue cerrada a partir de su evidencia REST. */

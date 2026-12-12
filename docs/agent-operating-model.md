@@ -48,7 +48,7 @@ Decisión del PO, 7 de diciembre de 2026. Todo cambio de clase F2 o F3 lleva un 
 
 Para misiones de operadora, pruebas integrales y regresiones entre módulos, Testing prefiere Firebase conectado en `store-os-dev` y la tienda permanente Olivia QA, preparada con datos sintéticos representativos, historial comercial y escenarios complejos reutilizables. Los emuladores se reservan principalmente para TDD, CI, pruebas deterministas, concurrencia controlada y pruebas de volumen. La validación recorre ciclos comerciales completos y verifica efectos en dinero, inventario, obligaciones e historial. Conserva privacidad, aislamiento de producción, compatibilidad de versiones y estructura entre ambientes y cero costos; ningún dato sintético se copia a producción.
 
-Las consultas del tablero y de GitHub deben paginar resultados completos: GraphQL hasta `hasNextPage=false`, REST con `--paginate` o enlaces `Link`. Para `gh project item-list`, fija `--limit` con `items.totalCount` de `gh project view` y coteja el total devuelto; una respuesta truncada o que alcance el límite no acredita una consulta completa. Descubre los IDs actuales desde la API antes de usarlos.
+Las consultas de evidencia que una sesión ejecuta (issues, PR, CI, comentarios) deben paginar resultados completos: GraphQL hasta `hasNextPage=false`, REST con `--paginate` o enlaces `Link`; una respuesta truncada o que alcance el límite no acredita una consulta completa. Descubre los IDs actuales desde la API antes de usarlos. Las consultas del tablero son otra cosa: pertenecen en exclusiva al reconciliador único ([modelo de estados](STATUS-MODEL.md)) y son específicas e incrementales por issue — nunca volcados completos del proyecto.
 
 ## Contrato de entrega en la issue
 

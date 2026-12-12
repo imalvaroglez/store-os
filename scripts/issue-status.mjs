@@ -12,6 +12,7 @@
 import { execFileSync } from "node:child_process";
 import {
   STATUS_LABELS,
+  planLabelRepair,
   setIssueStatus,
   statusFromLabels,
   tryStatusFromLabels,
@@ -104,10 +105,26 @@ function cmdAudit(opts) {
 }
 
 function cmdLabels() {
-  const existing = new Set(ghApi(`repos/${REPO}/labels?per_page=100`).map((l) => l.name));
+  const existing = new Map(
+    ghApi(`repos/${REPO}/labels?per_page=100`).map((l) => [l.name, l]),
+  );
   for (const def of Object.values(STATUS_LABELS)) {
-    if (existing.has(def.label)) {
+    const current = existing.get(def.label);
+    const plan = planLabelRepair(current, def);
+    if (plan === "keep") {
       console.log(`= ${def.label}`);
+      continue;
+    }
+    if (plan === "repair") {
+      ghApi(`repos/${REPO}/labels/${encodeURIComponent(def.label)}`, "PATCH", {
+          color: def.color,
+          description: def.description,
+        });
+        const check = ghApi(`repos/${REPO}/labels/${encodeURIComponent(def.label)}`);
+        if (check.color !== def.color || check.description !== def.description) {
+          throw new Error(`read-after-write falló reparando ${def.label}`);
+        }
+        console.log(`~ ${def.label} (color/descripción reparados)`);
       continue;
     }
     ghApi(`repos/${REPO}/labels`, "POST", {

@@ -20,7 +20,7 @@
 //   la lectura de rate_limit: el agotamiento real se detecta en la operación.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { STATUS_LABELS, labelForKey, tryStatusFromLabels } from "./issue-status-lib.mjs";
@@ -52,6 +52,7 @@ function readJson(file, fallback) {
 }
 
 function writeJson(file, data) {
+  mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`);
 }
 
@@ -139,11 +140,6 @@ function resolveField(adapter, cache, persist = saveCache) {
   cache.project = project.id;
   cache.field = status.id;
   cache.options = Object.fromEntries(status.options.map((o) => [o.name, o.id]));
-  cache.columnsByKey = Object.fromEntries(
-    Object.entries(STATUS_LABELS)
-      .filter(([, def]) => def.column)
-      .map(([key, def]) => [key, def.column]),
-  );
   persist(cache);
   return cache;
 }
@@ -205,12 +201,18 @@ export function runOnce({ adapter, rest, queue, cache, max = 25 }) {
   for (const entry of [...queue.pending]) {
     if (results.moved.length >= max) break;
     const canonical = tryStatusFromLabels(rest.getIssueLabels(entry.issue));
+    if (canonical === null) {
+      // M1: unknown ≠ valor. Sin estado canónico verificable el reconciliador
+      // se abstiene de mover; la entrada queda en cola para reconciliación.
+      results.skipped.push({ issue: entry.issue, reason: "sin estado canónico" });
+      continue;
+    }
     if (canonical !== entry.target) {
       // La etiqueta canónica cambió tras encolar: la mutación sería obsoleta.
       // Conserva la entrada actualizada al estado canónico vigente.
-      entry.target = canonical ?? entry.target;
+      entry.target = canonical;
       results.skipped.push({ issue: entry.issue, canonical });
-      if (canonical !== null) continue;
+      continue;
     }
     let item;
     try {

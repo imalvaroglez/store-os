@@ -153,6 +153,20 @@ describe("runOnce", () => {
     expect(state.items[632].column).toBe("Testing");
   });
 
+  it("M1: se abstiene de mover cuando el estado canónico es desconocido", () => {
+    // issue SIN etiqueta status:*: unknown ≠ valor; conservar en cola y
+    // señalizar la divergencia sin tocar el tablero.
+    const state = baseState();
+    state.labelsByIssue[632] = ["fin:F3"]; // sin status:*
+    const { adapter, rest } = fakeAdapters(state);
+    const queue = { pending: [{ issue: 632, target: "por-liberar", evidence: "e" }] };
+    const results = runOnce({ adapter, rest, queue, cache: {} });
+    expect(results.moved).toEqual([]);
+    expect(results.skipped).toEqual([{ issue: 632, reason: "sin estado canónico" }]);
+    expect(state.items[632].column).toBe("Testing"); // tablero intacto
+    expect(queue.pending).toHaveLength(1); // conservada para reconciliación
+  });
+
   it("verifica el estado canónico por REST antes de mover", () => {
     const state = baseState();
     state.labelsByIssue[632] = ["status:en-progreso"]; // regresión administrativa
