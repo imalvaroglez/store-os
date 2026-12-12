@@ -669,4 +669,110 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("devoluciones de pedidos c
       incidentRefundCommitments: { "credit-window-legacy-incident": 7000 },
     });
   });
+
+  it("preserva el compromiso autoritativo legado aunque difiera del precio unitario", async () => {
+    const orderId = `legacy-refund-authoritative-${Date.now()}`;
+    const orderRef = doc(owner.db, `orders/${orderId}`);
+    const paymentRef = doc(owner.db, `orders/${orderId}/payments/legacy-over-refund`);
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), `orders/${orderId}`), {
+        storeId: "refund-store",
+        orderStatus: "cancelled",
+        items: [],
+        deposit: 0,
+        inheritedDepositMaterialized: true,
+        paymentsReceivedCents: 10000,
+        creditConsumedCents: 0,
+        paymentsRevision: 0,
+        incidents: [{
+          id: "legacy-authoritative-refund",
+          quantity: 1,
+          resolution: {
+            kind: "refund",
+            destination: "refund_pending",
+            refundOwedCents: 7000,
+            refundUnitPriceCents: 5000,
+          },
+          events: [{ id: "legacy-refund-agreed", kind: "resolution_agreed" }],
+        }],
+        createdAt: "2026-11-01T10:00:00.000Z",
+        updatedAt: "2026-11-01T10:00:00.000Z",
+      });
+    });
+
+    await expect(callRefund({
+      storeId: "refund-store", orderId, paymentId: "legacy-over-refund", amountCents: 4000,
+      method: "cash", date: todayInMexico(), note: "Supera el efectivo libre tras la reserva heredada",
+    })).rejects.toMatchObject({ code: "functions/failed-precondition" });
+
+    const afterRejectedRefund = (await getDoc(orderRef)).data();
+    expect(afterRejectedRefund).toMatchObject({
+      paymentsReceivedCents: 10000,
+      paymentsRevision: 0,
+    });
+    expect(afterRejectedRefund).not.toHaveProperty("incidentRefundCommittedCents");
+    expect((await getDoc(paymentRef)).exists()).toBe(false);
+
+    await callRefund({
+      storeId: "refund-store", orderId, paymentId: "legacy-within-ceiling", amountCents: 3000,
+      method: "cash", date: todayInMexico(), note: "Usa únicamente el efectivo libre",
+    });
+    expect((await getDoc(orderRef)).data()).toMatchObject({
+      paymentsReceivedCents: 7000,
+      paymentsRevision: 1,
+      incidentRefundCommittedCents: 7000,
+      incidentRefundCommitments: { "legacy-authoritative-refund": 7000 },
+    });
+  });
+
+  it("libera como máximo la reserva persistida cuando el saldo pendiente es mayor", async () => {
+    const orderId = `partial-credit-release-${Date.now()}`;
+    const orderRef = doc(owner.db, `orders/${orderId}`);
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), `orders/${orderId}`), {
+        storeId: "refund-store",
+        incidentRefundCommittedCents: 3000,
+        incidentRefundCommitments: { "partial-credit-incident": 3000 },
+        incidents: [{
+          id: "partial-credit-incident",
+          resolution: { kind: "refund", destination: "credit_accepted", creditPendingCents: 5000 },
+          events: [{ id: "partial-credit-confirmed", kind: "confirmed" }],
+        }],
+      });
+    });
+    const released = await httpsCallable(functionsInstance(), "releaseIncidentCreditReservation")({
+      storeId: "refund-store", orderId, incidentId: "partial-credit-incident",
+    });
+
+    expect(released.data).toMatchObject({ releasedCents: 3000, alreadyReleased: false });
+    expect((await getDoc(orderRef)).data()).toMatchObject({
+      incidentRefundCommittedCents: 0,
+      incidentRefundCommitments: { "partial-credit-incident": 0 },
+    });
+  });
+
+  it("rechaza liberar la reserva antes de confirmar la resolución y no modifica el saldo", async () => {
+    const orderId = `unconfirmed-credit-release-${Date.now()}`;
+    const orderRef = doc(owner.db, `orders/${orderId}`);
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), `orders/${orderId}`), {
+        storeId: "refund-store",
+        incidentRefundCommittedCents: 3000,
+        incidentRefundCommitments: { "unconfirmed-credit-incident": 3000 },
+        incidents: [{
+          id: "unconfirmed-credit-incident",
+          resolution: { kind: "refund", destination: "credit_accepted", creditPendingCents: 3000 },
+          events: [{ id: "unconfirmed-credit-agreed", kind: "resolution_agreed" }],
+        }],
+      });
+    });
+
+    await expect(httpsCallable(functionsInstance(), "releaseIncidentCreditReservation")({
+      storeId: "refund-store", orderId, incidentId: "unconfirmed-credit-incident",
+    })).rejects.toMatchObject({ code: "functions/failed-precondition" });
+    expect((await getDoc(orderRef)).data()).toMatchObject({
+      incidentRefundCommittedCents: 3000,
+      incidentRefundCommitments: { "unconfirmed-credit-incident": 3000 },
+    });
+  });
 });

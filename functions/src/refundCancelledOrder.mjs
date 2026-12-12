@@ -32,21 +32,14 @@ function committedIncidentRefundCents(incidents) {
     const resolution = incident?.resolution;
     if (!resolution) continue;
     let amount = 0;
+    const hasUnconfirmedCreditReservation = typeof resolution.creditPendingCents === "number"
+      && !(incident?.events ?? []).some((event) => event?.kind === "confirmed");
     if (typeof resolution.refundOwedCents === "number") {
       if (!Number.isSafeInteger(resolution.refundOwedCents)) {
         throw new HttpsError("failed-precondition", "Los importes de incidencias no permiten validar esta devolución.");
       }
       amount = Math.max(0, resolution.refundOwedCents);
-    }
-    // #742: an agreed-but-unconfirmed accepted credit reserves the window —
-    // cancelling must respect it or she would hold cash AND credit.
-    if (typeof resolution.creditPendingCents === "number"
-      && !(incident?.events ?? []).some((event) => event?.kind === "confirmed")) {
-      if (!Number.isSafeInteger(resolution.creditPendingCents)) {
-        throw new HttpsError("failed-precondition", "Los importes de incidencias no permiten validar esta devolución.");
-      }
-      amount += Math.max(0, resolution.creditPendingCents);
-    } else if (resolution.kind === "refund") {
+    } else if (resolution.kind === "refund" && !hasUnconfirmedCreditReservation) {
       const unit = typeof resolution.refundUnitPriceCents === "number"
         && Number.isSafeInteger(resolution.refundUnitPriceCents)
         && resolution.refundUnitPriceCents > 0
@@ -56,6 +49,14 @@ function committedIncidentRefundCents(incidents) {
         ? incident.quantity
         : 1;
       amount = unit * Math.max(1, Math.round(rawQuantity || 1));
+    }
+    // #742: an agreed-but-unconfirmed accepted credit reserves the window —
+    // cancelling must respect it or she would hold cash AND credit.
+    if (hasUnconfirmedCreditReservation) {
+      if (!Number.isSafeInteger(resolution.creditPendingCents)) {
+        throw new HttpsError("failed-precondition", "Los importes de incidencias no permiten validar esta devolución.");
+      }
+      amount += Math.max(0, resolution.creditPendingCents);
     }
     total += amount;
     if (!Number.isSafeInteger(total)) {
