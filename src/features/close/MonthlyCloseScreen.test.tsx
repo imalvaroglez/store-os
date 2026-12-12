@@ -286,6 +286,23 @@ describe("#455 estados del contrato", () => {
     expect(heroAmount.className).toContain("text-success");
   });
 
+  it("oculta el monto del héroe si falla la lectura del sello y la estimación es incompleta", async () => {
+    mocks.state.orders = [{
+      ...contractOrder,
+      items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 500, subtotal: 500 }],
+    }];
+    mocks.loadLatestClose.mockReset().mockRejectedValue(new Error("offline"));
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+
+    await waitFor(() => expect(screen.getByText(/No se pudieron verificar todas las fuentes financieras/i)).toBeTruthy());
+    const unavailable = screen.getByText("RESULTADO NO DISPONIBLE");
+    const heroCard = unavailable.parentElement;
+    expect(heroCard?.querySelector("p.tnum")?.textContent).toBe("—");
+    expect(heroCard?.querySelector(".text-success, .text-danger")).toBeNull();
+    expect(screen.getByText("Estimación incompleta")).toBeTruthy();
+    expect(screen.getByText("No se mostró el resultado porque no se pudo verificar la versión sellada.")).toBeTruthy();
+  });
+
   it("sin pendientes: estado sobrio, sin contenedor de advertencia vacío", async () => {
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     await waitFor(() => expect(screen.getByText("Ventas de productos entregados")).toBeTruthy());

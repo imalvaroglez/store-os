@@ -700,14 +700,16 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   }
 
   const resultCents = close.operatingResultCents;
+  const sealedCloseReadFailed = sources?.existing.status === "rejected";
   const displayedResultCents = existingClose?.totals.operatingResultCents ?? resultCents;
   // #455 r2 (revisión): a partial estimate is indeterminate — even a positive
   // result gets the NEUTRAL tone while a cost is missing.
-  const resultTone =
-    displayedResultCents < 0 ? "danger"
+  const resultTone = sealedCloseReadFailed ? "default"
+    : displayedResultCents < 0 ? "danger"
       : displayedResultCents > 0 && (existingClose !== null || !close.costCoverage.partialByMissingCost) ? "success"
         : "default";
-  const heroLabel = displayedResultCents < 0 ? "PÉRDIDA OPERATIVA ESTIMADA" : "GANANCIA OPERATIVA ESTIMADA";
+  const heroLabel = sealedCloseReadFailed ? "RESULTADO NO DISPONIBLE"
+    : displayedResultCents < 0 ? "PÉRDIDA OPERATIVA ESTIMADA" : "GANANCIA OPERATIVA ESTIMADA";
 
   return (
     <Screen>
@@ -732,10 +734,12 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             {close.costCoverage.partialByMissingCost && <Badge tone="warning">Estimación incompleta</Badge>}
           </p>
           <p className={`serif-display tnum text-4xl leading-tight mt-1 ${resultTone === "success" ? "text-success" : resultTone === "danger" ? "text-danger" : "text-ink"}`}>
-            {loading ? "—" : signedMoney(displayedResultCents)}
+            {loading || sealedCloseReadFailed ? "—" : signedMoney(displayedResultCents)}
           </p>
           <p className="text-sm text-on-surface-soft mt-2">
-            {existingClose
+            {sealedCloseReadFailed
+              ? "No se mostró el resultado porque no se pudo verificar la versión sellada."
+              : existingClose
               ? "Importe de la versión sellada; los cambios posteriores generan una versión nueva."
               : "Este monto todavía no está autorizado para reparto."}
           </p>
