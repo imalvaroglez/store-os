@@ -265,9 +265,22 @@ test("a 320 px la fila, la captura y la barra de selección quedan completas y o
       };
     }, { x: piecesBox!.x + piecesBox!.width / 2, y: piecesBox!.y + piecesBox!.height / 2, selector: `input[aria-label="Piezas de ${PRODUCT_NAME}"]` });
     expect(hit.reachesControl, `la barra no debe interceptar Piezas a 320 px; recibió ${hit.target}`).toBe(true);
+  } finally {
+    await context.close();
+  }
+});
 
-    // Flujo de retiro a 320 px: el diálogo de revisión abre completo, sin
-    // scroll horizontal, con su acción de cancelar dentro de la pantalla.
+// #622 — criterio 2, flujo de retiro a 320 px. Etiquetada @functions: corre
+// en la sesión de CI que levanta el emulador de Functions; sin él, la
+// comprobación fail-closed de operaciones pendientes deshabilita
+// «Retirar al almacén» por diseño y este flujo no es ejercitable.
+test("a 320 px el diálogo de retiro abre completo y cancelable @functions", async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 320, height: 568 }, hasTouch: true });
+  try {
+    const page = await context.newPage();
+    await openInventory(page);
+    const checkbox = page.getByRole("checkbox", { name: PRODUCT_NAME });
+    await checkbox.check();
     await page.getByRole("button", { name: "Retirar al almacén", exact: true }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
