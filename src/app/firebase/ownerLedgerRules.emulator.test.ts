@@ -115,9 +115,13 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#652 — reglas de cuenta
     await expect(setDoc(doc(holder.db, "ownerLedgerEvents/d31"), { ...validEvent("d31"), economicDate: "2026-11-31" })).rejects.toThrow();
     await expect(setDoc(doc(holder.db, "ownerLedgerEvents/f31"), { ...validEvent("f31"), economicDate: "2026-02-31" })).rejects.toThrow();
     await expect(setDoc(doc(holder.db, "ownerLedgerEvents/f30"), { ...validEvent("f30"), economicDate: "2026-02-30" })).rejects.toThrow();
+    await expect(setDoc(doc(holder.db, "ownerLedgerEvents/non-leap"), { ...validEvent("non-leap"), economicDate: "2026-02-29" })).rejects.toThrow();
     // 29 de febrero en año bisiesto sigue permitido.
     await setDoc(doc(holder.db, "ownerLedgerEvents/leap"), { ...validEvent("leap"), economicDate: "2028-02-29" });
     expect((await getDoc(doc(holder.db, "ownerLedgerEvents/leap"))).exists()).toBe(true);
+    await expect(setDoc(doc(holder.db, "ownerLedgerEvents/non-leap-century"), { ...validEvent("non-leap-century"), economicDate: "1900-02-29" })).rejects.toThrow();
+    await setDoc(doc(holder.db, "ownerLedgerEvents/leap-century"), { ...validEvent("leap-century"), economicDate: "2000-02-29" });
+    expect((await getDoc(doc(holder.db, "ownerLedgerEvents/leap-century"))).exists()).toBe(true);
   });
 
   it("la reversión conserva el original: update y delete denegados incluso al miembro", async () => {
