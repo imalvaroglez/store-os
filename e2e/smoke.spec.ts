@@ -638,14 +638,11 @@ test("customer price level applies to new order lines", async ({ sharedPage: pag
   await expect(page.getByText(name)).toBeVisible();
   await gotoClean(page, "/pedidos"); // #454: la hoja vive dentro del área Ventas — los flujos navegan por ruta
   await page.getByRole("button", { name: "+ Nuevo" }).click();
-  // Select the freshly created customer EXPLICITLY from the dropdown instead of
-  // relying on the exact-name auto-bind: the customer list arrives via cloud
-  // sync, and racing the sync made this test flaky when run after other tests.
-  // Search for this unique customer directly. An empty query only renders the
-  // first 50 options, so the newly created customer can be absent when the
-  // emulator contains many fixtures. Filtering by the unique name is stable
-  // regardless of its position in the store's customer list.
-  await page.getByLabel("Cliente").fill(name);
+  // Search explicitly without entering the exact full name: onChange auto-binds
+  // an exact unique name, which can open "Cambiar cliente" before the option is
+  // selected when a restored draft already has another customer and line items.
+  // The unique prefix keeps the new customer searchable without matching exactly.
+  await page.getByLabel("Cliente").fill(name.slice(0, -1));
   await page.getByRole("option", { name: new RegExp(name) }).click();
   // A restored draft of another customer turns this first switch into the
   // confirmation dialog; applying the new customer's prices is the point.
