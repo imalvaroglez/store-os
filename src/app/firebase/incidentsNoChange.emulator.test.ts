@@ -15,6 +15,7 @@ import { httpsCallable } from "firebase/functions";
 import { initializeApp, type FirebaseApp } from "firebase/app";
 import { readFileSync } from "node:fs";
 import type { Order, OrderIncident, OrderIncidentEvent } from "../../types";
+import { migrateOrder } from "../../lib/orders";
 
 const holder = vi.hoisted(() => ({ db: null as any, app: null as any }));
 vi.mock("./config", () => ({
@@ -181,7 +182,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("cierre «Sin cambio» con
       orderId: "inc560-order", storeId: "inc560-store", incidentId: "inc560-i1",
       event: event("inc560-close", "closed_no_change", { reason: "La clienta ya no quiere el cambio" }),
     });
-    const order = (await getDoc(doc(holder.db, "orders/inc560-order"))).data()!;
+    const order = migrateOrder({ ...(await getDoc(doc(holder.db, "orders/inc560-order"))).data()!, id: "inc560-order" });
     const incident = (order.incidents as OrderIncident[]).find((i) => i.id === "inc560-i1")!;
     const closes = incident.events.filter((e) => e.kind === "closed_no_change");
     expect(closes).toHaveLength(1);
@@ -269,7 +270,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("cierre «Sin cambio» con
       orderId: "inc560-order-c", storeId: "inc560-store", incidentId: "inc560-i3",
       event: event("inc560-close-c", "closed_no_change", { reason: "Se confundió: era otra pieza" }),
     });
-    const order = (await getDoc(doc(holder.db, "orders/inc560-order-c"))).data()!;
+    const order = migrateOrder({ ...(await getDoc(doc(holder.db, "orders/inc560-order-c"))).data()!, id: "inc560-order-c" });
     const incident = (order.incidents as OrderIncident[]).find((i) => i.id === "inc560-i3")!;
     expect(incident.events.filter((e) => e.kind === "closed_no_change")).toHaveLength(1);
     expect(incident.resolution).toBeUndefined();

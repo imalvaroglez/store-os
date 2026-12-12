@@ -1,4 +1,4 @@
-import type { InstallmentFrequency, Order, OrderCreditLedgerEntry, OrderDelivery, OrderDeliveryLine, OrderIncident, OrderItem, OrderSaleExpense, OrderStatus, PaymentStatus, PriceTierDef } from "../types";
+import type { InstallmentFrequency, Order, OrderCreditLedgerEntry, OrderDelivery, OrderDeliveryLine, OrderIncident, OrderIncidentEvent, OrderItem, OrderSaleExpense, OrderStatus, PaymentStatus, PriceTierDef } from "../types";
 import { CURRENT_ORDER_SCHEMA_VERSION } from "../types";
 import { incidentsRefundCommittedCents, incidentsSaleAdjustmentCents } from "./orderMoney";
 import { formatMoney } from "./money";
@@ -295,6 +295,25 @@ function isWellFormedDelivery(entry: unknown): entry is OrderDelivery {
 export function migrateOrder(rawOrder: unknown, now = new Date().toISOString()): Order {
   const raw = (rawOrder ?? {}) as Partial<Order> & Record<string, unknown>;
   const id = String(raw.id ?? "");
+  const rawIncidents = Array.isArray(raw.incidents) ? raw.incidents : [];
+  const incidentsById = new Map<string, OrderIncidentEvent[]>();
+  if (Array.isArray(raw.incidentEvents)) {
+    for (const record of raw.incidentEvents as Array<{ incidentId?: unknown; event?: unknown }>) {
+      if (typeof record?.incidentId !== "string" || !record.event || typeof record.event !== "object") continue;
+      const events = incidentsById.get(record.incidentId) ?? [];
+      events.push(record.event as OrderIncidentEvent);
+      incidentsById.set(record.incidentId, events);
+    }
+  }
+  const incidentsWithEvents = rawIncidents.map((value) => {
+    const incident = value as OrderIncident;
+    return {
+      ...incident,
+      events: Array.isArray(raw.incidentEvents)
+        ? incidentsById.get(incident.id) ?? []
+        : Array.isArray(incident.events) ? incident.events : [],
+    };
+  });
   // Stable line identity for grouping/allocations: keep an existing lineId, else
   // derive deterministically from order id + position (fixed on first migration).
   const items = orderItems(raw).map((item, index) => ({
@@ -347,8 +366,10 @@ export function migrateOrder(rawOrder: unknown, now = new Date().toISOString()):
       ? { creditLedger: raw.creditLedger.filter(isWellFormedCreditEntry) } : {}),
     // #203: incidents are append-only evidence on the order — carried
     // verbatim when the array is well-formed, never rebuilt or dropped.
-    ...(Array.isArray(raw.incidents) && raw.incidents.length > 0
-      ? { incidents: raw.incidents.filter(isWellFormedIncident) } : {}),
+    ...(incidentsWithEvents.length > 0
+      ? { incidents: incidentsWithEvents.filter(isWellFormedIncident) } : {}),
+    ...(Array.isArray(raw.incidentEvents)
+      ? { incidentEvents: raw.incidentEvents as Order["incidentEvents"] } : {}),
     // #333: the delivery ledger and the saldo-gate authorization are
     // evidence — carried verbatim, never rebuilt or dropped (UX review P1:
     // a legacy paymentStatus used to erase them on every cloud load).

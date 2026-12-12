@@ -49,6 +49,33 @@ function scalarCommitment(order, commitments) {
   return Object.values(commitments).reduce((sum, value) => sum + cents(value), 0);
 }
 
+function incidentEventRows(order) {
+  if (Array.isArray(order.incidentEvents)) return order.incidentEvents;
+  return (Array.isArray(order.incidents) ? order.incidents : []).flatMap((incident) =>
+    (Array.isArray(incident.events) ? incident.events : []).map((event) => ({ incidentId: incident.id, event })),
+  );
+}
+
+function incidentsWithEvents(order) {
+  const eventsByIncident = new Map();
+  for (const row of incidentEventRows(order)) {
+    if (typeof row?.incidentId !== "string" || !row.event) continue;
+    const events = eventsByIncident.get(row.incidentId) ?? [];
+    events.push(row.event);
+    eventsByIncident.set(row.incidentId, events);
+  }
+  return (Array.isArray(order.incidents) ? order.incidents : []).map((incident) => ({
+    ...incident,
+    events: Array.isArray(order.incidentEvents)
+      ? eventsByIncident.get(incident.id) ?? []
+      : Array.isArray(incident.events) ? incident.events : [],
+  }));
+}
+
+function incidentTermsOnly(incidents) {
+  return incidents.map(({ events: _events, ...terms }) => terms);
+}
+
 function reconciledRefundCents(order, incidents, incident, resolution, replacement) {
   const quantity = Math.max(1, Math.round(incident.quantity || 1));
   const pieceCents = cents(incident.originalUnitPriceCents) * quantity;
@@ -157,7 +184,8 @@ export const applyOrderIncidentFinancialEvent = onCall(
         throw new HttpsError("permission-denied", "No tienes acceso a esta tienda.");
       }
 
-      const incidents = Array.isArray(order.incidents) ? order.incidents : [];
+      const incidents = incidentsWithEvents(order);
+      const storedEvents = incidentEventRows(order);
       const index = incidents.findIndex((incident) => incident.id === incidentId);
       if (index < 0) throw new HttpsError("not-found", "No se encontró la incidencia.");
       if (incidents.some((incident) => (incident.events ?? []).some((saved) => saved.id === event.id))) {
@@ -267,8 +295,11 @@ export const applyOrderIncidentFinancialEvent = onCall(
         nextIncidents[index] = { ...incident, events: [...(incident.events ?? []), { ...event, by: req.auth.uid }] };
       }
 
+      const savedEvent = { ...event, by: req.auth.uid };
+      const incidentEvents = [...storedEvents, { incidentId, event: savedEvent }];
       tx.update(orderRef, {
-        incidents: nextIncidents,
+        incidents: incidentTermsOnly(nextIncidents),
+        incidentEvents,
         incidentRefundCommitments: commitments,
         incidentRefundCommittedCents: totalCommitted,
         updatedAt: new Date().toISOString(),
@@ -312,15 +343,24 @@ export const ensureOrderIncidentCommitmentSnapshot = onCall(
         && !(storeSnap.get("memberUids") ?? []).includes(req.auth.uid)) {
         throw new HttpsError("permission-denied", "No tienes acceso a esta tienda.");
       }
-      if (Object.hasOwn(order, "incidentRefundCommittedCents")) {
-        return { incidentRefundCommittedCents: scalarCommitment(order, order.incidentRefundCommitments ?? {}) };
-      }
-      const incidents = Array.isArray(order.incidents) ? order.incidents : [];
+      const incidents = incidentsWithEvents(order);
       const commitments = commitmentsFor(order, incidents);
+      const hasSnapshot = Object.hasOwn(order, "incidentRefundCommittedCents");
       const totalCommitted = scalarCommitment(order, commitments);
+      const incidentEvents = incidentEventRows(order);
+      const terms = incidentTermsOnly(incidents);
+      const alreadyMigrated = Array.isArray(order.incidentEvents)
+        && (Array.isArray(order.incidents) ? order.incidents : []).every((incident) => !Array.isArray(incident.events));
+      if (alreadyMigrated && hasSnapshot) {
+        return { incidentRefundCommittedCents: totalCommitted };
+      }
       tx.update(orderRef, {
-        incidentRefundCommitments: commitments,
-        incidentRefundCommittedCents: totalCommitted,
+        incidents: terms,
+        incidentEvents,
+        ...(hasSnapshot ? {} : {
+          incidentRefundCommitments: commitments,
+          incidentRefundCommittedCents: totalCommitted,
+        }),
         updatedAt: new Date().toISOString(),
       });
       return { incidentRefundCommittedCents: totalCommitted };
