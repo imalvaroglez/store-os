@@ -25,7 +25,8 @@ import {
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
 import { readFileSync } from "node:fs";
 import type { AppUser } from "./auth";
-import type { Order, OrderCreditLedgerEntry, OrderIncident, OrderIncidentEvent } from "../../types";
+import type { OrderCreditLedgerEntry, OrderIncident, OrderIncidentEvent } from "../../types";
+import { migrateOrder } from "../../lib/orders";
 
 const holder = vi.hoisted(() => ({ db: null as any, app: null as any }));
 vi.mock("./config", () => ({
@@ -409,8 +410,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("customer credit through t
       applyIncidentEventTx({ orderId: "ic-dest-3", storeId: "credit-store", incidentId: "inc-3", event: event("ic-conf-3", "confirmed") })
     ).rejects.toThrow(/solo se restituyeron/i);
     // The incident itself stayed confirmed; the credit stayed untouched.
-    const dest = (await getDoc(doc(holder.db, "orders/ic-dest-3"))).data()!;
-    expect((dest.incidents as Order["incidents"])![0].events!.some((saved) => saved.kind === "confirmed")).toBe(true);
+    const dest = migrateOrder({ ...(await getDoc(doc(holder.db, "orders/ic-dest-3"))).data()!, id: "ic-dest-3" });
+    expect(dest.incidents![0].events!.some((saved) => saved.kind === "confirmed")).toBe(true);
     expect(dest.creditAppliedCents).toBe(10000);
   });
 
