@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./guarded-test";
 
 // Fast build smoke for `npm run e2e` (no emulator). Boots the production preview
 // build (DEV=false) and confirms the app forces the AuthScreen when signed out
