@@ -1,8 +1,11 @@
 # Backlog
 
-El estado vivo del trabajo vive en el [tablero "Store OS"](https://github.com/users/imalvaroglez/projects/1)
-(GitHub Projects): una issue por capacidad, con criterios de aceptación en su
-cuerpo, Status (estado en español), prioridad (P0–P3), tipo y ciclo. La issue es la unidad de trabajo; la
+El estado vivo del trabajo vive en las etiquetas `status:*` de cada issue
+(fuente canónica, [STATUS-MODEL.md](STATUS-MODEL.md), PO 2026-12-12), con
+criterios de aceptación en su cuerpo, prioridad (P0–P3), tipo y ciclo. El
+[tablero "Store OS"](https://github.com/users/imalvaroglez/projects/1)
+(GitHub Projects) es una representación derivada sincronizada por el
+reconciliador único. La issue es la unidad de trabajo; la
 spec de archivo es excepcional (decisiones de arquitectura o reglas de negocio)
 y viaja dentro del PR del código cuando aplica.
 
