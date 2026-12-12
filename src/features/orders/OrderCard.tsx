@@ -355,7 +355,14 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
           ))}
           {prepView.status !== "registered" && (
             <p className="text-xs text-on-surface-soft">
-              Materiales estimados: <Money exact amount={prepView.estimatedPendingTotal} />
+              {/* F3: a pending material without a verifiable cost makes the
+                  planning estimate INCOMPLETE — it is a known subtotal, never
+                  a total («unknown is never zero»). */}
+              {prepView.estimatedPendingTotalKnown
+                ? <>Materiales estimados: <Money exact amount={prepView.estimatedPendingTotal} /></>
+                : prepView.estimatedPendingTotal > 0
+                  ? <>Materiales estimados: al menos <Money exact amount={prepView.estimatedPendingTotal} /> (estimación incompleta: hay material pendiente sin costo)</>
+                  : "Materiales estimados: No disponible — hay material pendiente sin costo verificable"}
             </p>
           )}
         </div>

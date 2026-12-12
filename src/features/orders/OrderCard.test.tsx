@@ -503,4 +503,45 @@ describe("bloque Preparación (#427)", () => {
     expect(screen.queryByText(/No incluye empaques pendientes/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Preparar pedido" })).toBeNull();
   });
+
+  it("#427 F3: con material pendiente sin costo, el estimado se marca incompleto y nunca se presenta como total exacto", () => {
+    // Mezcla: bolsa con suministro (costo conocido) + caja capturada sin
+    // suministro vinculado ni costo de planeación (desconocido). La tarjeta
+    // no debe prometer un total completo: «desconocido» no es cero.
+    activeStore.packaging = {
+      materials: [
+        { id: "m_bolsa", name: "Bolsa transparente", estimatedCost: 0.57, supplyExpenseId: "e_sup" },
+        { id: "m_caja", name: "Caja", supplyExpenseId: "e_inexistente" },
+      ],
+      byTier: {
+        t_retail: {
+          perPiece: [{ materialId: "m_bolsa", units: 1 }],
+          perOrder: [{ materialId: "m_caja", units: 1 }],
+        },
+      },
+    } as never;
+    render(<ToastProvider><OrderCard order={prepOrder} onEdit={() => {}} /></ToastProvider>);
+    const estimate = screen.getByText(/Materiales estimados/i).closest("p");
+    expect(estimate).not.toBeNull();
+    // Muestra el subtotal conocido con la marca explícita de incompletitud.
+    expect(estimate).toHaveTextContent(/al menos/i);
+    expect(estimate).toHaveTextContent(/\$/);
+    expect(estimate).not.toHaveTextContent(/^\s*Materiales estimados:\s*\$[\d,.]+\s*$/);
+    expect(screen.getByText(/1 × Caja/)).toBeTruthy();
+  });
+
+  it("#427 F3: con todo el material pendiente sin costo, no se muestra un total de $0.00", () => {
+    // Todo desconocido: no hay cifra que mostrar como total — la
+    // incompletitud es visible, no sustituida por cero.
+    activeStore.packaging = {
+      materials: [{ id: "m_caja", name: "Caja" }],
+      byTier: { t_retail: { perPiece: [{ materialId: "m_caja", units: 1 }], perOrder: [] } },
+    } as never;
+    render(<ToastProvider><OrderCard order={prepOrder} onEdit={() => {}} /></ToastProvider>);
+    expect(screen.getByText(/1 × Caja/)).toBeTruthy();
+    // Unknown is never zero: no amount is presented as the estimate.
+    const estimate = screen.getByText(/Materiales estimados/i).closest("p");
+    expect(estimate).toHaveTextContent(/No disponible/);
+    expect(estimate?.querySelector(".tnum")).toBeNull();
+  });
 });
