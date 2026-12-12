@@ -12,13 +12,13 @@ import {
 } from "../../design-system";
 import { todayIso } from "../../lib/dates";
 import { isValidInheritedDepositDate, paymentOperationErrorMessage, todayIsoMexicoCity } from "./payments";
-import { creditFieldCents, effectiveOrderStatus, orderReference } from "../../lib/orders";
+import { effectiveOrderStatus, orderReference } from "../../lib/orders";
 import { uid } from "../../lib/ids";
 import { formatMoneyExact, moneyToCents, parseAmount, sanitizeMoneyInput } from "../../lib/money";
 import { navigate } from "../../lib/router";
-import { incidentsRefundCommittedCents, incidentsRefundExecutedCents } from "../../lib/orderMoney";
+import { incidentsRefundCommittedCents } from "../../lib/orderMoney";
 import type { Order, OrderPayment } from "../../types";
-import { PAYMENT_METHOD_LABELS, maxAdjustmentSubtractCents, paymentSummary, paymentsCents, signedAmountCents } from "./payments";
+import { PAYMENT_METHOD_LABELS, cancelledRefundView, maxAdjustmentSubtractCents, paymentSummary, signedAmountCents } from "./payments";
 import { CONVERTED_ORDER_MESSAGE, ConvertedOrderError, StaleOrderError } from "../../app/firebase/firestoreData";
 import { PriorDebtsPanel } from "./PriorDebtsPanel";
 import { INSTALLMENT_FREQUENCY_LABELS, installmentPlanView } from "./installments";
@@ -142,16 +142,13 @@ export function OrderPaymentsSheet({
   const owed = summary.balanceCents > 0;
   // #357: a fully-consumed surplus reads "Saldo $0.00", never "A favor $0.00".
   const favor = summary.balanceCents < 0;
-  const refundRecordedCents = cancelled
-    ? Math.max(0, -paymentsCents(summary.records.filter((payment) => payment.kind === "adjustment" && payment.amount < 0)))
-    : 0;
-  const totalReceivedCents = cancelled ? summary.receivedCents + refundRecordedCents : summary.receivedCents;
-  const incidentRefundExecutedCents = cancelled ? incidentsRefundExecutedCents(order.incidents) : 0;
+  // #791: the shared refund read model — the order card derives the SAME
+  // figures from the same helper, so both surfaces agree on every figure.
+  const refundView = cancelled ? cancelledRefundView(order, payments) : null;
+  const totalReceivedCents = refundView ? refundView.grossReceivedCents : summary.receivedCents;
+  const refundOwedCents = refundView ? refundView.pendingRefundCents : 0;
+  const totalRefundedCents = refundView ? refundView.refundedCents : 0;
   const incidentRefundCommitted = cancelled ? incidentsRefundCommittedCents(order.incidents) : 0;
-  const refundOwedCents = cancelled
-    ? Math.max(0, summary.receivedCents - incidentRefundExecutedCents - creditFieldCents(order, "creditConsumedCents"))
-    : 0;
-  const totalRefundedCents = refundRecordedCents + incidentRefundExecutedCents;
   const refundBreakdownUnavailable = cancelled && (loading || loadFailed);
   const refundBreakdownPlaceholder = loadFailed ? "No disponible" : "Cargando…";
   // #165/#168: the expected calendar for plan orders. The calendar's money

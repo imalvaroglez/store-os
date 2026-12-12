@@ -11,7 +11,7 @@ import { moneyToCents } from "../../lib/money";
 
 import { parseAmount } from "../../lib/money";
 import { todayIso } from "../../lib/dates";
-import { docReceivedCents, incidentsRefundCommittedCents, incidentsSaleAdjustmentCents, orderAmountCents } from "../../lib/orderMoney";
+import { docReceivedCents, incidentsRefundCommittedCents, incidentsRefundExecutedCents, incidentsSaleAdjustmentCents, orderAmountCents } from "../../lib/orderMoney";
 export { docReceivedCents } from "../../lib/orderMoney";
 import { creditFieldCents, effectiveOrderStatus, orderItems } from "../../lib/orders";
 
@@ -298,6 +298,46 @@ export function orderMoneyAfterPayments(
     ...(order.inheritedDepositMaterialized === true || materializesInherited
       ? { inheritedDepositMaterialized: true as const }
       : {}),
+  };
+}
+
+/**
+ * #791: the canonical cancelled-order refund read model, shared by the order
+ * card and the Cobros sheet so both surfaces show the SAME «Total recibido»
+ * (gross), the same «Devuelto» and the same «Por devolver» — one label, one
+ * figure. `records` may be the session-wide payment union: entries are
+ * filtered to this order and store.
+ */
+export type CancelledRefundView = {
+  /** Gross received: net accumulator + refunds already recorded as signed
+   * adjustments (the accumulator only nets them out; it never erases them). */
+  grossReceivedCents: number;
+  /** Money already handed back: recorded adjustments + incident refunds
+   * executed. */
+  refundedCents: number;
+  /** Net money still owed back: net accumulator − incident refunds executed
+   * − credit already consumed by sister orders. */
+  pendingRefundCents: number;
+};
+
+export function cancelledRefundView(
+  order: Partial<Order> & Record<string, unknown>,
+  records: OrderPayment[] | undefined | null
+): CancelledRefundView {
+  const ownRecords = orderPaymentsFor(records, String(order.id ?? ""), String(order.storeId ?? ""));
+  const refundRecordedCents = Math.max(
+    0,
+    -paymentsCents(ownRecords.filter((p) => p.kind === "adjustment" && p.amount < 0))
+  );
+  const incidentExecutedCents = incidentsRefundExecutedCents((order as Partial<Order>).incidents);
+  const netReceivedCents = docReceivedCents(order);
+  return {
+    grossReceivedCents: netReceivedCents + refundRecordedCents,
+    refundedCents: refundRecordedCents + incidentExecutedCents,
+    pendingRefundCents: Math.max(
+      0,
+      netReceivedCents - incidentExecutedCents - creditFieldCents(order, "creditConsumedCents")
+    ),
   };
 }
 

@@ -163,6 +163,14 @@ export const refundCancelledOrder = onCall(
       if ((order.orderStatus ?? order.status ?? "") !== "cancelled") {
         throw new HttpsError("failed-precondition", "Este pedido ya no está cancelado. Vuelve a abrir los cobros antes de registrar la devolución.");
       }
+      // #791: defense in depth — a converted order's money lives at its point
+      // of sale; the sister incident callables already reject this shape.
+      if (typeof order.convertedToPointId === "string" && order.convertedToPointId) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Este pedido se convirtió en surtido de un punto de venta; su mercancía se administra en Puntos de venta.",
+        );
+      }
 
       if (paymentSnap.exists) {
         const saved = paymentSnap.data();

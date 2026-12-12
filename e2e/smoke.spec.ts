@@ -852,8 +852,14 @@ test("cancelled orders show money to return separately from five prior debts", a
   await expect(priorDebts).toContainText("$200.00");
   await sheet.getByRole("button", { name: "Cerrar", exact: true }).click();
   await expect(card.getByText("Por devolver", { exact: true })).toBeVisible();
-  await expect(card.getByText("$50.00", { exact: true })).toBeVisible();
+  await expect(card.getByText("Por devolver", { exact: true }).locator("..")).toContainText("$50.00");
   await expect(card.getByText("Saldo", { exact: true })).toHaveCount(0);
+  // #791: la tarjeta muestra el mismo Total recibido BRUTO que la hoja, con
+  // el desglose Devuelto/Por devolver y una insignia que describe la devolución.
+  await expect(card.getByText("Total recibido", { exact: true }).locator("..")).toContainText("$100.00");
+  await expect(card.getByText("Devuelto", { exact: true }).locator("..")).toContainText("$50.00");
+  await expect(card.getByText("Devolución parcial", { exact: true })).toBeVisible();
+  await expect(card.getByText("Anticipo parcial", { exact: true })).toHaveCount(0);
   await card.getByRole("button", { name: "Cobros", exact: true }).click();
 
   await page.reload();
@@ -876,8 +882,13 @@ test("cancelled orders show money to return separately from five prior debts", a
   await expect(priorDebts).toContainText("$200.00");
   await sheet.getByRole("button", { name: "Cerrar", exact: true }).click();
   await expect(card.getByText("Por devolver", { exact: true })).toBeVisible();
-  await expect(card.getByText("$0.00", { exact: true })).toBeVisible();
+  await expect(card.getByText("Por devolver", { exact: true }).locator("..")).toContainText("$0.00");
   await expect(card.getByText("Saldo", { exact: true })).toHaveCount(0);
+  // #791: devolución total — bruto conservado y la insignia dice «Devuelto»,
+  // nunca «Sin anticipo» (el pedido sí recibió dinero y se devolvió entero).
+  await expect(card.getByText("Total recibido", { exact: true }).locator("..")).toContainText("$100.00");
+  await expect(card.getByText("Devuelto", { exact: true })).toHaveCount(2); // insignia + fila
+  await expect(card.getByText("Sin anticipo", { exact: true })).toHaveCount(0);
 });
 
 test("canonical money in the order editor survives a notes save and reload (#225)", async ({ sharedPage: page }, testInfo) => {
