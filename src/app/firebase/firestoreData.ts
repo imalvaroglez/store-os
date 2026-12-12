@@ -4,6 +4,7 @@ import {
   arrayRemove,
   arrayUnion,
   collection,
+  documentId,
   deleteDoc,
   deleteField,
   doc,
@@ -19,8 +20,10 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  startAfter,
   Timestamp,
   type DocumentData,
+  type QueryDocumentSnapshot,
   type Transaction,
   type Unsubscribe,
   updateDoc,
@@ -45,6 +48,7 @@ import {
   type VariantStockDelta,
 } from "../../lib/variants";
 import { mergeProductOperational } from "../../lib/productMerge";
+import { readAllPages } from "../../lib/paginatedRead";
 // #547: re-exported so UI consumers read one module.
 export { PublicCatalogConflictError, PublicCatalogPieceTooLargeError, PublicCatalogVerifyError } from "../../lib/publicCatalogSegments";
 import {
@@ -3107,6 +3111,19 @@ export async function projectPublicForStore(
   const { db } = getFirebase();
   const limits = options.limits ?? DEFAULT_SEGMENT_LIMITS;
   const onProgress = options.onProgress ?? (() => {});
+  const readOwnedDocuments = (
+    collectionName: "publicProducts" | "publicCatalogSegments",
+    ownerField: "storeSlug" | "storeId",
+    ownerId: string,
+  ) => readAllPages<QueryDocumentSnapshot<DocumentData>>(limits.maxBatchWrites, async (cursor, pageSize) => {
+    const source = collection(db, collectionName);
+    const owner = where(ownerField, "==", ownerId);
+    const order = orderBy(documentId());
+    const page = cursor
+      ? await getDocs(query(source, owner, order, startAfter(cursor), limit(pageSize)))
+      : await getDocs(query(source, owner, order, limit(pageSize)));
+    return page.docs;
+  });
 
   // 0. #374 r2: the projection create rules demand the store's OWN slug
   // reservation. Claiming is idempotent (one extra read when it exists) and
@@ -3290,13 +3307,13 @@ export async function projectPublicForStore(
       ]);
       if (liveData?.version !== version && liveData?.rollback?.version !== version) {
         const [storedDetails, storedSegments] = await Promise.all([
-          getDocs(query(collection(db, "publicProducts"), where("storeSlug", "==", store.slug))),
-          getDocs(query(collection(db, "publicCatalogSegments"), where("storeId", "==", store.id))),
+          readOwnedDocuments("publicProducts", "storeSlug", store.slug),
+          readOwnedDocuments("publicCatalogSegments", "storeId", store.id),
         ]);
-        for (const snapshot of storedDetails.docs) {
+        for (const snapshot of storedDetails) {
           if (snapshot.get("catalogVersion") === version) candidateDetailIds.add(snapshot.id);
         }
-        for (const snapshot of storedSegments.docs) {
+        for (const snapshot of storedSegments) {
           if (snapshot.get("version") === version) candidateSegmentIds.add(snapshot.id);
         }
         const cleanup = writeBatch(db);
@@ -3325,15 +3342,15 @@ export async function projectPublicForStore(
     deletes.set(`publicCatalogSegments/${id}`, { collectionName: "publicCatalogSegments", id });
   }
   const [staleSnap, segmentSnap] = await Promise.all([
-    getDocs(query(collection(db, "publicProducts"), where("storeSlug", "==", store.slug))),
-    getDocs(query(collection(db, "publicCatalogSegments"), where("storeId", "==", store.id))),
+    readOwnedDocuments("publicProducts", "storeSlug", store.slug),
+    readOwnedDocuments("publicCatalogSegments", "storeId", store.id),
   ]);
-  for (const d of staleSnap.docs) {
+  for (const d of staleSnap) {
     if (!keepIds.has(d.id) && !rollbackDetailIds.has(d.id)) {
       deletes.set(d.ref.path, { collectionName: "publicProducts", id: d.id });
     }
   }
-  for (const d of segmentSnap.docs) {
+  for (const d of segmentSnap) {
     if (!retainedSegmentIds.has(d.id)) {
       deletes.set(d.ref.path, { collectionName: "publicCatalogSegments", id: d.id });
     }
