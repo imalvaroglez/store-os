@@ -256,6 +256,28 @@ describe("release review gate", () => {
   });
 
   it.each([
+    ["Code", "Store-OS-Code: APPROVED", "Store-OS-Code: REJECTED"],
+    ["UX", "Store-OS-UX: APPROVED", "Store-OS-UX: REJECTED"],
+    ["Financial", "Store-OS-Financial: APPROVED", "Store-OS-Financial: REJECTED"],
+    ["Release", "Store-OS-Release: APPROVED", "Store-OS-Release: REJECTED"],
+  ])("rechaza marcadores de rol contradictorios en una misma review (%s)", (_role, approved, rejected) => {
+    const reviews = [
+      review("code", "code-reviewer", "APPROVED"),
+      review("ux", "ux-reviewer", "APPROVED"),
+      review("financial", "financial-reviewer", "APPROVED"),
+      review("release", "release-reviewer", "APPROVED"),
+    ];
+    const markerName = approved.split(":")[0].toLowerCase();
+    const target = reviews.find((item) => item.body.toLowerCase().startsWith(markerName));
+    expect(target).toBeDefined();
+    target!.body = `${approved}\n${rejected}\n${target!.body.split("\n").slice(1).join("\n")}`;
+
+    const result = evaluateReleaseReviewGate([candidate({ financialClass: "F3", reviews })]);
+    expect(result.eligible).toBe(false);
+    expect(result.blockers).toContain(`PR #900: una review contiene marcadores duplicados o contradictorios para ${_role.toLowerCase()}`);
+  });
+
+  it.each([
     "Store-OS-Financial: APPROVED\nStore-OS-Financial-Class: F3\nStore-OS-Financial-Class: F3\nStore-OS-Session: 00000000-0000-4000-8000-000000000043",
     "Store-OS-Financial: APPROVED\nStore-OS-Financial-Class: F3\nStore-OS-Financial-Class: F2\nStore-OS-Session: 00000000-0000-4000-8000-000000000043",
   ])("rechaza dictámenes financieros con marcadores duplicados o discordantes", (financialBody) => {

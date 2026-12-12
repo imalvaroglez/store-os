@@ -5,10 +5,10 @@ import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
 const ROLE_MARKERS = Object.freeze({
-  code: /(?:^|\n)\s*Store-OS-Code:\s*(APPROVED|REJECTED)\s*(?:\n|$)/i,
-  ux: /(?:^|\n)\s*Store-OS-UX:\s*(APPROVED|NO_APLICA|REJECTED)\s*(?:\n|$)/i,
-  financial: /(?:^|\n)\s*Store-OS-Financial:\s*(APPROVED|REJECTED)\s*(?:\n|$)/i,
-  release: /(?:^|\n)\s*Store-OS-Release:\s*(APPROVED|REJECTED)\s*(?:\n|$)/i,
+  code: /^[ \t]*Store-OS-Code:[ \t]*(APPROVED|REJECTED)[ \t]*\r?$/gim,
+  ux: /^[ \t]*Store-OS-UX:[ \t]*(APPROVED|NO_APLICA|REJECTED)[ \t]*\r?$/gim,
+  financial: /^[ \t]*Store-OS-Financial:[ \t]*(APPROVED|REJECTED)[ \t]*\r?$/gim,
+  release: /^[ \t]*Store-OS-Release:[ \t]*(APPROVED|REJECTED)[ \t]*\r?$/gim,
 });
 const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REVIEW_SESSION_MARKER = /(?:^|\n)\s*Store-OS-Session:\s*([0-9a-f-]{36})\s*(?:\n|$)/i;
@@ -27,6 +27,10 @@ export function isNonProductReleasePull(files) {
 
 export function financialClassesFromReview(body) {
   return [...String(body ?? "").matchAll(FINANCIAL_CLASS_MARKER)].map((match) => match[1].toUpperCase());
+}
+
+function roleMarkersFromReview(body, role) {
+  return [...String(body ?? "").matchAll(ROLE_MARKERS[role])].map((match) => match[1].toUpperCase());
 }
 
 export function dedupeMergedPulls(entries) {
@@ -113,12 +117,19 @@ export function evaluateReleaseReviewGate(pullRequests) {
       if (role === "financial" && !["F2", "F3"].includes(String(financialClass).toUpperCase())) continue;
       const matches = (pull.reviews ?? [])
         .filter((review) => String(review.commitId ?? "").toLowerCase() === headSha)
-        .map((review) => ({
-          review,
-          marker: String(review.body ?? "").match(ROLE_MARKERS[role]),
-          financialClasses: financialClassesFromReview(review.body),
-        }))
-        .filter(({ marker, financialClasses }) => marker && (role !== "financial" || (financialClasses.length === 1 && financialClasses[0] === String(financialClass).toUpperCase())))
+        .map((review) => {
+          const markers = roleMarkersFromReview(review.body, role);
+          return {
+            review,
+            marker: markers.length === 1 ? markers[0] : null,
+            duplicateMarker: markers.length > 1,
+            financialClasses: financialClassesFromReview(review.body),
+          };
+        })
+        .filter(({ marker, duplicateMarker, financialClasses }) => {
+          if (duplicateMarker) blockers.push(`${id}: una review contiene marcadores duplicados o contradictorios para ${role}`);
+          return marker && (role !== "financial" || (financialClasses.length === 1 && financialClasses[0] === String(financialClass).toUpperCase()));
+        })
         .sort((a, b) => String(a.review.submittedAt ?? "").localeCompare(String(b.review.submittedAt ?? "")));
       const latest = matches.at(-1);
       const allowedMarker = role === "ux" ? ["APPROVED", "NO_APLICA"] : ["APPROVED"];
@@ -126,13 +137,13 @@ export function evaluateReleaseReviewGate(pullRequests) {
       // comes from a separate authorized session. The handoff verifies session
       // identity; here COMMENTED is acceptable only with an explicit role marker.
       const reviewState = String(latest?.review.state ?? "").toUpperCase();
-      if (!latest || !["APPROVED", "COMMENTED"].includes(reviewState) || !allowedMarker.includes(latest.marker[1].toUpperCase())) {
+      if (!latest || !["APPROVED", "COMMENTED"].includes(reviewState) || !allowedMarker.includes(latest.marker)) {
         const label = role === "code" ? "Código" : role === "ux" ? "UX" : role === "financial" ? "Integridad Financiera" : "Release";
         const suffix = role === "financial" ? ` para ${String(financialClass).toUpperCase()}` : "";
         blockers.push(`${id}: falta dictamen de ${label} aprobado en el head SHA actual${suffix}`);
         continue;
       }
-      if (role === "ux" && latest.marker[1].toUpperCase() === "NO_APLICA" && !String(latest.review.body ?? "").match(UX_NOT_APPLICABLE_JUSTIFICATION)?.[1]?.trim()) {
+      if (role === "ux" && latest.marker === "NO_APLICA" && !String(latest.review.body ?? "").match(UX_NOT_APPLICABLE_JUSTIFICATION)?.[1]?.trim()) {
         blockers.push(`${id}: UX NO_APLICA requiere una justificación en el dictamen vigente`);
       }
       const sessionId = latest.review.sessionId;
