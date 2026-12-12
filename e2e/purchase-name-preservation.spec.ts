@@ -122,4 +122,13 @@ test("#690: los nombres editados de altas nuevas persisten tras guardar, reabrir
   expect(existingProduct.sku?.stringValue).toBe("QA-690-EX");
   expect(numeric(existingProduct, "quantityOnHand"), "la ficha existente suma solo las piezas recibidas").toBe(6);
   expect(numeric(existingProduct, "cost"), "el costo existente conserva el promedio ponderado aprobado").toBe(40);
+
+  // Reload the operator-facing catalog after the receipt. This confirms the
+  // saved product names and stock are usable after StoreProvider rehydrates.
+  await gotoClean(page, "/productos");
+  await ensureStoreActive(page, "Joyería");
+  await expect(page.getByRole("heading", { name: "Catálogo", exact: true })).toBeVisible();
+  for (const name of [...commercialNames, "Collar Existente QA"]) {
+    await expect(page.getByText(name, { exact: true }), `producto visible tras recargar: ${name}`).toBeVisible();
+  }
 });
