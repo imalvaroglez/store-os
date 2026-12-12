@@ -1,30 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildProfitDistributionDoc } from "../../lib/profitDistribution";
 
-const mocks = vi.hoisted(() => ({
-  db: { name: "test-db" },
-  collection: vi.fn((_: unknown, name: string) => ({ name })),
-  doc: vi.fn((_: unknown, name: string, id: string) => ({ name, id })),
-  getDoc: vi.fn(),
-  getDocs: vi.fn(),
-  query: vi.fn((collection: unknown, ...constraints: unknown[]) => ({ collection, constraints })),
-  setDoc: vi.fn(),
-  where: vi.fn((...args: unknown[]) => args),
-}));
+const mocks = vi.hoisted(() => ({ authorizeProfitDistributionTrusted: vi.fn() }));
+vi.mock("./profitDistributionFunctions", () => ({ authorizeProfitDistributionTrusted: mocks.authorizeProfitDistributionTrusted }));
 
-vi.mock("./config", () => ({ getFirebase: () => ({ db: mocks.db }) }));
-vi.mock("firebase/firestore", async (importOriginal) => ({
-  ...await importOriginal<object>(),
-  collection: mocks.collection,
-  doc: mocks.doc,
-  getDoc: mocks.getDoc,
-  getDocs: mocks.getDocs,
-  query: mocks.query,
-  setDoc: mocks.setDoc,
-  where: mocks.where,
-}));
-
-import { authorizeProfitDistribution, ProfitDistributionHistoryUnavailableError } from "./firestoreData";
+import { authorizeProfitDistribution } from "./firestoreData";
 
 const distribution = () => buildProfitDistributionDoc({
   storeId: "s1",
@@ -37,37 +17,23 @@ const distribution = () => buildProfitDistributionDoc({
   intentId: "intent-1",
 });
 
-beforeEach(() => {
-  vi.clearAllMocks();
-  mocks.getDoc.mockResolvedValue({ exists: () => false });
-  mocks.getDocs.mockResolvedValue({ docs: [] });
-  mocks.setDoc.mockResolvedValue(undefined);
-});
-
 describe("authorizeProfitDistribution", () => {
-  it("does not persist a new authorization when the period history cannot be read", async () => {
-    mocks.getDocs.mockRejectedValue(new Error("offline"));
-
-    await expect(authorizeProfitDistribution(distribution())).rejects.toBeInstanceOf(ProfitDistributionHistoryUnavailableError);
-
-    expect(mocks.getDocs).toHaveBeenCalledTimes(1);
-    expect(mocks.setDoc).not.toHaveBeenCalled();
+  beforeEach(() => {
+    mocks.authorizeProfitDistributionTrusted.mockReset().mockResolvedValue({ id: "s1__2026-11__intent-1" });
   });
 
-  it("checks the history before persisting a new authorization", async () => {
-    await authorizeProfitDistribution(distribution());
-
-    expect(mocks.getDocs).toHaveBeenCalledTimes(1);
-    expect(mocks.setDoc).toHaveBeenCalledTimes(1);
-    expect(mocks.getDocs.mock.invocationCallOrder[0]).toBeLessThan(mocks.setDoc.mock.invocationCallOrder[0]);
-  });
-
-  it("keeps an existing intent idempotent without requiring a second history read", async () => {
-    mocks.getDoc.mockResolvedValue({ exists: () => true });
-
-    await expect(authorizeProfitDistribution(distribution())).resolves.toEqual({ id: distribution().id });
-
-    expect(mocks.getDocs).not.toHaveBeenCalled();
-    expect(mocks.setDoc).not.toHaveBeenCalled();
+  it("delegates authorization to the trusted server callable with only financial intent fields", async () => {
+    const doc = distribution();
+    await expect(authorizeProfitDistribution(doc)).resolves.toEqual({ id: doc.id });
+    expect(mocks.authorizeProfitDistributionTrusted).toHaveBeenCalledWith({
+      storeId: doc.storeId,
+      period: doc.period,
+      closeId: doc.closeId,
+      intentId: doc.intentId,
+      authorizedAmountCents: doc.authorizedAmountCents,
+      split: doc.split,
+    });
+    expect(mocks.authorizeProfitDistributionTrusted.mock.calls[0][0]).not.toHaveProperty("createdBy");
+    expect(mocks.authorizeProfitDistributionTrusted.mock.calls[0][0]).not.toHaveProperty("createdAt");
   });
 });
