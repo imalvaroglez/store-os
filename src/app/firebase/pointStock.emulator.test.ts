@@ -1001,6 +1001,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#671 corrige surtidos con
         entryCount: 1, units: 3, confirmedBy: operator.uid, confirmedAt: NOW,
       });
     });
+    holder.db = env4.authenticatedContext("tx-user").firestore();
   });
 
   afterAll(async () => {
@@ -1665,7 +1666,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#671 corrige surtidos con
     const publicPointId = "pt-public-correction-671";
     const publicEntryId = "pe-public-correction-671";
     const publicOperationId = "surt-public-correction-671";
-    await env.withSecurityRulesDisabled(async (ctx) => {
+    await env4.withSecurityRulesDisabled(async (ctx) => {
       const fs = ctx.firestore();
       await setDoc(doc(fs, `adminStores/${publicStore.id}`), { ownerUid: "tx-user", memberUids: ["tx-user", operator.uid] });
       await setDoc(doc(fs, `stores/${publicStore.id}`), publicStore);
@@ -1694,7 +1695,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#671 corrige surtidos con
     // The caller's product is intentionally stale (warehouse quantity 0).
     // The projection routine must reread canonical Firestore after the commit.
     await republishStockSignals(publicStore, [publicProduct], [], [publicProduct.id]);
-    const publicDb = env.unauthenticatedContext().firestore();
+    const publicDb = env4.unauthenticatedContext().firestore();
     const detail = (await getDoc(doc(publicDb, `publicProducts/${publicStore.id}__${publicProduct.slug}`))).data();
     expect(detail).toMatchObject({ storeId: publicStore.id, stockSignal: "disponible", availability: "available" });
     expect(detail).not.toHaveProperty("quantityOnHand");
