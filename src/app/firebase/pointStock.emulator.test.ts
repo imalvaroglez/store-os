@@ -1696,12 +1696,32 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#671 corrige surtidos con
     // The projection routine must reread canonical Firestore after the commit.
     await republishStockSignals(publicStore, [publicProduct], [], [publicProduct.id]);
     const publicDb = env4.unauthenticatedContext().firestore();
-    const detail = (await getDoc(doc(publicDb, `publicProducts/${publicStore.id}__${publicProduct.slug}`))).data();
-    expect(detail).toMatchObject({ storeId: publicStore.id, stockSignal: "disponible", availability: "available" });
+    const manifestSnap = await getDoc(doc(publicDb, `publicCatalogs/${publicStore.slug}`));
+    const manifest = manifestSnap.data() as {
+      version: string;
+      segmentOf: Record<string, number>;
+      segments: Array<{ id: string; index: number }>;
+    } | undefined;
+    expect(manifest).toBeTruthy();
+    if (!manifest) throw new Error("La corrección debe activar un manifiesto público segmentado.");
+
+    const publicStoreSnap = await getDoc(doc(publicDb, `publicStores/${publicStore.slug}`));
+    const activeCatalogVersion = publicStoreSnap.data()?.catalogVersion;
+    expect(manifest.version).toBe(activeCatalogVersion);
+    expect(activeCatalogVersion).toEqual(expect.any(String));
+    if (typeof activeCatalogVersion !== "string") throw new Error("La tienda pública debe apuntar a una versión activa.");
+
+    const detail = (await getDoc(doc(publicDb, `publicProducts/${publicStore.id}__${publicProduct.slug}__${activeCatalogVersion}`))).data();
+    expect(detail).toMatchObject({ catalogVersion: activeCatalogVersion, storeId: publicStore.id, stockSignal: "disponible", availability: "available" });
     expect(detail).not.toHaveProperty("quantityOnHand");
     expect(detail).not.toHaveProperty("cost");
-    const catalog = (await getDoc(doc(publicDb, `publicCatalogs/${publicStore.slug}`))).data();
-    expect(catalog?.products).toEqual(expect.arrayContaining([
+
+    const segmentIndex = manifest.segmentOf[publicProduct.slug!];
+    const segmentRef = manifest.segments.find((candidate) => candidate.index === segmentIndex);
+    expect(segmentRef).toBeTruthy();
+    if (!segmentRef) throw new Error("El manifiesto debe enlazar el producto corregido a un segmento.");
+    const segment = (await getDoc(doc(publicDb, "publicCatalogSegments", segmentRef.id))).data();
+    expect(segment?.products).toEqual(expect.arrayContaining([
       expect.objectContaining({ productSlug: publicProduct.slug, stockSignal: "disponible", availability: "available" }),
     ]));
   });
