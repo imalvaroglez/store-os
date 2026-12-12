@@ -900,7 +900,7 @@ describe("#524 corte en la ficha: captura, resumen vivo y cobro diferido", () =>
     expect(mocks.registerPointCut).not.toHaveBeenCalled();
   });
 
-  it("cobro diferido: importa el neto completo, fecha real y medio", async () => {
+  it("cobro diferido: confirma el saldo pendiente completo con fecha real y medio", async () => {
     withPointAndStock();
     state.pointOperations = [
       {
@@ -922,8 +922,39 @@ describe("#524 corte en la ficha: captura, resumen vivo y cobro diferido", () =>
     fireEvent.click(payButtons[payButtons.length - 1]);
     await screen.findByText(/Cobro registrado/i);
     expect(mocks.registerPointCutPayment).toHaveBeenCalledWith(
-      expect.objectContaining({ corteId: "corte_previo", method: "cash", date: "2026-12-03" })
+      expect.objectContaining({ corteId: "corte_previo", amountCents: 40_000, method: "cash", date: "2026-12-03" })
     );
+  });
+
+  it("cobro parcial: muestra el saldo neto de recibos previos y envía el importe real", async () => {
+    withPointAndStock();
+    state.pointOperations = [
+      {
+        id: "corte_parcial", storeId: "store_olivia", pointId: "store_olivia__mostrador", kind: "corte",
+        status: "pendiente_de_cobro", effectiveDate: "2026-11-21", confirmedBy: "u1", confirmedAt: NOW,
+        totals: { grossSaleCents: 50000, commissionCents: 10000, netCents: 40000, soldCostCents: 25000, pendingCostUnits: 0, writeOffCostCents: 0, writeOffPendingUnits: 0, resultCents: 15000, remainingUnits: 4 },
+      },
+      {
+        id: "cobro_parcial_prev", storeId: "store_olivia", pointId: "store_olivia__mostrador", kind: "cobro",
+        corteId: "corte_parcial", amountCents: 10000, method: "cash", date: "2026-11-22", confirmedBy: "u1", confirmedAt: NOW,
+      },
+    ];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
+    const dialog = screen.getByRole("dialog", { name: "Registrar cobro del corte" });
+    const amount = within(dialog).getByLabelText("Importe realmente recibido");
+    expect(amount).toHaveValue("300.00");
+    expect(dialog).toHaveTextContent(/Saldo pendiente:.*\$300/);
+    fireEvent.change(amount, { target: { value: "50" } });
+    fireEvent.change(within(dialog).getByLabelText("Fecha real del cobro"), { target: { value: "2026-12-03" } });
+    fireEvent.change(within(dialog).getByLabelText("Medio"), { target: { value: "transfer" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Registrar cobro" }));
+    await screen.findByText(/Cobro registrado/i);
+    expect(mocks.registerPointCutPayment).toHaveBeenCalledWith(expect.objectContaining({
+      corteId: "corte_parcial", amountCents: 5_000, method: "transfer", date: "2026-12-03",
+    }));
   });
 });
 
@@ -1267,19 +1298,15 @@ describe("#524 anulación de corte en la ficha con mes-abierto", () => {
     );
   });
 
-  it("mes con cierre autorizado: no ofrece anulación ni corrección y dirige a la revisión de ajustes", async () => {
+  it("mes con cierre autorizado: mantiene corrección y anulación con ajuste financiero pendiente", async () => {
     withCorte();
     mocks.closes = [{ period: "2026-11" }];
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
     fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
-    // #583: el registro informa el impedimento en la fila — jamás ofrece una
-    // confirmación que el servidor rechazaría.
-    await screen.findByText(/cierre autorizado/i);
-    expect(screen.queryByRole("button", { name: "Anular corte" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Corregir corte" })).toBeNull();
-    expect(screen.getByText(/cierre autorizado/i)).toBeTruthy();
-    expect(screen.getByText(/revisi[oó]n de ajustes/i)).toBeTruthy();
+    await screen.findByRole("button", { name: "Corregir corte" });
+    expect(screen.getByRole("button", { name: "Anular corte" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Corregir corte" })).toBeTruthy();
     expect(screen.queryByLabelText("Motivo")).toBeNull();
     expect(mocks.annulPointCut).not.toHaveBeenCalled();
   });
@@ -1333,7 +1360,7 @@ describe("#524 anulación de corte en la ficha con mes-abierto", () => {
     expect(within(dialog).queryByRole("alert")).toBeNull();
   });
 
-  it("#620: si Testing actualiza el corte a cobrado mientras el diálogo está abierto, explica el bloqueo y deshabilita Anular", () => {
+  it("#620: si Testing registra el cobro mientras el diálogo está abierto, conserva la anulación conciliada", () => {
     withCorte();
     const view = mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
@@ -1348,12 +1375,12 @@ describe("#524 anulación de corte en la ficha con mes-abierto", () => {
     act(() => view.rerender(<ToastProvider><RoutedPoints /></ToastProvider>));
 
     const dialog = screen.getByRole("dialog", { name: "Anular corte" });
-    expect(within(dialog).getByRole("status")).toHaveTextContent(/ya tiene su cobro registrado/i);
+    expect(within(dialog).queryByRole("status")).toBeNull();
     expect(within(dialog).getByLabelText("Motivo")).toHaveValue("Se capturó dos veces");
-    expect(within(dialog).getByRole("button", { name: "Anular corte" })).toBeDisabled();
+    expect(within(dialog).getByRole("button", { name: "Anular corte" })).toBeEnabled();
   });
 
-  it("un corte ya cobrado o sin cortes pendientes no ofrece anulación", () => {
+  it("un corte cobrado sin evidencia del recibo no ofrece anulación ni ajuste", () => {
     state.points = [
       { id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro", active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW },
     ];
@@ -1362,6 +1389,7 @@ describe("#524 anulación de corte en la ficha con mes-abierto", () => {
     fireEvent.click(screen.getByText("Mostrador centro"));
     fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     expect(screen.queryByRole("button", { name: "Anular corte" })).toBeNull();
+    expect(screen.getByText(/no se puede comprobar la evidencia de cobro completa/i)).toBeInTheDocument();
   });
 });
 
@@ -2195,7 +2223,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     state.pointOperations = [CORTE_3P];
   }
 
-  it("#620 M1: si el corte se cobra en paralelo, el diálogo abierto explica por qué se bloqueó", async () => {
+  it("#620 M1: si el corte se cobra en paralelo, su liquidación completa mantiene la corrección", async () => {
     withCorteOf3();
     const view = mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
@@ -2212,8 +2240,11 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
       </ToastProvider>
     );
     const dialogo = screen.getByRole("dialog", { name: "Corregir corte" });
-    expect(await within(dialogo).findByText(/ya tiene su cobro registrado/i)).toBeInTheDocument();
+    expect(within(dialogo).queryByText(/ya tiene su cobro registrado/i)).toBeNull();
     expect(within(dialogo).getByRole("button", { name: "Corregir corte" })).toBeDisabled();
+    fireEvent.change(within(dialogo).getAllByLabelText("Vendidas")[0], { target: { value: "2" } });
+    fireEvent.change(within(dialogo).getByLabelText("Motivo de la corrección"), { target: { value: "Se registró el cobro" } });
+    expect(within(dialogo).getByRole("button", { name: "Corregir corte" })).toBeEnabled();
   });
 
   it("#600: permite ampliar la captura con inventario libre y conserva el consumo posterior", () => {
@@ -2297,7 +2328,7 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     fireEvent.click(screen.getByText("Mostrador centro"));
     fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
     expect(screen.getByText("cobrado")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Corregir corte" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Corregir corte" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Registrar cobro" })).toBeNull();
     cobrado.unmount();
   });
@@ -2538,25 +2569,29 @@ describe("#583 corregir el corte desde su registro en la ficha", () => {
     expect(screen.getByText(/Quedan 2 piezas en el punto/)).toBeTruthy();
   });
 
-  it("un corte por cobrar de un mes cerrado conserva su ruta de cobro aunque no se pueda corregir", async () => {
+  it("un corte por cobrar de un mes cerrado conserva cobro, corrección y anulación", async () => {
     withCorteOf3();
     mocks.closes = [{ period: "2026-11" }];
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
     fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
-    await screen.findByText(/cierre autorizado/i);
-    expect(screen.queryByRole("button", { name: "Corregir corte" })).toBeNull();
+    expect(await screen.findByRole("button", { name: "Corregir corte" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Anular corte" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Registrar cobro" })).toBeTruthy();
   });
 
-  it("corte cobrado: no se corrige ni se cobra de nuevo y no se repite la explicación; un punto sin cortes no muestra la sección", () => {
+  it("corte cobrado: permite corregir o anular sin cobrar de nuevo", () => {
     withCorteOf3();
-    state.pointOperations = [{ ...CORTE_3P, status: "cobrado" as const }];
+    state.pointOperations = [
+      { ...CORTE_3P, status: "cobrado" as const },
+      { id: "cobro_corte_3p", storeId: "store_olivia", pointId: POINT.id, kind: "cobro" as const, corteId: CORTE_3P.id,
+        amountCents: CORTE_3P.totals.netCents, method: "cash" as const, date: "2026-11-27", confirmedBy: "u1", confirmedAt: "2026-11-27T10:00:00.000Z" } as never,
+    ];
     mount();
     fireEvent.click(screen.getByText("Mostrador centro"));
     fireEvent.click(screen.getByRole("tab", { name: "Cortes" }));
-    expect(screen.queryByRole("button", { name: "Corregir corte" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Anular corte" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Corregir corte" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Anular corte" })).toBeTruthy();
     // #599 UX-01: the state chip already says «cobrado»; the reason is not repeated under the row.
     expect(screen.getByText("cobrado")).toBeInTheDocument();
     expect(screen.queryByText(/cobro registrado/i)).toBeNull();
@@ -3551,7 +3586,11 @@ describe("#599 comisión del punto: la sugerencia se edita y sólo aplica hacia 
       { id: "pe1", storeId: "store_olivia", pointId: PUNTO.id, productId: "p1", productName: "Reloj Citizen", entryDate: "2026-11-01", quantity: 10, consumedQty: 1,
         markedPriceCents: 10000, unitCostCents: 5000, createdAt: NOW, updatedAt: NOW } as PointEntry,
     ];
-    state.pointOperations = [CORTE_PASADO];
+    state.pointOperations = [
+      CORTE_PASADO,
+      { id: "cobro_corte_octubre", storeId: "store_olivia", pointId: PUNTO.id, kind: "cobro" as const, corteId: CORTE_PASADO.id,
+        amountCents: CORTE_PASADO.totals.netCents, method: "cash" as const, date: "2026-10-31", confirmedBy: "u1", confirmedAt: "2026-10-31T10:00:00.000Z" } as never,
+    ];
   }
 
   function abrirComision() {
@@ -3611,7 +3650,7 @@ describe("#599 comisión del punto: la sugerencia se edita y sólo aplica hacia 
     fireEvent.click(screen.getByRole("button", { name: "Ver detalle del corte" }));
     const detalle = screen.getByRole("dialog", { name: "Detalle del corte" });
     expect(within(detalle).getByText(/Comisión \(20%\)/)).toBeInTheDocument();
-    expect(within(detalle).getByText("$80.00")).toBeInTheDocument();
+    expect(within(detalle).getAllByText("$80.00").length).toBeGreaterThan(0);
   });
 
   it("#604 una sugerencia prellenada 19.9% conserva la fracción exacta si no se edita", async () => {
@@ -3955,7 +3994,7 @@ describe("#599 historial por periodo y detalle del corte", () => {
     expect(rowCells[3]).toBe("Venta $2,040.00");
     expect(rowCells[4]).toBe("Comisión $408.00");
     expect(rowCells[5]).toBe("neto $1,632.00");
-    expect(rowCells[6]).toBe("Ver detalle del corte");
+    expect(rowCells[6]).toBe("Ver detalle del corteCorregir corteAnular corte");
     fireEvent.click(screen.getByRole("button", { name: "Ver detalle del corte" }));
 
     const detalle = screen.getByRole("dialog", { name: "Detalle del corte" });
@@ -4123,13 +4162,20 @@ describe("#599 UX-01: llegar a los cortes por cobrar sin recorrer el historial",
         quantity: 40, consumedQty: 40, markedPriceCents: 2500, unitCostCents: 1000, createdAt: NOW, updatedAt: NOW } as PointEntry,
     ];
     const dias = Array.from({ length: 28 }, (_, index) => String(index + 1).padStart(2, "0"));
-    state.pointOperations = [
+    const cortes = [
       ...dias.map((day) => corte(`corte_${day}`, "11", day, PENDING_DAYS.includes(day) ? "pendiente_de_cobro" : "cobrado")),
       ...dias.slice(0, 8).map((day) => corte(`corte_tarde_${day}`, "11", day, "cobrado", "18:00:00.000Z")),
       corte("corte_anulado", "11", "20", "anulado"),
       corte("corte_octubre", "10", "30", "cobrado"),
       corte("corte_octubre_pendiente", "10", "31", "pendiente_de_cobro"),
       corte("corte_diciembre", "12", "01", "cobrado"),
+    ];
+    state.pointOperations = [
+      ...cortes,
+      ...cortes.filter((cut) => cut.status === "cobrado").map((cut) => ({
+        id: `cobro_${cut.id}`, storeId: cut.storeId, pointId: cut.pointId, kind: "cobro" as const, corteId: cut.id,
+        amountCents: cut.totals.netCents, method: "cash" as const, date: cut.effectiveDate, confirmedBy: "u1", confirmedAt: `${cut.effectiveDate}T13:00:00.000Z`,
+      })),
     ];
   }
 
@@ -4266,8 +4312,9 @@ describe("#599 UX-01: llegar a los cortes por cobrar sin recorrer el historial",
       const row = fila.closest("tr") as HTMLElement;
       expect(within(row).queryByRole("button", { name: "Registrar cobro" })).toBeNull();
       expect(row.textContent).not.toMatch(/cobro registrado/i);
-      // Ni corregir ni anular: un corte cobrado no se reescribe, y no hace falta decirlo en cada fila.
-      expect(within(row).queryByRole("button", { name: "Corregir corte" })).toBeNull();
+      // La corrección y anulación dejan una diferencia trazable; no registran otro cobro.
+      expect(within(row).getByRole("button", { name: "Corregir corte" })).toBeInTheDocument();
+      expect(within(row).getByRole("button", { name: "Anular corte" })).toBeInTheDocument();
     }
   });
 
@@ -4286,7 +4333,7 @@ describe("#599 UX-01: llegar a los cortes por cobrar sin recorrer el historial",
     ]);
     const cobrada = within(document.getElementById("cut-row-corte_27") as HTMLElement);
     expect(cobrada.getAllByRole("cell").map((celda) => celda.textContent)).toEqual([
-      expect.stringContaining("27 nov 2026"), "cobrado", "1 pieza · 1 Perfume Chanel Chance 100 ml", "Venta $25.00", "Comisión $14.50", "neto $10.50", "Ver detalle del corte",
+      expect.stringContaining("27 nov 2026"), "cobrado", "1 pieza · 1 Perfume Chanel Chance 100 ml", "Venta $25.00", "Comisión $14.50", "neto $10.50", "Ver detalle del corteCorregir corteAnular corte",
     ]);
   });
 
@@ -4303,19 +4350,16 @@ describe("#599 UX-01: llegar a los cortes por cobrar sin recorrer el historial",
     expect(screen.getByText("Este corte ya está anulado. Motivo: Estaba duplicado")).toBeInTheDocument();
   });
 
-  it("un corte por cobrar de un mes con cierre autorizado conserva su cobro y explica una vez por qué no se corrige", async () => {
+  it("un corte por cobrar de un mes con cierre autorizado conserva su cobro y permite corregir o anular", async () => {
     conVolumen();
     mocks.closes = [{ period: "2026-10" }];
     abrirCortes();
     elegirPeriodo("2026-10");
     expect(filas()).toBe(2);
-    // Octubre cerrado: no se corrige ni se anula, pero sí se cobra.
-    await screen.findByText(/cierre autorizado/i);
-    expect(screen.queryByRole("button", { name: "Corregir corte" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Anular corte" })).toBeNull();
+    // El cierre permanece inmutable; la diferencia se deja pendiente para el mes abierto.
+    expect(screen.getAllByRole("button", { name: "Corregir corte" })).toHaveLength(2);
+    expect(screen.getAllByRole("button", { name: "Anular corte" })).toHaveLength(2);
     expect(screen.getByRole("button", { name: "Registrar cobro" })).toBeInTheDocument();
-    // La explicación del cierre va una sola vez, en la fila por cobrar; la cobrada no la repite.
-    expect(screen.getAllByText(/cierre autorizado/i)).toHaveLength(1);
     expect(screen.queryByText(/cobro registrado/i)).toBeNull();
     fireEvent.click(porCobrar());
     expect(idsVisibles()).toEqual(["corte_octubre_pendiente"]);

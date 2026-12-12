@@ -44,6 +44,7 @@ import type {
   RegisterPointCutResult,
   RegisterPointCutPaymentParams,
   RegisterPointCutPaymentResult,
+  ApplyPendingPointCutAdjustmentParams,
   AnnulPointCutParams,
   AnnulPointCutResult,
   CorrectPointCutParams,
@@ -57,6 +58,7 @@ import {
   registerPointCutPaymentTrusted,
   annulPointCutTrusted,
   correctPointCutTrusted,
+  applyPendingPointCutAdjustmentTrusted,
   stockPointTrusted,
   withdrawFromPointTrusted,
   deliverExhibitorsTrusted,
@@ -538,6 +540,7 @@ type StoreContextValue = {
   /** #583: correct the latest unpaid corte's capture in one atomic
    * replacement (motive required; date/commission stay the original's). */
   correctPointCut: (params: CorrectPointCutParams) => Promise<CorrectPointCutResult>;
+  applyPendingPointCutAdjustment: (params: ApplyPendingPointCutAdjustmentParams) => ReturnType<typeof applyPendingPointCutAdjustmentTrusted>;
   /** #524: move available warehouse pieces to the point (label price
    * confirmed by the operator); republishes public availability after. */
   stockPoint: (params: { storeId: string; pointId: string; physicalDate: string; intentId: string; lines: StockPointLine[] }) => Promise<StockPointResult>;
@@ -1989,6 +1992,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     correctPointCut: async (params) => {
       requireAuthenticatedUser();
       return correctPointCutTrusted(params);
+    },
+    applyPendingPointCutAdjustment: async (params) => {
+      requireAuthenticatedUser();
+      return applyPendingPointCutAdjustmentTrusted(params);
     },
     stockPoint: async (params) => {
       requireAuthenticatedUser();

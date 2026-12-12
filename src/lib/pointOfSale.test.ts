@@ -788,6 +788,15 @@ describe("corteUndoImpediments (#583): elegibilidad de anular o corregir", () =>
     expect(check.reasons[0]).toMatch(/cobro registrado/i);
   });
 
+  it("corte marcado cobrado sin liquidación verificable: bloquea los controles que permiten saldo", () => {
+    const check = corteUndoImpediments(
+      { ...CORTE, status: "cobrado" }, [{ ...CORTE, status: "cobrado" }], new Set(),
+      { allowPaid: true, allowSealed: true, financialEvidence: null },
+    );
+    expect(check.canUndo).toBe(false);
+    expect(check.reasons[0]).toMatch(/evidencia de cobro/i);
+  });
+
   it("corte anulado: motivo comprobable (no se re-anula ni se corrige lo ya anulado)", () => {
     const check = corteUndoImpediments({ ...CORTE, status: "anulado" }, [{ ...CORTE, status: "anulado" }], new Set());
     expect(check.canUndo).toBe(false);

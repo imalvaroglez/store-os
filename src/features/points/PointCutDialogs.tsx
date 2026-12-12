@@ -7,6 +7,7 @@ import { commissionFromPercent, commissionPercentText } from "../../lib/pointCut
 import { corteDetail, type CorteLot } from "../../lib/pointCutHistory";
 import { formatDate } from "../../lib/dates";
 import { formatMoneyExact } from "../../lib/money";
+import type { PointSettlement } from "../../lib/pointSettlement";
 import type { PointEntry, PointOperation } from "../../types";
 
 /** Cents → pesos for the money formatters (exact cents kept). */
@@ -29,16 +30,26 @@ const PENDING_COST = "Costo pendiente";
  * corte's OWN historic rate, net, cost — and the payments collected. Nothing
  * is recomputed: a missing cost is named, never invented.
  */
-export function PointCutDetailDialog({ corte, statusLabel, entryById, payments, undoMotive, storeName, productNameOf, onClose }: {
+export function PointCutDetailDialog({ corte, statusLabel, entryById, payments, settlement, settlementEvents, undoMotive, storeName, productNameOf, onClose,
+  pendingFinancialAdjustment, adjustmentDate, adjustmentBusy, adjustmentError, onAdjustmentDateChange, onApplyAdjustment,
+}: {
   /** The corte to explain; null keeps the dialog closed. */
   corte: PointOperation | null;
   statusLabel: string;
   entryById: ReadonlyMap<string, Pick<PointEntry, "productName" | "variantColor" | "entryDate" | "unitCostCents">>;
   payments: Array<{ id: string; date?: string; method?: "cash" | "transfer"; amountCents?: number }>;
+  settlement: PointSettlement | null;
+  settlementEvents: PointOperation[];
   undoMotive?: string;
   storeName: string;
   productNameOf: (productId: string) => string | undefined;
   onClose: () => void;
+  pendingFinancialAdjustment?: PointOperation["financialAdjustment"];
+  adjustmentDate: string;
+  adjustmentBusy: boolean;
+  adjustmentError: string | null;
+  onAdjustmentDateChange: (date: string) => void;
+  onApplyAdjustment: (date: string) => void;
 }) {
   const detail = corte ? corteDetail(corte, entryById, productNameOf) : null;
   const totals = corte?.totals;
@@ -108,6 +119,66 @@ export function PointCutDetailDialog({ corte, statusLabel, entryById, payments, 
               {payment.amountCents === undefined ? "Importe no guardado" : formatMoneyExact(pesos(payment.amountCents))}
             </p>
           ))}
+          <section aria-label="Conciliación del corte" className="space-y-2 rounded-xl border border-rule p-3">
+            <p className="font-semibold text-ink">Conciliación acumulada</p>
+            {settlement ? (
+              <dl className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+                <StatRow label="Efectivo recibido"><Money exact amount={pesos(settlement.receivedCents)} /></StatRow>
+                <StatRow label="Devoluciones confirmadas"><Money exact amount={pesos(settlement.refundedCents)} /></StatRow>
+                <StatRow label="Saldo por cobrar"><Money exact amount={pesos(settlement.dueCents)} /></StatRow>
+                <StatRow label="Saldo a favor disponible"><Money exact amount={pesos(settlement.creditCents)} /></StatRow>
+              </dl>
+            ) : (
+              <p role="alert" className="text-sm text-danger">No se puede determinar el saldo: falta evidencia completa de la cadena o de sus movimientos.</p>
+            )}
+            <p className="text-sm font-semibold text-ink">Historial de la cadena</p>
+            {settlementEvents.length === 0 ? <p>Sin movimientos vinculados.</p> : settlementEvents.map((event) => {
+              const label = event.kind === "corte"
+                ? event.id === corte.id ? "Corte vigente" : "Corte reemplazado"
+                : event.kind === "correccion" ? "Corrección"
+                : event.kind === "cobro" ? "Cobro recibido"
+                : event.kind === "devolucion" ? "Devolución confirmada"
+                : event.kind === "aplicacion_saldo"
+                  ? event.creditFromCorteId === corte.id ? "Saldo aplicado a otro corte" : "Saldo recibido de otro corte"
+                  : event.kind;
+              const date = event.date ?? event.effectiveDate ?? event.confirmedAt?.slice(0, 10);
+              const amount = event.amountCents;
+              return (
+                <p key={event.id} className="text-sm">
+                  {date ? `${formatDate(date)} · ` : ""}{label}
+                  {amount === undefined ? "" : ` · ${formatMoneyExact(pesos(amount))}`}
+                  {event.motive ? ` · ${event.motive}` : ""}
+                  {event.kind === "corte" && event.totals?.netCents !== undefined ? ` · Neto ${formatMoneyExact(pesos(event.totals.netCents))}` : ""}
+                </p>
+              );
+            })}
+          </section>
+          {pendingFinancialAdjustment?.status === "pending" && (
+            <section className="space-y-2 rounded-xl border border-warning/40 bg-warning/5 p-3" aria-label="Ajuste financiero pendiente">
+              <p className="font-semibold text-ink">
+                Ajuste financiero pendiente de {new Intl.DateTimeFormat("es-MX", { month: "long", year: "numeric", timeZone: "UTC" })
+                  .format(new Date(`${pendingFinancialAdjustment.sourcePeriod}-01T00:00:00.000Z`))}
+              </p>
+              <p className="text-sm">Se mantiene fuera del cierre autorizado. Aplicarlo en un periodo abierto no mueve piezas ni registra efectivo.</p>
+              {!pendingFinancialAdjustment.delta.complete && (
+                <p role="alert" className="text-sm text-danger">Hay costos sin evidencia completa; el ajuste no se puede aplicar todavía.</p>
+              )}
+              <TextField
+                label="Fecha de aplicación"
+                type="date"
+                value={adjustmentDate}
+                disabled={adjustmentBusy}
+                onChange={(event) => onAdjustmentDateChange(event.target.value)}
+              />
+              {adjustmentError && <p role="alert" className="text-sm text-danger">{adjustmentError}</p>}
+              <Button
+                disabled={adjustmentBusy || !pendingFinancialAdjustment.delta.complete || !adjustmentDate}
+                onClick={() => onApplyAdjustment(adjustmentDate)}
+              >
+                {adjustmentBusy ? "Aplicando…" : "Aplicar ajuste en periodo abierto"}
+              </Button>
+            </section>
+          )}
           {undoMotive && <p><span className="font-semibold">Motivo del cambio:</span> {undoMotive}</p>}
         </div>
       )}
