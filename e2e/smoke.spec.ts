@@ -729,7 +729,9 @@ test("customer price level applies to new order lines", async ({ sharedPage: pag
   // first also discards a restored draft's prior customer query.
   await page.getByLabel("Cliente").fill("");
   await page.getByLabel("Cliente").fill(name.slice(0, -1));
-  await page.getByRole("option", { name: new RegExp(name) }).click();
+  const newCustomerOption = page.getByRole("option", { name: new RegExp(name) });
+  await expect(newCustomerOption).toBeVisible({ timeout: 30_000 });
+  await newCustomerOption.click();
   // A restored draft may require confirmation before applying this customer.
   const switchDialog = page.getByRole("dialog", { name: "Cambiar cliente" });
   if (await switchDialog.isVisible({ timeout: 1500 }).catch(() => false)) {
