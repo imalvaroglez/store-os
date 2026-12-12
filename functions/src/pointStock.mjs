@@ -53,7 +53,7 @@ function isoNow() {
 
 // #670: the point's shared revision stamp — called at the START of the
 // transaction's write phase (all reads already done; Firestore requires
-// reads before writes). See readPoint for why every operation writes it.
+// reads before writes). See readPoint for why every operation writes it — EXACTLY once per operation (#670 return: never per item).
 function stampPointRevision(tx, db, pointId) {
   tx.update(db.collection("points").doc(pointId), { operationRevision: FieldValue.increment(1) });
 }
@@ -234,6 +234,10 @@ export const stockPointFromWarehouse = onCall(
           "Este surtido toca demasiados productos y entregas para una sola operación. Hazlo en partes más pequeñas."
         );
       }
+      // Write phase: every operation — this one included — stamps the point's
+      // shared revision EXACTLY once, so deactivation can never race a
+      // surtido that is about to create point evidence (#670).
+      stampPointRevision(tx, db, pointId);
       for (const [productId, total] of surTotals) {
         const snap = productSnaps.get(productId);
         if (total.plain > 0) {
@@ -536,6 +540,9 @@ export const withdrawFromPoint = onCall(
           "Este retiro toca demasiadas entregas y productos distintos para una sola operación. Retíralo en partes más pequeñas."
         );
       }
+      // Write phase: ONE shared-revision stamp for the whole retiro (#670) —
+      // never one per product, so the budget stays WITHDRAW_FIXED_WRITES.
+      stampPointRevision(tx, db, pointId);
       const restoredDocs = new Set();
       for (const [restoreKey] of restores) {
         const [productId] = restoreKey.split(":");
@@ -573,8 +580,6 @@ export const withdrawFromPoint = onCall(
           const plain = restores.get(`${productId}::`) ?? 0;
           patch.quantityOnHand = FieldValue.increment(plain);
         }
-        stampPointRevision(tx, db, pointId);  // #670
-        stampPointRevision(tx, db, pointId);  // #670
         tx.update(snap.ref, patch);
       }
       for (const [entryId, quantity] of consumption) {

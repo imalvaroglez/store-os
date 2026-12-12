@@ -893,14 +893,14 @@ describe("#605 (H2): presupuesto de escrituras por transacción", () => {
 
   // #670: every point operation also stamps the point's shared revision
   // (+1 fixed write), so the per-corte entry ceiling drops one.
-  it("un corte que toca 495 entregas cabe (495 + 5 fijas = 500 escrituras)", () => {
-    const plan = planCorte(lots(495), [{ productId: "p1", markedPriceCents: 10000, soldQty: 495 }], [], 0.2);
+  it("un corte que toca 494 entregas cabe (494 + 6 fijas = 500 escrituras)", () => {
+    const plan = planCorte(lots(494), [{ productId: "p1", markedPriceCents: 10000, soldQty: 494 }], [], 0.2);
     expect(plan.errors).toEqual([]);
   });
 
-  it("un corte que toca 496 entregas se rechaza: Firestore admite 500 escrituras por transacción", () => {
-    const plan = planCorte(lots(496), [{ productId: "p1", markedPriceCents: 10000, soldQty: 496 }], [], 0.2);
-    expect(plan.errors[0]).toMatch(/496 entregas distintas.*495.*partes más pequeñas/);
+  it("un corte que toca 495 entregas se rechaza: Firestore admite 500 escrituras por transacción", () => {
+    const plan = planCorte(lots(495), [{ productId: "p1", markedPriceCents: 10000, soldQty: 495 }], [], 0.2);
+    expect(plan.errors[0]).toMatch(/495 entregas distintas.*494.*partes más pequeñas/);
   });
 
   it("un retiro de 249 productos con una entrada cada uno cabe (249 + 249 + 2 = 500)", () => {

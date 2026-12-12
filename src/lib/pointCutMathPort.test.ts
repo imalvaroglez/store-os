@@ -190,9 +190,9 @@ describe("planCorte TS ↔ mjs port lockstep (#605 H2: presupuesto de escrituras
     expect(ts.errors[0]).toMatch(/497 entregas distintas/);
   });
 
-  it("495 entregas caben en ambos lados (#670: 495 + 5 fijas = 500)", () => {
-    const entries = lots(495);
-    const line = { productId: "p1", markedPriceCents: 10000, soldQty: 495 };
+  it("494 entregas caben en ambos lados (#670: 494 + 6 fijas = 500)", () => {
+    const entries = lots(494);
+    const line = { productId: "p1", markedPriceCents: 10000, soldQty: 494 };
     const ts = planCorte(entries as never, [line], [], 0.2);
     const port = planCortePort(entries as never, [line], [], 0.2);
     expect(port).toEqual(ts);

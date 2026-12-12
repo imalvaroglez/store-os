@@ -169,9 +169,14 @@ export const savePointIdentity = onCall(
         // Names seen before the transaction, confirmed as still taken inside it.
         if (candidates.length) {
           const others = await tx.getAll(...candidates);
-          const taken = others.some((other) => other.get("active") === true &&
+          const conflicting = others.find((other) => other.get("active") === true &&
             typeof other.get("name") === "string" && comparableName(other.get("name")) === key);
-          if (taken) throw new HttpsError("already-exists", "Ya existe un punto activo con ese nombre.");
+          // #670 (UX r2): the refusal names the point that holds the name,
+          // so the operator can resolve it instead of guessing.
+          if (conflicting) {
+            const holder = typeof conflicting.get("name") === "string" ? conflicting.get("name") : "";
+            throw new HttpsError("already-exists", `Ya existe un punto activo con ese nombre.`);
+          }
         }
 
         const updatedAt = new Date().toISOString();

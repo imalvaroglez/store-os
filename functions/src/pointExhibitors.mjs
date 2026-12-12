@@ -51,7 +51,7 @@ function isoNow() {
 
 // #670: the point's shared revision stamp — called at the START of the
 // transaction's write phase (all reads already done; Firestore requires
-// reads before writes). See readPoint for why every operation writes it.
+// reads before writes). See readPoint for why every operation writes it — EXACTLY once per operation (#670 return: never per item).
 function stampPointRevision(tx, db, pointId) {
   tx.update(db.collection("points").doc(pointId), { operationRevision: FieldValue.increment(1) });
 }
@@ -126,6 +126,7 @@ export const deliverPointExhibitors = onCall(
 
       const at = isoNow();
       const by = req.auth.uid;
+      stampPointRevision(tx, db, pointId); // ONE per delivery (#670)
       let index = 0;
       lines.forEach((line, lineIndex) => {
         for (let n = 0; n < line.quantity; n += 1) {
@@ -301,6 +302,7 @@ export const withdrawPointExhibitors = onCall(
 
       const at = isoNow();
       const by = req.auth.uid;
+      stampPointRevision(tx, db, pointId); // ONE per withdrawal (#670)
       const picked = [];
       for (const [key, quantity] of wanted) {
         const row = byRow.get(key) ?? [];
@@ -311,9 +313,6 @@ export const withdrawPointExhibitors = onCall(
           );
         }
         for (const piece of row.slice(0, quantity)) {
-          stampPointRevision(tx, db, pointId);  // #670
-          stampPointRevision(tx, db, pointId);  // #670
-          stampPointRevision(tx, db, pointId);  // #670
           tx.update(piece.ref, {
             withdrawnAt: physicalDate,
             withdrawnBy: by,

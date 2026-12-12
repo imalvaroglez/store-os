@@ -492,13 +492,14 @@ export type CortePlan = {
  * plan in functions/src/pointCutMath.mjs) keep the same numbers — the port
  * tests fail if they drift. */
 export const MAX_TRANSACTION_WRITES = 500;
-/** A corte creation writes one update per touched entry, the corte document
- * and the close-revision counter; its later anulación adds one more fixed
- * document and a correction up to two more, so creation reserves all —
- * the pieces of a corte that exists must always be able to come back. */
-export const CUT_FIXED_WRITES = 5;
+/** A corte creation writes one update per touched entry, the corte document,
+ * the close-revision counter and the point's shared revision stamp (#670);
+ * its later anulación or corrección needs at least as many fixed writes
+ * (every operation stamps EXACTLY once), so creation reserves all — the
+ * pieces of a corte that exists must always be able to come back. */
+export const CUT_FIXED_WRITES = 6;
 /** A retiro writes one update per distinct product doc, one per consumed
- * entry and the operation document; it has no revert path of its own. */
+ * entry, the operation document and the shared revision stamp (#670). */
 export const WITHDRAW_FIXED_WRITES = 2;
 /** A surtido updates distinct warehouse products, creates point entries,
  * records one operation and stamps the point's shared revision (#670). */

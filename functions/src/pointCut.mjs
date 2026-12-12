@@ -130,7 +130,7 @@ function isoNow() {
 
 // #670: the point's shared revision stamp — called at the START of the
 // transaction's write phase (all reads already done; Firestore requires
-// reads before writes). See readPoint for why every operation writes it.
+// reads before writes). See readPoint for why every operation writes it — EXACTLY once per operation (#670 return: never per item).
 function stampPointRevision(tx, db, pointId) {
   tx.update(db.collection("points").doc(pointId), { operationRevision: FieldValue.increment(1) });
 }
@@ -387,6 +387,7 @@ export const registerPointCut = onCall(
 
       const at = isoNow();
       const by = req.auth.uid;
+      stampPointRevision(tx, db, pointId); // ONE per corte (#670)
       // Sales before write-offs is already the plan's order; each allocation
       // lands on ITS entry (the FIFO evidence #524 demands).
       const consumption = new Map();
@@ -1001,6 +1002,7 @@ export const annulPointCut = onCall(
 
       const at = isoNow();
       const by = req.auth.uid;
+      stampPointRevision(tx, db, pointId); // ONE per anulación (#670)
       // #605 (H2): the restore is ONE transaction — per-entry updates plus
       // three fixed docs. Refuse in Spanish before staging any write
       // (creation caps keep this unreachable for new cortes; pre-cap data
@@ -1217,6 +1219,7 @@ export const correctPointCut = onCall(
 
       const at = isoNow();
       const by = req.auth.uid;
+      stampPointRevision(tx, db, pointId); // ONE per corrección (#670)
       // Net consumption delta per entry: new plan minus restore — one write.
       const delta = new Map();
       for (const [entryId, quantity] of restored) delta.set(entryId, (delta.get(entryId) ?? 0) - quantity);
@@ -1233,13 +1236,6 @@ export const correctPointCut = onCall(
       }
       for (const [entryId, quantity] of delta) {
         if (quantity === 0) continue;
-        stampPointRevision(tx, db, pointId);  // #670
-        stampPointRevision(tx, db, pointId);  // #670
-        stampPointRevision(tx, db, pointId);  // #670
-        stampPointRevision(tx, db, pointId);  // #670
-        stampPointRevision(tx, db, pointId);  // #670
-        stampPointRevision(tx, db, pointId);  // #670
-        stampPointRevision(tx, db, pointId);  // #670
         tx.update(db.collection("pointEntries").doc(entryId), {
           consumedQty: FieldValue.increment(quantity),
           updatedAt: at,

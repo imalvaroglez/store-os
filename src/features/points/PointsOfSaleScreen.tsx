@@ -433,6 +433,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [deactivationStatus, setDeactivationStatus] = useState<PointConfigurationResult | null>(null);
   const [deactivationError, setDeactivationError] = useState<string | null>(null);
   const [reactivating, setReactivating] = useState(false);
+  // #670 (UX r2): persistent reactivation refusal — e.g. the conflicting
+  // point's name — instead of an autodestructive toast.
+  const [reactivationError, setReactivationError] = useState<string | null>(null);
   const [annulling, setAnnulling] = useState<string | null>(null);
   const [annulMotive, setAnnulMotive] = useState("");
   // #594: a refusal reads INSIDE its dialog (the floating notice stays under the veil).
@@ -1397,11 +1400,14 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   async function reactivateFromHeader() {
     if (!openPoint || reactivating) return;
     setReactivating(true);
+    setReactivationError(null);
     try {
       const saved = await reactivatePoint(openPoint.storeId, openPoint.id);
       if (saved) toast.success(`Punto «${saved.name}» reactivado.`);
     } catch (error) {
-      toast.error(pointIdentityRefusal(error, "No se pudo reactivar el punto. Intenta de nuevo."));
+      // #670 (UX r2): persistent, with the conflicting name when the
+      // server's refusal carries it (criterion 5).
+      setReactivationError(pointIdentityRefusal(error, "No se pudo reactivar el punto. Intenta de nuevo."));
     } finally {
       setReactivating(false);
     }
@@ -1954,6 +1960,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                     <Button variant="ghost" size="sm" disabled={reactivating} onClick={() => { void reactivateFromHeader(); }}>
                       {reactivating ? "Reactivando…" : "Reactivar"}
                     </Button>
+                    {/* #670 (UX r2): a refusal names the conflicting point and
+                        STAYS until the operator resolves it — a 3.5 s toast
+                        cannot carry the reason for a failed reactivation. */}
+                    {reactivationError ? (
+                      <p role="alert" className="text-sm text-danger">{reactivationError}</p>
+                    ) : null}
                   </>
                 ) : (
                   <>
@@ -2573,7 +2585,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           hint="Cambia sólo las propuestas de precio de surtidos futuros; las entradas existentes conservan su precio marcado."
           options={tiersForStore(activeStore).map((t) => ({ value: t.id, label: t.label }))}
         />
-        {tierError ? <p role="alert" className="text-sm text-error">{tierError}</p> : null}
+        {tierError ? <p role="alert" className="text-sm text-danger">{tierError}</p> : null}
       </Dialog>
       {/* #670: deactivation — each pending balance or assignment is named on
           its own line, with the record it comes from. */}
@@ -2597,7 +2609,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           favor ni ajustes pendientes. Conserva su nombre, configuración e historial completo.
         </p>
         {deactivationError ? (
-          <p role="alert" className="text-sm text-error">{deactivationError}</p>
+          <p role="alert" className="text-sm text-danger">{deactivationError}</p>
         ) : !deactivationStatus ? (
           <p className="text-sm text-on-surface-soft">Revisando el punto…</p>
         ) : deactivationBlockers(deactivationStatus) === null ? (
@@ -2609,9 +2621,21 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             {(deactivationBlockers(deactivationStatus) ?? []).map((blocker: PointDeactivationBlocker) => (
               <li key={`${blocker.kind}-${"corteId" in blocker ? blocker.corteId : "entryId" in blocker ? blocker.entryId : "pieceId" in blocker ? blocker.pieceId : blocker.operationId}`}
                 className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
-                <span>{deactivationBlockerText(blocker)}</span>
+                <span>
+                  {deactivationBlockerText(blocker)}
+                  {"corteId" in blocker && corteReferenceById.get(blocker.corteId)
+                    ? ` · ${corteReferenceById.get(blocker.corteId)}`
+                    : ""}
+                </span>
                 <Button variant="ghost" size="sm" onClick={() => {
                   setPointTab(deactivationBlockerTab(blocker));
+                  // #670 (UX r2): «Ver» LOCATES the record — it opens the
+                  // corte's own detail when it is in the loaded history.
+                  if ("corteId" in blocker && pointCortes.some((cut) => cut.id === blocker.corteId)) {
+                    setDetailCutId(blocker.corteId);
+                    setAdjustmentDate(cdmxToday());
+                    setAdjustmentError(null);
+                  }
                   setDeactivationOpen(false);
                 }}>
                   Ver
