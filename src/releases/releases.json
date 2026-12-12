@@ -2,8 +2,11 @@
   {
     "version": "1.33.0",
     "date": "2026.12.11",
-    "title": "Avisos accionables al ampliar pedidos y liberación más confiable",
+    "title": "Cobros con fecha explícita y avisos accionables al ampliar pedidos",
     "notes": [
+      "Al cobrar un pedido con anticipo previo, la app pide la fecha en que ese anticipo se recibió — estímala si no la recuerdas; ya no se registra ningún cobro con una fecha inventada en silencio.",
+      "El cierre del mes muestra aparte el impacto estimado de los pedidos de meses anteriores entregados sin evidencia, según su fecha prometida, sin mezclarlo con el resultado verificado.",
+      "La cola de pedidos sin fecha del cierre indica su referencia estimada o que no tiene, sin cambiar la atribución verificada; el mes consultado se conserva al volver.",
       "Al agregar piezas a un pedido pagado por partes, si no hay existencia suficiente el aviso dice qué renglón, producto, color y talla la necesitan y cuánto falta; y solo confirma que tu captura quedó en este dispositivo cuando de verdad se guardó.",
       "Las liberaciones diarias arrancan en cuanto la revisión completa de la app termina en verde (a partir de las 06:00), sin esperar al horario fijo.",
       "Más revisiones automáticas del ciclo del dinero antes de cada liberación: las suites obligatorias se validan contra un manifiesto."

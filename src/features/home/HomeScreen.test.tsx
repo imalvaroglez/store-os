@@ -8,16 +8,21 @@ import { orderReference } from "../../lib/orders";
 import { CONVERTED_ORDER_MESSAGE, StaleOrderError } from "../../app/firebase/firestoreData";
 import { resetReturnOriginForTests, takeReturnOrigin } from "../../lib/returnOrigin";
 import { currentMonth } from "../../lib/resellerRanking";
-import type { AppState, Order, Product } from "../../types";
+import type { AppState, Order, OrderPayment, Product } from "../../types";
 
 // Direct useStore mock: synchronous mount, no hydration race (#111 removed
 // browser-storage state; the cloud mount is async and these are view tests).
-const mocks = vi.hoisted(() => ({ state: null as null | AppState, stateStatus: "ready", upsertOrder: vi.fn(), loadOrderPayments: vi.fn(async () => {}), registerOrderPayment: vi.fn() }));
+const mocks = vi.hoisted(() => ({ state: null as null | AppState, stateStatus: "ready", upsertOrder: vi.fn(), loadOrderPayments: vi.fn(async () => {}), registerOrderPayment: vi.fn(), loadOrderPaymentsDocs: vi.fn(async () => ({} as Record<string, OrderPayment[]>)), loadUndatedPaymentDateConfirmations: vi.fn(async () => [] as Array<Record<string, unknown>>) }));
 // #539: the Home card navigates to the exact order — assert the destination.
 const { navigateMock } = vi.hoisted(() => ({ navigateMock: vi.fn() }));
 vi.mock("../../lib/router", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../lib/router")>(),
   navigate: navigateMock,
+}));
+vi.mock("../../app/firebase/firestoreData", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../app/firebase/firestoreData")>(),
+  loadOrderPaymentsDocs: mocks.loadOrderPaymentsDocs,
+  loadUndatedPaymentDateConfirmations: mocks.loadUndatedPaymentDateConfirmations,
 }));
 vi.mock("../../app/StoreProvider", () => ({
   useStore: () => ({
@@ -70,8 +75,10 @@ function restockBadges(container: HTMLElement): string[] {
 }
 
 beforeEach(() => {
-  localStorage.clear();
+  globalThis.localStorage?.clear();
   mocks.upsertOrder.mockReset().mockImplementation(async (order: Order) => order);
+  mocks.loadOrderPaymentsDocs.mockReset().mockResolvedValue({});
+  mocks.loadUndatedPaymentDateConfirmations.mockReset().mockResolvedValue([]);
 });
 
 describe("HomeScreen alertas de existencias (FER-09)", () => {
@@ -463,6 +470,20 @@ describe("#406 r2 — ventana de carga sin $0 falso", () => {
 describe("#455 r3 — el cierre visible desde Inicio", () => {
   it("la cabecera de Inicio ofrece «Cierre mensual» y navega a /productos/cierre", () => {
     render(<ToastProvider><HomeScreen /></ToastProvider>);
+    expect(screen.getByRole("button", { name: "Cierre mensual" })).toBeTruthy();
+  });
+
+  it("deja el cómputo de cobros por fecha en Cierre mensual sin lecturas duplicadas desde Inicio", () => {
+    const state = fixtureState();
+    const order = { ...(state.orders.find((item) => item.storeId === state.activeStoreId) as Order), paymentsReceivedCents: 12000 };
+    state.orders = [order];
+    mocks.state = state;
+    mocks.loadOrderPaymentsDocs.mockResolvedValue({
+      [order.id]: [{ id: "pay-missing-date", orderId: order.id, storeId: order.storeId, date: "", method: "cash", kind: "payment", amount: 120, createdAt: "", createdBy: "u1" }],
+    });
+    render(<ToastProvider><HomeScreen /></ToastProvider>);
+    expect(mocks.loadOrderPaymentsDocs).not.toHaveBeenCalled();
+    expect(screen.queryByText(/cobro sin fecha/i)).toBeNull();
     expect(screen.getByRole("button", { name: "Cierre mensual" })).toBeTruthy();
   });
 });

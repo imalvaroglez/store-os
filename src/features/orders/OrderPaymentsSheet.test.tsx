@@ -89,6 +89,18 @@ describe("OrderPaymentsSheet", () => {
     expect(screen.getByText("Por cobrar en total").parentElement).not.toHaveTextContent("$1,600.00");
   });
 
+  it("does not register a cobro when its reception date is empty", async () => {
+    const { container } = renderSheet();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Registrar cobro" })).toBeEnabled());
+    const dateInput = container.querySelector<HTMLInputElement>('input[type="date"]');
+    expect(dateInput).not.toBeNull();
+    fireEvent.change(dateInput!, { target: { value: "2026-11-02" } });
+    fireEvent.change(dateInput!, { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText("Monto"), { target: { value: "150" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
+    expect(store.registerOrderPayment).not.toHaveBeenCalled();
+  });
+
   it("registers a cobro with amount, method and date through the store action", async () => {
     renderSheet();
     await waitFor(() => expect(screen.getByRole("button", { name: "Registrar cobro" })).toBeEnabled());
