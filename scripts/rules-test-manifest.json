@@ -230,6 +230,11 @@
       "file": "src/app/firebase/settlementClose.emulator.test.ts",
       "runner": "firestore",
       "required": true
+    },
+    {
+      "file": "src/app/firebase/ownerLedgerRules.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
     }
   ]
 }

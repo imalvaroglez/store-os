@@ -24,6 +24,7 @@ import { formatDate } from "../../lib/dates";
 import { ORDER_STATUS_LABELS, advancedMessage, nextActionVerb, advanceOrder } from "../orders/orderStatus";
 import { OrderPaymentsSheet } from "../orders/OrderPaymentsSheet";
 import { FinancialPositionCard } from "../financial/FinancialPositionCard";
+import { OwnerReceivablesCard } from "../financial/OwnerReceivablesCard";
 import { DeliverySheet } from "../orders/DeliverySheet";
 import { pendingDeliveries } from "../../lib/deliveries";
 import { PrepareOrderDialog } from "../orders/PrepareOrderDialog";
@@ -370,6 +371,7 @@ export function HomeScreen() {
 
       <Reveal>
         <FinancialPositionCard />
+        <OwnerReceivablesCard />
       </Reveal>
 
     </Screen>

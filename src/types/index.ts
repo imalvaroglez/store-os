@@ -1012,6 +1012,28 @@ export type CardPayment = {
   createdBy: string;
 };
 
+/** #652: one confirmed owner/counterparty economic event — append-only money
+ * evidence (same doctrine as CardPayment). The debt arises ONLY from a
+ * confirmed fact with an explicit authorized counterparty; corrections are
+ * reversal events that keep the original (nothing is ever edited or removed). */
+export type OwnerLedgerEvent = {
+  id: string;
+  storeId: string;
+  kind: "personal_charge_covered" | "personal_withdrawal" | "third_party_advance" | "reimbursement" | "advance_settlement" | "reimbursement_reversal";
+  /** Authorized counterparty of this store (private configuration). */
+  counterpartyId: string;
+  amountCents: number;
+  /** The event's OWN effective date (YYYY-MM-DD), store TZ. */
+  economicDate: string;
+  concept: string;
+  /** Linked source record (cargo/ticket/movimiento/compra/gasto/estado). */
+  originRef?: string;
+  /** A reversal names the event it corrects. */
+  reverses?: string;
+  createdAt: string;
+  createdBy: string;
+};
+
 /** #279: per-store T0 — the day the financial module activated. Records
  * before this instant belong to the pre-module world and never enter the
  * from-activation position. */

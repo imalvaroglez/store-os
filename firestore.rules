@@ -876,6 +876,34 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // #652: owner/counterparty receivables and third-party advances —
+    // append-only money evidence (same doctrine as cardPayments). The debt
+    // arises only from a confirmed fact: explicit authorized counterparty,
+    // exact cents, own effective date and a non-empty concept. Corrections
+    // are reversal events (reverses); originals are never edited or removed.
+    match /ownerLedgerEvents/{id} {
+      allow get, list: if canOperateStore(resource.data.storeId);
+      allow create: if canOperateStore(request.resource.data.storeId)
+        && request.resource.data.amountCents is int
+        && request.resource.data.amountCents >= 0
+        && request.resource.data.amountCents < 9007199254740991
+        && request.resource.data.counterpartyId is string
+        && request.resource.data.counterpartyId.matches('^\\S(.*\\S)?$')
+        && request.resource.data.economicDate is string
+        && request.resource.data.economicDate.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$')
+        && request.resource.data.concept is string
+        && request.resource.data.concept.matches('^\\S(.*\\S)?$')
+        && request.resource.data.kind is string
+        && request.resource.data.kind in ['personal_charge_covered', 'personal_withdrawal', 'third_party_advance', 'reimbursement', 'advance_settlement', 'reimbursement_reversal']
+        && (!request.resource.data.keys().hasAny(['originRef'])
+          || request.resource.data.originRef is string)
+        && (!request.resource.data.keys().hasAny(['reverses'])
+          || request.resource.data.reverses is string)
+        && request.resource.data.createdAt is string
+        && request.resource.data.createdBy == request.auth.uid;
+      allow update, delete: if false;
+    }
+
     match /slugs/{slug} {
       allow get: if isSignedIn();
       allow list: if false;

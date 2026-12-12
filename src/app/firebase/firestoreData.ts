@@ -67,7 +67,7 @@ import {
 } from "../../features/orders/payments";
 import { incidentsRefundCommittedCents, incidentsSaleAdjustmentCents, orderAmountCents } from "../../lib/orderMoney";
 import { normalizeEmail, type AppUser } from "./auth";
-import type { AppState, Store, Storefront, Product, ProductVariant, VariantSize, Order, Category, Purchase, OrderPayment, OrderCreditLedgerEntry, LooseExpense, ExpenseAssignment, OrderSaleExpense, SupplyConsumption, StorePackaging, PricingRulesConfig, PricingRule, OrderDelivery, CardPayment, StoreFinancials, PointOfSale } from "../../types";
+import type { AppState, Store, Storefront, Product, ProductVariant, VariantSize, Order, Category, Purchase, OrderPayment, OrderCreditLedgerEntry, LooseExpense, ExpenseAssignment, OrderSaleExpense, SupplyConsumption, StorePackaging, PricingRulesConfig, PricingRule, OrderDelivery, CardPayment, OwnerLedgerEvent, StoreFinancials, PointOfSale } from "../../types";
 import { applyCreditTrusted, releaseCreditTrusted } from "./creditFunctions";
 import { convertOrderTrusted, type ConvertOrderResult } from "./pointFunctions";
 import { authorizeProfitDistributionTrusted, type AuthorizeProfitDistributionInput } from "./profitDistributionFunctions";
@@ -875,6 +875,30 @@ export async function loadCardPayments(storeId: string): Promise<CardPayment[]> 
 export async function saveCardPayment(payment: CardPayment): Promise<void> {
   const { db } = getFirebase();
   await setDoc(doc(db, "cardPayments", payment.id), payment);
+}
+
+// ── #652: owner/counterparty receivables and third-party advances ──────────
+
+/** Bounded, on-demand load (no listener): the store's owner ledger events,
+ * oldest economic date first (the receivable reads like its history). */
+export async function loadOwnerLedgerEvents(storeId: string): Promise<OwnerLedgerEvent[]> {
+  const { db } = getFirebase();
+  const snap = await getDocs(query(collection(db, "ownerLedgerEvents"), where("storeId", "==", storeId)));
+  return snap.docs
+    .map((d) => ({ ...(d.data() as OwnerLedgerEvent), id: d.id }))
+    .sort((a, b) => (a.economicDate < b.economicDate ? -1 : a.economicDate > b.economicDate ? 1 : a.id < b.id ? -1 : 1));
+}
+
+/** One confirmed owner/counterparty event — append-only money evidence. The
+ * client-side id is the idempotency key: a retry with the SAME id and content
+ * is a no-op overwrite (the doc never existed differently — rules reject
+ * update/delete, so a replay can only recreate the identical doc); a
+ * different content under the same id must fail closed, which the rules
+ * cannot express — the UI derives from the same pure model, so a collision
+ * surfaces in ownerReceivables() as a rejectedEventId. */
+export async function saveOwnerLedgerEvent(event: OwnerLedgerEvent): Promise<void> {
+  const { db } = getFirebase();
+  await setDoc(doc(db, "ownerLedgerEvents", event.id), event as unknown as Record<string, unknown>);
 }
 
 export async function loadPriceEvents(
