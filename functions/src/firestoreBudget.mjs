@@ -65,7 +65,7 @@ function fieldValueBytes(value) {
   if (Array.isArray(value)) return value.reduce((total, item) => total + fieldValueBytes(item), 0);
   if (value && typeof value === "object") {
     return Object.entries(value).reduce((total, [key, item]) =>
-      total + utf8StringSize(key) + fieldValueBytes(item), 0);
+      total + utf8StringSize(key) + fieldValueBytes(item), 32);
   }
   return 0;
 }

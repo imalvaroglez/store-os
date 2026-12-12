@@ -33,6 +33,24 @@ test("transaction footprint uses documented document and automatic-index sizes",
   assert.equal(footprintBytes - wireBytes, 2 * (80 + 132 + 146));
 });
 
+test("transaction footprint includes the documented 32-byte overhead for each map value", async (context) => {
+  const app = initializeApp({ projectId: "store-os-dev" }, `footprint-map-${Date.now()}`);
+  const db = getFirestore(app);
+  context.after(() => app.delete());
+  const write = {
+    kind: "update",
+    ref: db.doc("products/a"),
+    beforeData: { profile: { active: true } },
+    data: { profile: { active: true } },
+  };
+  const wireBytes = firestoreCommitRequestBytes(db, [write]);
+  const footprintBytes = firestoreCommitFootprintBytes(db, [write]);
+
+  // Per image: doc 107 B + `profile` index asc/desc 214 B + nested boolean
+  // index asc/desc 150 B. The before and after images are both accounted.
+  assert.equal(footprintBytes - wireBytes, 2 * (107 + 214 + 150));
+});
+
 test("oversized correction is refused before transaction writes are staged", async (context) => {
   const app = initializeApp({ projectId: "store-os-dev" }, `preflight-size-${Date.now()}`);
   const db = getFirestore(app);
