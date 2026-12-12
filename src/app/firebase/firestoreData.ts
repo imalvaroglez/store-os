@@ -2917,6 +2917,27 @@ export async function republishStockSignals(
 export type PublicationStage = "origen" | "detalles" | "segmentos" | "verificación" | "activación" | "limpieza";
 export type PublicationProgress = (stage: PublicationStage, processed: number, total: number) => void;
 
+/** Process an unbounded catalog in finite request groups without truncating it.
+ * The caller supplies the existing publication batch budget; this bounds
+ * concurrent reads while preserving complete recovery/convergence. */
+async function mapInBatches<T, R>(
+  items: readonly T[],
+  batchSize: number,
+  read: (item: T, index: number) => Promise<R>,
+  onBatch?: (processed: number, total: number) => void
+): Promise<R[]> {
+  if (!Number.isInteger(batchSize) || batchSize < 1) {
+    throw new Error("El tamaño de lote de publicación debe ser un entero positivo.");
+  }
+  const results: R[] = [];
+  for (let start = 0; start < items.length; start += batchSize) {
+    const end = Math.min(start + batchSize, items.length);
+    results.push(...await Promise.all(items.slice(start, end).map((item, offset) => read(item, start + offset))));
+    onBatch?.(end, items.length);
+  }
+  return results;
+}
+
 export type PublicationOptions = {
   onProgress?: PublicationProgress;
   /** Tighter budgets for tests — the emulator does NOT enforce Firestore's
@@ -2960,7 +2981,12 @@ export async function projectPublicForStore(
   // — the in-memory list only nominates candidates.
   const published = products.filter((p) => p.storeId === store.id && isPublished(p));
   onProgress("origen", 0, published.length);
-  const snaps = await Promise.all(published.map((p) => getDoc(doc(db, "products", p.id))));
+  const snaps = await mapInBatches(
+    published,
+    limits.maxBatchWrites,
+    (p) => getDoc(doc(db, "products", p.id)),
+    (processed, total) => onProgress("origen", processed, total)
+  );
   const current = published
     .map((p, index) => {
       const snap = snaps[index];
@@ -3061,11 +3087,14 @@ export async function projectPublicForStore(
 
   // 6. VERIFY the readback before touching the pointer.
   onProgress("verificación", 0, segments.length);
-  const readSegments = await Promise.all(
-    manifest.segments.map(async (meta) => {
+  const readSegments = await mapInBatches(
+    manifest.segments,
+    limits.maxBatchWrites,
+    async (meta) => {
       const snap = await getDoc(doc(db, "publicCatalogSegments", meta.id));
       return { id: meta.id, data: (snap.data() ?? {}) as Record<string, unknown> };
-    })
+    },
+    (processed, total) => onProgress("verificación", processed, total)
   );
   verifySegmentReadback(manifest, readSegments, limits);
   await options.injectFaults?.afterVerify?.();
@@ -3077,11 +3106,16 @@ export async function projectPublicForStore(
   }
   onProgress("activación", 0, 1);
   await runTransaction(db, async (tx) => {
-    const [live, productSnaps, categorySnaps] = await Promise.all([
-      tx.get(doc(db, "publicCatalogs", store.slug)),
-      Promise.all(current.map((product) => tx.get(doc(db, "products", product.id)))),
-      Promise.all(categories.filter((category) => category.storeId === store.id).map((category) => tx.get(doc(db, "categories", category.id)))),
-    ]);
+    const live = await tx.get(doc(db, "publicCatalogs", store.slug));
+    // Keep every canonical read in this same transaction before any writes,
+    // but avoid an unbounded fan-out when validating a large recovery.
+    const productSnaps = await mapInBatches(current, limits.maxBatchWrites, (product) =>
+      tx.get(doc(db, "products", product.id))
+    );
+    const storeCategories = categories.filter((category) => category.storeId === store.id);
+    const categorySnaps = await mapInBatches(storeCategories, limits.maxBatchWrites, (category) =>
+      tx.get(doc(db, "categories", category.id))
+    );
     const liveVersion = typeof live.get("version") === "string" ? (live.get("version") as string) : null;
     if (liveVersion !== priorVersion) {
       throw new PublicCatalogConflictError([]);
