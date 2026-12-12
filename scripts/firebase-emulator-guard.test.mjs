@@ -28,8 +28,8 @@ function guardedProcess(port, args, checkOnly = false) {
     encoding: 'utf8',
     env: {
       PATH: process.env.PATH,
-      STORE_OS_TEST_EMULATOR_GUARD: '1',
-      STORE_OS_TEST_REQUIRED_EMULATORS: 'firestore',
+      STORE_OS_TEST_GUARD: '1',
+      STORE_OS_TEST_REQUIRED_SERVICES: 'firestore',
       GCLOUD_PROJECT: 'store-os-dev',
       FIRESTORE_EMULATOR_HOST: `127.0.0.1:${port}`,
       ...(checkOnly ? { STORE_OS_TEST_CHECK_ONLY: '1' } : {}),

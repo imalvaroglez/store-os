@@ -14,7 +14,7 @@ const SERVICE_HOSTS = Object.freeze({
   functions: 'FIREBASE_FUNCTIONS_EMULATOR_HOST',
   storage: 'FIREBASE_STORAGE_EMULATOR_HOST',
 });
-const required = String(process.env.STORE_OS_TEST_REQUIRED_EMULATORS).split(',').map((x) => x.trim()).filter(Boolean);
+const required = String(process.env.STORE_OS_TEST_REQUIRED_SERVICES).split(',').map((x) => x.trim()).filter(Boolean);
 
 function hostFromAddress(value) {
   return String(value ?? '').replace(/^\[|\]$/g, '');

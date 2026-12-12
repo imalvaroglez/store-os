@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { validateEmulatorEnvironment } from './firebase-emulator-policy.mjs';
 
 const valid = {
-  STORE_OS_TEST_EMULATOR_GUARD: '1',
+  STORE_OS_TEST_GUARD: '1',
   GCLOUD_PROJECT: 'store-os-dev',
-  STORE_OS_TEST_REQUIRED_EMULATORS: 'firestore',
+  STORE_OS_TEST_REQUIRED_SERVICES: 'firestore',
   FIRESTORE_EMULATOR_HOST: '127.0.0.1:8080',
 };
 
@@ -27,7 +27,7 @@ test('fails closed for real cloud credentials even with a local emulator host', 
 
 test('requires an explicit project and required emulator list', () => {
   assert.throws(() => validateEmulatorEnvironment({ ...valid, GCLOUD_PROJECT: '' }), /project/);
-  assert.throws(() => validateEmulatorEnvironment({ ...valid, STORE_OS_TEST_REQUIRED_EMULATORS: '' }), /STORE_OS_TEST_REQUIRED_EMULATORS/);
+  assert.throws(() => validateEmulatorEnvironment({ ...valid, STORE_OS_TEST_REQUIRED_SERVICES: '' }), /STORE_OS_TEST_REQUIRED_SERVICES/);
 });
 
 test('classifies only loopback browser requests as safe', async () => {
@@ -68,7 +68,7 @@ test('rejects cloud credentials embedded in FIREBASE_CONFIG', () => {
 test('rejects the incident configuration with Auth emulator connected but Firestore missing', () => {
   assert.throws(() => validateEmulatorEnvironment({
     ...valid,
-    STORE_OS_TEST_REQUIRED_EMULATORS: 'auth,firestore',
+    STORE_OS_TEST_REQUIRED_SERVICES: 'auth,firestore',
     FIREBASE_AUTH_EMULATOR_HOST: '127.0.0.1:9099',
     FIRESTORE_EMULATOR_HOST: '',
   }), /FIRESTORE_EMULATOR_HOST/);

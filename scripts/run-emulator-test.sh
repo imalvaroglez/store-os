@@ -20,8 +20,8 @@ fi
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 guard="$script_dir/firebase-emulator-guard.mjs"
-export STORE_OS_TEST_EMULATOR_GUARD=1
-export STORE_OS_TEST_REQUIRED_EMULATORS="$services"
+export STORE_OS_TEST_GUARD=1
+export STORE_OS_TEST_REQUIRED_SERVICES="$services"
 export GCLOUD_PROJECT="${GCLOUD_PROJECT:-${GOOGLE_CLOUD_PROJECT:-}}"
 if [[ ",$services," == *,functions,* && -z "${FIREBASE_FUNCTIONS_EMULATOR_HOST:-}" ]]; then
   functions_port="$(node -e 'const c=require("./firebase.json"); process.stdout.write(String(c.emulators?.functions?.port ?? ""))')"

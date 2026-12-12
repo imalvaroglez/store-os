@@ -33,7 +33,7 @@ function parseHost(value, variable) {
 }
 
 export function validateEmulatorEnvironment(env = process.env) {
-  if (env.STORE_OS_TEST_EMULATOR_GUARD !== '1') reject('STORE_OS_TEST_EMULATOR_GUARD=1 is required.');
+  if (env.STORE_OS_TEST_GUARD !== '1') reject('STORE_OS_TEST_GUARD=1 is required.');
   const projects = [env.GCLOUD_PROJECT, env.GOOGLE_CLOUD_PROJECT, env.VITE_FIREBASE_PROJECT_ID]
     .filter(Boolean).map(String);
   if (!projects.length || projects.some((project) => project !== 'store-os-dev')) {
@@ -49,9 +49,9 @@ export function validateEmulatorEnvironment(env = process.env) {
     }
   }
 
-  const required = String(env.STORE_OS_TEST_REQUIRED_EMULATORS ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+  const required = String(env.STORE_OS_TEST_REQUIRED_SERVICES ?? '').split(',').map((x) => x.trim()).filter(Boolean);
   if (!required.length || required.some((service) => !Object.hasOwn(SERVICE_HOSTS, service))) {
-    reject('STORE_OS_TEST_REQUIRED_EMULATORS must list each Firebase emulator used by the test.');
+    reject('STORE_OS_TEST_REQUIRED_SERVICES must list each Firebase emulator used by the test.');
   }
   if (new Set(required).size !== required.length) reject('required emulator list contains duplicates.');
   for (const service of required) parseHost(env[SERVICE_HOSTS[service]], SERVICE_HOSTS[service]);
