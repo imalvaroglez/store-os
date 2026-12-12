@@ -641,12 +641,11 @@ test("customer price level applies to new order lines", async ({ sharedPage: pag
   // Select the freshly created customer EXPLICITLY from the dropdown instead of
   // relying on the exact-name auto-bind: the customer list arrives via cloud
   // sync, and racing the sync made this test flaky when run after other tests.
-  // Clear the restored draft's customer query so the FULL customer list shows
-  // (the dropdown filters by the current text), then pick the freshly created
-  // customer by partial match — the option's accessible name carries the
-  // customer's phone as detail. The auto-waited click also absorbs any delay
-  // of the cloud sync delivering the new customer.
-  await page.getByLabel("Cliente").fill("");
+  // Search for this unique customer directly. An empty query only renders the
+  // first 50 options, so the newly created customer can be absent when the
+  // emulator contains many fixtures. Filtering by the unique name is stable
+  // regardless of its position in the store's customer list.
+  await page.getByLabel("Cliente").fill(name);
   await page.getByRole("option", { name: new RegExp(name) }).click();
   // A restored draft of another customer turns this first switch into the
   // confirmation dialog; applying the new customer's prices is the point.
