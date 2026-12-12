@@ -2993,11 +2993,15 @@ export async function projectPublicForStore(
   // 4. DETAILS in bounded batches (idempotent sets: retrying the same version
   // rewrites the same docs).
   const keepIds = new Set<string>();
+  const candidateDetailIds = new Set<string>();
+  const candidateSegmentIds = new Set<string>();
+  try {
   for (let start = 0; start < current.length; start += limits.maxBatchWrites) {
     const batch = writeBatch(db);
     for (const p of current.slice(start, start + limits.maxBatchWrites)) {
       const id = publicProductVersionId(store.id, p.slug!, version); // staged detail stays invisible until activation
       keepIds.add(id);
+      candidateDetailIds.add(id);
       batch.set(doc(db, "publicProducts", id), {
         ...projectPublicProductDetail(p, store.slug, categories, store),
         catalogVersion: version,
@@ -3014,7 +3018,9 @@ export async function projectPublicForStore(
   for (let start = 0; start < segments.length; start += limits.maxBatchWrites) {
     const batch = writeBatch(db);
     for (const segment of segments.slice(start, start + limits.maxBatchWrites)) {
-      batch.set(doc(db, "publicCatalogSegments", segmentDocId(store.slug, version, segment.index)), {
+      const id = segmentDocId(store.slug, version, segment.index);
+      candidateSegmentIds.add(id);
+      batch.set(doc(db, "publicCatalogSegments", id), {
         index: segment.index,
         storeId: store.id,
         storeSlug: store.slug,
@@ -3077,23 +3083,74 @@ export async function projectPublicForStore(
     });
     tx.set(doc(db, "publicCatalogs", store.slug), manifest as unknown as Record<string, unknown>);
   });
+  } catch (publicationError) {
+    // Remove only this attempt's deterministic IDs. Check the live pointer
+    // first so a lost activation response cannot delete a now-active version.
+    try {
+      const live = await getDoc(doc(db, "publicCatalogs", store.slug));
+      const liveData = live.data() as CatalogManifest | undefined;
+      const retained = new Set([
+        ...(liveData?.segments ?? []).map((meta) => meta.id),
+        ...(liveData?.rollback?.segments ?? []).map((meta) => meta.id),
+      ]);
+      if (liveData?.version !== version && liveData?.rollback?.version !== version) {
+        const [storedDetails, storedSegments] = await Promise.all([
+          getDocs(query(collection(db, "publicProducts"), where("storeSlug", "==", store.slug))),
+          getDocs(query(collection(db, "publicCatalogSegments"), where("storeId", "==", store.id))),
+        ]);
+        for (const snapshot of storedDetails.docs) {
+          if (snapshot.get("catalogVersion") === version) candidateDetailIds.add(snapshot.id);
+        }
+        for (const snapshot of storedSegments.docs) {
+          if (snapshot.get("version") === version) candidateSegmentIds.add(snapshot.id);
+        }
+        const cleanup = writeBatch(db);
+        let count = 0;
+        for (const id of [...candidateDetailIds, ...candidateSegmentIds]) {
+          if (retained.has(id)) continue;
+          cleanup.delete(doc(db, candidateSegmentIds.has(id) ? "publicCatalogSegments" : "publicProducts", id));
+          count++;
+          if (count >= limits.maxBatchWrites) { await cleanup.commit(); count = 0; }
+        }
+        if (count) await cleanup.commit();
+      }
+    } catch (cleanupError) {
+      throw new Error(`La publicación falló y la limpieza de candidatos también: ${String(cleanupError)}; causa: ${String(publicationError)}`);
+    }
+    throw publicationError;
+  }
 
   // 8. Keep only the active and immediately previous versions. This is the
   // rollback window; the next successful publication retires the older one.
   onProgress("limpieza", 0, priorSegmentIds.length);
-  const deletes: Promise<unknown>[] = [];
+  const deletes = new Map<string, { collectionName: string; id: string }>();
   const retainedSegmentIds = new Set([...manifest.segments.map((meta) => meta.id), ...priorSegmentIds]);
   const retiredSegmentIds = (priorData?.rollback?.segments ?? []).map((meta) => meta.id);
   for (const id of retiredSegmentIds) if (!retainedSegmentIds.has(id)) {
-    deletes.push(deleteDoc(doc(db, "publicCatalogSegments", id)).catch(() => {}));
+    deletes.set(`publicCatalogSegments/${id}`, { collectionName: "publicCatalogSegments", id });
   }
-  const staleSnap = await getDocs(
-    query(collection(db, "publicProducts"), where("storeSlug", "==", store.slug))
-  );
+  const [staleSnap, segmentSnap] = await Promise.all([
+    getDocs(query(collection(db, "publicProducts"), where("storeSlug", "==", store.slug))),
+    getDocs(query(collection(db, "publicCatalogSegments"), where("storeId", "==", store.id))),
+  ]);
   for (const d of staleSnap.docs) {
-    if (!keepIds.has(d.id) && !rollbackDetailIds.has(d.id)) deletes.push(deleteDoc(d.ref).catch(() => {}));
+    if (!keepIds.has(d.id) && !rollbackDetailIds.has(d.id)) {
+      deletes.set(d.ref.path, { collectionName: "publicProducts", id: d.id });
+    }
   }
-  await Promise.all(deletes);
+  for (const d of segmentSnap.docs) {
+    if (!retainedSegmentIds.has(d.id)) {
+      deletes.set(d.ref.path, { collectionName: "publicCatalogSegments", id: d.id });
+    }
+  }
+  const deleteEntries = [...deletes.values()];
+  for (let start = 0; start < deleteEntries.length; start += limits.maxBatchWrites) {
+    const batch = writeBatch(db);
+    for (const entry of deleteEntries.slice(start, start + limits.maxBatchWrites)) {
+      batch.delete(doc(db, entry.collectionName, entry.id));
+    }
+    await batch.commit();
+  }
   onProgress("limpieza", priorSegmentIds.length, priorSegmentIds.length);
 }
 

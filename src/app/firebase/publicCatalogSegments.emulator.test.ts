@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
-import { doc, getDoc, setDoc, updateDoc, deleteDoc } from "firebase/firestore";
+import { collection, deleteDoc, doc, getDoc, getDocs, query, setDoc, updateDoc, where } from "firebase/firestore";
 import { readFileSync } from "node:fs";
 
 // #547 — segments of the ACTIVE version are anonymous-readable; staging
@@ -64,6 +64,20 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#547 segmentos del catál
     await setDoc(doc(owner, "publicCatalogSegments/olivia__v1__000"), segDoc("v1"));
     const foreign = env.authenticatedContext("foreign-uid").firestore();
     await expect(getDoc(doc(foreign, "publicCatalogSegments/olivia__v1__000"))).rejects.toThrow();
+  });
+
+  it("permite listar segmentos solo a una integrante de la tienda propietaria", async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "adminStores/list-only"), { ownerUid: "member-uid", memberUids: ["member-uid"] });
+      await setDoc(doc(ctx.firestore(), "publicCatalogSegments/list-only__v1__000"), segDoc("v1", "list-only"));
+    });
+    const owner = env.authenticatedContext("member-uid").firestore();
+    const foreign = env.authenticatedContext("foreign-uid").firestore();
+
+    const ownSegments = await getDocs(query(collection(owner, "publicCatalogSegments"), where("storeId", "==", "list-only")));
+    expect(ownSegments.size).toBe(1);
+    await expect(getDocs(query(collection(foreign, "publicCatalogSegments"), where("storeId", "==", "list-only"))))
+      .rejects.toThrow();
   });
 
   it("al activar la versión nueva, el segmento viejo deja de leerse y el nuevo sí", async () => {

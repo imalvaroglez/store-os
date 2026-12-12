@@ -963,7 +963,10 @@ service cloud.firestore {
         || (!isSignedIn() && resource.data.version is string
           && exists(/databases/$(database)/documents/publicCatalogs/$(resource.data.storeSlug))
           && get(/databases/$(database)/documents/publicCatalogs/$(resource.data.storeSlug)).data.version == resource.data.version);
-      allow list: if isSignedIn();
+      // Listing is used only by the signed-in owner's orphan cleanup, which
+      // constrains storeId. A bare signed-in check exposes every tenant's
+      // segment summaries to any authenticated user.
+      allow list: if isSignedIn() && canOperateStore(resource.data.storeId);
       allow create: if canOperateStore(request.resource.data.storeId)
         && ownsStoreSlug(request.resource.data.storeId, request.resource.data.storeSlug);
       allow update: if canOperateStore(resource.data.storeId)

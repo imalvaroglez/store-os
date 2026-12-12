@@ -18,6 +18,7 @@
     "test": "node --test scripts/rules-test-manifest.test.mjs scripts/test-rules-runner.test.mjs scripts/ci-required-gates.test.mjs && vitest run --exclude src/app/firebase/firestore.rules.test.ts && npm run test:backup",
     "test:watch": "vitest",
     "test:rules": "bash scripts/test-rules.sh",
+    "test:catalog-volume": "env -u FIREBASE_TOKEN -u GOOGLE_APPLICATION_CREDENTIALS XDG_CONFIG_HOME=${TMPDIR:-/tmp}/store-os-firebase-cli-config firebase emulators:exec --project store-os-dev --config firebase.catalog-volume.json --only firestore \"env FIRESTORE_EMULATOR_HOST=127.0.0.1:28080 VITE_FIREBASE_EMULATOR=true VITE_FIREBASE_PROJECT_ID=store-os-dev VITE_FIREBASE_FIRESTORE_EMULATOR_HOST=127.0.0.1:28080 STORE_OS_CATALOG_VOLUME=1 vitest run --no-file-parallelism --silent=false src/app/firebase/publicCatalog.volume.emulator.test.ts\"",
     "e2e": "playwright test",
     "e2e:receipt": "playwright test --config=playwright.receipt.config.ts",
     "e2e:inicio-scale": "firebase emulators:exec --project store-os-dev --config firebase.inicio-scale.emulator.json --only auth,firestore \"playwright test --config=playwright.inicio-scale.config.ts\"",

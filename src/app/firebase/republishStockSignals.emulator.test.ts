@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { initializeTestEnvironment, type RulesTestContext, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
-import { deleteDoc, doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
+import { collection, deleteDoc, doc, getDoc, getDocs, query, setDoc, updateDoc, where } from "firebase/firestore";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Category, Product, Store } from "../../types";
 import { FIREBASE_DEV_PROJECT_ID } from "./projectIds";
@@ -164,6 +164,44 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("stock projection with Fir
     expect((await getDoc(doc(db, "publicStores", store.slug))).get("catalogVersion")).toBe("rollback-v1");
     const publicDb = env.unauthenticatedContext().firestore();
     expect((await getDoc(doc(publicDb, "publicCatalogSegments", oldSegmentId))).exists()).toBe(true);
+  });
+
+  it("cleans failed staged segments and details without deleting the active version", async () => {
+    const second: Product = { ...product, id: "stock-watch-2", slug: "reloj-2", name: "Reloj dos" };
+    await env.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), "products", second.id), second);
+    });
+    await projectPublicForStore(store, [product], [], { versionId: "cleanup-active-v1" });
+    const limits = { targetBytes: 200, maxBytes: 900 * 1024, overheadBytes: 512, maxBatchWrites: 400 };
+
+    await expect(projectPublicForStore(store, [product, second], [], {
+      versionId: "cleanup-failed-v2",
+      limits,
+      injectFaults: { failAt: "segments" },
+    })).rejects.toThrow("FALLO INYECTADO");
+
+    expect((await getDoc(doc(db, "publicCatalogs", store.slug))).get("version")).toBe("cleanup-active-v1");
+    const segments = await getDocs(query(collection(db, "publicCatalogSegments"), where("storeId", "==", store.id)));
+    expect(segments.docs.map((snapshot) => snapshot.get("version"))).toEqual(["cleanup-active-v1"]);
+    const details = await getDocs(query(collection(db, "publicProducts"), where("storeSlug", "==", store.slug)));
+    expect(details.docs.map((snapshot) => snapshot.get("catalogVersion"))).toEqual(["cleanup-active-v1"]);
+  });
+
+  it("sweeps orphan segments after success and preserves only active plus rollback", async () => {
+    await projectPublicForStore(store, [product], [], { versionId: "orphan-v1" });
+    await updateDoc(doc(db, productPath), { updatedAt: "orphan-v2" });
+    await projectPublicForStore(store, [product], [], { versionId: "orphan-v2" });
+    await env.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), "publicCatalogSegments", "orphan-unreferenced"), {
+        index: 0, storeId: store.id, storeSlug: store.slug, version: "interrupted-v9", products: [],
+      });
+    });
+
+    await updateDoc(doc(db, productPath), { updatedAt: "orphan-v3" });
+    await projectPublicForStore(store, [product], [], { versionId: "orphan-v3" });
+
+    const segments = await getDocs(query(collection(db, "publicCatalogSegments"), where("storeId", "==", store.id)));
+    expect(segments.docs.map((snapshot) => snapshot.get("version")).sort()).toEqual(["orphan-v2", "orphan-v3"]);
   });
 
   it("uses fresh stock and preserves the existing detail when retrying with stale input", async () => {
