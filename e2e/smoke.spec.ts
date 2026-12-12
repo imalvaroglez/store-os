@@ -573,7 +573,7 @@ test("#806 repeated order-list hydration keeps each payment total with its sourc
       capture();
     }, targetName);
     await page.getByRole("button", { name: /^Ventas/ }).click();
-    await page.getByRole("button", { name: "Pedidos", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Pedidos", exact: true }).or(page.getByRole("button", { name: "Pedidos", exact: true })).click();
     await page.getByLabel("Buscar pedidos").fill(suffix);
     const targetHeading = page.getByRole("heading", {
       name: `#${orderReference(targetId)} · ${targetName}`,
