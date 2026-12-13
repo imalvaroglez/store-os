@@ -1,4 +1,4 @@
-import { test as base, expect, type Page } from "@playwright/test";
+import { test as base, expect, type Page } from "./guarded-test";
 import { ensureStoreActive, gotoClean, loginAsFirstAdmin } from "./helpers";
 
 // #582 — browser regression for the compact mobile bar: five destinations

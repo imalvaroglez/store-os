@@ -88,8 +88,10 @@ export function auditProject(project, read = readGcloud) {
   }
 
   const functions = {};
-  for (const name of contract.callables) {
+  const activeNames = [...contract.callables, ...(project === "store-os-dev" ? contract.developmentCallables || [] : [])];
+  for (const name of activeNames) {
     const records = byName.get(name) || [];
+    const optionalDiagnostic = project === "store-os-dev" && (contract.developmentCallables || []).includes(name);
     if (records.length > 1) {
       functions[name] = {
         status: AUDIT_STATUSES.UNKNOWN,
@@ -100,15 +102,27 @@ export function auditProject(project, read = readGcloud) {
     }
     const record = records[0];
     if (!record) {
+      const missingStatus = optionalDiagnostic ? "disabled" : AUDIT_STATUSES.ABSENT;
       functions[name] = {
-        status: AUDIT_STATUSES.ABSENT,
-        effective: { status: AUDIT_STATUSES.ABSENT, reason: "La función activa no aparece en el listado del proyecto." },
-        invoker: { status: AUDIT_STATUSES.UNKNOWN, reason: "No se pudo consultar IAM porque el recurso no está disponible." },
+        status: missingStatus,
+        effective: { status: missingStatus, reason: optionalDiagnostic ? "El callable diagnóstico es opcional y permanece apagado hasta su autorización explícita." : "La función activa no aparece en el listado del proyecto." },
+        invoker: { status: missingStatus, reason: optionalDiagnostic ? "No hay IAM que verificar mientras el callable permanece apagado." : "No se pudo consultar IAM porque el recurso no está disponible." },
       };
       continue;
     }
 
-    const effective = normalizeEffectiveFunction(record, contract);
+    const effectiveContract = optionalDiagnostic ? {
+      ...contract,
+      effectiveOptions: {
+        ...contract.effectiveOptions,
+        memory: contract.developmentOptions.memory.replace(/MiB$/i, "Mi"),
+        timeoutSeconds: contract.developmentOptions.timeoutSeconds,
+        minInstances: contract.developmentOptions.minInstances,
+        maxInstances: contract.developmentOptions.maxInstances,
+        concurrency: contract.developmentOptions.concurrency,
+      },
+    } : contract;
+    const effective = normalizeEffectiveFunction(record, effectiveContract);
     const region = record.__auditRegion;
     const iamRead = effective.serviceName
       ? read(["run", "services", "get-iam-policy", effective.serviceName, "--project", project, "--region", region, "--format=json"])
@@ -120,7 +134,7 @@ export function auditProject(project, read = readGcloud) {
   }
 
   const outsideContract = [...byName.entries()]
-    .filter(([name]) => !contract.callables.includes(name))
+    .filter(([name]) => !activeNames.includes(name))
     .flatMap(([name, records]) => records.map((record) => ({
       name,
       region: record.__auditRegion,

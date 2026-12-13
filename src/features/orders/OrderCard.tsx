@@ -13,9 +13,9 @@ import {
   TextArea,
   useToast,
 } from "../../design-system";
-import { orderItems, orderReference, orderTotals, paymentStatusForOrder, effectiveOrderStatus } from "../../lib/orders";
+import { creditFieldCents, effectiveOrderStatus, orderFolioLabel, orderFolioLabelById, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
 import { cdmxToday } from "../../lib/monthlyClose";
-import { incidentsSaleAdjustmentCents } from "../../lib/orderMoney";
+import { incidentsRefundCommittedCents, incidentsSaleAdjustmentCents } from "../../lib/orderMoney";
 import { shortageByDimension } from "../../lib/inventory";
 import { CONVERTED_ORDER_MESSAGE, ConvertedOrderError, StaleOrderError } from "../../app/firebase/firestoreData";
 import { orderLineLabel, orderTicketData, orderTicketText, receiptFileName } from "./orderTicket";
@@ -29,6 +29,8 @@ import { DeliverySheet, deliveryProgressLabel } from "./DeliverySheet";
 import { PrepareOrderDialog } from "./PrepareOrderDialog";
 import { pendingDeliveries, effectiveDeliveryDate } from "../../lib/deliveries";
 import { PackagingSheet } from "./PackagingSheet";
+import { packagingPrepView } from "../../lib/packaging";
+import { formatMoneyExact } from "../../lib/money";
 import type { Order } from "../../types";
 
 function isConfirmedConversionError(error: unknown): boolean {
@@ -42,7 +44,7 @@ function orderMutationErrorMessage(error: unknown): string {
   return error instanceof StaleOrderError ? error.message : "No se pudo actualizar el pedido.";
 }
 
-function appliedCreditOrigins(order: Order): string[] {
+function appliedCreditOrigins(order: Order, orders?: readonly Order[]): string[] {
   const amountByOrigin = new Map<string, number>();
   for (const entry of order.creditLedger ?? []) {
     if (!entry.fromOrderId || !Number.isSafeInteger(entry.amountCents) || entry.amountCents <= 0) continue;
@@ -51,7 +53,7 @@ function appliedCreditOrigins(order: Order): string[] {
   }
   return [...amountByOrigin]
     .filter(([, amount]) => amount > 0)
-    .map(([originId]) => `#${orderReference(originId)}`);
+    .map(([originId]) => `#${orderFolioLabelById(orders, originId)}`);
 }
 
 export function OrderCard({ order, onEdit, showEditAction = true }: { order: Order; onEdit: () => void; showEditAction?: boolean }) {
@@ -80,11 +82,22 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
     (expense) => expense.storeId === order.storeId && expense.supply
       && (expense.supply.consumptions ?? []).some((consumption) => consumption.orderId === order.id)
   );
+  // #427 — preparation view: what this order's packaging still needs, derived
+  // from the same consumption evidence the sheet uses. Planning estimates only;
+  // the real charge is the consumption transaction's supplyChargeCents.
+  const prepView = packagingPrepView({
+    order,
+    packaging: activeStore?.packaging,
+    expenses: state.expenses ?? [],
+    fallbackTier: customer?.assignedPriceTierId ?? activeStore?.defaultTierId,
+  });
   const items = orderItems(order);
   const totals = orderTotals(order);
-  const creditOrigins = appliedCreditOrigins(order);
+  const creditOrigins = appliedCreditOrigins(order, state.orders);
   const paymentStatus = paymentStatusForOrder(order);
   const status = effectiveOrderStatus(order);
+  const prepPending = !isConverted && status !== "cancelled"
+    && (prepView.status === "pending" || prepView.status === "partial");
   const verb = nextActionVerb(status);
   // #165/#168 read model for plan orders: Recibido/Saldo come from the order
   // doc's transactional accumulator, so the card is correct right after a
@@ -120,7 +133,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
     if (printingRef.current) return;
     printingRef.current = true;
     const previous = document.title;
-    document.title = receiptFileName(order.id, order.customerName || customer?.name);
+    document.title = receiptFileName(orderFolioLabel(order), order.customerName || customer?.name);
     let timer = 0;
     const restore = () => {
       window.clearTimeout(timer);
@@ -218,7 +231,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
     <Card className="p-4 sm:p-5">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <h3 className="font-semibold text-ink truncate">#{orderReference(order.id)} · {order.customerName || customer?.name || "Sin cliente"}</h3>
+          <h3 className="font-semibold text-ink truncate">#{orderFolioLabel(order)} · {order.customerName || customer?.name || "Sin cliente"}</h3>
           <p className="text-xs text-ink-soft truncate">{preview || "Sin productos"}{items.length > 3 && " …"}</p>
         </div>
         <div className="flex flex-col items-end gap-1 shrink-0">
@@ -244,7 +257,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
         <span>{orderDate}</span>
       </div>
 
-      <div className="grid grid-cols-3 gap-3 mt-3 text-sm">
+      <div className={`grid ${status === "cancelled" ? "grid-cols-2" : "grid-cols-3"} gap-3 mt-3 text-sm`}>
         <div>
           <StatRow label="Total"><Money exact amount={totals.estimatedTotal} /></StatRow>
           {/* #455 r3 (UX): a confirmed posventa adjustment reconciles the card
@@ -270,7 +283,17 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
           })()}
         </div>
         {status === "cancelled" ? (
-          <StatRow label="Recibido"><Money exact amount={totals.paid} /></StatRow>
+          <>
+          <StatRow label="Total recibido">
+            <Money exact amount={(planView?.receivedCents ?? Math.round(totals.paid * 100)) / 100} />
+          </StatRow>
+          <StatRow label="Por devolver">
+            {/* #742 (Testing r6 B2): mirrors the server cap — committed
+                (pending refunds + unconfirmed credit reservations), not the
+                already-executed events. */}
+            <Money exact amount={Math.max(0, (planView?.receivedCents ?? Math.round(totals.paid * 100)) - incidentsRefundCommittedCents(order.incidents) - creditFieldCents(order, "creditConsumedCents")) / 100} />
+          </StatRow>
+          </>
         ) : planView ? (
           <>
             <StatRow label="Recibido"><Money exact amount={planView.receivedCents / 100} /></StatRow>
@@ -311,9 +334,49 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
           {" "}· costo de compra <Money exact amount={profitView.acquisitionCents / 100} />
           {profitView.saleExpenseCents > 0 && <> · gastos de venta <Money exact amount={profitView.saleExpenseCents / 100} /></>}
           {profitView.linesWithoutCost > 0 && ` · ${profitView.linesWithoutCost} ${profitView.linesWithoutCost === 1 ? "línea sin costo" : "líneas sin costo"}`}
+          {prepPending && " · No incluye empaques pendientes"}
         </p>
       )}
-      {profitView && profitView.profitCents == null && <p className="text-xs text-ink-soft mt-2">Ganancia estimada: sin costo registrado.</p>}
+      {profitView && profitView.profitCents == null && (
+        <p className="text-xs text-ink-soft mt-2">
+          Ganancia estimada: sin costo registrado.{prepPending && " No incluye empaques pendientes."}
+        </p>
+      )}
+      {/* #427 — the preparation lives with the order: pending materials with
+          planning estimate, so consuming them is one visible step Fer cannot
+          forget. Estimates are plan-only; the real charge is the consumption. */}
+      {!isConverted && status !== "cancelled" && prepView.lines.length > 0 && (
+        <div className="mt-2 space-y-1 rounded-lg border border-edge bg-surface px-3 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm font-semibold text-ink">Preparación</p>
+            {prepView.status === "registered" ? (
+              <span className="text-xs font-semibold text-success">Registrada ✓</span>
+            ) : prepView.status === "partial" ? (
+              <span className="text-xs font-semibold text-warning">Parcial</span>
+            ) : (
+              <span className="text-xs font-semibold text-on-surface-soft">Pendiente</span>
+            )}
+          </div>
+          {prepView.lines.filter((line) => line.pendingUnits > 0).slice(0, 3).map((line) => (
+            <p key={line.materialId} className="text-xs text-ink-soft">
+              {line.pendingUnits} × {line.name}
+              {line.unitEstimateCents !== null && ` · aprox. ${formatMoneyExact(line.unitEstimateCents / 100)}`}
+            </p>
+          ))}
+          {prepView.status !== "registered" && (
+            <p className="text-xs text-on-surface-soft">
+              {/* F3: a pending material without a verifiable cost makes the
+                  planning estimate INCOMPLETE — it is a known subtotal, never
+                  a total («unknown is never zero»). */}
+              {prepView.estimatedPendingTotalKnown
+                ? <>Materiales estimados: <Money exact amount={prepView.estimatedPendingTotal} /></>
+                : prepView.estimatedPendingTotal > 0
+                  ? <>Materiales estimados: al menos <Money exact amount={prepView.estimatedPendingTotal} /> (estimación incompleta: hay material pendiente sin costo)</>
+                  : "Materiales estimados: No disponible — hay material pendiente sin costo verificable"}
+            </p>
+          )}
+        </div>
+      )}
       {shortages.length > 0 && <Badge tone="warning">Faltan {shortages.reduce((sum, shortage) => sum + shortage.missing, 0)} piezas</Badge>}
       {/* #524: converted order — the merchandise (and its money) lives at a
           point of sale now; history stays readable, commercial actions close. */}
@@ -333,7 +396,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
             action the transaction rejects. */}
         {order.orderStatus !== "cancelled" && (activeStore?.packaging?.materials.length ?? 0) > 0
           && (!isConverted || orderHasPackagingRecords) && (
-          <Button variant="ghost" onClick={() => setPackagingOpen(true)}>Empaques</Button>
+          <Button variant="ghost" onClick={() => setPackagingOpen(true)}>{prepPending ? "Preparar pedido" : "Empaques"}</Button>
         )}
         {(order.deliveries ?? []).length > 0 && status !== "cancelled" && (
           <Button variant="ghost" onClick={() => setDeliveryOpen(true)}>Entregas</Button>
@@ -387,7 +450,14 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
         <p className="text-xs text-ink-soft">{deliveryProgressLabel(order)}</p>
       )}
       {status === "delivered" && !effectiveDeliveryDate(order) && (order.deliveries ?? []).length === 0 && (
-        <p className="text-xs text-on-surface-soft">Fecha de entrega por confirmar.</p>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-on-surface-soft">Fecha de entrega por confirmar.</p>
+          {!order.convertedToPointId && items.some((item) => item.productId) && (
+            <Button size="sm" variant="secondary" onClick={() => setDeliveryOpen(true)}>
+              Completar evidencia de entrega
+            </Button>
+          )}
+        </div>
       )}
     </Card>
     <Sheet open={ticketOpen} onClose={() => setTicketOpen(false)} title="Detalle para compartir">

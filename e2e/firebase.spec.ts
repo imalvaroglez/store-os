@@ -1,4 +1,4 @@
-import { test as base, expect, type Page } from "@playwright/test";
+import { test as base, expect, type Page } from "./guarded-test";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import {

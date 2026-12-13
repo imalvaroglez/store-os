@@ -13,6 +13,10 @@ Decisión del PO del 7-dic-2026, resuelta ese mismo día. Este documento desarro
 
 Store OS administra dinero, mercancía, obligaciones y decisiones económicas reales. Una cifra incorrecta puede causar pérdidas, cobros indebidos, repartos excesivos de utilidades o decisiones comerciales equivocadas. Un peso incorrecto es una discrepancia que se investiga: la materialidad determina la severidad y el impacto operativo, nunca si la diferencia se oculta o se ignora. Una aplicación que funciona técnicamente no es lo mismo que una aplicación que produce resultados financieros correctos.
 
+### Operación clara con intervención proporcional — decisión permanente del PO (8-dic-2026)
+
+La maduración del producto prioriza completar el trabajo existente, mantener integridad y estabilidad, y mejorar UI/UX. No se crean funciones nuevas sin solicitud explícita de Fer y aprobación del PO. Los periodos en curso pueden mostrar su preparación y pendientes ordinarios sin presentarlos automáticamente como incidentes; una fuente fallida, una discrepancia, incertidumbre que afecte el resultado o una condición que impida cerrar o repartir sí requiere una explicación concreta y la acción aplicable. Un cierre autorizado permanece concluido y conserva sus importes sellados; cambios posteriores solo justifican una revisión si existe evidencia específica, se muestran como diferencia y se corrigen mediante una nueva versión trazable. No se ocultan montos desconocidos ni se reducen controles financieros para disminuir avisos.
+
 ## 2. Invariantes financieros
 
 No negociables. Ningún criterio de aceptación, fecha, volumen de trabajo ni instrucción de sesión los suspende.
@@ -45,7 +49,7 @@ No negociables. Ningún criterio de aceptación, fecha, volumen de trabajo ni in
 - **Cada hecho económico usa su propia fecha efectiva.** Creación, entrega, cobro, cancelación, devolución y registro son fechas distintas; la fecha de actualización o de captura nunca las sustituye.
 - **Zona horaria de la tienda.** Los límites de periodo se calculan en la zona de la tienda, con pruebas en los bordes (primer día, medianoche local frente a UTC).
 - **Una fecha desconocida no se sustituye** por otra disponible (creación, cobro, promesa, movimiento bancario). Una referencia estimada se muestra aparte, rotulada como estimación y fuera de los totales.
-- **Operaciones entre periodos.** Cada hecho cae en su propio periodo: la venta a la entrega, el costo de las mismas unidades, el cobro en su fecha real, el gasto en su periodo económico y la devolución en su ejecución.
+- **Operaciones entre periodos.** Cada hecho cae en su propio periodo: la venta a la entrega, el costo de las mismas unidades, el cobro en su fecha real, el gasto en su periodo económico y la devolución en su ejecución. «La venta a la entrega» es el régimen ordinario; cuando la configuración contable de una tienda activa expresamente el régimen por liquidación total (con tienda y mes de inicio autorizados y registrados), la venta se reconoce en el mes de liquidación conforme a la sección «Reconocimiento operativo por liquidación», y la entrega conserva su propia fecha sin fijar el reconocimiento.
 
 ### Reconocimiento
 

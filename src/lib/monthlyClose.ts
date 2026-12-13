@@ -1,7 +1,7 @@
-import type { LooseExpense, Order, OrderPayment, PointOperation } from "../types";
+import type { LooseExpense, Order, OrderPayment, OrderPaymentMethod, PointOperation } from "../types";
 import { orderAmountCents } from "./orderMoney";
 import { moneyToCents } from "./money";
-import { effectiveOrderStatus, orderItems, orderReference as canonicalOrderReference } from "./orders";
+import { effectiveOrderStatus, orderFolioLabel, orderItems } from "./orders";
 import { LOOSE_EXPENSE_CATEGORY_LABEL } from "../types";
 import { incidentSaleAdjustmentCents } from "./orderMoney";
 import { stockDimensionKey } from "./inventory";
@@ -38,6 +38,8 @@ export type MonthlyCloseCoverage = {
   /** #524: cortes whose sold (or written-off) pieces carry no known cost —
    * the sale counts, the cost/loss stays pending, never invented. */
   pointCortesWithoutCost: Array<{ corteId: string; pointName?: string; pendingUnits: number }>;
+  /** Closed-period cut corrections awaiting one explicit booking in an open month. */
+  pendingPointAdjustments: Array<{ correctionId: string; sourcePeriod: string; pointId: string }>;
   /** #630: lines that adopted the catalog cost as a TRANSITION base — the
    * merchandise was registered before the historical-cost policy existed and
    * no capture is ever coming. Informational (visible procedence), never a
@@ -128,6 +130,20 @@ export type MonthlyClose = {
   /** #524: sales split by channel — delivered orders vs physical points —
    * reconciling to salesCents exactly. */
   salesByChannel: Array<{ channel: "pedidos" | "puntos_fisicos"; label: string; totalCents: number }>;
+  /** #629 (PO 30-nov): the SEPARATE estimated impact of legacy delivered
+   * orders whose promised date falls in this month — a reference («promesa»),
+   * never a fabricated OrderDelivery and never part of the verified totals. */
+  estimatedLegacyDeliveries: {
+    rows: Array<{
+      orderId: string;
+      reference: string;
+      promisedDate: string;
+      salesCents: number | null;
+      costCents: number | null;
+    }>;
+    salesCents: number | null;
+    costCents: number | null;
+  };
 };
 
 /** Immutable accounting evidence. The period can be known without an effective day. */
@@ -146,11 +162,34 @@ export type HistoricalFinancialAdjustment = {
   | { kind: "stock_transfer"; baselineSalesCents: number; baselineCostCents: number }
 );
 
+/** Immutable owner confirmation that supplies a verified effective date for
+ * one pre-existing undated receipt. It never changes the receipt amount or
+ * method; corrections are newer linked revisions. */
+export type UndatedPaymentDateConfirmation = {
+  id: string;
+  storeId: string;
+  kind: "payment_date_confirmation";
+  orderId: string;
+  paymentId: string;
+  amountCents: number;
+  method: OrderPaymentMethod;
+  date: string;
+  evidenceRef: string;
+  revision: number;
+  supersedes: string | null;
+  createdAt: string;
+  createdBy: string;
+};
+
+export const paymentDateConfirmationDocId = (storeId: string, orderId: string, paymentId: string, revision: number) =>
+  `${storeId}__${orderId}__${paymentId}__r${revision}`;
+
 export type CloseInputs = {
   storeId: string;
   month: CloseMonth;
   orders: Order[];
   historicalAdjustments?: HistoricalFinancialAdjustment[];
+  paymentDateConfirmations?: UndatedPaymentDateConfirmation[];
   settlementEvidence?: SettlementCloseEvidence;
   /** Payment records per order id (subcollections, loaded on demand). */
   paymentsByOrder: Record<string, OrderPayment[] | undefined>;
@@ -226,7 +265,7 @@ export function monthKeyOf(month: CloseMonth): string {
 }
 
 function orderReference(order: Order): string {
-  return `#${canonicalOrderReference(order.id)}`;
+  return `#${orderFolioLabel(order)}`;
 }
 
 /** #630: the transition base of a delivered line with no captured cost — the
@@ -280,6 +319,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     unreadableData: [],
     unreadableExpenses: [],
     pointCortesWithoutCost: [],
+    pendingPointAdjustments: [],
     linesWithInheritedCost: [],
     complete: true,
   };
@@ -323,16 +363,51 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     }
   };
 
+  for (const confirmation of inputs.paymentDateConfirmations ?? []) {
+    if (confirmation.storeId === storeId && !orders.some((order) => order.storeId === storeId && order.id === confirmation.orderId)) {
+      coverage.unreadableData.push({ orderId: confirmation.orderId, reference: confirmation.orderId, reason: `Confirmación de fecha de cobro sin pedido de origen (${confirmation.paymentId}).` });
+    }
+  }
+
   for (const order of orders) {
     if (order.storeId !== storeId) continue;
     const items = orderItems(order);
     const datedPayments = paymentsByOrder[order.id] ?? [];
-    const orderRecognition = settlementEvidence && orderSettlement(order, datedPayments, monthKey, settlementEvidence.orders[order.id]);
+    const orderConfirmations = (inputs.paymentDateConfirmations ?? []).filter((entry) => entry.orderId === order.id);
+    const confirmationByPayment = new Map<string, UndatedPaymentDateConfirmation>();
+    const invalidConfirmationIds = new Set<string>();
+    for (const confirmation of orderConfirmations) {
+      const payment = datedPayments.find((entry) => entry.id === confirmation.paymentId);
+      const expectedId = paymentDateConfirmationDocId(storeId, order.id, confirmation.paymentId, confirmation.revision);
+      const valid = !confirmationByPayment.has(confirmation.paymentId)
+        && confirmation.storeId === storeId
+        && confirmation.id === expectedId
+        && Number.isSafeInteger(confirmation.amountCents)
+        && isDateOnlyString(confirmation.date) && confirmation.date <= cdmxToday()
+        && !!confirmation.evidenceRef?.trim()
+        && Number.isSafeInteger(confirmation.revision) && confirmation.revision > 0
+        && confirmation.supersedes === (confirmation.revision === 1
+          ? null : paymentDateConfirmationDocId(storeId, order.id, confirmation.paymentId, confirmation.revision - 1))
+        && !!confirmation.createdBy?.trim() && Number.isFinite(Date.parse(confirmation.createdAt))
+        && !!payment && payment.kind === "payment" && !payment.date
+        && payment.method === confirmation.method && signedCents(payment.amount) === confirmation.amountCents;
+      if (valid) confirmationByPayment.set(confirmation.paymentId, confirmation);
+      else invalidConfirmationIds.add(confirmation.paymentId);
+    }
+    const effectivePayments = datedPayments.map((payment) => {
+      if (invalidConfirmationIds.has(payment.id)) return payment;
+      const confirmation = confirmationByPayment.get(payment.id);
+      return confirmation ? { ...payment, date: confirmation.date } : payment;
+    });
+    for (const paymentId of invalidConfirmationIds) {
+      coverage.unreadableData.push({ orderId: order.id, reference: orderReference(order), reason: `Confirmación de fecha de cobro no válida (${paymentId}).` });
+    }
+    const orderRecognition = settlementEvidence && orderSettlement(order, effectivePayments, monthKey, settlementEvidence.orders[order.id]);
     const receiptProof = orderRecognition?.legacyReceipt;
-    const effectivePayments = receiptProof ? [...datedPayments, {
+    const effectiveReceipts = receiptProof ? [...effectivePayments, {
       id: `documented_legacy:${order.id}`, orderId: order.id, storeId, amount: receiptProof.amountCents / 100,
       date: receiptProof.date, kind: "payment" as const, method: receiptProof.method,
-    }] : datedPayments;
+    }] : effectivePayments;
     if (settlement && orderRecognition) {
       settlement.advanceCents += orderRecognition.advanceCents;
       settlement.receivablesCents += orderRecognition.receivableCents;
@@ -510,7 +585,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       .filter((d) => typeof d.deliveredAt === "string" && /^\d{4}-\d{2}-\d{2}/.test(d.deliveredAt))
       .map((d) => d.deliveredAt.slice(0, 10))
       .sort();
-    for (const payment of effectivePayments) {
+    for (const payment of effectiveReceipts) {
       // #458 r3 (UX review): a dated ADJUSTMENT participates SIGNED in its
       // date month — the operadora's own corrective path discounts. Skipping
       // them left duplicated collections standing after a repair.
@@ -724,6 +799,46 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
   const METHOD_LABEL: Record<string, string> = { cash: "efectivo", transfer: "transferencia" };
   for (const op of inputs.pointOperations ?? []) {
     if (op.storeId !== storeId) continue;
+    if ((op.kind === "correccion" || op.kind === "anulacion") && op.financialAdjustment?.status === "pending" &&
+        op.financialAdjustment.sourcePeriod <= monthKey) {
+      coverage.pendingPointAdjustments.push({
+        correctionId: op.id,
+        sourcePeriod: op.financialAdjustment.sourcePeriod,
+        pointId: op.pointId,
+      });
+    }
+    if (op.kind === "ajuste_financiero" && op.date && cdmxMonthKey(op.date) === monthKey) {
+      const delta = op.delta;
+      if (!delta?.complete || ![delta.grossSaleCents, delta.soldCostCents, delta.commissionCents, delta.writeOffCostCents].every(Number.isSafeInteger)) {
+        coverage.unreadableData.push({ orderId: op.id, reference: op.id, reason: "ajuste financiero sin desglose completo" });
+        continue;
+      }
+      const pointName = pointNameOf(op.pointId) ?? "punto";
+      salesCents += delta.grossSaleCents!;
+      pointSalesCents += delta.grossSaleCents!;
+      details.sales.push({
+        date: op.date, kind: "sale", reference: op.id,
+        concept: `Ajuste de venta en punto · ${pointName}`,
+        amountCents: delta.grossSaleCents!, evidence: "verified",
+      });
+      costCents += delta.soldCostCents!;
+      if (delta.soldCostCents !== 0) details.costs.push({
+        date: op.date, kind: "cost", reference: op.id,
+        concept: `Ajuste de costo de venta en punto · ${pointName}`,
+        amountCents: -delta.soldCostCents!, evidence: "verified",
+      });
+      expensesCents += delta.commissionCents! + delta.writeOffCostCents!;
+      if (delta.commissionCents !== 0) details.expenses.push({
+        date: op.date, kind: "expense", reference: op.id,
+        concept: `Ajuste de comisión de punto · ${pointName}`,
+        amountCents: -delta.commissionCents!, evidence: "verified",
+      });
+      if (delta.writeOffCostCents !== 0) details.expenses.push({
+        date: op.date, kind: "expense", reference: op.id,
+        concept: `Ajuste de costo de bajas en punto · ${pointName}`,
+        amountCents: -delta.writeOffCostCents!, evidence: "verified",
+      });
+    }
     if (op.kind === "corte" && op.status !== "anulado" && op.effectiveDate && cdmxMonthKey(op.effectiveDate) === monthKey) {
       const pointName = pointNameOf(op.pointId) ?? "punto";
       const totals = op.totals;
@@ -793,6 +908,26 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
         evidence: "verified",
       });
     }
+    if (op.kind === "devolucion" && op.date && cdmxMonthKey(op.date) === monthKey && Number.isSafeInteger(op.amountCents) && op.amountCents! > 0) {
+      const amount = op.amountCents!;
+      collectionsCents -= amount;
+      if (op.method === "transfer") transferCollectionsCents -= amount;
+      else if (op.method === "cash") cashCollectionsCents -= amount;
+      const bucket = groupTotals.get("cobros_de_puntos") ?? { totalCents: 0, count: 0 };
+      bucket.totalCents -= amount;
+      bucket.count += 1;
+      groupTotals.set("cobros_de_puntos", bucket);
+      details.collections.push({
+        date: op.date,
+        kind: "collection",
+        reference: `Devolución de saldo en ${pointNameOf(op.pointId) ?? "punto"} · ${op.date}`,
+        sourceId: op.id,
+        collectionMethod: op.method,
+        concept: `Devolución de saldo · ${METHOD_LABEL[op.method ?? ""] ?? ""}`.trim(),
+        amountCents: -amount,
+        evidence: "verified",
+      });
+    }
   }
 
   const adjustments = (inputs.historicalAdjustments ?? []).filter((entry) =>
@@ -859,6 +994,59 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     coverage.unreadableData.length === 0 &&
     coverage.unreadableExpenses.length === 0 &&
     coverage.pointCortesWithoutCost.length === 0;
+  coverage.complete = coverage.complete && coverage.pendingPointAdjustments.length === 0;
+
+  // #629 (PO 30-nov): legacy «Entregado» without evidence, promised to THIS
+  // month — its would-be figures read APART, origin «promesa». No delivery is
+  // fabricated; createdAt/payments are never delivery substitutes; the order
+  // stays a pending (deliveredWithoutDate) until real evidence lands.
+  const estimatedLegacy = { rows: [] as Array<{ orderId: string; reference: string; promisedDate: string; salesCents: number | null; costCents: number | null }>, salesCents: null as number | null, costCents: null as number | null };
+  for (const order of orders) {
+    if (order.storeId !== storeId) continue;
+    if ((order.deliveries ?? []).length > 0 || effectiveOrderStatus(order) !== "delivered") continue;
+    if (typeof order.promisedDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(order.promisedDate)) continue;
+    // #629 r2 (revisión, menor): a promise must be a REAL calendar date —
+    // «2026-02-31» is not February evidence; the order stays a pending.
+    {
+      const [year, month, day] = order.promisedDate.split("-").map(Number);
+      const calendar = new Date(Date.UTC(year, month - 1, day));
+      if (calendar.getUTCFullYear() !== year || calendar.getUTCMonth() !== month - 1 || calendar.getUTCDate() !== day) continue;
+    }
+    if (cdmxMonthKey(order.promisedDate) !== monthKey) continue;
+    const items = orderItems(order);
+    let sales: number | null = 0;
+    let cost: number | null = 0;
+    for (const item of items) {
+      // #629 r2 (revisión, importante): damaged legacy figures must degrade
+      // the ESTIMATE, never abort the whole close — a negative price/cost
+      // fails orderAmountCents with RangeError and took the screen down.
+      if (typeof item.unitPrice !== "number" || !Number.isFinite(item.unitPrice) || item.unitPrice < 0 || !Number.isInteger(item.quantity) || item.quantity <= 0) {
+        sales = null;
+        continue;
+      }
+      if (sales !== null) sales += orderAmountCents(item.unitPrice, item.quantity);
+      if (cost !== null && typeof item.cost === "number" && Number.isFinite(item.cost) && item.cost >= 0) {
+        cost += orderAmountCents(item.cost, item.quantity);
+      } else {
+        cost = null;
+      }
+    }
+    estimatedLegacy.rows.push({
+      orderId: order.id,
+      reference: orderReference(order),
+      promisedDate: order.promisedDate,
+      salesCents: sales,
+      costCents: cost,
+    });
+  }
+  if (estimatedLegacy.rows.length > 0) {
+    estimatedLegacy.salesCents = estimatedLegacy.rows.every((row) => row.salesCents !== null)
+      ? estimatedLegacy.rows.reduce((sum, row) => sum + (row.salesCents ?? 0), 0)
+      : null;
+    estimatedLegacy.costCents = estimatedLegacy.rows.every((row) => row.costCents !== null)
+      ? estimatedLegacy.rows.reduce((sum, row) => sum + (row.costCents ?? 0), 0)
+      : null;
+  }
 
   return {
     month,
@@ -880,6 +1068,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       count: bucket.count,
     })),
     costCoverage: { partialByMissingCost: coverage.linesWithoutCost.length > 0 || coverage.pointCortesWithoutCost.length > 0 },
+    estimatedLegacyDeliveries: estimatedLegacy,
     collectionsByMedium: { cashCents: cashCollectionsCents, transferCents: transferCollectionsCents, undatedCents: undatedCollectionsCents, adjustmentsCents: adjustmentsWithoutMediumCents },
     salesByChannel: [
       { channel: "pedidos", label: settlement ? "Pedidos liquidados" : "Pedidos entregados", totalCents: salesCents - pointSalesCents },

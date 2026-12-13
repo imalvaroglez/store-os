@@ -31,8 +31,10 @@ export function pointIdentityRefusal(error: unknown, fallback: string): string {
 }
 
 export class PointNameTakenError extends Error {
-  constructor() {
-    super("Ya existe un punto activo con ese nombre.");
+  // #670: carries the holder's name when the callable gave it (message
+  // already stripped of the HTTP status suffix), else the generic refusal.
+  constructor(message?: string) {
+    super(message || "Ya existe un punto activo con ese nombre.");
   }
 }
 
@@ -42,6 +44,11 @@ type PointIdentityInput = ({ action: "rename" } & PointRename) | {
   pointId: string;
   name: string;
   priceTierId?: string;
+} | {
+  /** #670: keeps the point's own name; only revalidates its uniqueness. */
+  action: "reactivate";
+  storeId: string;
+  pointId: string;
 };
 
 export async function savePointIdentityTrusted(input: PointIdentityInput): Promise<PointOfSale | null> {
@@ -50,7 +57,9 @@ export async function savePointIdentityTrusted(input: PointIdentityInput): Promi
     return (await call(input)).data;
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "functions/already-exists") {
-      throw new PointNameTakenError();
+      const { message } = error as { message?: unknown };
+      const reason = typeof message === "string" ? message.replace(/\s*\[\d+\]\s*$/, "").trim() : "";
+      throw new PointNameTakenError(reason && reason !== "already-exists" ? reason : undefined);
     }
     throw error;
   }
@@ -141,6 +150,8 @@ export interface RegisterPointCutPaymentParams {
   pointId: string;
   corteId: string;
   intentId: string;
+  /** Real amount received in integer cents; omission records the full remainder. */
+  amountCents?: number;
   method: "cash" | "transfer";
   date: string;
 }
@@ -149,6 +160,7 @@ export interface RegisterPointCutPaymentResult {
   registered: boolean;
   alreadyRegistered?: boolean;
   amountCents?: number;
+  remainingDueCents?: number;
   date?: string;
   method?: string;
 }
@@ -157,6 +169,50 @@ export async function registerPointCutPaymentTrusted(params: RegisterPointCutPay
   const call = httpsCallable<RegisterPointCutPaymentParams, RegisterPointCutPaymentResult>(functionsInstance(), "registerPointCutPayment");
   const res = await call(params);
   return res.data;
+}
+
+export async function refundPointCutCreditTrusted(params: RefundPointCutCreditParams) {
+  const call = httpsCallable<RefundPointCutCreditParams, { registered: boolean; alreadyRegistered?: boolean; amountCents?: number; remainingCreditCents?: number }>(functionsInstance(), "refundPointCutCredit");
+  return (await call(params)).data;
+}
+
+export async function applyPointCutCreditTrusted(params: ApplyPointCutCreditParams) {
+  const call = httpsCallable<ApplyPointCutCreditParams, { applied: boolean; alreadyApplied?: boolean; amountCents?: number; sourceCreditCents?: number; targetDueCents?: number }>(functionsInstance(), "applyPointCutCredit");
+  return (await call(params)).data;
+}
+
+export interface ApplyPendingPointCutAdjustmentParams {
+  storeId: string;
+  pointId: string;
+  sourceOperationId: string;
+  intentId: string;
+  date: string;
+}
+
+export async function applyPendingPointCutAdjustmentTrusted(params: ApplyPendingPointCutAdjustmentParams) {
+  const call = httpsCallable<ApplyPendingPointCutAdjustmentParams, { applied: boolean; alreadyApplied?: boolean; adjustmentId: string; date?: string }>(functionsInstance(), "applyPendingPointCutAdjustment");
+  return (await call(params)).data;
+}
+
+export interface RefundPointCutCreditParams {
+  storeId: string;
+  pointId: string;
+  corteId: string;
+  intentId: string;
+  amountCents: number;
+  date: string;
+  method: "cash" | "transfer";
+  motive: string;
+}
+
+export interface ApplyPointCutCreditParams {
+  storeId: string;
+  pointId: string;
+  sourceCorteId: string;
+  targetCorteId: string;
+  intentId: string;
+  amountCents: number;
+  date: string;
 }
 
 export interface AnnulPointCutParams {
@@ -170,6 +226,8 @@ export interface AnnulPointCutParams {
 export interface AnnulPointCutResult {
   registered: boolean;
   alreadyRegistered?: boolean;
+  financialAdjustmentPending?: boolean;
+  adjustmentId?: string;
 }
 
 export async function annulPointCutTrusted(params: AnnulPointCutParams): Promise<AnnulPointCutResult> {
@@ -331,4 +389,29 @@ export async function withdrawExhibitorsTrusted(params: {
   const call = httpsCallable<Parameters<typeof withdrawExhibitorsTrusted>[0], WithdrawExhibitorsResult>(functionsInstance(), "withdrawPointExhibitors");
   const res = await call(params);
   return res.data;
+}
+
+// #670 — the point's lifecycle: deactivation is a server decision over the
+// point's own evidence (five balances), and reactivation revalidates the
+// active-name uniqueness the same way a create does.
+export type PointDeactivationBlocker =
+  | { kind: "merchandise"; entryId: string; remainingUnits: number; productName?: string }
+  | { kind: "exhibitors"; pieceId: string; name?: string }
+  | { kind: "receivable"; corteId: string; dueCents: number }
+  | { kind: "credit"; corteId: string; creditCents: number }
+  | { kind: "pendingAdjustment"; operationId: string; sourcePeriod?: string };
+
+export type PointConfigurationResult =
+  | { active: boolean; blockers: PointDeactivationBlocker[] }
+  | { deactivated: boolean; pointId: string; deactivatedAt: string };
+
+export async function configurePointCall(action: "status" | "deactivate", storeId: string, pointId: string): Promise<PointConfigurationResult> {
+  const call = httpsCallable<{ action: string; storeId: string; pointId: string }, PointConfigurationResult>(
+    functionsInstance(), "configurePoint",
+  );
+  return (await call({ action, storeId, pointId })).data;
+}
+
+export async function reactivatePointTrusted(storeId: string, pointId: string): Promise<PointOfSale | null> {
+  return savePointIdentityTrusted({ action: "reactivate", storeId, pointId });
 }

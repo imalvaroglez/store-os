@@ -16,7 +16,7 @@ import { monthRanking, currentMonth } from "../../lib/resellerRanking";
 import { stockAlertLevel, stockAlertText } from "../../lib/inventory";
 import { orderProfitBreakdown } from "../../lib/saleProfit";
 import { moneyToCents } from "../../lib/money";
-import { effectiveOrderStatus, orderCountsTowardToPay, orderItems, orderReference, orderTotals } from "../../lib/orders";
+import { effectiveOrderStatus, orderCountsTowardToPay, orderFolioLabel, orderItems, orderTotals } from "../../lib/orders";
 import { setReturnOrigin } from "../../lib/returnOrigin";
 import { StaleOrderError } from "../../app/firebase/firestoreData";
 import { iconicStatus } from "../../lib/iconic";
@@ -24,12 +24,15 @@ import { formatDate } from "../../lib/dates";
 import { ORDER_STATUS_LABELS, advancedMessage, nextActionVerb, advanceOrder } from "../orders/orderStatus";
 import { OrderPaymentsSheet } from "../orders/OrderPaymentsSheet";
 import { FinancialPositionCard } from "../financial/FinancialPositionCard";
+import { OwnerReceivablesCard } from "../financial/OwnerReceivablesCard";
 import { DeliverySheet } from "../orders/DeliverySheet";
 import { pendingDeliveries } from "../../lib/deliveries";
 import { PrepareOrderDialog } from "../orders/PrepareOrderDialog";
 import { orderLineLabel } from "../orders/orderTicket";
 import { navigate } from "../../lib/router";
 import { useToast } from "../../design-system";
+import { cdmxMonthKey, monthlyClose } from "../../lib/monthlyClose";
+import { pendingQueues } from "../../lib/closeQueues";
 
 export function HomeScreen() {
   const { state, activeStore, upsertOrder, stateStatus } = useStore();
@@ -72,6 +75,33 @@ export function HomeScreen() {
   // FER-09 restock alerts, derived from synced state (no extra Firestore reads).
   // On-demand stores track no stock, so only tiered stores can alert.
   const restock = isTiered ? productsToRestock(state.products, activeStore.id) : [];
+  const month = (() => {
+    const [year, monthNumber] = cdmxMonthKey(new Date().toISOString()).split("-").map(Number);
+    return { year, month: monthNumber };
+  })();
+  const closePrep = (() => {
+    const close = monthlyClose({
+      storeId: activeStore.id,
+      month,
+      orders,
+      paymentsByOrder: {},
+      expenses: state.expenses,
+      customers: state.customers ?? [],
+      pointOperations: state.pointOperations,
+      points: state.points,
+    });
+    return pendingQueues({
+      storeId: activeStore.id,
+      month,
+      coverage: close.coverage,
+      orders,
+      customers: state.customers ?? [],
+    });
+  })();
+  const closePrepItems = [
+    ["pedido entregado sin fecha", "pedidos entregados sin fecha", closePrep.pedidosSinFecha.total],
+    ["producto sin costo", "productos sin costo", closePrep.sinCosto.total],
+  ].filter(([, , count]) => Number(count) > 0).map(([one, many, count]) => [Number(count) === 1 ? one : many, Number(count)]);
   // #132 (FER-17): the private in-app notice — the PREVIOUS month's ranking is
   // ready for Fer's review while it has no confirmation yet. Pure state; no
   // extra reads. Shown only when there is something to review.
@@ -160,6 +190,20 @@ export function HomeScreen() {
         }
       />
 
+      {closePrepItems.length > 0 ? (
+        <Card className="mb-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold text-ink">Preparar el cierre del mes</h2>
+              <p className="text-xs text-on-surface-soft mt-1">
+                {closePrepItems.map(([label, count]) => `${count} ${label}`).join(" · ")}
+              </p>
+            </div>
+            <Button size="sm" variant="secondary" onClick={() => navigate("/productos/cierre")}>Revisar pendientes</Button>
+          </div>
+        </Card>
+      ) : null}
+
       <div className="flex items-baseline justify-between mb-2 mt-1">
         <h2 className="serif-display text-lg font-semibold text-ink">Pedidos activos</h2>
         {/* #665: the count is a FIGURE tied to the header — not a faint
@@ -194,6 +238,7 @@ export function HomeScreen() {
                   // route mental «veo mi pedido → lo toco» — Total/Saldo included.
                   // It never changes state; the actions below stop the tap.
                   onClick={() => openOrder(o.id)}
+                  keyboardActionProvided
                 >
                   <div className="flex items-center justify-between gap-3">
                     {/* The keyboard/assistive entry: same destination as the
@@ -212,7 +257,7 @@ export function HomeScreen() {
                         </span>
                         {/* The folio is the app's order identity (#XXXXXX). */}
                         <span className="block text-xs text-ink-soft truncate">
-                          #{orderReference(o.id)} · {customer?.name ?? "—"} · {ORDER_STATUS_LABELS[status]}
+                          #{orderFolioLabel(o)} · {customer?.name ?? "—"} · {ORDER_STATUS_LABELS[status]}
                         </span>
                       </span>
                     </Button>
@@ -370,6 +415,7 @@ export function HomeScreen() {
 
       <Reveal>
         <FinancialPositionCard />
+        <OwnerReceivablesCard />
       </Reveal>
 
     </Screen>

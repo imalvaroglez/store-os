@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../../app/StoreProvider";
+import { DevelopmentDiagnosticsNotice } from "../../app/DevelopmentDiagnosticsNotice";
 import {
   resizeImageFile,
   uploadGalleryImage,
@@ -23,6 +24,7 @@ import { slugify, uniqueProductSlug, suggestSkuBase, uniqueProductSku } from "..
 import { uid } from "../../lib/ids";
 import { StaleProductError } from "../../lib/productMerge";
 import { activeCategoriesForStore } from "../../lib/selectors";
+import { createIncidentContext, createOperationalTracker, isDevelopmentIncidentCaptureEnabled, reportOperationalEvents, safeIncidentErrorCode, type IncidentContext, type OperationalEvent, type OperationalEventType } from "../../app/firebase/incidentDiagnostics";
 import {
   MAX_PRODUCT_CATEGORIES,
   MAX_PRODUCT_IMAGES,
@@ -44,6 +46,7 @@ import {
   suggestSkuSuffix,
   variantHasSizes,
   variantPublishError,
+  variantSaveError,
   variantSku as buildVariantSku,
   variantStock,
 } from "../../lib/variants";
@@ -64,6 +67,26 @@ export function ProductForm({
   onFirstCapture?: () => void;
 }) {
   const { state, upsertProduct, activeStore, cloud } = useStore();
+  const diagnostics = useRef<{ context: IncidentContext; tracker: ReturnType<typeof createOperationalTracker> } | null>(null);
+  const saveAttempts = useRef(0);
+  const operationalCaptureEnabled = isDevelopmentIncidentCaptureEnabled(import.meta.env.DEV, import.meta.env.VITE_FIREBASE_PROJECT_ID, import.meta.env.VITE_STORE_OS_DIAGNOSTICS_ENABLED === "true");
+  if (!diagnostics.current) {
+    const tracker = createOperationalTracker();
+    diagnostics.current = { context: createIncidentContext("product", product.storeId, tracker.sessionId), tracker };
+  }
+  const operationalQueue = useRef<OperationalEvent[]>([]);
+  function flushOperational() {
+    if (!operationalCaptureEnabled) return;
+    const current = diagnostics.current!;
+    const events = operationalQueue.current.splice(0, 25);
+    if (events.length) void reportOperationalEvents(current.context, current.tracker.sessionId, events);
+  }
+  const recordOperational = (type: OperationalEventType, fields: Parameters<ReturnType<typeof createOperationalTracker>["event"]>[1] = {}) => {
+    if (!operationalCaptureEnabled) return;
+    const current = diagnostics.current!;
+    operationalQueue.current.push(current.tracker.event(type, fields));
+    if (["editor_create_opened", "editor_edit_opened", "validation_rejected", "save_succeeded", "save_rejected", "draft_saved", "draft_save_failed"].includes(type) || operationalQueue.current.length >= 8) flushOperational();
+  };
   const isTiered = activeStore?.type === "inventory_tiered";
   const [draft, setDraft] = useState<Product>(product);
 
@@ -85,6 +108,15 @@ export function ProductForm({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    recordOperational(state.products.some((item) => item.id === product.id && item.storeId === product.storeId) ? "editor_edit_opened" : "editor_create_opened");
+  }, []);
+  useEffect(() => {
+    const flushOnExit = () => flushOperational();
+    window.addEventListener("pagehide", flushOnExit);
+    return () => { window.removeEventListener("pagehide", flushOnExit); flushOperational(); };
+  }, []);
+
   // Numeric inputs as strings, coerced on submit (no NaN into state).
   const [cost, setCost] = useState(product.cost?.toString() ?? "");
   const [price, setPrice] = useState(product.price?.toString() ?? "");
@@ -100,6 +132,7 @@ export function ProductForm({
   // Keep editable money text separate from numeric domain values so React
   // rerenders do not erase a decimal point or trailing zero while typing.
   const [variantMoneyDrafts, setVariantMoneyDrafts] = useState<Record<string, string>>({});
+  const [sizeCostInherited, setSizeCostInherited] = useState<Record<string, boolean>>({});
   // Keep the operator's in-progress text, especially a trailing decimal point.
   // Parsing directly into `variants` on each keypress turns `26.` into `26`,
   // so the next digits become `2625` instead of `26.25`.
@@ -108,6 +141,7 @@ export function ProductForm({
   const [variantPhotoError, setVariantPhotoError] = useState<string | null>(null);
   const [confirmDisableVariants, setConfirmDisableVariants] = useState(false);
   const [confirmEnableVariants, setConfirmEnableVariants] = useState(false);
+  const [initialVariantAction, setInitialVariantAction] = useState<"size" | "color">("size");
 
   if (!activeStore) return null;
   // Capture the non-null store so async closures (submit/handleAdd) stay narrowed.
@@ -141,6 +175,9 @@ export function ProductForm({
   const tiers = tiersForStore(store);
   const def = defaultTier(store);
   const categories = activeCategoriesForStore(state.categories, store.id);
+  const variantStocks = variants.map(variantStock);
+  const unknownColorStockCount = variantStocks.filter((stock) => stock === null).length;
+  const knownProductStock = variantStocks.reduce<number>((total, stock) => total + (stock ?? 0), 0);
 
   // Build the tile list shown in the picker: saved images + staged ones.
   const savedImages: ProductImageType[] = draft.images ?? [];
@@ -229,10 +266,12 @@ export function ProductForm({
 
   // ── #124: variant handlers ─────────────────────────────────────────────
   function addColor() {
+    const id = uid("var");
+    recordOperational("variant_added", { variantId: id });
     const now = new Date().toISOString();
     setVariants((vs) => [
       ...vs,
-      { id: uid("var"), color: "", skuSuffix: "", cost: parseAmount(cost), createdAt: now, updatedAt: now },
+      { id, color: "", skuSuffix: "", cost: parseAmount(cost), createdAt: now, updatedAt: now },
     ]);
   }
 
@@ -261,20 +300,31 @@ export function ProductForm({
   }
 
   function patchVariant(id: string, patch: Partial<ProductVariant>) {
-    setVariants((vs) => vs.map((v) => (v.id === id ? { ...v, ...patch, updatedAt: new Date().toISOString() } : v)));
+    setVariants((vs) => vs.map((v) => {
+      if (v.id !== id) return v;
+      const next = { ...v, ...patch, updatedAt: new Date().toISOString() };
+      if (Object.prototype.hasOwnProperty.call(patch, "cost") && v.sizes) {
+        next.sizes = v.sizes.map((size) => {
+          return sizeCostInherited[size.id] ? { ...size, cost: patch.cost, updatedAt: new Date().toISOString() } : size;
+        });
+      }
+      return next;
+    }));
   }
 
   // #461 corte 2: sizes under a color. Stock lives PER COMBINATION — the
   // color's own shelf becomes derived (never written) while sizes exist.
   function addSize(variantId: string) {
+    recordOperational("size_added", { variantId });
     const now = new Date().toISOString();
+    const parent = variants.find((v) => v.id === variantId);
+    const inheritedCost = parent?.cost ?? parseAmount(cost);
+    const sizeId = uid("talla");
+    setSizeCostInherited((current) => ({ ...current, [sizeId]: true }));
     patchVariant(variantId, {
       sizes: [
-        ...(variants.find((v) => v.id === variantId)?.sizes ?? []),
-        // Cost stays EMPTY on purpose (PO 22-nov, opción A): the color's cost
-        // is only a SUGGESTION shown as placeholder — confirmation is Fer
-        // typing it; a missing datum never becomes zero.
-        { id: uid("talla"), size: "", skuSuffix: "", quantityOnHand: undefined, createdAt: now, updatedAt: now },
+        ...(parent?.sizes ?? []),
+        { id: sizeId, size: "", skuSuffix: "", ...(inheritedCost != null ? { cost: inheritedCost } : {}), quantityOnHand: undefined, createdAt: now, updatedAt: now },
       ],
     });
   }
@@ -290,15 +340,11 @@ export function ProductForm({
   function renameSize(variantId: string, sizeId: string, size: string) {
     const current = variants.find((v) => v.id === variantId)?.sizes?.find((s) => s.id === sizeId);
     if (!current) return;
-    // The suffix follows the label only while it looks auto-suggested. A talla
-    // with a clave of its own and NO suffix (inherited from a merged origin)
-    // keeps that clave; a normal saved talla (suffix suggested from its label)
-    // keeps following its label when it is corrected.
-    const inheritedClave = !!current.sku && !current.skuSuffix;
-    const wasAuto = !inheritedClave && (!current.skuSuffix || current.skuSuffix === suggestSizeSkuSuffix(current.size));
-    patchSize(variantId, sizeId, { size, ...(wasAuto ? { skuSuffix: size ? suggestSizeSkuSuffix(size) : "" } : {}) });
+    const isNew = !product.variants?.some((v) => v.sizes?.some((saved) => saved.id === sizeId));
+    patchSize(variantId, sizeId, { size, ...(isNew ? { skuSuffix: size ? suggestSizeSkuSuffix(size) : "" } : {}) });
   }
   function removeSize(variantId: string, sizeId: string) {
+    recordOperational("size_removed", { variantId, sizeId });
     const variant = variants.find((v) => v.id === variantId);
     if (!variant?.sizes) return;
     const sizes = variant.sizes.filter((s) => s.id !== sizeId);
@@ -312,20 +358,61 @@ export function ProductForm({
     patchVariant(variantId, { sizes, quantityOnHand: pieces === null ? undefined : pieces });
   }
 
-  /** Color rename keeps the clave suffix in sync while it still looks
-   * auto-suggested (empty or the previous color's letter) — always editable. */
+  /** Existing combination identities are historical and do not follow label edits. */
   function renameColor(variant: ProductVariant, color: string) {
-    const wasAuto = !variant.skuSuffix || variant.skuSuffix === suggestSkuSuffix(variant.color);
-    patchVariant(variant.id, { color, ...(wasAuto ? { skuSuffix: color ? suggestSkuSuffix(color) : "" } : {}) });
+    const isNew = !product.variants?.some((saved) => saved.id === variant.id);
+    patchVariant(variant.id, { color, ...(isNew ? { skuSuffix: color ? suggestSkuSuffix(color) : "" } : {}) });
   }
 
   function removeColor(id: string) {
+    recordOperational("variant_removed", { variantId: id });
     setVariants((vs) => vs.filter((v) => v.id !== id));
     setVariantStaged((m) => {
       const next = { ...m };
       delete next[id];
       return next;
     });
+  }
+
+  function addFirstSize() {
+    if ((parseAmount(qty) ?? 0) > 0) {
+      setInitialVariantAction("size");
+      setConfirmEnableVariants(true);
+      return;
+    }
+    materializeFirstSize();
+  }
+
+  function addSecondColorFromSimple() {
+    if ((parseAmount(qty) ?? 0) > 0) {
+      setInitialVariantAction("color");
+      setConfirmEnableVariants(true);
+      return;
+    }
+    materializeFirstColorAndSecond();
+  }
+
+  function materializeFirstSize() {
+    const first = seedConversionVariant();
+    const now = new Date().toISOString();
+    const sizeId = uid("talla");
+    setSizeCostInherited((current) => ({ ...current, [sizeId]: true }));
+    const inheritedCost = first.cost ?? parseAmount(cost);
+    const variant = { ...first, cost: inheritedCost, sizes: [{ id: sizeId, size: "", skuSuffix: "", ...(inheritedCost != null ? { cost: inheritedCost } : {}), quantityOnHand: undefined, createdAt: now, updatedAt: now }] };
+    setVariantsEnabled(true);
+    setVariants([variant]);
+    setQty("");
+  }
+
+  function materializeFirstColorAndSecond() {
+    const first = seedConversionVariant();
+    const now = new Date().toISOString();
+    const second: ProductVariant = {
+      id: uid("var"), color: "", skuSuffix: "", cost: parseAmount(cost), createdAt: now, updatedAt: now,
+    };
+    setVariantsEnabled(true);
+    setVariants([first, second]);
+    setQty("");
   }
 
   async function handleVariantAdd(variantId: string, file: File) {
@@ -373,18 +460,27 @@ export function ProductForm({
 
   async function submit() {
     setValidationError(null);
-    const fail = (msg: string) => {
+    const fail = (msg: string, reason: OperationalEvent["reason"] = "invalid_fields") => {
       setValidationError(msg);
       setSaving(false);
+      const code = reason ?? "invalid_fields";
+      recordOperational("validation_rejected", { stage: "validation", reason: code, errorCode: `validation.product.${code}` });
     };
-    if (!draft.name.trim() || saving) return;
+    if (saving) return;
+    if (!draft.name.trim()) {
+      recordOperational("validation_rejected", { stage: "validation", reason: "missing_name", errorCode: "validation.product.missing_name" });
+      return;
+    }
     if (Object.values(variantMoneyDrafts).some((raw) => {
       const amount = parseAmount(raw);
       return raw.trim() !== "" && (amount == null || amount < 0);
-    })) return fail("Los precios y costos no pueden ser negativos.");
+    })) return fail("Los precios y costos no pueden ser negativos.", "invalid_amount");
     // #489: every save moves stock, even without new photos. Lock before
     // the first await so repeated taps cannot replay the same manual delta.
     setSaving(true);
+    const startedAt = performance.now();
+    const attempt = ++saveAttempts.current;
+    recordOperational("save_attempted", { productId: draft.id, productStatus: draft.status ?? "published", attempt });
 
     // Upload staged images first; block save on failure (no half-uploaded state).
     let uploaded: ProductImageType[] = [];
@@ -410,7 +506,8 @@ export function ProductForm({
             };
           })
         );
-      } catch {
+      } catch (error) {
+        recordOperational("save_rejected", { stage: "frontend", errorCode: safeIncidentErrorCode(error, "product", "frontend"), reason: "image_upload_failed", durationMs: Math.max(0, Math.round(performance.now() - startedAt)), attempt });
         setPhotoError("No se pudieron subir las fotos. Revisa tu conexión.");
         setSaving(false);
         return;
@@ -461,7 +558,8 @@ export function ProductForm({
                 return { id: s.id, url, storagePath, width: s.width, height: s.height, order: (variant.photos?.length ?? 0) + idx, isPrimary: false };
               })
             );
-          } catch {
+            } catch (error) {
+              recordOperational("save_rejected", { stage: "frontend", errorCode: safeIncidentErrorCode(error, "product", "frontend"), reason: "image_upload_failed", durationMs: Math.max(0, Math.round(performance.now() - startedAt)), attempt });
             setVariantPhotoError("No se pudieron subir las fotos del color. Revisa tu conexión.");
             setSaving(false);
             return;
@@ -490,13 +588,14 @@ export function ProductForm({
     // placeholder, and blocking save entirely fights the natural "add now,
     // photograph later" flow.
     const willPublish = (draft.status ?? "published") === "published";
+    recordOperational("product_status_selected", { productId: draft.id, productStatus: draft.status ?? "published" });
     // A ficha absorbed by the assisted conversion stays out of sale for good:
     // republishing it would sell the same pieces (and clave) twice.
     if (willPublish && draft.mergedInto) {
-      return fail("Esta ficha está fusionada en otra: sus piezas ya se venden desde la ficha unificada. Déjala en Borrador o Archivada.");
+      return fail("Esta ficha está fusionada en otra: sus piezas ya se venden desde la ficha unificada. Déjala en Borrador o Archivada.", "merged_product");
     }
     if (willPublish) {
-      if (!draft.sku?.trim()) return fail("Para publicar, agrega una clave.");
+      if (!draft.sku?.trim()) return fail("Para publicar, agrega una clave.", "missing_sku");
       const def = defaultTier(activeStore);
       const designPrices = Object.fromEntries(Object.entries(tierPrices).map(([id, value]) => [id, parseAmount(value) ?? 0]));
       const hasPrice = isTiered
@@ -504,25 +603,25 @@ export function ProductForm({
           ? variants.length > 0 && variants.every((variant) => !!variantEffectivePrice(variant, def?.id ?? "", { ...draft, prices: designPrices }))
           : !!parseAmount(tierPrices[def?.id ?? ""])
         : !!parseAmount(price);
-      if (!hasPrice) return fail("Para publicar, define un precio.");
-      if ((draft.categoryIds ?? []).length === 0) return fail("Para publicar, elige al menos una categoría.");
+      if (!hasPrice) return fail("Para publicar, define un precio.", "missing_price");
+      if ((draft.categoryIds ?? []).length === 0) return fail("Para publicar, elige al menos una categoría.", "missing_category");
       // #489 (PO decision, 18-nov): a legacy cover — a bare imageUrl from
       // pre-gallery data — is a valid cover in cloud too, so a published
       // piece can return from Borrador without re-uploading. Pieces with no
       // photo at all keep the gate.
       const hasCover = (merged.length > 0 && merged.some((image) => image.isPrimary)) || !!draft.imageUrl;
       const hasPhoto = cloud ? hasCover : !!draft.imageUrl || (variantsEnabled && merged.length > 0);
-      if (!hasPhoto) return fail("Para publicar, agrega una foto de portada.");
+      if (!hasPhoto) return fail("Para publicar, agrega una foto de portada.", "missing_cover");
       // #124: per-color publish gates (photo, clave, distinct names) on the
       // FINAL array (staged photos already uploaded into finalVariants).
       if (variantsEnabled) {
         if (finalVariants.length === 0) return fail("Activa colores solo cuando agregues al menos uno.");
         const variantError = variantPublishError({ sku: draft.sku, variants: finalVariants });
-        if (variantError) return fail(variantError);
+        if (variantError) return fail(variantError, "variant_invalid");
       }
     }
     if (variantsEnabled && variants.length === 0) {
-      return fail("Agrega al menos un color o desactiva «Se vende por color».");
+      return fail("Agrega al menos un color o desactiva «Se vende por color».", "variant_invalid");
     }
     // #461 corte 2 (PO 22-nov, opción A): per-combination gates run on EVERY
     // save, not just publish — each color×size needs its clave and a
@@ -531,8 +630,12 @@ export function ProductForm({
     if (variantsEnabled) {
       // Structural first (duplicate sizes, clave clashes), then the
       // per-combination data gate (confirmed cost).
+      // #749 (devolución QA 12-dic): color names validate on EVERY save too —
+      // a real duplicate or a nameless color never slips into a draft.
+      const colorsError = variantSaveError({ variants: finalVariants });
+      if (colorsError) return fail(colorsError);
       const sizesError = combinationPublishError({ sku: draft.sku, variants: finalVariants });
-      if (sizesError) return fail(sizesError);
+      if (sizesError) return fail(sizesError, "combination_invalid");
       for (const variant of finalVariants) {
         for (const size of variant.sizes ?? []) {
           const previous = (product.variants ?? []).find((candidate) => candidate.id === variant.id)
@@ -541,7 +644,7 @@ export function ProductForm({
           // an explicitly cleared known cost) requires a fresh confirmation.
           if (previous && previous.cost === undefined && size.cost === undefined) continue;
           const combinationError = combinationSaveError(variant.color.trim() || "color", variant, size, draft.sku);
-          if (combinationError) return fail(combinationError);
+          if (combinationError) return fail(combinationError, "combination_invalid");
         }
       }
       // #461 (dictamen QA 23-nov, crítico 3): every piece of each color stays
@@ -549,12 +652,12 @@ export function ProductForm({
       // pieces «sin talla», requires the exact split before anything is written.
       for (const variant of variants) {
         const shelfError = shelfNotice(variant);
-        if (shelfError) return fail(shelfError);
+        if (shelfError) return fail(shelfError, "held_stock");
       }
       for (const removed of (product.variants ?? []).filter((loaded) => !variants.some((next) => next.id === loaded.id))) {
         const held = (removed.sizes ?? []).find((size) => heldSizeIds.has(size.id));
         if (held) {
-          return fail(`El color ${removed.color} tiene piezas apartadas en pedidos de su talla ${held.size}. Entrega o cancela esos pedidos antes de quitar el color.`);
+          return fail(`El color ${removed.color} tiene piezas apartadas en pedidos de su talla ${held.size}. Entrega o cancela esos pedidos antes de quitar el color.`, "held_stock");
         }
         // A color with pieces cannot just vanish: they would be lost. Zero it
         // first, or stop selling by color to return them to the design.
@@ -563,6 +666,7 @@ export function ProductForm({
           const count = Math.abs(pieces);
           return fail(
             `El color ${removed.color} todavía tiene ${count} pieza${count === 1 ? "" : "s"}. Deja su existencia en 0 antes de quitarlo, o desactiva «Se vende por color» para devolver sus piezas al diseño.`
+            , "held_stock"
           );
         }
       }
@@ -584,17 +688,37 @@ export function ProductForm({
       const clashes = state.products.some(
         (p) => p.id !== product.id && p.storeId === store.id && (p.sku ?? "").toUpperCase() === sku.toUpperCase()
       );
-      if (clashes) return fail("Esa clave ya la usa otro producto. Elige otra.");
+      if (clashes) return fail("Esa clave ya la usa otro producto. Elige otra.", "sku_conflict");
     }
 
     if (variantsEnabled) {
       const loadedVariants = product.variants ?? [];
+      const occupiedClaves = storeClaves(state.products, store.id, product.id);
+      for (const loaded of loadedVariants) {
+        if (loaded.sku) occupiedClaves.add(loaded.sku.toUpperCase());
+        for (const size of loaded.sizes ?? []) if (size.sku) occupiedClaves.add(size.sku.toUpperCase());
+      }
       // Pass 1 — each color's clave: a suffix the operator edited re-derives it;
       // an untouched clave is kept (review 23-nov: an edited suffix used to be
       // ignored once the clave had been materialized).
       const withColorClaves = finalVariants.map((v) => {
         const loaded = loadedVariants.find((candidate) => candidate.id === v.id);
-        return { ...v, color: v.color.trim(), sku: resolveColorClave(sku, loaded, v) ?? buildVariantSku(sku, v) };
+        const color = v.color.trim();
+        if (loaded) {
+          const skuForColor = resolveColorClave(sku, loaded, v) ?? buildVariantSku(sku, v);
+          if (skuForColor) occupiedClaves.add(skuForColor.toUpperCase());
+          return { ...v, color, sku: skuForColor };
+        }
+        const baseSuffix = v.skuSuffix || suggestSkuSuffix(color);
+        let skuSuffix = baseSuffix;
+        let skuForColor = resolveColorClave(sku, undefined, { ...v, skuSuffix }) ?? buildVariantSku(sku, { ...v, skuSuffix });
+        let collisionNumber = 2;
+        while (skuForColor && occupiedClaves.has(skuForColor.toUpperCase())) {
+          skuSuffix = `${baseSuffix}${collisionNumber++}`;
+          skuForColor = buildVariantSku(sku, { ...v, skuSuffix });
+        }
+        if (skuForColor) occupiedClaves.add(skuForColor.toUpperCase());
+        return { ...v, color, skuSuffix, sku: skuForColor };
       });
       // Pass 2 — each combination's clave from its color's FINAL clave; drop the
       // color-level shelf: with tallas it is derived, and a stale number there
@@ -607,10 +731,22 @@ export function ProductForm({
           quantityOnHand: undefined,
           sizes: v.sizes.map((s) => {
             const loadedSize = loadedColor?.sizes?.find((candidate) => candidate.id === s.id);
+            let skuForSize = resolveCombinationClave(sku, loadedColor, loadedSize, v, s) ?? combinationSku(sku, v, s);
+            let skuSuffix = s.skuSuffix ?? suggestSizeSkuSuffix(s.size);
+            if (!loadedSize) {
+              const baseSuffix = skuSuffix;
+              let collisionNumber = 2;
+              while (skuForSize && occupiedClaves.has(skuForSize.toUpperCase())) {
+                skuSuffix = `${baseSuffix}-${collisionNumber++}`;
+                skuForSize = v.sku ? `${v.sku}-${skuSuffix}` : combinationSku(sku, v, { ...s, skuSuffix });
+              }
+            }
+            if (skuForSize) occupiedClaves.add(skuForSize.toUpperCase());
             return {
               ...s,
               size: s.size.trim(),
-              sku: resolveCombinationClave(sku, loadedColor, loadedSize, v, s) ?? combinationSku(sku, v, s),
+              ...(!loadedSize ? { skuSuffix } : {}),
+              sku: skuForSize,
             };
           }),
         };
@@ -622,13 +758,13 @@ export function ProductForm({
         (v.sku ?? "").toUpperCase(),
         ...(v.sizes ?? []).map((s) => (s.sku ?? "").toUpperCase()),
       ]);
-      if (new Set(claves).size !== claves.length) return fail("Dos colores o tallas comparten la misma clave; dale a cada uno su sufijo.");
+      if (new Set(claves).size !== claves.length) return fail("Dos colores o tallas comparten la misma clave; dale a cada uno su sufijo.", "duplicate_variant_sku");
       // #461: also against the colors and tallas of every OTHER ficha — a
       // combination's clave may be a full custom one (it travels in purchases
       // and tickets), so repeating one already in use is ambiguous.
       const inUse = storeClaves(state.products, store.id, product.id);
       const clash = claves.find((clave) => clave && inUse.has(clave));
-      if (clash) return fail(`La clave ${clash} ya la usa otra pieza, color o talla del catálogo. Elige otra.`);
+      if (clash) return fail(`La clave ${clash} ya la usa otra pieza, color o talla del catálogo. Elige otra.`, "sku_conflict");
     }
     const next: Product = {
       ...draft,
@@ -666,12 +802,15 @@ export function ProductForm({
     try {
       // #373: the loaded entity is the BASELINE — the save merges untouched
       // stock/cost with the fresh doc instead of replaying this clone.
-      await upsertProduct(next, product);
+      await upsertProduct(next, product, diagnostics.current!.context);
+      recordOperational("save_succeeded", { productId: next.id, durationMs: Math.max(0, Math.round(performance.now() - startedAt)), attempt });
       onDone();
     } catch (error) {
       // #461: a talla or color that changed existence elsewhere stops the save
       // and says so — a generic "try again" would invite replaying the split.
-      fail(error instanceof StaleProductError ? error.message : "No se pudo guardar. Intenta de nuevo.");
+      recordOperational("save_rejected", { stage: "persistence", errorCode: safeIncidentErrorCode(error, "product", "persistence"), durationMs: Math.max(0, Math.round(performance.now() - startedAt)), reason: error instanceof StaleProductError ? "stale_revision" : "server_rejected", attempt });
+      setValidationError(error instanceof StaleProductError ? error.message : "No se pudo guardar. Intenta de nuevo.");
+      setSaving(false);
     }
   }
 
@@ -695,6 +834,7 @@ export function ProductForm({
 
   return (
     <div className="space-y-4">
+      <DevelopmentDiagnosticsNotice enabled={import.meta.env.DEV && import.meta.env.VITE_FIREBASE_PROJECT_ID === "store-os-dev" && import.meta.env.VITE_STORE_OS_DIAGNOSTICS_ENABLED === "true"} />
       <TextField
         label="Nombre"
         placeholder="Ej. Anillo de plata 925"
@@ -801,12 +941,12 @@ export function ProductForm({
           value={draft.material ?? ""}
           onChange={(e) => setDraft({ ...draft, material: e.target.value || undefined })}
         />
-        <TextField
-          label="Color / acabado"
-          placeholder="Dorado"
-          value={draft.finish ?? ""}
-          onChange={(e) => setDraft({ ...draft, finish: e.target.value || undefined })}
-        />
+        {!variantsEnabled && <TextField
+            label="Color / acabado"
+            placeholder="Dorado"
+            value={draft.finish ?? ""}
+            onChange={(e) => setDraft({ ...draft, finish: e.target.value || undefined })}
+          />}
       </div>
       <div className="grid grid-cols-2 gap-2">
         <TextField
@@ -823,13 +963,13 @@ export function ProductForm({
         />
       </div>
 
-      <TextField
+      {!variantsEnabled && <TextField
         label="Costo"
         inputMode="decimal"
         placeholder="0"
         value={cost}
         onChange={(e) => setCost(sanitizeDecimalInput(e.target.value))}
-      />
+      />}
 
       {isTiered ? (
         <>
@@ -891,7 +1031,7 @@ export function ProductForm({
           {/* #124: color varieties. Opt-in per design (transition B: existing */}
           {/* products are untouched unless Fer explicitly activates this). */}
           <div className="space-y-3 rounded-xl border border-edge bg-surface p-3">
-            <CheckboxField
+            {product.variants?.length ? <CheckboxField
               label="Se vende por color (cada color con su propia existencia, costo y clave)"
               checked={variantsEnabled}
               onChange={(next) => {
@@ -919,13 +1059,19 @@ export function ProductForm({
                 setVariants([seedConversionVariant()]);
                 setQty("");
               }}
-            />
+            /> : null}
             {variantsEnabled ? (
               <div className="space-y-3">
                 <p className="text-xs text-on-surface-soft">
-                  Define el precio de cada nivel por color. Los colores anteriores conservan su precio actual; puedes
-                  cambiarlo aquí. Su clave se sugiere sola (p. ej. {draft.sku || "CLAVE"}-D) y puedes editarla.
+                  Captura las tallas de cada color. La clave y los totales se calculan automáticamente; cada talla conserva su costo propio o hereda el conocido del color.
                 </p>
+                {variants.length > 0 && <p className="text-sm font-semibold text-on-surface">
+                  {unknownColorStockCount === 0
+                    ? `Existencia total del producto: ${knownProductStock}`
+                    : knownProductStock > 0
+                      ? `Existencias conocidas: ${knownProductStock} · falta conteo en ${unknownColorStockCount} ${unknownColorStockCount === 1 ? "color" : "colores"}`
+                      : `Existencia total del producto: sin dato en ${unknownColorStockCount} ${unknownColorStockCount === 1 ? "color" : "colores"}`}
+                </p>}
                 {variants.map((variant) => (
                   <div key={variant.id} className="space-y-2 rounded-lg border border-edge bg-paper p-3">
                     <div className="grid grid-cols-2 gap-2">
@@ -935,13 +1081,9 @@ export function ProductForm({
                         value={variant.color}
                         onChange={(e) => renameColor(variant, e.target.value)}
                       />
-                      <TextField
-                        label={`Clave ${variant.skuSuffix ? `(${draft.sku ?? "CLAVE"}-${variant.skuSuffix})` : "(sufijo)"}`}
-                        hint={variant.skuSuffix ? undefined : "Se sugiere con la inicial del color."}
-                        placeholder="D"
-                        value={variant.skuSuffix ?? ""}
-                        onChange={(e) => patchVariant(variant.id, { skuSuffix: e.target.value.toUpperCase().slice(0, 4) })}
-                      />
+                            {product.variants?.some((saved) => saved.id === variant.id)
+                              ? <p className="self-end pb-2 text-sm text-on-surface-soft">Clave: {variant.sku ?? buildVariantSku(draft.sku, variant) ?? "pendiente"}</p>
+                              : <p className="self-end pb-2 text-sm text-on-surface-soft">Clave sugerida: {draft.sku || "CLAVE"}-{variant.skuSuffix || suggestSkuSuffix(variant.color) || "—"}</p>}
                     </div>
                     {isTiered && <div className={tiers.length > 2 ? "grid grid-cols-3 gap-2" : "grid grid-cols-2 gap-2"}>
                       {tiers.map((tier) => {
@@ -1009,8 +1151,8 @@ export function ProductForm({
                       <TextField
                         label="Costo del color"
                         inputMode="decimal"
-                        placeholder={cost || "0"}
-                        value={variantCostDrafts[variant.id] ?? (variant.cost != null ? String(variant.cost) : "")}
+                        placeholder={parseAmount(cost) != null ? String(parseAmount(cost)) : "Sin dato"}
+                        value={variantCostDrafts[variant.id] ?? ((variant.cost ?? parseAmount(cost)) != null ? String(Math.round((variant.cost ?? parseAmount(cost))! * 100) / 100) : "")}
                         onChange={(e) => {
                           const value = sanitizeMoneyInput(e.target.value).replace(/^-/, "");
                           setVariantCostDrafts((drafts) => ({ ...drafts, [variant.id]: value }));
@@ -1066,32 +1208,35 @@ export function ProductForm({
                               value={size.size}
                               onChange={(e) => renameSize(variant.id, size.id, e.target.value)}
                             />
-                            <TextField
-                              label={`Clave de la talla (${colorClave}-${size.skuSuffix || "sufijo"})`}
-                              placeholder="6"
-                              value={size.skuSuffix ?? ""}
-                              onChange={(e) => {
-                                // The clave follows the suffix live, so validation and
-                                // save see the same clave (review 23-nov).
-                                const skuSuffix = e.target.value.toUpperCase().slice(0, 8);
-                                patchSize(variant.id, size.id, { skuSuffix, sku: skuSuffix ? `${colorClave}-${skuSuffix}` : undefined });
-                              }}
-                            />
+                            <p className="self-end pb-2 text-sm text-on-surface-soft">
+                              Clave: {size.sku ?? combinationSku(draft.sku, variant, size) ?? (size.skuSuffix ? `${colorClave}-${size.skuSuffix}` : "se genera al guardar")}
+                            </p>
                             <TextField
                               label="Costo de la talla"
                               inputMode="decimal"
-                              placeholder={variant.cost != null ? String(variant.cost) : cost || "0"}
-                              value={variantMoneyDrafts[`${variant.id}:size:${size.id}:cost`] ?? (size.cost != null ? String(size.cost) : "")}
+                              placeholder="Sin dato"
+                              value={variantMoneyDrafts[`${variant.id}:size:${size.id}:cost`] ?? (size.cost != null ? String(Math.round(size.cost * 100) / 100) : "")}
                               onChange={(e) => {
                                 const key = `${variant.id}:size:${size.id}:cost`;
                                 const raw = sanitizeMoneyInput(e.target.value);
+                                setSizeCostInherited((current) => ({ ...current, [size.id]: false }));
                                 setVariantMoneyDrafts((drafts) => ({ ...drafts, [key]: raw }));
                                 const amount = parseAmount(raw);
                                 if (raw.trim() === "") patchSize(variant.id, size.id, { cost: undefined });
                                 else if (amount != null && amount >= 0) patchSize(variant.id, size.id, { cost: amount });
                               }}
-                              hint="Sugerencia del color; confírmalo o ajústalo para guardar."
+                              hint={sizeCostInherited[size.id] ? "Costo heredado del color." : "Costo propio de esta talla."}
                             />
+                            {!sizeCostInherited[size.id] && <Button size="sm" variant="ghost" onClick={() => {
+                              const inherited = variant.cost ?? parseAmount(cost);
+                              setSizeCostInherited((current) => ({ ...current, [size.id]: true }));
+                              setVariantMoneyDrafts((current) => {
+                                const next = { ...current };
+                                delete next[`${variant.id}:size:${size.id}:cost`];
+                                return next;
+                              });
+                              patchSize(variant.id, size.id, { cost: inherited });
+                            }}>Volver a heredar</Button>}
                             <TextField
                               label="Disponible"
                               inputMode="numeric"
@@ -1118,7 +1263,7 @@ export function ProductForm({
                       );
                     })}
                     <Button size="sm" variant="secondary" onClick={() => addSize(variant.id)}>
-                      + Talla
+                      Agregar talla
                     </Button>
                     {cloud ? (
                       <MultiPhotoPicker
@@ -1140,14 +1285,14 @@ export function ProductForm({
                   </div>
                 ))}
                 <Button size="sm" variant="secondary" onClick={addColor}>
-                  + Color
+                  Agregar otro color
                 </Button>
               </div>
             ) : (
-              <p className="text-xs text-on-surface-soft">
-                Actívalo para diseños que llegan en varios acabados: la venta pedirá el color exacto y la existencia
-                se descuenta por color.
-              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="secondary" onClick={addFirstSize}>Agregar talla</Button>
+                <Button size="sm" variant="ghost" onClick={addSecondColorFromSimple}>Agregar otro color</Button>
+              </div>
             )}
           </div>
         </>
@@ -1226,7 +1371,7 @@ export function ProductForm({
 
       <Dialog
         open={confirmEnableVariants}
-        title="¿Vender por color con existencias ya capturadas?"
+        title={initialVariantAction === "size" ? "¿Agregar tallas a esta ficha con existencias?" : "¿Agregar colores a esta ficha con existencias?"}
         onClose={() => setConfirmEnableVariants(false)}
         footer={
           <div className="flex justify-end gap-2">
@@ -1237,20 +1382,19 @@ export function ProductForm({
               size="sm"
               onClick={() => {
                 setConfirmEnableVariants(false);
-                setVariantsEnabled(true);
-                setVariants([seedConversionVariant()]);
-                setQty("");
+                if (initialVariantAction === "size") materializeFirstSize();
+                else materializeFirstColorAndSecond();
               }}
             >
-              Vender por color
+              Continuar
             </Button>
           </div>
         }
       >
         <p className="text-sm text-on-surface-soft">
-          Este producto tiene {parseAmount(qty) ?? 0} pieza(s) capturadas como pieza única. Al vender por color, esas
-          piezas y su acabado actual{draft.finish?.trim() ? ` (${draft.finish.trim()})` : ""} pasan al primer color con
-          sus fotos — revísalos antes de guardar y ajusta lo que haga falta.
+          Este producto tiene {parseAmount(qty) ?? 0} pieza(s) en una sola existencia. Al agregar variantes, su acabado actual
+          {draft.finish?.trim() ? ` (${draft.finish.trim()})` : ""}, las piezas, el costo y las fotos pasan al primer color.
+          Reparte las piezas entre las tallas o colores y revisa el total antes de guardar.
         </p>
       </Dialog>
 

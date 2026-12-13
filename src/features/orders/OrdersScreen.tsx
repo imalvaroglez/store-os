@@ -3,7 +3,7 @@ import { useStore } from "../../app/StoreProvider";
 import { AnimatedNumber, Button, EmptyState, Screen, ScreenHeader, TextField } from "../../design-system";
 import { navigate } from "../../lib/router";
 import { useListRestore } from "../../lib/listRestore";
-import { orderBucket, orderItems, orderReference, orderTotals, type OrderBucket } from "../../lib/orders";
+import { orderBucket, orderFolioLabel, orderItems, orderTotals, type OrderBucket } from "../../lib/orders";
 import { ordersForStore } from "../../lib/selectors";
 import { OrderCard } from "./OrderCard";
 
@@ -43,7 +43,7 @@ export function OrdersScreen() {
     if (!query.trim()) return true;
     const customer = state.customers.find((item) => item.id === order.customerId);
     const haystack = [
-      orderReference(order.id), customer?.name, customer?.phone,
+      orderFolioLabel(order), customer?.name, customer?.phone,
       ...orderItems(order).map((item) => item.productName),
     ].filter(Boolean).join(" ").toLocaleLowerCase("es-MX");
     return haystack.includes(query.trim().toLocaleLowerCase("es-MX"));

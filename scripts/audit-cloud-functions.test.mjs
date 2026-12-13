@@ -18,6 +18,39 @@ describe("auditoría de permisos de Cloud Functions", () => {
     expect(comparison[0].fields.iamBindings.status).toBe(AUDIT_STATUSES.DIVERGENT);
   });
 
+  it("trata los callables de diagnóstico ausentes en dev como apagados y opcionales", () => {
+    const report = auditProject("store-os-dev", (args) => ({
+      status: AUDIT_STATUSES.VERIFIED,
+      value: args[0] === "functions" ? [] : {},
+    }));
+    expect(report.functions.recordDevelopmentIncident.status).toBe("disabled");
+    expect(report.functions.recordDevelopmentOperationalEvents.status).toBe("disabled");
+  });
+
+  it("verifica la concurrencia y capacidad reducidas si el callable opcional está desplegado", () => {
+    const names = contract.developmentCallables;
+    const report = auditProject("store-os-dev", (args) => {
+      if (args[0] === "functions") return {
+        status: AUDIT_STATUSES.VERIFIED,
+        value: names.map((name) => ({
+          name: `projects/store-os-dev/locations/us-east1/functions/${name}`,
+          environment: "GEN_2",
+          serviceConfig: {
+            service: `projects/p/locations/us-east1/services/${name}`,
+            availableMemory: "256Mi", timeoutSeconds: 30, minInstanceCount: 0,
+            maxInstanceCount: 1, maxInstanceRequestConcurrency: 1, ingressSettings: "ALLOW_ALL",
+            serviceAccountEmail: "runtime@store-os-dev.iam.gserviceaccount.com",
+          },
+          buildConfig: { runtime: "nodejs22", serviceAccount: "builder@store-os-dev.iam.gserviceaccount.com" },
+        })),
+      };
+      return { status: AUDIT_STATUSES.VERIFIED, value: { bindings: [{ role: "roles/run.invoker", members: ["allUsers"] }] } };
+    });
+    expect(report.functions.recordDevelopmentOperationalEvents.status).toBe(AUDIT_STATUSES.VERIFIED);
+    expect(report.functions.recordDevelopmentOperationalEvents.effective.fields.maxInstances.status).toBe(AUDIT_STATUSES.VERIFIED);
+    expect(report.functions.recordDevelopmentOperationalEvents.effective.fields.concurrency.status).toBe(AUDIT_STATUSES.VERIFIED);
+  });
+
   it("conserva inaccesibilidad cuando también hay una divergencia efectiva", () => {
     const read = (args) => {
       if (args[0] === "functions") {

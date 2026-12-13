@@ -1,4 +1,4 @@
-import { test as base, expect, type Page } from "@playwright/test";
+import { test as base, expect, type Page } from "./guarded-test";
 import { ADMIN_EMAIL, adminToken, ensureStoreActive, gotoClean, loginAsFirstAdmin, writeEmulatorDoc } from "./helpers";
 
 // #425 — Fer configures a supply-linked material on the long "Emprendedora"

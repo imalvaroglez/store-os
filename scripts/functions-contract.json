@@ -1,12 +1,8 @@
 {
   "schemaVersion": 1,
-  "projects": ["store-os-dev", "store-os-f7cf8"],
-  "preflightRequiredApis": [
-    "cloudfunctions.googleapis.com",
-    "run.googleapis.com",
-    "cloudbuild.googleapis.com",
-    "artifactregistry.googleapis.com",
-    "serviceusage.googleapis.com"
+  "projects": [
+    "store-os-dev",
+    "store-os-f7cf8"
   ],
   "runtime": "nodejs22",
   "generation": "GEN_2",
@@ -16,26 +12,6 @@
     "member": "allUsers",
     "required": true
   },
-  "deployerRequiredPermissions": [
-    "cloudbuild.builds.get",
-    "cloudbuild.builds.list",
-    "cloudbuild.operations.get",
-    "cloudbuild.operations.list",
-    "cloudbuild.locations.get",
-    "cloudbuild.locations.list",
-    "cloudfunctions.functions.create",
-    "cloudfunctions.functions.get",
-    "cloudfunctions.functions.list",
-    "cloudfunctions.functions.update",
-    "cloudfunctions.operations.get",
-    "cloudfunctions.operations.list",
-    "run.services.create",
-    "run.services.update",
-    "run.services.get",
-    "run.services.setIamPolicy",
-    "eventarc.triggers.create",
-    "serviceusage.services.use"
-  ],
   "sourceOptions": {
     "region": "us-east1",
     "maxInstances": 3,
@@ -66,8 +42,14 @@
   "callables": [
     "applyCredit",
     "releaseCredit",
+    "refundCancelledOrder",
+    "applyOrderIncidentFinancialEvent",
+    "ensureOrderIncidentCommitmentSnapshot",
+    "releaseIncidentCreditReservation",
     "convertOrderToFirstSurtido",
     "savePointIdentity",
+    "configurePoint",
+    "authorizeProfitDistribution",
     "stockPointFromWarehouse",
     "withdrawFromPoint",
     "registerPointCut",
@@ -77,7 +59,14 @@
     "deliverPointExhibitors",
     "confirmPointExhibitorCost",
     "withdrawPointExhibitors",
-    "managePointOperationIntent"
+    "managePointOperationIntent",
+    "refundPointCutCredit",
+    "applyPointCutCredit",
+    "applyPendingPointCutAdjustment"
+  ],
+  "developmentCallables": [
+    "recordDevelopmentIncident",
+    "recordDevelopmentOperationalEvents"
   ],
   "retainedFunctions": [
     {
@@ -101,5 +90,41 @@
       "field": "runtimeIdentity",
       "reason": "The runtime service account is scoped to its Firebase project; cross-project identities are compared by redacted fingerprint and may differ."
     }
+  ],
+  "developmentOptions": {
+    "region": "us-east1",
+    "maxInstances": 1,
+    "concurrency": 1,
+    "retry": false,
+    "memory": "256MiB",
+    "timeoutSeconds": 30,
+    "minInstances": 0
+  },
+  "preflightRequiredApis": [
+    "cloudfunctions.googleapis.com",
+    "run.googleapis.com",
+    "cloudbuild.googleapis.com",
+    "artifactregistry.googleapis.com",
+    "serviceusage.googleapis.com"
+  ],
+  "deployerRequiredPermissions": [
+    "cloudbuild.builds.get",
+    "cloudbuild.builds.list",
+    "cloudbuild.operations.get",
+    "cloudbuild.operations.list",
+    "cloudbuild.locations.get",
+    "cloudbuild.locations.list",
+    "cloudfunctions.functions.create",
+    "cloudfunctions.functions.get",
+    "cloudfunctions.functions.list",
+    "cloudfunctions.functions.update",
+    "cloudfunctions.operations.get",
+    "cloudfunctions.operations.list",
+    "run.services.create",
+    "run.services.update",
+    "run.services.get",
+    "run.services.setIamPolicy",
+    "eventarc.triggers.create",
+    "serviceusage.services.use"
   ]
 }

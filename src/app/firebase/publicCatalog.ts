@@ -87,11 +87,21 @@ export type PublicStore = {
   /** Visible tiers with informative minimums; null on legacy/stale projections. */
   priceTiers?: PublicPriceTier[] | null;
   defaultTierId?: string | null;
+  /** Active public catalog version, updated atomically with its manifest. */
+  catalogVersion?: string;
 };
 
 export type PublicCatalog = {
   categories: PublicCategory[];
   products: PublicProductSummary[];
+};
+
+/** #547 manifest references; old projections still carry inline products. */
+export type PublicCatalogSegmentRef = {
+  id: string;
+  index: number;
+  count: number;
+  bytes?: number;
 };
 
 export type PublicProductDetail = {
@@ -257,7 +267,25 @@ async function loadPublicCatalogDoc(slug: string): Promise<{ catalog: PublicCata
     storeId?: string;
     categories?: PublicCategory[];
     products?: PublicProductSummary[];
+    segments?: PublicCatalogSegmentRef[];
   };
+  if (Array.isArray(data.segments) && data.segments.length > 0) {
+    const refs = [...data.segments].sort((a, b) => a.index - b.index);
+    const segmentDocs = await Promise.all(refs.map((ref) =>
+      getDocRest(`publicCatalogSegments/${encodeURIComponent(ref.id)}`)
+    ));
+    const products: PublicProductSummary[] = [];
+    segmentDocs.forEach((snapshot, index) => {
+      const ref = refs[index];
+      if (!snapshot.exists) throw new PublicCatalogUnpublishedError(slug);
+      const segment = snapshot.data as { storeId?: string; storeSlug?: string; version?: string; index?: number; products?: PublicProductSummary[] };
+      if (segment.storeId !== data.storeId || segment.storeSlug !== slug || segment.version !== (catalogSnap.data as { version?: string }).version || segment.index !== ref.index || !Array.isArray(segment.products) || segment.products.length !== ref.count) {
+        throw new PublicCatalogNotFoundError(slug);
+      }
+      products.push(...segment.products);
+    });
+    return { catalog: { categories: data.categories ?? [], products }, storeId: data.storeId };
+  }
   return {
     catalog: { categories: data.categories ?? [], products: data.products ?? [] },
     storeId: data.storeId,
@@ -327,7 +355,10 @@ export async function loadPublicProduct(
     if (!catStoreId) throw new PublicCatalogNotFoundError(storeSlug);
     store = { ...store, storeId: catStoreId };
   }
-  const productSnap = await getDocRest(`publicProducts/${store.storeId}__${productSlug}`);
+  const detailId = store.catalogVersion
+    ? `${store.storeId}__${productSlug}__${store.catalogVersion}`
+    : `${store.storeId}__${productSlug}`;
+  const productSnap = await getDocRest(`publicProducts/${encodeURIComponent(detailId)}`);
 
   if (!productSnap.exists) throw new PublicProductNotFoundError(productSlug);
   const product = productSnap.data as PublicProductDetail;

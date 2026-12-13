@@ -1,5 +1,5 @@
 import type { Order, PointEntry, PointOfSale, PointOperation, Product, Purchase } from "../types";
-import { orderReference } from "./orders";
+import { orderFolioLabel } from "./orders";
 
 export type ProductHistoryEvent = {
   id: string;
@@ -30,8 +30,8 @@ function purchaseSourceLabel(purchase: Purchase): string {
   return folio || "Compra sin folio";
 }
 
-function orderSourceLabel(orderId: string): string {
-  return `Pedido #${orderReference(orderId)}`;
+function orderSourceLabel(order: { id: string; folioPrefix?: string; folioSeq?: number }): string {
+  return `Pedido #${orderFolioLabel(order)}`;
 }
 
 function pointSourceLabel(pointId: string, storeId: string, points: PointOfSale[]): string {
@@ -53,6 +53,10 @@ function pointOperationKindLabel(kind: PointOperation["kind"]): string {
     cobro: "Cobro",
     anulacion: "Anulación",
     correccion: "Corrección",
+    devolucion: "Devolución de saldo",
+    aplicacion_saldo: "Aplicación de saldo",
+    ajuste_pendiente: "Ajuste pendiente",
+    ajuste_financiero: "Ajuste financiero",
   };
   return labels[kind];
 }
@@ -115,7 +119,7 @@ export function productHistoryEvents(
           direction: "estado",
           ...(item.variantId ? { variantId: item.variantId, variantLabel: variantLabel(product, item.variantId, item.variantColor) } : {}),
           sourceId: order.id,
-          sourceLabel: orderSourceLabel(order.id),
+          sourceLabel: orderSourceLabel(order),
           sourcePath: `/pedidos/${encodeURIComponent(order.id)}/ver`,
           note: "El pedido conserva el estado cancelado, pero no registra el momento exacto ni si las piezas se liberaron; este dato no representa un movimiento físico.",
         });
@@ -139,7 +143,7 @@ export function productHistoryEvents(
           effectiveAt: delivery.deliveredAt || undefined,
           recordedAt: delivery.recordedAt || undefined,
           sourceId: order.id,
-          sourceLabel: orderSourceLabel(order.id),
+          sourceLabel: orderSourceLabel(order),
           sourcePath: `/pedidos/${encodeURIComponent(order.id)}/ver`,
         });
       }
@@ -156,7 +160,7 @@ export function productHistoryEvents(
           ...(incident.variantId ? { variantId: incident.variantId, variantLabel: variantLabel(product, incident.variantId, incident.variantColor) } : {}),
           effectiveAt: event.at || undefined,
           sourceId: order.id,
-          sourceLabel: `${orderSourceLabel(order.id)} · incidencia`,
+          sourceLabel: `${orderSourceLabel(order)} · incidencia`,
           sourcePath: `/pedidos/${encodeURIComponent(order.id)}/ver`,
         };
         if (event.kind === "confirmed" && incident.productId === product.id) {
@@ -194,7 +198,7 @@ export function productHistoryEvents(
       effectiveAt: entry.entryDate || undefined,
       recordedAt: entry.createdAt || undefined,
       sourceId: fromOrder?.id ?? entry.id,
-      sourceLabel: fromOrder ? orderSourceLabel(fromOrder.id) : pointSourceLabel(entry.pointId, product.storeId, points),
+      sourceLabel: fromOrder ? orderSourceLabel(fromOrder) : pointSourceLabel(entry.pointId, product.storeId, points),
       sourcePath: fromOrder ? `/pedidos/${encodeURIComponent(fromOrder.id)}/ver` : `/ventas/puntos/${encodeURIComponent(entry.pointId)}`,
       note: "Piezas trasladadas del inventario de la tienda al punto de venta; no se cuentan como venta al surtir.",
     });

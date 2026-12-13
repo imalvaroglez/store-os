@@ -7,7 +7,7 @@ import {
   type CombinationStockDelta,
   type VariantStockDelta,
 } from "./variants";
-import { effectiveOrderStatus, orderItems, orderReference, orderStatusIsOpen } from "./orders";
+import { effectiveOrderStatus, orderFolioLabel, orderItems, orderStatusIsOpen } from "./orders";
 
 // Inventory math — pure functions used by the StoreProvider (to apply purchases
 // and reserve stock on order changes) and by the inventory UI (committed stock).
@@ -227,7 +227,7 @@ export function committedBreakdownForProduct(
     if (orderTotal <= 0) continue;
     rows.push({
       orderId: order.id,
-      reference: orderReference(order.id),
+      reference: orderFolioLabel(order),
       ...(order.customerId ? { customerId: order.customerId } : {}),
       cancelled: status === "cancelled",
       lines: [...byVariant.values()],
