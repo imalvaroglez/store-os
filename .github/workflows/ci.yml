@@ -470,6 +470,11 @@ jobs:
             P=store-os-f7cf8
           fi
           echo "── deploying functions → $P"
+          # #786: the CLI demands an explicit value for new params even with a
+          # default (--non-interactive). Same pattern as the rules-tests step:
+          # dev keeps diagnostics ON, production stays OFF (fail-safe).
+          printf 'STORE_OS_DIAGNOSTICS_ENABLED=%s\n' "$([ "$P" = "store-os-f7cf8" ] && echo false || echo true)" > "functions/.env.$P"
+          trap 'rm -f "functions/.env.$P"' EXIT
           # The trailing flag auto-accepts the artifact cleanup policy setup:
           # without it the deploy SUCCEEDS but the step exits 1 on policy
           # (release window 2026-11-17: two failed production dispatches) —
