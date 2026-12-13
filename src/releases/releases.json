@@ -1,13 +1,26 @@
 [
   {
     "version": "1.35.0",
-    "date": "2026.12.12",
-    "title": "El cierre prepara el mes durante la operación",
+    "date": "2026.12.13",
+    "title": "El cierre prepara el mes; pedidos con folio, fecha comercial y extractos de punto",
     "notes": [
       "El cierre ahora prepara el mes mientras se opera: cada dominio muestra su estado y las excepciones pendientes se resuelven desde el cierre, sin recapturar.",
       "Las correcciones de conciliación preparada por integrante se guardan de verdad (antes podían regresar en silencio) y quedan trazadas.",
       "Las fechas futuras se rechazan y las correcciones preservan el historial: cada ajuste es una nueva versión trazable.",
-      "Los pagos heredados se comparan en centavos exactos para no disparar diferencias falsas."
+      "Los pagos heredados se comparan en centavos exactos para no disparar diferencias falsas.",
+      "Cada pedido lleva un folio legible y secuencial por tienda (p. ej. OL-000012), visible en listas, hojas y búsqueda.",
+      "La fecha comercial del pedido es editable con historial firmado, independiente de la fecha técnica de creación.",
+      "Los puntos de venta tienen extracto de inventario para las administradoras, exportable a PDF y WhatsApp.",
+      "Se puede configurar, desactivar y reactivar un punto de venta con resguardo de su inventario.",
+      "El renglón «Quedarían N piezas tras el corte» comparte el alcance de la selección del corte.",
+      "Los pedidos detectan el nivel comercial de la clienta y aplican precios con confirmación.",
+      "Un pedido cancelado muestra el saldo por cobrar en rojo; las devoluciones sin medio conocido lo registran como «Desconocido».",
+      "La reserva de reembolso cubre la ventana entre acuerdo y confirmación en resoluciones de crédito.",
+      "Las cuentas por cobrar a propietarios y los adelantos quedan con trazabilidad completa.",
+      "Las líneas de compra con costo atípico se señalan con motivo trazable antes de guardar.",
+      "El héroe del cierre mensual alinea etiqueta, tono y monto con el resultado sellado.",
+      "El editor de pedidos y la hoja de entrega mejoran su geometría y accesibilidad en móvil.",
+      "El catálogo público se publica por segmentos y versiones, y crece sin límites de documento."
     ]
   },
   {

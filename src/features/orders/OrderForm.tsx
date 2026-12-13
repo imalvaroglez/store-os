@@ -1155,8 +1155,8 @@ export function OrderForm({
   }
 
   return (
-              {onCancel && <Button variant="ghost" full onClick={() => { recordOperational({ type: "order_cancelled" }); void flushOperational(); onCancel(); }}>Cancelar</Button>}
-              <Button full size="lg" aria-describedby={!customerId ? "order-save-reason" : undefined} onClick={submit} disabled={saving || !!conflictingDraft || !customerId || lines.length === 0 || lines.some((line) => quantityFromText(line.quantityText) == null) || !totals}>Guardar pedido</Button>
+    <div className="mx-auto w-full max-w-5xl space-y-6 pb-8">
+      <DevelopmentDiagnosticsNotice enabled={import.meta.env.DEV && import.meta.env.VITE_FIREBASE_PROJECT_ID === "store-os-dev" && import.meta.env.VITE_STORE_OS_DIAGNOSTICS_ENABLED === "true"} />
       <fieldset disabled={saving} className="space-y-6">
       {conflictingDraft && (
         <div className="rounded-lg bg-warning/10 p-3 space-y-3">
@@ -1630,9 +1630,8 @@ export function OrderForm({
               <p className="flex justify-between gap-2"><span>Saldo</span>{" "}{totals ? <Money exact amount={totals.balance} /> : "—"}</p>
             </div>
             <div className="flex w-full gap-3 md:flex-1">
-    <div className="mx-auto w-full max-w-5xl space-y-6 pb-8">
-    <div className="space-y-6 pb-8">
-      <DevelopmentDiagnosticsNotice enabled={import.meta.env.DEV && import.meta.env.VITE_FIREBASE_PROJECT_ID === "store-os-dev" && import.meta.env.VITE_STORE_OS_DIAGNOSTICS_ENABLED === "true"} />
+              {onCancel && <Button variant="ghost" full onClick={() => { recordOperational({ type: "order_cancelled" }); void flushOperational(); onCancel(); }}>Cancelar</Button>}
+              <Button full size="lg" aria-describedby={!customerId ? "order-save-reason" : undefined} onClick={submit} disabled={saving || !!conflictingDraft || !customerId || lines.length === 0 || lines.some((line) => quantityFromText(line.quantityText) == null) || !totals}>Guardar pedido</Button>
             </div>
             {!customerId && (
               <p id="order-save-reason" className="text-xs text-on-surface-soft">Elige o crea una clienta para poder guardar.</p>
