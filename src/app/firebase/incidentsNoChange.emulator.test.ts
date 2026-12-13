@@ -11,9 +11,11 @@ import {
   getAuth,
 } from "firebase/auth";
 import { connectFirestoreEmulator, doc, getDoc, initializeFirestore, setDoc } from "firebase/firestore";
+import { httpsCallable } from "firebase/functions";
 import { initializeApp, type FirebaseApp } from "firebase/app";
 import { readFileSync } from "node:fs";
 import type { Order, OrderIncident, OrderIncidentEvent } from "../../types";
+import { migrateOrder } from "../../lib/orders";
 
 const holder = vi.hoisted(() => ({ db: null as any, app: null as any }));
 vi.mock("./config", () => ({
@@ -23,6 +25,7 @@ vi.mock("./config", () => ({
 }));
 import { applyCustomerCreditTx, applyIncidentEventTx, openIncidentTx, saveOrderWithStockTx, StaleOrderError } from "./firestoreData";
 import { IncidentEvidenceError } from "../../features/orders/incidents";
+import { functionsInstance } from "./functions";
 
 let env: RulesTestEnvironment;
 
@@ -104,6 +107,11 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("cierre «Sin cambio» con
         inheritedDepositMaterialized: true, revision: 1,
         createdAt: "2026-11-19T10:00:00Z", updatedAt: "2026-11-19T10:00:00Z",
       });
+      await setDoc(doc(ctx.firestore(), "orders/inc560-converted"), {
+        storeId: "inc560-store", customerId: "inc560-clienta", items: [line("CV", 100)],
+        convertedToPointId: "inc560-point", orderStatus: "confirmed", revision: 1,
+        incidents: [], createdAt: "2026-11-20T10:00:00Z", updatedAt: "2026-11-20T10:00:00Z",
+      });
     });
     holder.app = operator.app;
     holder.db = env.authenticatedContext("inc560-user").firestore();
@@ -143,6 +151,20 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("cierre «Sin cambio» con
     await env?.cleanup();
   });
 
+  it("el callable no crea compromisos en un pedido convertido", async () => {
+    const orderRef = doc(holder.db, "orders/inc560-converted");
+    const before = (await getDoc(orderRef)).data();
+    const ensureSnapshot = httpsCallable(functionsInstance(), "ensureOrderIncidentCommitmentSnapshot");
+    await expect(ensureSnapshot({ orderId: "inc560-converted", storeId: "inc560-store" }))
+      .rejects.toMatchObject({ code: "functions/failed-precondition" });
+    const financialEvent = httpsCallable(functionsInstance(), "applyOrderIncidentFinancialEvent");
+    await expect(financialEvent({
+      orderId: "inc560-converted", storeId: "inc560-store", incidentId: "missing",
+      event: event("inc560-converted-event", "closed_no_change", { reason: "No aplica" }),
+    })).rejects.toMatchObject({ code: "functions/failed-precondition" });
+    expect((await getDoc(orderRef)).data()).toEqual(before);
+  });
+
   it("bloquea retirar el renglón mientras la incidencia sostiene la solución (#368)", async () => {
     const revision = (await getDoc(doc(holder.db, "orders/inc560-order"))).data()!.revision;
     await expect(
@@ -160,7 +182,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("cierre «Sin cambio» con
       orderId: "inc560-order", storeId: "inc560-store", incidentId: "inc560-i1",
       event: event("inc560-close", "closed_no_change", { reason: "La clienta ya no quiere el cambio" }),
     });
-    const order = (await getDoc(doc(holder.db, "orders/inc560-order"))).data()!;
+    const order = migrateOrder({ ...(await getDoc(doc(holder.db, "orders/inc560-order"))).data()!, id: "inc560-order" });
     const incident = (order.incidents as OrderIncident[]).find((i) => i.id === "inc560-i1")!;
     const closes = incident.events.filter((e) => e.kind === "closed_no_change");
     expect(closes).toHaveLength(1);
@@ -248,7 +270,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("cierre «Sin cambio» con
       orderId: "inc560-order-c", storeId: "inc560-store", incidentId: "inc560-i3",
       event: event("inc560-close-c", "closed_no_change", { reason: "Se confundió: era otra pieza" }),
     });
-    const order = (await getDoc(doc(holder.db, "orders/inc560-order-c"))).data()!;
+    const order = migrateOrder({ ...(await getDoc(doc(holder.db, "orders/inc560-order-c"))).data()!, id: "inc560-order-c" });
     const incident = (order.incidents as OrderIncident[]).find((i) => i.id === "inc560-i3")!;
     expect(incident.events.filter((e) => e.kind === "closed_no_change")).toHaveLength(1);
     expect(incident.resolution).toBeUndefined();

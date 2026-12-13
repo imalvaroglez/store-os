@@ -135,7 +135,7 @@ import {
   saveOrderWithStockTx,
   deleteOrderWithStockTx,
   fetchOrderPayments,
-  registerOrderPaymentTx,
+  registerOrderPayment,
   materializeInheritedDepositTx,
   applyCustomerCreditTx,
   releaseCustomerCreditTx,
@@ -1821,7 +1821,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const generation = paymentSession.current.generation;
       const record = input.kind === "payment"
         ? buildPaymentRecord(order, input, user.uid) : buildAdjustmentRecord(order, input, user.uid);
-      const result = await registerOrderPaymentTx(
+      const result = await registerOrderPayment(
         record,
         input.kind === "payment" ? input.inherited : undefined
       );

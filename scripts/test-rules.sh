@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# The manifest runner is the main branch gate. It executes each declared
+# suite in an isolated emulator process and rejects missing or undeclared files.
 set -Eeu -o pipefail
 
 # The manifest is the single required-suite inventory. Validation checks the

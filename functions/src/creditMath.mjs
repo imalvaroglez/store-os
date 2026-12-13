@@ -50,6 +50,19 @@ function numberOr(value, fallback) {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
+function incidentsWithEventLedger(order) {
+  const incidents = Array.isArray(order.incidents) ? order.incidents : [];
+  if (!Array.isArray(order.incidentEvents)) return incidents;
+  const eventsByIncident = new Map();
+  for (const row of order.incidentEvents) {
+    if (typeof row?.incidentId !== "string" || !row.event) continue;
+    const events = eventsByIncident.get(row.incidentId) ?? [];
+    events.push(row.event);
+    eventsByIncident.set(row.incidentId, events);
+  }
+  return incidents.map((incident) => ({ ...incident, events: eventsByIncident.get(incident.id) ?? [] }));
+}
+
 /** Σ frozen line snapshots — the order's sales total in exact cents. */
 export function orderTotalCents(order) {
   return orderItems(order).reduce((sum, item) => sum + orderAmountCents(item.unitPrice, item.quantity), 0);
@@ -122,7 +135,7 @@ export function docReceivedCents(order) {
 }
 
 function effectiveTotalCents(order) {
-  return Math.max(0, orderTotalCents(order) + incidentsSaleAdjustmentCents(order.incidents));
+  return Math.max(0, orderTotalCents(order) + incidentsSaleAdjustmentCents(incidentsWithEventLedger(order)));
 }
 
 /** This order's surplus still available to compensate sister orders. */
@@ -130,7 +143,7 @@ export function creditAvailableCents(order) {
   const surplus = docReceivedCents(order) - effectiveTotalCents(order);
   if (surplus <= 0) return 0;
   const consumedCents = Math.max(0, numberOr(order.creditConsumedCents, 0));
-  return Math.max(0, surplus - consumedCents - incidentsRefundCommittedCents(order.incidents));
+  return Math.max(0, surplus - consumedCents - incidentsRefundCommittedCents(incidentsWithEventLedger(order)));
 }
 
 /** What the customer still owes, net of credit applied and posventa. */

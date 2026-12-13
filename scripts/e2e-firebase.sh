@@ -7,10 +7,10 @@ set -euo pipefail
 node --test scripts/e2e-functions-routing.test.mjs
 # Install the same functions dependencies in CI and local runs.
 npm --prefix functions ci --silent
-# Session 1: static/build E2E, receipt fixture, and app suite WITHOUT the
-# Functions emulator. Run the default preview tests here too so even their
-# public Firestore routes terminate at the local emulator.
-firebase emulators:exec --project store-os-dev --config firebase.emulator.json --only auth,firestore,storage \
+# Session 1: static/build E2E, receipt fixture, and app suite use local
+# Functions for trusted callable flows, including refunds of cancelled orders.
+# Default preview routes also terminate at these emulators.
+firebase emulators:exec --project store-os-dev --config firebase.emulator.json --only auth,firestore,storage,functions \
   'npm run e2e && npm run e2e:receipt && playwright test --config=playwright.firebase.config.ts --grep-invert @functions'
 # Session 2: the callable suite with the Functions emulator. Global setup wipes
 # Auth+Firestore between sessions, so this suite seeds its own state.

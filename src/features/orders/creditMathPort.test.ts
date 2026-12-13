@@ -17,6 +17,7 @@ import {
   orderAmountCents,
 } from "../../lib/orderMoney";
 import type { Order, OrderIncident } from "../../types";
+import { migrateOrder } from "../../lib/orders";
 
 // #380 prototype: the trusted callables run the app's credit math from a
 // plain-JS port (functions are .mjs; importing TS app code is not viable
@@ -64,6 +65,22 @@ describe("#380 prototype — el puerto de matemáticas de crédito coincide con 
       expect(portReceived(order)).toBe(docReceivedCents(order));
     });
   }
+
+  it("hydrates an append-only event ledger before deriving incident-backed credit", () => {
+    const raw = {
+      id: "ledger-order",
+      items: [{ productName: "A", quantity: 1, unitPrice: 100, subtotal: 100 }],
+      paymentsReceivedCents: 20000,
+      inheritedDepositMaterialized: true,
+      incidents: [incident({ kind: "refund", refundOwedCents: 5000 }, undefined, [])],
+      incidentEvents: [{
+        incidentId: "i1",
+        event: { id: "e1", kind: "closed_no_change" as const, at: "2026-11-21T10:00:00Z", by: "u" },
+      }],
+    };
+    expect(portAvailable(raw)).toBe(creditAvailableCents(migrateOrder(raw)));
+    expect(portPending(raw)).toBe(pendingCents(migrateOrder(raw)));
+  });
 
   it("incident money helpers coincide en toda la matriz", () => {
     const incidentSets = [
