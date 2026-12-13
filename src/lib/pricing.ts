@@ -105,6 +105,38 @@ export function bestTierForCart(tiers: PriceTierDef[], lines: CartQtyLine[]): Pr
     .find((t) => tierQualifies(t, lines));
 }
 
+// --- #701: admin order-form tier recommendation. The content of the draft
+// (not the customer's habitual assignment) may qualify for a deeper tier, or
+// stop justifying the applied one. A recommendation is informative only — the
+// operator confirms before any price changes.
+
+export type OrderTierRecommendation = {
+  tierId: string;
+  direction: "upgrade" | "downgrade";
+};
+
+/**
+ * The tier the ORDER CONTENT justifies: the deepest qualifying tier, or the
+ * shallowest visible tier (the base) when none qualifies. Compared with the
+ * tier currently applied to the draft: null means "already at the justified
+ * tier" (or nothing to compare — empty draft, unknown applied tier).
+ */
+export function orderTierRecommendation(
+  tiers: PriceTierDef[],
+  lines: CartQtyLine[],
+  currentTierId: string | undefined
+): OrderTierRecommendation | null {
+  if (!currentTierId || lines.length === 0) return null;
+  const visible = tiers.filter((t) => !t.hidden);
+  const current = visible.find((t) => t.id === currentTierId);
+  if (!current) return null;
+  const target = bestTierForCart(visible, lines) ?? [...visible].sort((a, b) => a.order - b.order)[0];
+  // Same depth with a different id is a configuration swap, not a
+  // content-driven recommendation — leave the operator's choice alone.
+  if (!target || target.id === current.id || target.order === current.order) return null;
+  return { tierId: target.id, direction: target.order > current.order ? "upgrade" : "downgrade" };
+}
+
 /** Σ qty × (referencePrice − tierPrice): the savings hint. */
 export function cartSavings(tier: PriceTierDef, baseTierId: string, lines: CartQtyLine[]): number {
   return lines.reduce((sum, l) => {
