@@ -11,7 +11,7 @@ import {
   useToast,
 } from "../../design-system";
 import { todayIso } from "../../lib/dates";
-import { effectiveOrderStatus, orderReference } from "../../lib/orders";
+import { effectiveOrderStatus, orderFolioLabelById, orderReference } from "../../lib/orders";
 import { uid } from "../../lib/ids";
 import { formatMoneyExact, moneyToCents, parseAmount, sanitizeMoneyInput } from "../../lib/money";
 import { navigate } from "../../lib/router";
@@ -330,7 +330,7 @@ export function OrderPaymentsSheet({
                 {(order.creditLedger ?? []).filter((entry) => entry.kind === "application").map((entry) => (
                   <li key={entry.id}>
                     <Money exact amount={entry.amountCents / 100} /> del pedido{" "}
-                    {orderReference(entry.fromOrderId)} · {new Date(entry.at).toLocaleDateString("es-MX")}
+                    {orderFolioLabelById(state.orders, entry.fromOrderId)} · {new Date(entry.at).toLocaleDateString("es-MX")}
                   </li>
                 ))}
               </ul>

@@ -36,6 +36,10 @@ export type Store = {
   // #254: suggested-price rules per level (product > category > general).
   // Absent = no suggestions beyond the legacy single-markup assistant.
   pricingRules?: PricingRulesConfig;
+  // #772: per-store folio counter consumed by the order-creating transaction
+  // (read-then-increment inside the same tx; Firestore rules pin the bump to
+  // exactly +1). Absent = the store has not issued a folio yet (starts at 1).
+  orderFolioSeq?: number;
 };
 
 /** #253: a packaging material Fer buys (bolsa, cartoncito, moño…). */
@@ -417,6 +421,13 @@ export type Order = {
   schemaVersion?: number;
   createdAt: string;
   updatedAt: string;
+  // #772: readable store-scoped folio identity, stamped once by the creating
+  // transaction and never edited afterwards. The document id stays the ONLY
+  // canonical identifier (links always carry it); these fields just make the
+  // folio sequential per store and easy to read out loud. Absent = legacy
+  // order, presented through the derived orderReference suffix.
+  folioPrefix?: string;
+  folioSeq?: number;
   // Installment plan (#165). Absent = ordinary order (behavior unchanged).
   installments?: OrderInstallmentPlan;
   /** Witness set when the FIRST confirmed positive abono landed (PO 2026-11-03

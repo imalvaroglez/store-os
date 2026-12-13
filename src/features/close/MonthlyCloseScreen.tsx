@@ -37,7 +37,7 @@ import { formatMoneyExact, moneyToCents } from "../../lib/money";
 import { setReturnOrigin } from "../../lib/returnOrigin";
 import { signedAmountCents } from "../orders/payments";
 import { readableReference, SalesBreakdown } from "./SalesBreakdown";
-import { orderReference } from "../../lib/orders";
+import { orderFolioLabel } from "../../lib/orders";
 
 const hasSubCentFraction = (text: string): boolean => {
   const amount = parseAmount(text);
@@ -764,7 +764,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       if (!order || !payment || payment.kind !== "payment" || payment.date
         || signedAmountCents(payment.amount) !== confirmation.amountCents || payment.method !== confirmation.method) return [];
       const row: QueueRow = {
-        orderId: order.id, paymentId: payment.id, reference: orderReference(order.id),
+        orderId: order.id, paymentId: payment.id, reference: orderFolioLabel(order),
         customerName: state.customers?.find((customer) => customer.id === order.customerId)?.name ?? "Sin clienta",
         concept: "Cobro con fecha confirmada", amountCents: confirmation.amountCents,
         status: "revisado", affectsMonth: "si", linkPath: "/productos/pedidos",

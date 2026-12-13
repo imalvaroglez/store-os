@@ -596,3 +596,28 @@ describe("OrderCard hydration of stale cached money docs (#806)", () => {
     }
   });
 });
+
+describe("folio legible por tienda (#772, contrato de identidad)", () => {
+  it("la tarjeta muestra el folio de la serie nueva cuando existe", () => {
+    const withFolio: Order = { ...order, folioPrefix: "OL", folioSeq: 12 };
+    const rendered = render(<ToastProvider><OrderCard order={withFolio} onEdit={() => {}} /></ToastProvider>);
+    expect(screen.getByText(/OL-000012 · Sofía/)).toBeInTheDocument();
+    rendered.unmount();
+  });
+
+  it("un histórico sin folio conserva la referencia derivada (misma función canónica)", () => {
+    const rendered = render(<ToastProvider><OrderCard order={order} onEdit={() => {}} /></ToastProvider>);
+    expect(screen.getByText(new RegExp(`#${orderReference(order.id)} · Sofía`))).toBeInTheDocument();
+    rendered.unmount();
+  });
+
+  it("el ticket compartible dicta el mismo folio que la tarjeta", () => {
+    const withFolio: Order = { ...order, folioPrefix: "OL", folioSeq: 12 };
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: vi.fn().mockResolvedValue(undefined) } });
+    const rendered = render(<ToastProvider><OrderCard order={withFolio} onEdit={() => {}} /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Ver detalle para compartir" }));
+    const text = screen.getByLabelText("Detalle del pedido") as HTMLTextAreaElement;
+    expect(text.value).toContain("*Detalle de pedido #OL-000012*");
+    rendered.unmount();
+  });
+});

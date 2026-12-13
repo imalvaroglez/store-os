@@ -51,7 +51,7 @@ import { linkDocId, normalizeSupplierCode, type SupplierProductLink } from "../.
 import { variantEffectivePrice } from "../../lib/variantPrice";
 import { effectivePurchaseStatus, recalcPurchaseStatus, type PurchaseExpense } from "../../types";
 import { todayIso } from "../../lib/dates";
-import { creditFieldCents, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
+import { creditFieldCents, DEFAULT_ORDER_FOLIO_PREFIX, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, normalizeOrderFolioPrefix, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
 import { rulesSignature } from "../../lib/pricingRules";
 import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../features/orders/installments";
 import { DeliveryEvidenceError, deliveryEvidenceError, deliveryValidationError, orderFullyDelivered } from "../../lib/deliveries";
@@ -1423,6 +1423,11 @@ export async function saveOrderWithStockTx(
     const next: Order = {
       ...order,
       deposit: depositPinned,
+      // #772: the folio identity is stamped once by the creating transaction
+      // — an ordinary save carries it VERBATIM (a full-document write can
+      // never change or drop it; Firestore rules deny any folio edit too).
+      folioPrefix: typeof docData?.folioPrefix === "string" && docData.folioPrefix ? docData.folioPrefix : undefined,
+      folioSeq: typeof docData?.folioSeq === "number" && Number.isSafeInteger(docData.folioSeq) && (docData.folioSeq as number) > 0 ? docData.folioSeq as number : undefined,
       // A caller can neither erase existing evidence nor invent it on create.
       // Only the canonical doc (or the payment transaction) owns these fields.
       installmentsReservedAt: previous?.installmentsReservedAt,
@@ -1670,6 +1675,25 @@ export async function saveOrderWithStockTx(
       if (!nextSizes) throw new Error("La talla elegida ya no existe en este diseño.");
       variantWrites.set(cDelta.productId, nextSizes);
     }
+    // #772: the folio series is per store and consumed atomically with the
+    // create — the store doc is read inside THIS transaction, the new order
+    // is stamped PREFIX-seq, and the counter advances by exactly one (rules
+    // pin the bump to +1). Edits, replays and legacy docs never re-enter.
+    let folioBump: { storeId: string; seq: number } | null = null;
+    if (!previous) {
+      const storeSnap = await tx.get(doc(db, "stores", order.storeId));
+      if (storeSnap.exists()) {
+        const storeData = storeSnap.data() as Record<string, unknown>;
+        const currentSeq = typeof storeData.orderFolioSeq === "number"
+          && Number.isSafeInteger(storeData.orderFolioSeq) && (storeData.orderFolioSeq as number) > 0
+          ? storeData.orderFolioSeq as number
+          : 1;
+        next.folioPrefix = normalizeOrderFolioPrefix(typeof storeData.skuPrefix === "string" ? storeData.skuPrefix : undefined)
+          || DEFAULT_ORDER_FOLIO_PREFIX;
+        next.folioSeq = currentSeq;
+        folioBump = { storeId: order.storeId, seq: currentSeq + 1 };
+      }
+    }
     const saved = { ...next, revision: (previous?.revision ?? 0) + 1, lastMutationId: mutationId, updatedAt: at };
     // Merge vanished-color releases into the same product-level updates (or
     // add them from the canonically-read value).
@@ -1687,6 +1711,10 @@ export async function saveOrderWithStockTx(
     }
     for (const update of finalUpdates) tx.update(doc(db, "products", update.productId), { quantityOnHand: update.quantityOnHand, updatedAt: at });
     for (const [productId, variants] of variantWrites) tx.update(doc(db, "products", productId), { variants, updatedAt: at });
+    // #772: the folio counter moves in the SAME transaction as the order
+    // create — a retry re-reads the store doc, so the series never skips or
+    // double-issues.
+    if (folioBump) tx.update(doc(db, "stores", folioBump.storeId), { orderFolioSeq: folioBump.seq, updatedAt: at });
     const { id, ...data } = saved;
     tx.set(orderRef, stripUndefined(data) as Record<string, unknown>, { merge: false });
     // #124/H1-twin: the caller reconciles in-memory state and republishes the

@@ -190,7 +190,17 @@ service cloud.firestore {
         // business-content fields; affectedKeys() IS emulator-supported
         // (unlike affectedPaths()) and is already proven in inviteeJoinOk.
         || (canOperateStore(id)
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['packaging', 'pricingRules', 'updatedAt'])))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['packaging', 'pricingRules', 'updatedAt']))
+        // #772: the per-store folio counter is transactional order-creation
+        // state, not settings — the ONLY member-writeable change is the
+        // exact +1 bump the creating transaction issues (absent counter
+        // starts at 1, so the first bump writes 2). No skips, no rewinds,
+        // no other field may ride along.
+        || (canOperateStore(id)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['orderFolioSeq', 'updatedAt'])
+            && request.resource.data.orderFolioSeq is int
+            && request.resource.data.orderFolioSeq >= 2
+            && request.resource.data.orderFolioSeq == resource.data.get('orderFolioSeq', 1) + 1))
 
       allow delete: if isSuperAdmin() || isOwner(id);
     }
@@ -776,7 +786,24 @@ service cloud.firestore {
         // #380 (revisión r2, CRÍTICO): a fabricated create must not arrive
         // with credit either — cancellation would launder it into real,
         // spendable saldo a favor. Same deny-list discipline as money.
-        && !request.resource.data.keys().hasAny(['creditAppliedCents', 'creditConsumedCents', 'creditLedger']);
+        && !request.resource.data.keys().hasAny(['creditAppliedCents', 'creditConsumedCents', 'creditLedger'])
+        // #772: a folio may ONLY be born from the creating transaction —
+        // well-formed prefix + a sequence number inside the store's ISSUED
+        // series (the paired stores/{storeId} update in the same transaction
+        // bumps the counter by exactly +1). An upper bound, not equality:
+        // under contention the retried transaction commits a read that is one
+        // step behind the counter, and an exact match would turn that retry
+        // into a fatal PERMISSION_DENIED instead of a retry. Consequence
+        // (documented residual): a raw-SDK member could reuse an ALREADY
+        // consumed number; forging numbers beyond the series, skipping,
+        // rewinding the counter and editing a folio are all denied.
+        && (!('folioSeq' in request.resource.data)
+            || (request.resource.data.folioSeq is int
+                && request.resource.data.folioSeq >= 1
+                && request.resource.data.folioSeq
+                  <= get(/databases/$(database)/documents/stores/$(request.resource.data.storeId)).data.get('orderFolioSeq', 1)
+                && request.resource.data.get('folioPrefix', '') is string
+                && request.resource.data.folioPrefix.matches('[A-Z0-9]{1,8}')));
       allow update: if canOperateStore(resource.data.storeId)
         && canOperateStore(request.resource.data.storeId)
         && resource.data.storeId == request.resource.data.storeId
@@ -792,6 +819,12 @@ service cloud.firestore {
         // saves keep working.
         && !request.resource.data.diff(resource.data).affectedKeys()
           .hasAny(['creditAppliedCents', 'creditConsumedCents', 'creditLedger'])
+        // #772: the folio identity is stamped once at creation and is never
+        // editable — any change (including removal) from a client SDK is
+        // denied. Verbatim carries (unchanged keys) keep ordinary saves
+        // working.
+        && !request.resource.data.diff(resource.data).affectedKeys()
+          .hasAny(['folioPrefix', 'folioSeq'])
         && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision'])
             || validMoneyUpdate(id, resource.data, request.resource.data))
         // #218: legacy deposit cannot rise after receipts, and is frozen once

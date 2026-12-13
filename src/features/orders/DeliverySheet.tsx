@@ -4,7 +4,7 @@ import { Badge, Button, Dialog, Money, Sheet, StatRow, TextField, useToast } fro
 import { useStore } from "../../app/StoreProvider";
 import { pendingDeliveries, pendingDeliveryPieces, deliveryValidationError } from "../../lib/deliveries";
 import { stockDimensionKey } from "../../lib/inventory";
-import { orderItems, orderReference, orderTotals } from "../../lib/orders";
+import { orderFolioLabel, orderItems, orderTotals } from "../../lib/orders";
 import { variantHasSizes } from "../../lib/variants";
 import { todayIso, formatDate } from "../../lib/dates";
 import { uid } from "../../lib/ids";
@@ -115,7 +115,7 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
     <Sheet
       open={open}
       onClose={onClose}
-      title={order.convertedToPointId ? "Historial de entregas" : `Entrega del pedido #${orderReference(order.id)} · ${customerName}`}
+      title={order.convertedToPointId ? "Historial de entregas" : `Entrega del pedido #${orderFolioLabel(order)} · ${customerName}`}
     >
       <div className="space-y-4">
         <div className="grid grid-cols-3 gap-3">

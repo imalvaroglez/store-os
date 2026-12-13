@@ -40,7 +40,7 @@ import { cdmxToday } from "../../lib/monthlyClose";
 import { landScrollTop, useListRestore } from "../../lib/listRestore";
 import { loadClosesForStore, PointCommissionRefusal } from "../../app/firebase/firestoreData";
 import { formatDate, todayIso } from "../../lib/dates";
-import { orderItems, orderTotals } from "../../lib/orders";
+import { orderFolioLabel, orderItems, orderTotals } from "../../lib/orders";
 import { formatMoneyExact, moneyToCents, parseAmount } from "../../lib/money";
 import { orderAmountCents } from "../../lib/orderMoney";
 import { pointCutSettlement } from "../../lib/pointSettlement";
@@ -119,7 +119,6 @@ function pointCutDueCents(cut: PointOperation, operations: PointOperation[]): nu
   return settlement?.dueCents ?? null;
 }
 import { uid } from "../../lib/ids";
-import { orderReference } from "../../lib/orders";
 import { commissionFromPercent, commissionPercentText, correctionRate, sameCommissionRate, storedCommissionRate } from "../../lib/pointCutCommission";
 import { corteHistoryPeriods, visibleCortes } from "../../lib/pointCutHistory";
 import {
@@ -1015,7 +1014,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         (o) =>
           needle === "" ||
           (o.customerName ?? "").toLowerCase().includes(needle) ||
-          orderReference(o.id).toLowerCase().includes(needle)
+          orderFolioLabel(o).toLowerCase().includes(needle)
       )
       .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
   }, [surtidoOrder, openPoint, state.orders, storeId, orderQuery]);
@@ -2276,7 +2275,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   }}
                 >
                   <span className="font-medium text-on-surface">
-                    {orderReference(order.id)} · {order.customerName ?? "clienta"}
+                    {orderFolioLabel(order)} · {order.customerName ?? "clienta"}
                   </span>
                   <span className="text-xs text-on-surface-soft">
                     {check.canConvert
@@ -2316,7 +2315,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               </p>
             ) : null}
             <p className="text-sm text-on-surface-soft">
-              Destino: <span className="font-semibold text-on-surface">{openPoint.name}</span> · pedido {orderReference(surtidoOrder.id)}.
+              Destino: <span className="font-semibold text-on-surface">{openPoint.name}</span> · pedido {orderFolioLabel(surtidoOrder)}.
               La reserva deja de contar como comprometida; el saldo del pedido y sus cobros se conservan. El almacén no vuelve a descontar.
             </p>
             {/* #568 (PO 28-nov): the delivered-pieces scenario — reconcile the

@@ -17,7 +17,7 @@ import {
   TextField,
   useToast,
 } from "../../design-system";
-import { orderItems, orderReference } from "../../lib/orders";
+import { orderFolioLabel, orderItems } from "../../lib/orders";
 import { formatDate } from "../../lib/dates";
 import { uid } from "../../lib/ids";
 import { orderAmountCents } from "../../lib/orderMoney";
@@ -124,7 +124,7 @@ export function IncidentSheet({ order, open, onClose, onEditOrder }: { order: Or
       // tarjeta). Un clic en la zona del botón de una tarjeta vecina — posible
       // cuando una cancelada es más corta y el pulso busca la vieja posición —
       // debe verse de inmediato, antes de tocar dinero o crédito.
-      title={`Incidencia del pedido #${orderReference(order.id)} · ${order.customerName || customer?.name || "Sin cliente"}`}
+      title={`Incidencia del pedido #${orderFolioLabel(order)} · ${order.customerName || customer?.name || "Sin cliente"}`}
     >
       <div className="space-y-4">
         {incidents.length === 0 && !order.convertedToPointId && (

@@ -16,7 +16,7 @@ import { monthRanking, currentMonth } from "../../lib/resellerRanking";
 import { stockAlertLevel, stockAlertText } from "../../lib/inventory";
 import { orderProfitBreakdown } from "../../lib/saleProfit";
 import { moneyToCents } from "../../lib/money";
-import { effectiveOrderStatus, orderCountsTowardToPay, orderItems, orderReference, orderTotals } from "../../lib/orders";
+import { effectiveOrderStatus, orderCountsTowardToPay, orderFolioLabel, orderItems, orderTotals } from "../../lib/orders";
 import { setReturnOrigin } from "../../lib/returnOrigin";
 import { StaleOrderError } from "../../app/firebase/firestoreData";
 import { iconicStatus } from "../../lib/iconic";
@@ -255,7 +255,7 @@ export function HomeScreen() {
                         </span>
                         {/* The folio is the app's order identity (#XXXXXX). */}
                         <span className="block text-xs text-ink-soft truncate">
-                          #{orderReference(o.id)} · {customer?.name ?? "—"} · {ORDER_STATUS_LABELS[status]}
+                          #{orderFolioLabel(o)} · {customer?.name ?? "—"} · {ORDER_STATUS_LABELS[status]}
                         </span>
                       </span>
                     </Button>

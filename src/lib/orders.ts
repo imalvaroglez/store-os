@@ -166,6 +166,38 @@ export function orderReference(id: string): string {
   return id.replace(/[^a-zA-Z0-9]/g, "").slice(-6).toUpperCase() || id.slice(-6).toUpperCase();
 }
 
+/** #772: fallback folio prefix when the store has no skuPrefix set. */
+export const DEFAULT_ORDER_FOLIO_PREFIX = "SO";
+
+/** #772: UPPERCASE A-Z0-9, 1–8 chars, no accents — same shape the SKU prefix
+ * normalizer produces, kept local so orders.ts stays dependency-free. */
+export function normalizeOrderFolioPrefix(raw: string | undefined): string {
+  return (raw ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, 8);
+}
+
+export type OrderFolioSource = Pick<Order, "id"> & Partial<Pick<Order, "folioPrefix" | "folioSeq">>;
+
+/**
+ * #772: the ONE canonical folio the operator reads. New orders carry a
+ * store-scoped sequential folio (`PREFIX-000001`); legacy orders keep the
+ * derived reference suffix — same function, so every screen coincides.
+ * The document id remains the only navigation identity.
+ */
+export function orderFolioLabel(order: OrderFolioSource): string {
+  const prefix = typeof order.folioPrefix === "string" ? order.folioPrefix : "";
+  if (prefix && typeof order.folioSeq === "number" && Number.isSafeInteger(order.folioSeq) && order.folioSeq > 0) {
+    return `${prefix}-${String(order.folioSeq).padStart(6, "0")}`;
+  }
+  return orderReference(order.id);
+}
+
+/** #772: folio for an id-only reference when the order collection is in
+ * scope; falls back to the derived suffix (never blocks a read). */
+export function orderFolioLabelById(orders: readonly Order[] | undefined, id: string): string {
+  const found = orders?.find((order) => order.id === id);
+  return found ? orderFolioLabel(found) : orderReference(id);
+}
+
 export function orderStatusIsOpen(status: OrderStatus | undefined): boolean {
   return status === "asked" || status === "quoted" || status === "confirmed" || status === "preparing" || status === "ready";
 }
@@ -313,6 +345,10 @@ export function migrateOrder(rawOrder: unknown, now = new Date().toISOString()):
     // #524: the point-of-sale conversion link is order evidence — losing it
     // on migration resurrected converted orders as collectible after reload.
     ...(typeof raw.convertedToPointId === "string" && raw.convertedToPointId ? { convertedToPointId: raw.convertedToPointId } : {}),
+    // #772: the folio identity is stamped once at creation — carried
+    // verbatim when well-formed, never repaired or invented here.
+    ...(typeof raw.folioPrefix === "string" && raw.folioPrefix ? { folioPrefix: raw.folioPrefix } : {}),
+    ...(typeof raw.folioSeq === "number" && Number.isSafeInteger(raw.folioSeq) && raw.folioSeq > 0 ? { folioSeq: raw.folioSeq } : {}),
     items,
     // v1 advanced to status='paid' without ever raising deposit; a migrated
     // collected sale must not show a phantom balance ("Falta cobrar").
