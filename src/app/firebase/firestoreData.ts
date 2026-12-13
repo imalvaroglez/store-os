@@ -51,7 +51,7 @@ import { linkDocId, normalizeSupplierCode, type SupplierProductLink } from "../.
 import { variantEffectivePrice } from "../../lib/variantPrice";
 import { effectivePurchaseStatus, recalcPurchaseStatus, type PurchaseExpense } from "../../types";
 import { todayIso } from "../../lib/dates";
-import { creditFieldCents, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
+import { applyCommercialDateEdit, creditFieldCents, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
 import { rulesSignature } from "../../lib/pricingRules";
 import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../features/orders/installments";
 import { DeliveryEvidenceError, deliveryEvidenceError, deliveryValidationError, orderFullyDelivered } from "../../lib/deliveries";
@@ -639,6 +639,59 @@ export async function authorizeProfitDistribution(
 ): Promise<{ id: string }> {
   const { storeId, period, closeId, intentId, authorizedAmountCents, split } = doc_;
   return authorizeProfitDistributionTrusted({ storeId, period, closeId, intentId, authorizedAmountCents, split });
+}
+
+/** #773: the commercial date cannot move into (or out of) a period with an
+ * authorized close. Spanish + actionable by PO design: the barrier is the
+ * close, never an arbitrary time window; corrections after a close go through
+ * the versioned adjustment path (#202). */
+export function commercialDatePeriodClosedError(period: string): Error {
+  const error = new Error(
+    `El periodo ${period} ya tiene un cierre autorizado: la fecha comercial no puede editarse ahí. Usa un ajuste posterior al cierre.`,
+  );
+  error.name = "CommercialDatePeriodClosed";
+  return error;
+}
+
+/**
+ * #773 (fin:F3): edit an order's COMMERCIAL date with its mandatory audit
+ * entry. The technical createdAt, deliveries and payments are untouched, and
+ * the monthly close never reads the commercial date (sales recognition keeps
+ * the approved effective-date rule). Fail-closed: if either the old or the
+ * new date's period has an authorized close, the edit refuses before any
+ * write; inside the transaction the rules enforce the signed, consistent
+ * ledger append (a concurrent edit that landed in between is rejected by the
+ * from-mismatch, never silently overwritten). */
+export async function editOrderCommercialDate(
+  user: AppUser,
+  orderId: string,
+  to: string,
+  reason: string,
+): Promise<Order> {
+  const { db } = getFirebase();
+  const orderRef = doc(db, "orders", orderId);
+  const snap = await getDoc(orderRef);
+  if (!snap.exists()) throw new Error("El pedido no existe.");
+  const current = migrateOrder({ ...snap.data(), id: orderId });
+  const periods = Array.from(new Set(
+    [current.commercialDate?.slice(0, 7), to.slice(0, 7)].filter((p): p is string => !!p)
+  ));
+  for (const period of periods) {
+    const close = await loadLatestClose(current.storeId, period, true);
+    if (close) throw commercialDatePeriodClosedError(period);
+  }
+  return runTransaction(db, async (tx) => {
+    const fresh = await tx.get(orderRef);
+    if (!fresh.exists()) throw new Error("El pedido no existe.");
+    const order = migrateOrder({ ...fresh.data(), id: orderId });
+    const edited = applyCommercialDateEdit(order, { to, reason, by: user.uid });
+    await tx.update(orderRef, {
+      commercialDate: edited.commercialDate,
+      commercialDateEdits: edited.commercialDateEdits,
+      updatedAt: new Date().toISOString(),
+    });
+    return edited;
+  });
 }
 
 /** #458: read the latest AUTHORIZED close snapshot for a period (if any). */

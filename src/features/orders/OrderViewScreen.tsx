@@ -4,6 +4,7 @@ import { useStore } from "../../app/StoreProvider";
 import { navigate } from "../../lib/router";
 import { setReturnOrigin, takeReturnOrigin } from "../../lib/returnOrigin";
 import { OrderCard } from "./OrderCard";
+import { CommercialDateCard } from "./CommercialDateCard";
 import { orderReference } from "../../lib/orders";
 
 // #668 — the consultation view: touching an Inicio card OPENS the exact
@@ -48,8 +49,12 @@ export function OrderViewScreen({ orderId }: { orderId: string }) {
       />
       {/* Same card, same rules, same sheets as Pedidos: no duplicated form
           logic (the issue forbids re-implementing the editor). */}
-      <div className="mx-auto max-w-5xl">
+      <div className="mx-auto max-w-5xl space-y-3">
         <OrderCard order={order} onEdit={editOrder} showEditAction={false} />
+        {/* #773: the commercial date lives with its audit trail on the
+            consultation view — edits are explicit, never part of the editor's
+            ordinary save. */}
+        <CommercialDateCard order={order} />
       </div>
     </Screen>
   );

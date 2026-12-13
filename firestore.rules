@@ -700,6 +700,29 @@ service cloud.firestore {
         && entry.get('at', '') is string && entry.get('at', '').size() > 0
         && entry.get('by', '') == request.auth.uid;
     }
+    // #773: the commercial date moves ONLY with one consistent, signed ledger
+    // append (the depositCorrections discipline): the entry's `from` matches
+    // the doc's own previous value (null when
+    // previously absent) — the `to` is the new date, and the caller signs
+    // the motive. A rewritten PREFIX cannot be verified in CEL (same ponytail
+    // as above): the editing transaction carries the trail verbatim and every
+    // other write keeps it deep-equal. The OPEN-PERIOD barrier (never touch a
+    // period with an authorized close) is enforced fail-closed by the editing
+    // transaction reading `closes` before writing; these rules guarantee the
+    // audit shape of every date change that DOES land.
+    function validCommercialDateEdit(before, after) {
+      let prev = before.get('commercialDateEdits', []);
+      let next = after.get('commercialDateEdits', []);
+      let entry = next.size() > 0 ? next[next.size() - 1] : {};
+      let to = after.get('commercialDate', '');
+      return next is list && prev is list && next.size() == prev.size() + 1
+        && to is string && to.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && entry.get('from', null) == before.get('commercialDate', null)
+        && entry.get('to', '') == to
+        && entry.get('reason', '') is string && !entry.get('reason', '').matches('^\\s*$')
+        && entry.get('at', '') is string && entry.get('at', '').size() > 0
+        && entry.get('by', '') == request.auth.uid;
+    }
     // #333: the delivery ledger is strictly append-only. A write touching
     // `deliveries` keeps it VERBATIM identical or appends exactly ONE
     // well-formed event signed by the caller. Structural essentials of the
@@ -823,6 +846,16 @@ service cloud.firestore {
             || request.resource.data.get('deliveries', [])
                 == resource.data.get('deliveries', [])
             || validDeliveryAppend(id, resource.data, request.resource.data))
+        // #773: the commercial date never moves silently — only with exactly
+        // one signed, consistent ledger append — and the ledger itself is
+        // verbatim-carried or appended, never rewritten.
+        && (!request.resource.data.diff(resource.data).affectedKeys()
+            .hasAny(['commercialDate'])
+            || validCommercialDateEdit(resource.data, request.resource.data))
+        && (!('commercialDateEdits' in resource.data) && !('commercialDateEdits' in request.resource.data)
+            || request.resource.data.get('commercialDateEdits', [])
+                == resource.data.get('commercialDateEdits', [])
+            || validCommercialDateEdit(resource.data, request.resource.data))
         // #383: the delivered-with-balance seal only moves with the
         // legitimate transition (see validDeliveredBalanceSeal); the diff
         // short-circuit keeps ordinary edits cheap.

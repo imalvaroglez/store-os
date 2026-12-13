@@ -206,6 +206,8 @@ export function OrderForm({
     restoredDraft?.firstDueDate ?? order.installments?.firstDueDate ?? ""
   );
   const [promisedDate, setPromisedDate] = useState(restoredDraft?.promisedDate ?? order.promisedDate ?? "");
+  // #773: declared once at creation (the field renders only for new orders).
+  const [commercialDate, setCommercialDate] = useState("");
   const [orderStatus, setOrderStatus] = useState<OrderStatus>(
     restoredDraft?.orderStatus ?? effectiveOrderStatus(order)
   );
@@ -234,7 +236,7 @@ export function OrderForm({
   // as the baseline: an untouched editor never (re)writes a draft, so simply
   // opening an order never raises the "recovered draft" banner next time.
   const snapshotDraft = () =>
-    JSON.stringify({ orderUpdatedAt: loadedUpdatedAt.current, orderId: restoredDraft?.orderId ?? order.id, orderCreatedAt: restoredDraft?.orderCreatedAt ?? order.createdAt, expectedRevision: expectedRevision.current, mutationId: mutationId.current, mutationPayload: mutationPayload.current, customerId, customerQuery, lines, deposit, promisedDate, orderStatus, notes, installmentsOn, cuotasText, frequency, firstDueDate });
+    JSON.stringify({ orderUpdatedAt: loadedUpdatedAt.current, orderId: restoredDraft?.orderId ?? order.id, orderCreatedAt: restoredDraft?.orderCreatedAt ?? order.createdAt, expectedRevision: expectedRevision.current, mutationId: mutationId.current, mutationPayload: mutationPayload.current, customerId, customerQuery, lines, deposit, promisedDate, commercialDate, orderStatus, notes, installmentsOn, cuotasText, frequency, firstDueDate });
   const baselineSnapshot = useRef(snapshotDraft());
   const discardedDraft = useRef(false);
   useEffect(() => {
@@ -251,7 +253,7 @@ export function OrderForm({
       savedAt: new Date().toISOString(),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draftKey, customerId, customerQuery, lines, deposit, promisedDate, orderStatus, notes, installmentsOn, cuotasText, frequency, firstDueDate, conflictingDraft]);
+  }, [draftKey, customerId, customerQuery, lines, deposit, promisedDate, commercialDate, orderStatus, notes, installmentsOn, cuotasText, frequency, firstDueDate, conflictingDraft]);
 
   function discardDraft() {
     if (!clearOrderDraft(draftKey)) {
@@ -269,6 +271,7 @@ export function OrderForm({
     setFrequency(order.installments?.frequency ?? "");
     setFirstDueDate(order.installments?.firstDueDate ?? "");
     setPromisedDate(order.promisedDate ?? "");
+    setCommercialDate("");
     setOrderStatus(effectiveOrderStatus(order));
     setNotes(order.notes ?? "");
   }
@@ -865,6 +868,12 @@ export function OrderForm({
       orderStatus,
       paymentStatus: paymentStatusForOrder({ ...order, items: normalizedItems, deposit: paid }),
       ...(promisedDate ? { promisedDate } : {}),
+      // #773: creation declares the commercial date once; later edits go
+      // through the consultation card's audited flow, so the editor only
+      // ever carries the stored evidence verbatim (never drops it).
+      ...(isNew && commercialDate ? { commercialDate } : {}),
+      ...(order.commercialDate && !isNew ? { commercialDate: order.commercialDate } : {}),
+      ...(order.commercialDateEdits?.length && !isNew ? { commercialDateEdits: order.commercialDateEdits } : {}),
       ...(notes.trim() ? { notes: notes.trim() } : {}),
       // #165: the plan + its one-shot reservation mark + edit evidence travel
       // with the order; dropping them on edit would un-reserve by accident.
@@ -1391,6 +1400,9 @@ export function OrderForm({
           />
         )}
         <TextField label="Fecha prometida" type="date" value={promisedDate} onChange={(event) => setPromisedDate(event.target.value)} />
+        {isNew && (
+          <TextField label="Fecha comercial (opcional)" type="date" value={commercialDate} onChange={(event) => setCommercialDate(event.target.value)} hint="La fecha con la que operó la venta, si se capturó después." />
+        )}
       </div>
       {hasPaymentEvidence &&
         order.inheritedDepositMaterialized !== true &&

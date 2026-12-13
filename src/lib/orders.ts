@@ -1,4 +1,4 @@
-import type { InstallmentFrequency, Order, OrderCreditLedgerEntry, OrderDelivery, OrderDeliveryLine, OrderIncident, OrderItem, OrderSaleExpense, OrderStatus, PaymentStatus, PriceTierDef } from "../types";
+import type { InstallmentFrequency, Order, OrderCommercialDateEdit, OrderCreditLedgerEntry, OrderDelivery, OrderDeliveryLine, OrderIncident, OrderItem, OrderSaleExpense, OrderStatus, PaymentStatus, PriceTierDef } from "../types";
 import { CURRENT_ORDER_SCHEMA_VERSION } from "../types";
 import { incidentsRefundCommittedCents, incidentsSaleAdjustmentCents } from "./orderMoney";
 import { formatMoney } from "./money";
@@ -264,6 +264,62 @@ function isWellFormedSaleExpense(entry: unknown): entry is OrderSaleExpense {
     && typeof charge.at === "string" && typeof charge.by === "string";
 }
 
+// #773 — commercial date (audited edit of the order's declared local date).
+
+/** A real local calendar date in the store's convention: YYYY-MM-DD that
+ * round-trips through Date (rejects 2026-02-31, 2026-13-01, garbage). */
+export function isValidCommercialDate(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [y, m, d] = value.split("-").map(Number);
+  const utc = new Date(Date.UTC(y, m - 1, d));
+  return utc.getUTCFullYear() === y && utc.getUTCMonth() === m - 1 && utc.getUTCDate() === d;
+}
+
+/** A ledger entry is carried verbatim only when well-formed (the migration
+ * never repairs or invents audit evidence). */
+function isWellFormedCommercialDateEdit(entry: unknown): entry is OrderCommercialDateEdit {
+  const edit = entry as Partial<OrderCommercialDateEdit> & Record<string, unknown>;
+  return (edit.from === null || isValidCommercialDate(edit.from))
+    && isValidCommercialDate(edit.to)
+    && typeof edit.reason === "string" && !!edit.reason.trim()
+    && typeof edit.by === "string" && !!edit.by
+    && typeof edit.at === "string" && !!edit.at;
+}
+
+export type CommercialDateEditInput = {
+  /** New commercial date (YYYY-MM-DD, required — clearing is not an edit). */
+  to: string;
+  /** Mandatory operator motive, preserved verbatim in the ledger. */
+  reason: string;
+  by: string;
+  at?: string;
+};
+
+/** #773: apply ONE audited commercial-date edit. Pure: validates the input
+ * (real calendar date, different from the current value, non-empty motive)
+ * and returns the order with the new date and exactly one appended ledger
+ * entry (`from` = previous value or null when previously absent). Throws
+ * `Error` on any invalid input — the caller surfaces it, never a silent no-op. */
+export function applyCommercialDateEdit(order: Order, input: CommercialDateEditInput): Order {
+  const reason = input.reason.trim();
+  if (!isValidCommercialDate(input.to)) throw new Error("La fecha comercial debe ser una fecha válida YYYY-MM-DD.");
+  if (reason.length < 3) throw new Error("El motivo de la corrección es obligatorio.");
+  const from = order.commercialDate ?? null;
+  if (input.to === from) throw new Error("La fecha comercial es igual a la registrada.");
+  const entry: OrderCommercialDateEdit = {
+    from,
+    to: input.to,
+    reason,
+    by: input.by,
+    at: input.at ?? new Date().toISOString(),
+  };
+  return {
+    ...order,
+    commercialDate: input.to,
+    commercialDateEdits: [...(order.commercialDateEdits ?? []), entry],
+  };
+}
+
 /** #203: an incident is carried verbatim only when well-formed. */
 function isWellFormedIncident(entry: unknown): entry is OrderIncident {
   const incident = entry as Record<string, unknown>;
@@ -361,6 +417,11 @@ export function migrateOrder(rawOrder: unknown, now = new Date().toISOString()):
     // carried verbatim, never rebuilt or dropped.
     ...(Array.isArray(raw.saleExpenses) && raw.saleExpenses.length > 0
       ? { saleExpenses: raw.saleExpenses.filter(isWellFormedSaleExpense) } : {}),
+    // #773: the declared commercial date and its audit trail are evidence —
+    // carried verbatim when well-formed, never repaired or invented.
+    ...(isValidCommercialDate(raw.commercialDate) ? { commercialDate: raw.commercialDate } : {}),
+    ...(Array.isArray(raw.commercialDateEdits) && raw.commercialDateEdits.some(isWellFormedCommercialDateEdit)
+      ? { commercialDateEdits: raw.commercialDateEdits.filter(isWellFormedCommercialDateEdit) } : {}),
     schemaVersion: CURRENT_ORDER_SCHEMA_VERSION,
     createdAt: typeof raw.createdAt === "string" ? raw.createdAt : now,
     updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : now,
