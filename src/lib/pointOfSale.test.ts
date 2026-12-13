@@ -907,26 +907,30 @@ describe("#605 (H2): presupuesto de escrituras por transacción", () => {
       unitCostCents: 5000, createdAt: NOW,
     }));
 
-  it("un corte que toca 496 entregas cabe (496 + 4 fijas = 500 escrituras)", () => {
-    const plan = planCorte(lots(496), [{ productId: "p1", markedPriceCents: 10000, soldQty: 496 }], [], 0.2);
+  // #670: every point operation also stamps the point's shared revision
+  // (+1 fixed write), so the per-corte entry ceiling drops one.
+  it("un corte que toca 494 entregas cabe (494 + 6 fijas = 500 escrituras)", () => {
+    const plan = planCorte(lots(494), [{ productId: "p1", markedPriceCents: 10000, soldQty: 494 }], [], 0.2);
     expect(plan.errors).toEqual([]);
   });
 
-  it("un corte que toca 497 entregas se rechaza: Firestore admite 500 escrituras por transacción", () => {
-    const plan = planCorte(lots(497), [{ productId: "p1", markedPriceCents: 10000, soldQty: 497 }], [], 0.2);
-    expect(plan.errors[0]).toMatch(/497 entregas distintas.*496.*partes más pequeñas/);
+  it("un corte que toca 495 entregas se rechaza: Firestore admite 500 escrituras por transacción", () => {
+    const plan = planCorte(lots(495), [{ productId: "p1", markedPriceCents: 10000, soldQty: 495 }], [], 0.2);
+    expect(plan.errors[0]).toMatch(/495 entregas distintas.*494.*partes más pequeñas/);
   });
 
-  it("un retiro de 249 productos con una entrada cada uno cabe (249 + 249 + 1 = 499)", () => {
+  it("un retiro de 249 productos con una entrada cada uno cabe (249 + 249 + 2 = 500)", () => {
     expect(withdrawTooLarge(249, 249)).toBe(false);
-  });
+  })
 
-  it("un retiro de 250 productos con una entrada cada uno no cabe (250 + 250 + 1 = 501)", () => {
+  it("un retiro de 250 productos con una entrada cada uno no cabe (250 + 250 + 2 = 502)", () => {
+    expect(withdrawTooLarge(249, 250)).toBe(true);
     expect(withdrawTooLarge(250, 250)).toBe(true);
   });
 
-  it("un surtido con 249 productos y 250 entregas cabe; agregar otro producto rebasa las 500 escrituras", () => {
-    expect(stockTooLarge(249, 250)).toBe(false);
+  it("un surtido con 249 productos y 249 entregas cabe (249+249+2=500); una entrega más rebasa las 500 escrituras", () => {
+    expect(stockTooLarge(249, 249)).toBe(false);
+    expect(stockTooLarge(249, 250)).toBe(true);
     expect(stockTooLarge(250, 250)).toBe(true);
   });
 });

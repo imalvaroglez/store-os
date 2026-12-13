@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./guarded-test";
 import { servePreview } from "./refresh-server";
 import { hideEmulatorBanner, loginAsFirstAdmin, openCatalog, switchToStore, writeEmulatorDoc } from "./helpers";
 

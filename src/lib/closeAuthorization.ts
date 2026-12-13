@@ -15,7 +15,14 @@ export type ExistingClose = {
   version: number;
   authorizedByUid: string;
   authorizedAt: string;
-  totals: { operatingResultCents?: number };
+  totals: {
+    salesCents?: number;
+    costCents?: number;
+    expensesCents?: number;
+    operatingResultCents?: number;
+    collectionsCents?: number;
+  };
+  coverageComplete?: boolean;
 };
 
 export type CloseStatus = {

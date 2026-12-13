@@ -30,7 +30,10 @@ import {
   where,
   writeBatch,
 } from "firebase/firestore";
+import { httpsCallable } from "firebase/functions";
 import { getFirebase } from "./config";
+import { functionsInstance } from "./functions";
+import { refundCancelledOrderTrusted } from "./cancelledRefund";
 import {
   colorLevelLineMoves,
   combinationReservationDeltasForOrderChange,
@@ -70,12 +73,13 @@ import { linkDocId, normalizeSupplierCode, type SupplierProductLink } from "../.
 import { variantEffectivePrice } from "../../lib/variantPrice";
 import { effectivePurchaseStatus, recalcPurchaseStatus, type PurchaseExpense } from "../../types";
 import { todayIso } from "../../lib/dates";
-import { creditFieldCents, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
+import { uid } from "../../lib/ids";
+import { applyCommercialDateEdit, creditFieldCents, DEFAULT_ORDER_FOLIO_PREFIX, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, normalizeOrderFolioPrefix, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
 import { rulesSignature } from "../../lib/pricingRules";
 import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../features/orders/installments";
 import { DeliveryEvidenceError, deliveryEvidenceError, deliveryValidationError, orderFullyDelivered } from "../../lib/deliveries";
 import { buildManualPriceEvents, priceChangeEvent, type PriceChangeEvent, type RuleChangeEvent } from "../../lib/priceDiagnostics";
-import { buildCloseSnapshot, CloseSourcesConflict, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
+import { buildCloseSnapshot, CloseSourcesConflict, closeDocId, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
 import { cdmxToday, paymentDateConfirmationDocId, type HistoricalFinancialAdjustment, type UndatedPaymentDateConfirmation } from "../../lib/monthlyClose";
 import { validPeriod, type SettlementCloseEvidence } from "../../lib/orderSettlement";
 import type { ProfitDistributionDoc } from "../../lib/profitDistribution";
@@ -89,13 +93,13 @@ import {
 } from "../../features/orders/payments";
 import { incidentsRefundCommittedCents, incidentsSaleAdjustmentCents, orderAmountCents } from "../../lib/orderMoney";
 import { normalizeEmail, type AppUser } from "./auth";
-import type { AppState, Store, Storefront, Product, ProductVariant, VariantSize, Order, Category, Purchase, OrderPayment, OrderCreditLedgerEntry, LooseExpense, ExpenseAssignment, OrderSaleExpense, SupplyConsumption, StorePackaging, PricingRulesConfig, PricingRule, OrderDelivery, CardPayment, StoreFinancials, PointOfSale } from "../../types";
+import type { AppState, Store, Storefront, Product, ProductVariant, VariantSize, Order, Category, Purchase, OrderPayment, OrderCreditLedgerEntry, LooseExpense, ExpenseAssignment, OrderSaleExpense, SupplyConsumption, StorePackaging, PricingRulesConfig, PricingRule, OrderDelivery, CardPayment, OwnerLedgerEvent, StoreFinancials, PointOfSale } from "../../types";
 import { applyCreditTrusted, releaseCreditTrusted } from "./creditFunctions";
 import { convertOrderTrusted, type ConvertOrderResult } from "./pointFunctions";
 import { authorizeProfitDistributionTrusted, type AuthorizeProfitDistributionInput } from "./profitDistributionFunctions";
 import { IncidentEvidenceError, agreedSolutionStuckReason, incidentEvidenceError, incidentState } from "../../features/orders/incidents";
 import { reconcileIncidentMoney, restitutionReleasedCents } from "../../features/orders/incidentMoney";
-import type { OrderIncident, OrderIncidentEvent, RankingConfirmation, PointEntry, PointOperation } from "../../types";
+import type { OrderIncident, OrderIncidentEvent, OrderIncidentEventRecord, RankingConfirmation, PointEntry, PointOperation } from "../../types";
 import { formatMoneyExact, publicPrice } from "../../lib/money";
 import { tiersForStore, defaultTier } from "../../lib/pricing";
 import { sameCommissionRate, storedCommissionRate, type CommissionFraction } from "../../lib/pointCutCommission";
@@ -111,6 +115,15 @@ export class PublicCatalogProjectionError extends Error {
     this.name = "PublicCatalogProjectionError";
     this.originalError = cause;
   }
+}
+
+function incidentEventRows(order: Record<string, unknown>, incidents: OrderIncident[]): OrderIncidentEventRecord[] {
+  if (Array.isArray(order.incidentEvents)) return order.incidentEvents as OrderIncidentEventRecord[];
+  return incidents.flatMap((incident) => (incident.events ?? []).map((event) => ({ incidentId: incident.id, event })));
+}
+
+function incidentTermsOnly(incidents: OrderIncident[]): Array<Omit<OrderIncident, "events">> {
+  return incidents.map(({ events: _events, ...terms }) => terms);
 }
 
 // Cloud data adapter. The cloud analog of lib/storage.ts: the StoreProvider talks
@@ -290,7 +303,7 @@ export function stripUndefined(value: unknown): unknown {
 
 export function projectAdminStore(store: { id: string } & Record<string, unknown>) {
   const out: Record<string, unknown> = { storeId: store.id };
-  for (const key of ["name", "slug", "type", "ownerUid", "memberUids", "createdAt", "updatedAt"] as const) {
+  for (const key of ["name", "slug", "type", "ownerUid", "memberUids", "createdAt", "updatedAt", "ownerLedgerCounterpartyIds"] as const) {
     if (store[key] !== undefined) out[key] = store[key];
   }
   // Defaults only when the caller passed membership (a full store object):
@@ -660,6 +673,89 @@ export async function authorizeProfitDistribution(
   return authorizeProfitDistributionTrusted({ storeId, period, closeId, intentId, authorizedAmountCents, split });
 }
 
+/** #773: the commercial date cannot move into (or out of) a period with an
+ * authorized close. Spanish + actionable by PO design: the barrier is the
+ * close, never an arbitrary time window; corrections after a close go through
+ * the versioned adjustment path (#202). */
+export function commercialDatePeriodClosedError(period: string): Error {
+  const error = new Error(
+    `El periodo ${period} ya tiene un cierre autorizado: la fecha comercial no puede editarse ahí. Usa un ajuste posterior al cierre.`,
+  );
+  error.name = "CommercialDatePeriodClosed";
+  return error;
+}
+
+/**
+ * #773 (fin:F3): edit an order's COMMERCIAL date with its mandatory audit
+ * entry. The technical createdAt, deliveries and payments are untouched, and
+ * the monthly close never reads the commercial date (sales recognition keeps
+ * the approved effective-date rule). Fail-closed: if either the old or the
+ * new date's period has an authorized close, the edit refuses before any
+ * write; inside the transaction the rules enforce the signed, consistent
+ * ledger append (a concurrent edit that landed in between is rejected by the
+ * from-mismatch, never silently overwritten). */
+export async function editOrderCommercialDate(
+  user: AppUser,
+  orderId: string,
+  to: string,
+  reason: string,
+): Promise<Order> {
+  const { db } = getFirebase();
+  const orderRef = doc(db, "orders", orderId);
+  const at = new Date().toISOString();
+  const mutationId = uid("commercial-date-");
+  // B1 (devolución Testing): the open-period barrier is verified INSIDE the
+  // transaction against the fresh snapshot — an authorized close landing
+  // between the read and the commit aborts the edit, and a concurrent
+  // commercial-date change is caught by the from-mismatch, never by stale
+  // pre-tx periods.
+  return runTransaction(db, async (tx) => {
+    const fresh = await tx.get(orderRef);
+    if (!fresh.exists()) throw new Error("El pedido no existe.");
+    const order = migrateOrder({ ...fresh.data(), id: orderId });
+    const periods = Array.from(new Set(
+      [order.commercialDate?.slice(0, 7), to.slice(0, 7)].filter((p): p is string => !!p)
+    ));
+    for (const period of periods) {
+      // B1: the barrier reads INSIDE the transaction. The web SDK's
+      // Transaction.get only accepts DocumentReferences (no queries), so the
+      // deterministic close-doc id makes the exact doc readable: any version
+      // is an authorized close (state: "closed" by construction — same
+      // semantics as loadLatestClose). Versions start at 1 and retrying the
+      // same intent keeps the same id; a doc that appears between read and
+      // commit aborts the transaction and the edit lands nowhere.
+      // period is "YYYY-MM"; closeDocId expects {year, month}. Retry of
+      // the same intent keeps the same id and versions are contiguous from
+      // 1, so scanning a FIXED 12-version horizon covers every snapshot the
+      // store can have — a large scan trips the emulator's 1000-expression
+      // CEL cap.
+      const [year, month] = period.split("-").map(Number);
+      const ids = Array.from({ length: 12 }, (_, i) => closeDocId(order.storeId, { year, month }, 12 - i));
+      for (const id of ids) {
+        const closeSnap = await tx.get(doc(db, "closes", id));
+        if (closeSnap.exists()) throw commercialDatePeriodClosedError(period);
+      }
+    }
+    const edited = applyCommercialDateEdit(order, { to, reason, by: user.uid, at });
+    // B4 (devolución Testing): bump the business revision so the canonical
+    // doc wins reconcileOrderPayments — without this the screen keeps the
+    // previous date/history until a reload and a retry looks like "equal".
+    const withRevision: Order = {
+      ...edited,
+      revision: (order.revision ?? 0) + 1,
+      lastMutationId: mutationId,
+    };
+    await tx.update(orderRef, {
+      commercialDate: edited.commercialDate,
+      commercialDateEdits: edited.commercialDateEdits,
+      revision: withRevision.revision,
+      lastMutationId: mutationId,
+      updatedAt: at,
+    });
+    return withRevision;
+  });
+}
+
 /** #458: read the latest AUTHORIZED close snapshot for a period (if any). */
 export async function loadLatestClose(
   storeId: string,
@@ -737,6 +833,36 @@ export async function updatePointCommission(
       updatedAt,
     });
     return { ...(current.data() as Omit<PointOfSale, "id">), id: point.id, commissionRate: commission.rate, commissionRateDecimal: commission.decimal, updatedAt };
+  });
+}
+
+/** #670: edit the point's price level — PROSPECTIVE ONLY, the same contract
+ * as the commission edit (#599). Only future surtido proposals read it; the
+ * write touches this one `points` doc and nothing else (no entry, corte or
+ * movement is rewritten, and each existing entry keeps its marked price).
+ * Optimistic on the level the operator saw when the dialog opened. */
+export class PointTierRefusal extends Error {}
+
+export async function updatePointPriceTier(
+  point: Pick<PointOfSale, "id" | "storeId" | "priceTierId">,
+  priceTierId: string,
+): Promise<PointOfSale> {
+  const { db } = getFirebase();
+  const ref = doc(db, "points", point.id);
+  return runTransaction(db, async (tx) => {
+    const current = await tx.get(ref);
+    if (!current.exists() || current.get("storeId") !== point.storeId) {
+      throw new PointTierRefusal("No se encontró este punto. Vuelve a abrirlo para revisar su nivel de precio.");
+    }
+    if (current.get("active") === false) {
+      throw new PointTierRefusal("El punto está desactivado; su configuración se conserva como quedó.");
+    }
+    if ((current.get("priceTierId") ?? null) !== (point.priceTierId ?? null)) {
+      throw new PointTierRefusal("El nivel de precio del punto cambió. Vuelve a abrir la configuración para revisarlo.");
+    }
+    const updatedAt = new Date().toISOString();
+    tx.update(ref, { priceTierId, updatedAt });
+    return { ...(current.data() as Omit<PointOfSale, "id">), id: point.id, priceTierId, updatedAt };
   });
 }
 
@@ -1031,6 +1157,30 @@ export async function loadCardPayments(storeId: string): Promise<CardPayment[]> 
 export async function saveCardPayment(payment: CardPayment): Promise<void> {
   const { db } = getFirebase();
   await setDoc(doc(db, "cardPayments", payment.id), payment);
+}
+
+// ── #652: owner/counterparty receivables and third-party advances ──────────
+
+/** Bounded, on-demand load (no listener): the store's owner ledger events,
+ * oldest economic date first (the receivable reads like its history). */
+export async function loadOwnerLedgerEvents(storeId: string): Promise<OwnerLedgerEvent[]> {
+  const { db } = getFirebase();
+  const snap = await getDocs(query(collection(db, "ownerLedgerEvents"), where("storeId", "==", storeId)));
+  return snap.docs
+    .map((d) => ({ ...(d.data() as OwnerLedgerEvent), id: d.id }))
+    .sort((a, b) => (a.economicDate < b.economicDate ? -1 : a.economicDate > b.economicDate ? 1 : a.id < b.id ? -1 : 1));
+}
+
+/** One confirmed owner/counterparty event — append-only money evidence. The
+ * client-side id is the idempotency key: a retry with the SAME id and content
+ * is a no-op overwrite (the doc never existed differently — rules reject
+ * update/delete, so a replay can only recreate the identical doc); a
+ * different content under the same id must fail closed, which the rules
+ * cannot express — the UI derives from the same pure model, so a collision
+ * surfaces in ownerReceivables() as a rejectedEventId. */
+export async function saveOwnerLedgerEvent(event: OwnerLedgerEvent): Promise<void> {
+  const { db } = getFirebase();
+  await setDoc(doc(db, "ownerLedgerEvents", event.id), event as unknown as Record<string, unknown>);
 }
 
 export async function loadPriceEvents(
@@ -1442,6 +1592,11 @@ export async function saveOrderWithStockTx(
     const next: Order = {
       ...order,
       deposit: depositPinned,
+      // #772: the folio identity is stamped once by the creating transaction
+      // — an ordinary save carries it VERBATIM (a full-document write can
+      // never change or drop it; Firestore rules deny any folio edit too).
+      folioPrefix: typeof docData?.folioPrefix === "string" && docData.folioPrefix ? docData.folioPrefix : undefined,
+      folioSeq: typeof docData?.folioSeq === "number" && Number.isSafeInteger(docData.folioSeq) && (docData.folioSeq as number) > 0 ? docData.folioSeq as number : undefined,
       // A caller can neither erase existing evidence nor invent it on create.
       // Only the canonical doc (or the payment transaction) owns these fields.
       installmentsReservedAt: previous?.installmentsReservedAt,
@@ -1458,9 +1613,17 @@ export async function saveOrderWithStockTx(
       creditAppliedCents: typeof docData?.creditAppliedCents === "number" ? docData.creditAppliedCents : undefined,
       creditConsumedCents: typeof docData?.creditConsumedCents === "number" ? docData.creditConsumedCents : undefined,
       creditLedger: Array.isArray(docData?.creditLedger) ? (docData.creditLedger as Order["creditLedger"]) : undefined,
+      incidentRefundCommittedCents: typeof docData?.incidentRefundCommittedCents === "number"
+        ? docData.incidentRefundCommittedCents : undefined,
+      incidentRefundCommitments: docData?.incidentRefundCommitments
+        && typeof docData.incidentRefundCommitments === "object"
+        && !Array.isArray(docData.incidentRefundCommitments)
+        ? docData.incidentRefundCommitments as Order["incidentRefundCommitments"] : undefined,
       // #203: same verbatim discipline — incidents (append-only evidence on
       // this order) belong to the incident transactions, never to a form save.
       incidents: Array.isArray(docData?.incidents) ? (docData.incidents as Order["incidents"]) : undefined,
+      incidentEvents: Array.isArray(docData?.incidentEvents)
+        ? docData.incidentEvents as Order["incidentEvents"] : undefined,
       // #333: deliveries are append-only evidence owned by registerDeliveryTx;
       // an ordinary save carries them verbatim and can never edit or drop them.
       deliveries: Array.isArray(docData?.deliveries) ? (docData.deliveries as Order["deliveries"]) : undefined,
@@ -1689,6 +1852,25 @@ export async function saveOrderWithStockTx(
       if (!nextSizes) throw new Error("La talla elegida ya no existe en este diseño.");
       variantWrites.set(cDelta.productId, nextSizes);
     }
+    // #772: the folio series is per store and consumed atomically with the
+    // create — the store doc is read inside THIS transaction, the new order
+    // is stamped PREFIX-seq, and the counter advances by exactly one (rules
+    // pin the bump to +1). Edits, replays and legacy docs never re-enter.
+    let folioBump: { storeId: string; seq: number } | null = null;
+    if (!previous) {
+      const storeSnap = await tx.get(doc(db, "stores", order.storeId));
+      if (storeSnap.exists()) {
+        const storeData = storeSnap.data() as Record<string, unknown>;
+        const currentSeq = typeof storeData.orderFolioSeq === "number"
+          && Number.isSafeInteger(storeData.orderFolioSeq) && (storeData.orderFolioSeq as number) > 0
+          ? storeData.orderFolioSeq as number
+          : 1;
+        next.folioPrefix = normalizeOrderFolioPrefix(typeof storeData.skuPrefix === "string" ? storeData.skuPrefix : undefined)
+          || DEFAULT_ORDER_FOLIO_PREFIX;
+        next.folioSeq = currentSeq;
+        folioBump = { storeId: order.storeId, seq: currentSeq + 1 };
+      }
+    }
     const saved = { ...next, revision: (previous?.revision ?? 0) + 1, lastMutationId: mutationId, updatedAt: at };
     // Merge vanished-color releases into the same product-level updates (or
     // add them from the canonically-read value).
@@ -1706,6 +1888,10 @@ export async function saveOrderWithStockTx(
     }
     for (const update of finalUpdates) tx.update(doc(db, "products", update.productId), { quantityOnHand: update.quantityOnHand, updatedAt: at });
     for (const [productId, variants] of variantWrites) tx.update(doc(db, "products", productId), { variants, updatedAt: at });
+    // #772: the folio counter moves in the SAME transaction as the order
+    // create — a retry re-reads the store doc, so the series never skips or
+    // double-issues.
+    if (folioBump) tx.update(doc(db, "stores", folioBump.storeId), { orderFolioSeq: folioBump.seq, updatedAt: at });
     const { id, ...data } = saved;
     tx.set(orderRef, stripUndefined(data) as Record<string, unknown>, { merge: false });
     // #124/H1-twin: the caller reconciles in-memory state and republishes the
@@ -1719,6 +1905,13 @@ export async function saveOrderWithStockTx(
 }
 
 export type OrderPaymentsResult = { payments: OrderPayment[]; order: Order };
+
+export class CancelledRefundRequiresTrustedPathError extends Error {
+  constructor() {
+    super("Esta devolución requiere validación segura antes de registrarse.");
+    this.name = "CancelledRefundRequiresTrustedPathError";
+  }
+}
 
 /** Bracket server receipt details with a stable parent version, never cached success. */
 export async function fetchOrderPayments(orderId: string): Promise<OrderPaymentsResult> {
@@ -1785,7 +1978,7 @@ export async function registerOrderPaymentTx(
     if (existing.exists()) {
       const receipt = existing.data() as OrderPayment;
       if (receipt.amount !== payment.amount || receipt.kind !== payment.kind || receipt.method !== payment.method
-          || (payment.kind === "payment" && receipt.date !== payment.date)
+          || ((payment.kind === "payment" || (payment.kind === "adjustment" && payment.amount < 0)) && receipt.date !== payment.date)
           || (receipt.note ?? "") !== (payment.note ?? "") || receipt.createdBy !== payment.createdBy) {
         throw new Error("Este intento ya tiene otros datos guardados. Revisa los cobros antes de continuar.");
       }
@@ -1801,9 +1994,9 @@ export async function registerOrderPaymentTx(
     if (payment.kind === "payment" && effectiveOrderStatus(order) === "cancelled") {
       throw new Error("Este pedido está cancelado: no se pueden registrar cobros.");
     }
-    // #474 (QA 18-nov): on a CANCELLED order, a refund (negative adjustment) is
-    // the OWNER's call alone. The UI hides the form for members; this is the
-    // authoritative guard for any other client (rules repeat it server-side).
+    // #474 (QA 18-nov): on a CANCELLED order, only the owner or a platform
+    // admin may start a refund. The app boundary then uses the trusted callable
+    // because Firestore rules cannot calculate incident/credit commitments.
     if (payment.kind === "adjustment" && payment.amount < 0 && effectiveOrderStatus(order) === "cancelled") {
       const adminStoreSnap = await tx.get(doc(db, "adminStores", order.storeId));
       const ownerUid = adminStoreSnap.get("ownerUid") as string | undefined;
@@ -1815,6 +2008,10 @@ export async function registerOrderPaymentTx(
       if (ownerUid !== payment.createdBy && !superAdmin) {
         throw new Error("Solo la dueña de la tienda puede registrar la devolución de un pedido cancelado.");
       }
+      // Firestore rules cannot aggregate incident refunds and consumed credit.
+      // Abort this client transaction; the callable repeats authorization and
+      // checks the full ceiling against fresh documents before writing.
+      throw new CancelledRefundRequiresTrustedPathError();
     }
     // Inherited deposit materialization (#123, PO 2026-11-03): only a real
     // payment carries it, and the operator-supplied date/method is required.
@@ -1939,6 +2136,7 @@ export async function registerOrderPaymentTx(
     try {
       return await register();
     } catch (error) {
+      if (error instanceof CancelledRefundRequiresTrustedPathError) throw error;
       // A concurrent first abono can make the immutable reservation/deposit
       // proof stale before the emulator reports ABORTED. Retry PERMISSION_DENIED
       // only when a SERVER read proves that this transaction's parent changed.
@@ -1955,15 +2153,39 @@ export async function registerOrderPaymentTx(
   throw new Error("No se pudo registrar el cobro. Revisa los cobros guardados antes de reintentarlo.");
 }
 
+/** App entry point: cancelled refunds leave the client transaction and use
+ * the trusted callable that can enforce the complete fresh money ceiling. */
+export async function registerOrderPayment(
+  payment: OrderPayment,
+  inherited?: { method: "cash" | "transfer"; date: string },
+): Promise<OrderPaymentsResult> {
+  try {
+    return await registerOrderPaymentTx(payment, inherited);
+  } catch (error) {
+    if (!(error instanceof CancelledRefundRequiresTrustedPathError)) throw error;
+    await refundCancelledOrderTrusted({
+      storeId: payment.storeId,
+      orderId: payment.orderId,
+      paymentId: payment.id,
+      amountCents: -signedAmountCents(payment.amount),
+      method: payment.method as "cash" | "transfer",
+      date: payment.date ?? "",
+      note: payment.note ?? "",
+    });
+    return fetchOrderPayments(payment.orderId);
+  }
+}
+
 /**
  * #455 r5: register the legacy deposit's DATE and METHOD without a new cobro.
  * The "anticipo total al crear" order has nothing left to collect, so no
  * future payment would ever date that money — and the monthly close needs the
  * date to answer "¿cuánto entró de verdad?". Creates the inherited_deposit
  * receipt (operator-supplied date/method, estimated when she does not
- * remember — PO 2026-11-03) and births the accumulator from it, exactly once.
- * The rules accept this shape ONLY here: no accumulator yet, deposit and
- * lastPaymentId untouched, revision +1.
+ * remember — PO 2026-11-03) and adds it to the payment accumulator exactly
+ * once. Existing cobros stay in the accumulator; this receipt adds only the
+ * previously unmaterialized deposit. The rules constrain the transaction to
+ * preserve the deposit and lastPaymentId and bump the revision once.
  */
 export async function materializeInheritedDepositTx(params: {
   orderId: string;
@@ -1981,9 +2203,15 @@ export async function materializeInheritedDepositTx(params: {
     if ((data.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
     // #563: a converted order is history — this transaction is closed for it.
     assertOrderNotConverted(data);
+    const order = migrateOrder({ ...data, id: orderId });
     if (data.inheritedDepositMaterialized === true) throw new Error("El anticipo ya está registrado.");
-    if ("paymentsReceivedCents" in data) {
-      throw new Error("El pedido ya tiene cobros: la fecha del anticipo se registra junto con el siguiente cobro.");
+    const hasAccumulator = Object.prototype.hasOwnProperty.call(data, "paymentsReceivedCents");
+    const previousReceivedCents = hasAccumulator ? data.paymentsReceivedCents : 0;
+    if (typeof previousReceivedCents !== "number" || !Number.isSafeInteger(previousReceivedCents) || previousReceivedCents < 0) {
+      throw new Error("Los cobros del pedido no tienen una precisión válida. Revisa el pedido antes de continuar.");
+    }
+    if (previousReceivedCents > 0 && effectiveOrderStatus(order) !== "cancelled") {
+      throw new Error("El anticipo pendiente debe registrarse junto con el siguiente cobro.");
     }
     const inheritedRef = doc(db, "orders", orderId, "payments", INHERITED_DEPOSIT_PAYMENT_ID);
     const inheritedSnap = await tx.get(inheritedRef);
@@ -1993,9 +2221,14 @@ export async function materializeInheritedDepositTx(params: {
     // returns null when there is nothing to register.
     const record = inheritedDepositRecord(orderId, storeId, deposit, by, input);
     if (!record) throw new Error("Este pedido no tiene un anticipo pendiente de registrar.");
-    tx.set(inheritedRef, stripUndefined({ ...record, amountCents: signedAmountCents(record.amount) }) as Record<string, unknown>);
+    const depositCents = signedAmountCents(record.amount);
+    const receivedCents = previousReceivedCents + depositCents;
+    if (!Number.isSafeInteger(receivedCents)) {
+      throw new Error("El total de cobros excede la precisión admitida.");
+    }
+    tx.set(inheritedRef, stripUndefined({ ...record, amountCents: depositCents }) as Record<string, unknown>);
     tx.update(orderRef, {
-      paymentsReceivedCents: increment(signedAmountCents(record.amount)),
+      paymentsReceivedCents: increment(depositCents),
       inheritedDepositMaterialized: true,
       paymentsRevision: increment(1),
       updatedAt: new Date().toISOString(),
@@ -2103,7 +2336,7 @@ export async function deleteOrderWithStockTx(
     // #203: an order with a confirmed incident still holding quarantined
     // pieces cannot be deleted — the quarantine release lives on this ficha
     // (deleting it would orphan quantityQuarantined forever; review #212 F5).
-    const orderIncidents = Array.isArray(snap.data().incidents) ? (snap.data().incidents as OrderIncident[]) : [];
+    const orderIncidents = migrateOrder({ ...snap.data(), id: orderId }).incidents ?? [];
     if (orderIncidents.some((incident) => {
       // repaired keeps the piece held (not released): it must still block.
       const quarantined = (incident.events ?? []).some((event) => event.kind === "confirmed")
@@ -3917,6 +4150,20 @@ export async function convertProductVariants(params: {
  * `opened` event) atomically. No inventory effect yet: the piece is still
  * with the clienta. Idempotent by incident id.
  */
+async function ensureIncidentCommitmentSnapshot(orderRef: ReturnType<typeof doc>, storeId: string): Promise<void> {
+  const snapshot = await getDocFromServer(orderRef);
+  if (!snapshot.exists()) throw new Error("No se encontró el pedido.");
+  const saved = snapshot.data();
+  if ((saved.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
+  // Check before the Admin callable: it may write the legacy commitment snapshot.
+  assertOrderNotConverted(saved);
+  if (Object.prototype.hasOwnProperty.call(saved, "incidentRefundCommittedCents")) return;
+  await httpsCallable(functionsInstance(), "ensureOrderIncidentCommitmentSnapshot")({
+    orderId: snapshot.id,
+    storeId,
+  });
+}
+
 export async function openIncidentTx(params: {
   orderId: string;
   storeId: string;
@@ -3925,6 +4172,7 @@ export async function openIncidentTx(params: {
   const { db } = getFirebase();
   const { orderId, storeId, incident } = params;
   const orderRef = doc(db, "orders", orderId);
+  await ensureIncidentCommitmentSnapshot(orderRef, storeId);
   return runTransaction(db, async (tx) => {
     const snap = await tx.get(orderRef);
     if (!snap.exists()) throw new Error("No se encontró el pedido.");
@@ -3933,15 +4181,23 @@ export async function openIncidentTx(params: {
     if (data.orderStatus === "cancelled") throw new Error("Un pedido cancelado no admite incidencias.");
     // #563: a converted order's merchandise moves live in the point's cut.
     assertOrderNotConverted(data);
-    const incidents = Array.isArray(data.incidents) ? [...(data.incidents as OrderIncident[])] : [];
+    const migrated = migrateOrder({ ...data, id: orderId });
+    const incidents = incidentTermsOnly(migrated.incidents ?? []);
     if (incidents.some((existing) => existing.id === incident.id)) return migrateOrder({ ...data, id: orderId });
     if (!incident.events?.some((event) => event.kind === "opened")) {
       throw new Error("La incidencia debe abrirse con su evento de registro.");
     }
-    incidents.push(incident);
+    const openingEvent = incident.events.find((event) => event.kind === "opened");
+    if (!openingEvent) throw new Error("La incidencia debe incluir su evento de registro.");
+    const storedIncident = incidentTermsOnly([incident])[0];
+    incidents.push(storedIncident);
+    const incidentEvents = [
+      ...incidentEventRows(data, migrated.incidents ?? []),
+      { incidentId: incident.id, event: openingEvent },
+    ];
     const updatedAt = new Date().toISOString();
-    tx.update(orderRef, { incidents: stripUndefined(incidents), updatedAt });
-    return migrateOrder({ ...data, id: orderId, incidents, updatedAt });
+    tx.update(orderRef, { incidents: stripUndefined(incidents), incidentEvents: stripUndefined(incidentEvents), updatedAt });
+    return migrateOrder({ ...data, id: orderId, incidents, incidentEvents, updatedAt });
   });
 }
 
@@ -3971,6 +4227,22 @@ export async function applyIncidentEventTx(params: {
   const { db } = getFirebase();
   const { orderId, storeId, incidentId, event, resolution, replacement } = params;
   const orderRef = doc(db, "orders", orderId);
+  if (event.kind === "resolution_agreed" || event.kind === "closed_no_change") {
+    // The callable writes financial state, so reject converted history before
+    // invoking it. The callable repeats this check transactionally for races.
+    const preflight = await getDocFromServer(orderRef);
+    if (!preflight.exists()) throw new Error("No se encontró el pedido.");
+    const orderData = preflight.data() as Record<string, unknown>;
+    if ((orderData.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
+    assertOrderNotConverted(orderData);
+    await httpsCallable(functionsInstance(), "applyOrderIncidentFinancialEvent")({
+      orderId, storeId, incidentId, event, resolution, replacement,
+    });
+    const saved = await getDocFromServer(orderRef);
+    if (!saved.exists()) throw new Error("No se encontró el pedido.");
+    return { order: migrateOrder({ ...saved.data(), id: orderId }), changedProductIds: [] };
+  }
+  await ensureIncidentCommitmentSnapshot(orderRef, storeId);
   const result = await runTransaction(db, async (tx) => {
     const snap = await tx.get(orderRef);
     if (!snap.exists()) throw new Error("No se encontró el pedido.");
@@ -3978,10 +4250,12 @@ export async function applyIncidentEventTx(params: {
     if ((data.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
     // #563: a converted order is history — this transaction is closed for it.
     assertOrderNotConverted(data);
-    const incidents = Array.isArray(data.incidents) ? (data.incidents as OrderIncident[]) : [];
+    const migrated = migrateOrder({ ...data, id: orderId });
+    const incidents = [...(migrated.incidents ?? [])];
     const index = incidents.findIndex((existing) => existing.id === incidentId);
     if (index < 0) throw new Error("No se encontró la incidencia.");
-    if (incidents.some((existing) => existing.events?.some((saved) => saved.id === event.id))) {
+    const existingEventRows = incidentEventRows(data, incidents);
+    if (existingEventRows.some((saved) => saved.event.id === event.id)) {
       return { order: migrateOrder({ ...data, id: orderId }), changedProductIds: [] }; // idempotent retry
     }
     const incident = incidents[index];
@@ -4075,7 +4349,18 @@ export async function applyIncidentEventTx(params: {
       // Both operations carry the HISTORICAL unit price; how it enters the
       // sale adjustment depends on the kind (orderMoney decides).
       resolution.saleAdjustmentUnitCents = incident.originalUnitPriceCents;
-      resolution.refundOwedCents = money.refundOwedCents(destination);
+      // #742: the residual is destination-independent — refund_pending books
+      // it as cash-to-hand, credit_accepted reserves it as pending credit
+      // (refundOwedCents stays 0, #189 intact) until the confirmation
+      // releases it.
+      const residual = money.refundOwedCents("refund_pending");
+      if (destination === "credit_accepted") {
+        resolution.refundOwedCents = 0;
+        resolution.creditPendingCents = residual;
+      } else {
+        resolution.refundOwedCents = residual;
+        resolution.creditPendingCents = undefined;
+      }
       resolution.destination = destination;
     }
     // #212 F2 defense in depth: a replacement resolution MUST name the real
@@ -4297,9 +4582,10 @@ export async function applyIncidentEventTx(params: {
       events: [...(incident.events ?? []), event],
     };
     const nextIncidents = incidents.map((existing, i) => (i === index ? updated : existing));
+    const incidentEvents = [...existingEventRows, { incidentId, event }];
     const updatedAt = event.at;
-    tx.update(orderRef, { incidents: stripUndefined(nextIncidents), updatedAt });
-    return { order: migrateOrder({ ...data, id: orderId, incidents: nextIncidents, updatedAt }), changedProductIds };
+    tx.update(orderRef, { incidentEvents: stripUndefined(incidentEvents), updatedAt });
+    return { order: migrateOrder({ ...data, id: orderId, incidents: nextIncidents, incidentEvents, updatedAt }), changedProductIds };
   });
   // #380: the confirm's credit restitution runs post-commit. When it cannot
   // complete, the incident IS confirmed and this throws loudly — the retry
@@ -4307,6 +4593,15 @@ export async function applyIncidentEventTx(params: {
   // clienta's saldo a favor is whole again.
   if (event.kind === "confirmed") {
     await restituteIncidentCredit({ orderId, storeId, incidentId, event });
+    // #742: an accepted-credit incident's reservation releases with the
+    // confirmation — the saldo a favor is now real. The commitment fields are
+    // money (rules deny client writes), so the release rides the trusted,
+    // idempotent callable; a failure here is loud and the retry only frees
+    // the missing remainder (same discipline as the restitution above).
+    const confirmedIncident = (result.order.incidents ?? []).find((saved) => saved.id === incidentId);
+    if (typeof confirmedIncident?.resolution?.creditPendingCents === "number" && confirmedIncident.resolution.creditPendingCents > 0) {
+      await httpsCallable(functionsInstance(), "releaseIncidentCreditReservation")({ storeId, orderId, incidentId });
+    }
   }
   return result;
 }
@@ -4336,7 +4631,7 @@ async function restituteIncidentCredit(params: {
   if (!snap.exists()) return;
   const data = snap.data() as Record<string, unknown>;
   if ((data.storeId ?? "") !== storeId) return;
-  const incidents = Array.isArray(data.incidents) ? (data.incidents as OrderIncident[]) : [];
+  const incidents = migrateOrder({ ...data, id: orderId }).incidents ?? [];
   const stored = incidents.find((existing) => existing.id === incidentId);
   if (!stored) return;
   const ledger = Array.isArray(data.creditLedger) ? (data.creditLedger as OrderCreditLedgerEntry[]) : [];

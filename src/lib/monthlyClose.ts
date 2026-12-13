@@ -1,7 +1,7 @@
 import type { LooseExpense, Order, OrderPayment, OrderPaymentMethod, PointOperation } from "../types";
 import { orderAmountCents } from "./orderMoney";
 import { moneyToCents } from "./money";
-import { effectiveOrderStatus, orderItems, orderReference as canonicalOrderReference } from "./orders";
+import { effectiveOrderStatus, orderFolioLabel, orderItems } from "./orders";
 import { LOOSE_EXPENSE_CATEGORY_LABEL } from "../types";
 import { incidentSaleAdjustmentCents } from "./orderMoney";
 import { stockDimensionKey } from "./inventory";
@@ -265,7 +265,7 @@ export function monthKeyOf(month: CloseMonth): string {
 }
 
 function orderReference(order: Order): string {
-  return `#${canonicalOrderReference(order.id)}`;
+  return `#${orderFolioLabel(order)}`;
 }
 
 /** #630: the transition base of a delivered line with no captured cost — the

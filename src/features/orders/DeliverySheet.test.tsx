@@ -151,7 +151,13 @@ describe("DeliverySheet (#333)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Registrar entrega" }));
     const dialog = await screen.findByRole("dialog", { name: "Entregar con saldo pendiente" });
     expect(dialog.textContent).toContain("$150.00");
-    fireEvent.click(screen.getByRole("button", { name: "Entregar y registrar autorización" }));
+    const confirmButton = screen.getByRole("button", { name: "Entregar y registrar autorización" });
+    const cancelButton = screen.getByRole("button", { name: "Cancelar" });
+    expect(confirmButton.className).toContain("sm:w-auto");
+    expect(cancelButton.className).toContain("sm:w-auto");
+    expect(confirmButton.parentElement?.className).toContain("sm:flex-row");
+    expect(confirmButton.parentElement?.className).toContain("sm:justify-end");
+    fireEvent.click(confirmButton);
     await waitFor(() => expect(mocks.registerDelivery).toHaveBeenCalledTimes(2));
     expect(mocks.registerDelivery.mock.calls[1][2]).toEqual({ confirmDeliveredWithBalance: true });
   });
@@ -177,6 +183,27 @@ describe("DeliverySheet (#333)", () => {
     expect(screen.getByText("Pendientes")).toBeTruthy();
   });
 
+  it("no muestra una captura vacía cuando ya se entregaron todas las piezas", () => {
+    const delivered: Order = {
+      ...order,
+      deliveries: [{
+        id: "dev1",
+        orderId: "o1",
+        storeId: "s1",
+        deliveredAt: "2026-11-28",
+        recordedAt: "2026-11-28T10:00:00.000Z",
+        by: "u1",
+        lines: [{ productId: "p1", quantity: 2 }, { productId: "p2", variantId: "v_dorado", quantity: 1 }],
+      }],
+    };
+    renderSheet(delivered);
+
+    expect(screen.getByRole("list", { name: "Entregas registradas" })).toBeTruthy();
+    expect(screen.queryByLabelText("Entregar")).toBeNull();
+    expect(screen.queryByLabelText("Fecha de entrega")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Registrar entrega" })).toBeNull();
+  });
+
   it("presenta las entregas de un pedido convertido como historia, no como tarea pendiente", () => {
     const converted: Order = {
       ...order,
@@ -191,6 +218,29 @@ describe("DeliverySheet (#333)", () => {
     expect(screen.queryByText("Pendientes", { exact: true })).toBeNull();
     expect(screen.getByRole("button", { name: "Ir a Puntos de venta" })).toBeTruthy();
     expect(deliveryProgressLabel(converted)).toBe("Historial al convertir: 1 de 3 piezas entregadas");
+  });
+
+  it("conserva el encabezado histórico y la geometría proporcionada para pedidos convertidos", () => {
+    const converted: Order = { ...order, convertedToPointId: "point-1" };
+    renderSheet(converted);
+
+    const panel = screen.getByRole("dialog", { name: "Historial de entregas" });
+    expect(panel.className).toContain("md:!max-w-2xl");
+    expect(screen.getByText("Pendientes al convertir")).toBeTruthy();
+    expect(screen.queryByLabelText("Entregar")).toBeNull();
+  });
+
+  it("mantiene el título contextual y una acción proporcional en escritorio", () => {
+    renderSheet();
+
+    const panel = screen.getByRole("dialog", { name: /^Entrega del pedido #.+ · / });
+    expect(panel.className).toContain("md:!max-w-2xl");
+    const registrar = screen.getByRole("button", { name: "Registrar entrega" });
+    expect(registrar.className).toContain("w-full");
+    expect(registrar.className).toContain("sm:w-auto");
+    expect(registrar.parentElement?.className).toContain("flex");
+    expect(registrar.parentElement?.className).toContain("justify-end");
+    expect(screen.getByLabelText("Fecha de entrega").closest(".max-w-xs")).toBeTruthy();
   });
 });
 

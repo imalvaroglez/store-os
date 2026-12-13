@@ -1,12 +1,17 @@
 import { initializeApp } from "firebase-admin/app";
 export { applyCredit, releaseCredit } from "./applyCredit.mjs";
+export { refundCancelledOrder } from "./refundCancelledOrder.mjs";
+export { applyOrderIncidentFinancialEvent, ensureOrderIncidentCommitmentSnapshot, releaseIncidentCreditReservation } from "./incidentRefundCommitment.mjs";
 export { convertOrderToFirstSurtido } from "./convertOrderToPoint.mjs";
 export { registerPointCut, registerPointCutPayment, annulPointCut, correctPointCut, refundPointCutCredit, applyPointCutCredit, applyPendingPointCutAdjustment } from "./pointCut.mjs";
 export { managePointOperationIntent } from "./pointOperationIntents.mjs";
 export { savePointIdentity } from "./pointIdentity.mjs";
+export { configurePoint } from "./pointConfiguration.mjs";
 export { authorizeProfitDistribution } from "./profitDistribution.mjs";
 export { stockPointFromWarehouse, withdrawFromPoint, correctPointStocking } from "./pointStock.mjs";
 export { deliverPointExhibitors, confirmPointExhibitorCost, withdrawPointExhibitors } from "./pointExhibitors.mjs";
+export { recordDevelopmentIncident } from "./incidentDiagnostics.mjs";
+export { recordDevelopmentOperationalEvents } from "./incidentDiagnostics.mjs";
 
 // Initialize the default Admin app once (the emulator may re-evaluate this
 // module on reload; guard against double init).

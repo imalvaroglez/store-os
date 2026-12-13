@@ -17,7 +17,7 @@ import {
   TextField,
   useToast,
 } from "../../design-system";
-import { orderItems, orderReference } from "../../lib/orders";
+import { orderFolioLabel, orderItems } from "../../lib/orders";
 import { formatDate } from "../../lib/dates";
 import { uid } from "../../lib/ids";
 import { orderAmountCents } from "../../lib/orderMoney";
@@ -124,7 +124,7 @@ export function IncidentSheet({ order, open, onClose, onEditOrder }: { order: Or
       // tarjeta). Un clic en la zona del botón de una tarjeta vecina — posible
       // cuando una cancelada es más corta y el pulso busca la vieja posición —
       // debe verse de inmediato, antes de tocar dinero o crédito.
-      title={`Incidencia del pedido #${orderReference(order.id)} · ${order.customerName || customer?.name || "Sin cliente"}`}
+      title={`Incidencia del pedido #${orderFolioLabel(order)} · ${order.customerName || customer?.name || "Sin cliente"}`}
     >
       <div className="space-y-4">
         {incidents.length === 0 && !order.convertedToPointId && (
@@ -245,6 +245,20 @@ function IncidentCard({
   const storedConfirmEvent = (incident.events ?? []).find((event) => event.kind === "confirmed");
   const pendingRestitution = info.confirmed && storedConfirmEvent
     ? pendingRestitutionCents(order, incident)
+    : 0;
+  // #742 (Testing r6 B3): an agreed-as-credit incident reserves its residual
+  // from the order's available money during the agree→confirm window; a
+  // confirm whose post-commit release did not land keeps the reservation
+  // held in the trusted accumulator — both states are visible and retryable.
+  const reservedCreditCents = !info.confirmed
+    && typeof incident.resolution?.creditPendingCents === "number"
+    && incident.resolution.creditPendingCents > 0
+    ? incident.resolution.creditPendingCents
+    : 0;
+  const pendingCreditReleaseCents = info.confirmed
+    && typeof incident.resolution?.creditPendingCents === "number"
+    && incident.resolution.creditPendingCents > 0
+    ? Math.min(incident.resolution.creditPendingCents, order.incidentRefundCommitments?.[incident.id] ?? incident.resolution.creditPendingCents)
     : 0;
   // #212 F6: the settle button only exists while money is actually pending
   // (executing at confirm already settles it once).
@@ -407,6 +421,18 @@ function IncidentCard({
     onConfirming(null);
   }
 
+  // #742 (Testing r6 B3): the confirm's post-commit reservation release rides
+  // the SAME idempotent replay as the restitution — the stored confirm event
+  // re-runs and the release callable frees exactly the missing remainder.
+  async function retryCreditRelease(confirmEvent: { id: string; detail?: Record<string, string | number> }) {
+    onConfirming(incident.id);
+    await run(
+      () => applyIncidentEvent(order, incident.id, { id: confirmEvent.id, kind: "confirmed", ...(confirmEvent.detail ? { detail: confirmEvent.detail } : {}) }),
+      "Reserva liberada: el saldo a favor ya es real."
+    );
+    onConfirming(null);
+  }
+
   // #560: close the incident with NO change — the clienta backed out before
   // any fact. Evidence only (who/when/why); the agreed-but-unexecuted
   // resolution stops having effects and the line becomes editable again.
@@ -485,6 +511,30 @@ function IncidentCard({
           )}
           {info.resolution.waitUntil && <> · acordado para {info.resolution.waitUntil}</>}
         </p>
+      )}
+      {reservedCreditCents > 0 && (
+        <div className="space-y-1 rounded-xl bg-surface p-3 ring-1 ring-edge">
+          <p className="text-sm">
+            Crédito reservado: <strong><Money exact amount={reservedCreditCents / 100} /></strong> como saldo a favor de la clienta.
+          </p>
+          <p className="text-xs text-on-surface-soft">
+            La clienta aceptó este destino. El importe queda separado del dinero disponible del pedido y vuelve a su
+            saldo a favor al confirmar la recepción.
+          </p>
+        </div>
+      )}
+      {pendingCreditReleaseCents > 0 && storedConfirmEvent && (
+        <div className="space-y-2 rounded-xl bg-terracotta-soft/60 ring-1 ring-terracotta/20 p-3">
+          <p className="text-sm text-terracotta">
+            La incidencia quedó confirmada, pero la liberación de la reserva no se completó (quedan{" "}
+            <Money exact amount={pendingCreditReleaseCents / 100} /> separados que ya son saldo a favor de la clienta).
+          </p>
+          {!readOnly && (
+            <Button size="sm" variant="secondary" disabled={confirming} onClick={() => void retryCreditRelease(storedConfirmEvent)}>
+              Reintentar liberación del saldo
+            </Button>
+          )}
+        </div>
       )}
 
       {!readOnly && stuckReason && !reagree && dialog === "none" && !info.closedNoChange && !closedNoChangeLocally && (
@@ -650,7 +700,7 @@ function IncidentCard({
                   variant={destination === "credit_accepted" ? "primary" : "secondary"}
                   onClick={() => setDestination("credit_accepted")}
                 >
-                  Crédito para sus pedidos (aceptado por la clienta)
+                  Crédito para sus pedidos (aceptado por la clienta){estimate.refundOwedCents("refund_pending") > 0 ? <> · <Money exact amount={estimate.refundOwedCents("refund_pending") / 100} /></> : ""}
                 </Button>
               </div>
             </div>

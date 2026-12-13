@@ -6,10 +6,11 @@
 // whole movement in one transaction. Cortes/cobros/anulación and manual
 // Surtir/Retirar arrive in later cuts.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { pointIdentityRefusal } from "../../app/firebase/pointFunctions";
+import { pointIdentityRefusal, type PointConfigurationResult, type PointDeactivationBlocker } from "../../app/firebase/pointFunctions";
 import type { RegisterPointCutParams, WithdrawFromPointParams } from "../../app/firebase/pointFunctions";
 import { useStore } from "../../app/StoreProvider";
 import { PendingAttemptNotice, PointInventory } from "./PointInventory";
+import { PointStatementSheet } from "./PointStatementSheet";
 import type { PointSelection } from "./pointInventoryModel";
 import { soldInCorte } from "./pointInventoryModel";
 import { StockPointDialog } from "./StockPointDialog";
@@ -38,9 +39,9 @@ import { navigate, setRouteGuard } from "../../lib/router";
 import { hasVisibleText, looseText } from "../../lib/text";
 import { cdmxToday } from "../../lib/monthlyClose";
 import { landScrollTop, useListRestore } from "../../lib/listRestore";
-import { loadClosesForStore, PointCommissionRefusal } from "../../app/firebase/firestoreData";
+import { loadClosesForStore, PointCommissionRefusal, PointTierRefusal } from "../../app/firebase/firestoreData";
 import { formatDate, todayIso } from "../../lib/dates";
-import { orderItems, orderTotals } from "../../lib/orders";
+import { orderFolioLabel, orderItems, orderTotals } from "../../lib/orders";
 import { formatMoneyExact, moneyToCents, parseAmount } from "../../lib/money";
 import { orderAmountCents } from "../../lib/orderMoney";
 import { pointCutSettlement } from "../../lib/pointSettlement";
@@ -119,7 +120,6 @@ function pointCutDueCents(cut: PointOperation, operations: PointOperation[]): nu
   return settlement?.dueCents ?? null;
 }
 import { uid } from "../../lib/ids";
-import { orderReference } from "../../lib/orders";
 import { commissionFromPercent, commissionPercentText, correctionRate, sameCommissionRate, storedCommissionRate } from "../../lib/pointCutCommission";
 import { corteHistoryPeriods, visibleCortes } from "../../lib/pointCutHistory";
 import {
@@ -273,9 +273,12 @@ function PointsList({ scope, points, summaries, returnTo, onOpen, onCreate }: {
               id={`open-point-${point.id}`}
               onClick={() => onOpen(point.id)}
             >
-              <span className="font-semibold text-ink">{point.name}</span>
+              <span className="font-semibold text-ink">
+                {point.name}
+                {point.active === false ? <Badge>Desactivado</Badge> : ""}
+              </span>
               <span className="text-sm text-on-surface-soft">
-                {summary ? `${summary.units} piezas` : "Sin mercancía"}
+                {point.active === false ? "Historial disponible" : summary ? `${summary.units} piezas` : "Sin mercancía"}
               </span>
             </Button>
             {summary && (
@@ -296,6 +299,35 @@ function PointsList({ scope, points, summaries, returnTo, onOpen, onCreate }: {
   );
 }
 
+/** #670: the status shape is the only one carrying blockers. */
+function deactivationBlockers(status: PointConfigurationResult | null): PointDeactivationBlocker[] | null {
+  return status && "active" in status ? status.blockers : null;
+}
+
+/** #670: each reason a point cannot stop selling yet, said with the record
+ * it comes from — never a generic "tiene pendientes". */
+function deactivationBlockerText(blocker: PointDeactivationBlocker): string {
+  switch (blocker.kind) {
+    case "merchandise":
+      return `${blocker.productName ? `${blocker.productName}: ` : ""}${blocker.remainingUnits} ${blocker.remainingUnits === 1 ? "pieza disponible" : "piezas disponibles"} en el punto`;
+    case "exhibitors":
+      return `Exhibidor${blocker.name ? ` «${blocker.name}»` : ""} asignado al punto`;
+    case "receivable":
+      return `Corte con saldo por cobrar de ${formatMoneyExact(pesos(blocker.dueCents))}`;
+    case "credit":
+      return `Corte con saldo a favor de ${formatMoneyExact(pesos(blocker.creditCents))}`;
+    case "pendingAdjustment":
+      return `Ajuste de conciliación pendiente${blocker.sourcePeriod ? ` del periodo ${blocker.sourcePeriod}` : ""}`;
+  }
+}
+
+/** Where the operator goes to resolve each blocker. */
+function deactivationBlockerTab(blocker: PointDeactivationBlocker): "mercancia" | "cortes" | "exhibidores" {
+  if (blocker.kind === "merchandise") return "mercancia";
+  if (blocker.kind === "exhibitors") return "exhibidores";
+  return "cortes";
+}
+
 export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null }) {
   const {
     state,
@@ -304,6 +336,10 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     savePoint,
     renamePoint,
     updatePointCommission,
+    updatePointPriceTier,
+    pointDeactivationStatus,
+    deactivatePoint,
+    reactivatePoint,
     convertOrderToFirstSurtido,
     registerPointCut,
     managePointOperationIntent,
@@ -321,6 +357,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   intentManagerRef.current = managePointOperationIntent;
   const toast = useToast();
   const [creating, setCreating] = useState(false);
+  // #774: the administradora's inventory statement (screen + PDF + WhatsApp).
+  const [statementOpen, setStatementOpen] = useState(false);
   const creationAttempt = useRef<PointOfSale | null>(null);
   const [name, setName] = useState("");
   const [createError, setCreateError] = useState<string | null>(null);
@@ -390,6 +428,17 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [suggestedRateText, setSuggestedRateText] = useState("");
   // #599: the save's refusal is read inside the dialog, never in a floating toast.
   const [commissionError, setCommissionError] = useState<string | null>(null);
+  // #670: price level edit + deactivation/reactivation lifecycle.
+  const [tierDialog, setTierDialog] = useState<PointOfSale | null>(null);
+  const [tierChoice, setTierChoice] = useState("");
+  const [tierError, setTierError] = useState<string | null>(null);
+  const [deactivationOpen, setDeactivationOpen] = useState(false);
+  const [deactivationStatus, setDeactivationStatus] = useState<PointConfigurationResult | null>(null);
+  const [deactivationError, setDeactivationError] = useState<string | null>(null);
+  const [reactivating, setReactivating] = useState(false);
+  // #670 (UX r2): persistent reactivation refusal — e.g. the conflicting
+  // point's name — instead of an autodestructive toast.
+  const [reactivationError, setReactivationError] = useState<string | null>(null);
   const [annulling, setAnnulling] = useState<string | null>(null);
   const [annulMotive, setAnnulMotive] = useState("");
   // #594: a refusal reads INSIDE its dialog (the floating notice stays under the veil).
@@ -448,8 +497,10 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     // Mount only: later contexts come from opening points.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // #670: deactivated points stay listed — their history must remain
+  // reachable; the ficha opens read-only and offers reactivation.
   const points = useMemo(
-    () => state.points.filter((p) => p.storeId === storeId && p.active),
+    () => state.points.filter((p) => p.storeId === storeId),
     [state.points, storeId]
   );
   const summaries = useMemo(
@@ -538,6 +589,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   // The point's price level drives every suggested label price (#569: the
   // stocking dialog resolves each variant's own/shared price with it).
   const tierId = openPoint?.priceTierId ?? activeStore?.defaultTierId ?? "t_retail";
+  // #670: a deactivated point is a read-only history; only reactivation acts.
+  const pointInactive = openPoint?.active === false;
 
   const pointOperations = useMemo(
     () =>
@@ -1016,7 +1069,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         (o) =>
           needle === "" ||
           (o.customerName ?? "").toLowerCase().includes(needle) ||
-          orderReference(o.id).toLowerCase().includes(needle)
+          orderFolioLabel(o).toLowerCase().includes(needle)
       )
       .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""));
   }, [surtidoOrder, openPoint, state.orders, storeId, orderQuery]);
@@ -1050,6 +1103,26 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const cutPlan = useMemo(() => cutOpen
     ? planCorte(cutValidationEntries, cutLines, selection?.writeOffs ?? [], summaryRate?.decimal ?? "", cutDate)
     : null, [cutOpen, cutDate, cutLines, selection?.writeOffs, cutValidationEntries, summaryRate?.decimal]);
+  const selectedCutDimensions = [...cutLines, ...(selection?.writeOffs ?? [])];
+  const selectedCutEntries = pointEntries.filter((entry) => selectedCutDimensions.some((line) =>
+    entry.productId === line.productId && entry.variantId === line.variantId && entry.variantSizeId === line.variantSizeId));
+  // #614: every summary row shares the SELECTION scope. The remaining-units row
+  // is derived from the cut plan's own allocations over the selected entries —
+  // never from the point-wide total, which mixes unrelated dimensions.
+  const cutAllocatedUnits = new Map<string, number>();
+  if (cutPlan) {
+    for (const group of [...cutPlan.saleAllocations, ...cutPlan.writeOffAllocations]) {
+      for (const { entryId, quantity } of group.allocations) {
+        cutAllocatedUnits.set(entryId, (cutAllocatedUnits.get(entryId) ?? 0) + quantity);
+      }
+    }
+  }
+  const cutSelectedRemainingUnits = selectedCutEntries.reduce((sum, entry) =>
+    sum + Math.max(0, entry.quantity - entry.consumedQty - (cutAllocatedUnits.get(entry.id) ?? 0)), 0);
+  const cutPhysicalUnits = selectedCutEntries.reduce((sum, entry) => sum + Math.max(0, entry.quantity - entry.consumedQty), 0);
+  const cutEligibleUnits = selectedCutEntries
+    .filter((entry) => entry.entryDate <= cutDate)
+    .reduce((sum, entry) => sum + Math.max(0, entry.quantity - entry.consumedQty), 0);
   const cutAllocationChanged = useMemo(() => {
     // A retry of an unknown outcome must ask the server about the exact same
     // intent first; the callable checks an already-written cut before stock.
@@ -1331,6 +1404,69 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       setCommissionError(error instanceof PointCommissionRefusal
         ? error.message
         : "No se pudo guardar la comisión. Intenta de nuevo.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // #670 — deactivation/reactivation and the price-level edit.
+  async function openDeactivation() {
+    if (!openPoint || busy) return;
+    setDeactivationStatus(null);
+    setDeactivationError(null);
+    setDeactivationOpen(true);
+    try {
+      setDeactivationStatus(await pointDeactivationStatus(openPoint.storeId, openPoint.id));
+    } catch (error) {
+      setDeactivationError(pointIdentityRefusal(error, "No se pudo revisar el punto. Intenta de nuevo."));
+    }
+  }
+
+  async function confirmDeactivate() {
+    if (!openPoint || busy) return;
+    setBusy(true);
+    setDeactivationError(null);
+    try {
+      await deactivatePoint(openPoint.storeId, openPoint.id);
+      toast.success(`Punto «${openPoint.name}» desactivado.`);
+      setDeactivationOpen(false);
+      setDeactivationStatus(null);
+    } catch (error) {
+      setDeactivationError(pointIdentityRefusal(error, "No se pudo desactivar el punto. Intenta de nuevo."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function reactivateFromHeader() {
+    if (!openPoint || reactivating) return;
+    setReactivating(true);
+    setReactivationError(null);
+    try {
+      const saved = await reactivatePoint(openPoint.storeId, openPoint.id);
+      if (saved) toast.success(`Punto «${saved.name}» reactivado.`);
+    } catch (error) {
+      // #670 (UX r2): persistent, with the conflicting name when the
+      // server's refusal carries it (criterion 5).
+      setReactivationError(pointIdentityRefusal(error, "No se pudo reactivar el punto. Intenta de nuevo."));
+    } finally {
+      setReactivating(false);
+    }
+  }
+
+  async function saveTierChoice() {
+    const tier = tiersForStore(activeStore).find((t) => t.id === tierChoice);
+    if (!tierDialog || !tier || busy) return;
+    setBusy(true);
+    setTierError(null);
+    try {
+      await updatePointPriceTier(tierDialog, tier.id);
+      toast.success("Nivel de precio actualizado.");
+      setTierDialog(null);
+    } catch (error) {
+      setTierError(error instanceof PointTierRefusal
+        ? error.message
+        : "No se pudo guardar el nivel de precio. Intenta de nuevo.");
     } finally {
       setBusy(false);
     }
@@ -1859,22 +1995,48 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 <span className="text-sm text-on-surface-soft">
                   {openSummary ? `${openSummary.units} piezas` : "Sin mercancía"}
                 </span>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    setEditName(openPoint.name);
-                    setEditError(null);
-                    setEditingPoint({ id: openPoint.id, expectedName: openPoint.name });
-                  }}
-                >
-                  Editar punto
-                </Button>
-                <Button variant="ghost" size="sm" onClick={() => {
-                  setSuggestedRateText(suggestedCommission);
-                  setCommissionError(null);
-                  setEditingCommission(openPoint);
-                }}>Comisión del punto</Button>
+                {openPoint.active === false ? (
+                  <>
+                    <Badge>Desactivado</Badge>
+                    <Button variant="ghost" size="sm" disabled={reactivating} onClick={() => { void reactivateFromHeader(); }}>
+                      {reactivating ? "Reactivando…" : "Reactivar"}
+                    </Button>
+                    {/* #670 (UX r2): a refusal names the conflicting point and
+                        STAYS until the operator resolves it — a 3.5 s toast
+                        cannot carry the reason for a failed reactivation. */}
+                    {reactivationError ? (
+                      <p role="alert" className="text-sm text-danger">{reactivationError}</p>
+                    ) : null}
+                  </>
+                ) : (
+                  <>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setEditName(openPoint.name);
+                        setEditError(null);
+                        setEditingPoint({ id: openPoint.id, expectedName: openPoint.name });
+                      }}
+                    >
+                      Editar punto
+                    </Button>
+                    <Button variant="ghost" size="sm" onClick={() => {
+                      setSuggestedRateText(suggestedCommission);
+                      setCommissionError(null);
+                      setEditingCommission(openPoint);
+                    }}>Comisión del punto</Button>
+                <Button variant="ghost" size="sm" onClick={() => setStatementOpen(true)}>Extracto</Button>
+                    <Button variant="ghost" size="sm" onClick={() => {
+                      setTierChoice(openPoint.priceTierId ?? "");
+                      setTierError(null);
+                      setTierDialog(openPoint);
+                    }}>Nivel de precio</Button>
+                    <Button variant="ghost" size="sm" onClick={() => { void openDeactivation(); }}>
+                      Desactivar punto
+                    </Button>
+                  </>
+                )}
               </div>
             </div>
             {openSummary ? (
@@ -1887,6 +2049,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   {openSummary.pendingCostUnits > 0 ? ` (${openSummary.pendingCostUnits} con costo pendiente)` : ""}
                 </p>
               </div>
+            ) : null}
+            {pointInactive ? (
+              <p role="status" className="rounded-md bg-surface-variant px-3 py-2 text-sm text-on-surface">
+                Punto desactivado{openPoint.deactivatedAt ? ` el ${formatDate(openPoint.deactivatedAt)}` : ""}. Puedes
+                consultar su inventario, exhibidores y cortes; reactívalo para volver a operar con él.
+              </p>
             ) : null}
             <TabList
               id={`${openPoint.id}-ficha`}
@@ -1915,10 +2083,10 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                     subtitle="Súrtelo del almacén o convierte un pedido confirmado."
                     action={
                       <div className="flex flex-wrap justify-center gap-2">
-                        <Button disabled={recoveryBlocksOperations} onClick={() => setStocking(true)}>Surtir del almacén</Button>
+                        <Button disabled={recoveryBlocksOperations || pointInactive} onClick={() => setStocking(true)}>Surtir del almacén</Button>
                         <Button
                           variant="secondary"
-                          disabled={recoveryBlocksOperations}
+                          disabled={recoveryBlocksOperations || pointInactive}
                           onClick={() => {
                             setSurtidoOrder(null);
                             setPhysicalDate(todayIso());
@@ -1932,7 +2100,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   />
                 ) : (
                   <>
-                    <Button variant="secondary" disabled={recoveryBlocksOperations} onClick={() => setStocking(true)}>
+                    <Button variant="secondary" disabled={recoveryBlocksOperations || pointInactive} onClick={() => setStocking(true)}>
                       Surtir del almacén
                     </Button>
                     <PointInventory
@@ -1947,7 +2115,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                       }}
                       clearSignal={selectionClearSignal}
                       pendingAttempt={pendingAttemptNotices()}
-                      busy={busy || cutOpen || withdrawing || recoveryBlocksOperations}
+                      busy={busy || cutOpen || withdrawing || recoveryBlocksOperations || pointInactive}
                       onSelectionCleared={() => {
                         // #605 (H1): discarding the selection must not erase
                         // an attempt whose outcome is unknown — its intentId
@@ -2124,6 +2292,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                     <div className="flex flex-wrap gap-2">
                       <Button
                         variant="secondary"
+                        disabled={pointInactive}
                         onClick={() => { setDelivering(true); setDeliverIntentId(uid("pex")); }}
                       >
                         Registrar entrega
@@ -2132,6 +2301,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                         <Button
                           variant="ghost"
                           size="sm"
+                          disabled={pointInactive}
                           onClick={() => {
                             setWithdrawingExhibitors(true);
                             setExhibWithdrawDate(todayIso());
@@ -2301,7 +2471,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   }}
                 >
                   <span className="font-medium text-on-surface">
-                    {orderReference(order.id)} · {order.customerName ?? "clienta"}
+                    {orderFolioLabel(order)} · {order.customerName ?? "clienta"}
                   </span>
                   <span className="text-xs text-on-surface-soft">
                     {check.canConvert
@@ -2341,7 +2511,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               </p>
             ) : null}
             <p className="text-sm text-on-surface-soft">
-              Destino: <span className="font-semibold text-on-surface">{openPoint.name}</span> · pedido {orderReference(surtidoOrder.id)}.
+              Destino: <span className="font-semibold text-on-surface">{openPoint.name}</span> · pedido {orderFolioLabel(surtidoOrder)}.
               La reserva deja de contar como comprometida; el saldo del pedido y sus cobros se conservan. El almacén no vuelve a descontar.
             </p>
             {/* #568 (PO 28-nov): the delivered-pieces scenario — reconcile the
@@ -2441,6 +2611,88 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
         onSave={() => void saveSuggestedCommission()}
         onClose={() => setEditingCommission(null)}
       />
+      {/* #670: the point's price level — prospective only, the same contract
+          as the commission edit. Only future surtido proposals read it. */}
+      <Dialog
+        open={tierDialog !== null && tierDialog.id === openPoint?.id}
+        onClose={() => { if (!busy) setTierDialog(null); }}
+        title="Nivel de precio del punto"
+        footer={
+          <>
+            <Button variant="ghost" disabled={busy} onClick={() => setTierDialog(null)}>Cancelar</Button>
+            <Button id="point-tier-submit" disabled={busy || !tierChoice || tierChoice === (tierDialog?.priceTierId ?? "")} onClick={() => void saveTierChoice()}>
+              {busy ? "Guardando…" : "Guardar"}
+            </Button>
+          </>
+        }
+      >
+        <SelectField
+          label="Nivel de precio"
+          value={tierChoice}
+          onChange={setTierChoice}
+          hint="Cambia sólo las propuestas de precio de surtidos futuros; las entradas existentes conservan su precio marcado."
+          options={tiersForStore(activeStore).map((t) => ({ value: t.id, label: t.label }))}
+        />
+        {tierError ? <p role="alert" className="text-sm text-danger">{tierError}</p> : null}
+      </Dialog>
+      {/* #670: deactivation — each pending balance or assignment is named on
+          its own line, with the record it comes from. */}
+      <Dialog
+        open={deactivationOpen}
+        onClose={() => { if (!busy) { setDeactivationOpen(false); setDeactivationStatus(null); } }}
+        title="Desactivar punto"
+        footer={
+          <>
+            <Button variant="ghost" disabled={busy} onClick={() => { setDeactivationOpen(false); setDeactivationStatus(null); }}>Cerrar</Button>
+            {deactivationBlockers(deactivationStatus)?.length === 0 ? (
+              <Button id="point-deactivate-submit" disabled={busy} onClick={() => { void confirmDeactivate(); }}>
+                {busy ? "Desactivando…" : "Desactivar punto"}
+              </Button>
+            ) : null}
+          </>
+        }
+      >
+        <p className="text-sm text-on-surface">
+          Un punto se desactiva sólo cuando ya no tiene mercancía, exhibidores asignados, saldos por cobrar, saldos a
+          favor ni ajustes pendientes. Conserva su nombre, configuración e historial completo.
+        </p>
+        {deactivationError ? (
+          <p role="alert" className="text-sm text-danger">{deactivationError}</p>
+        ) : !deactivationStatus ? (
+          <p className="text-sm text-on-surface-soft">Revisando el punto…</p>
+        ) : deactivationBlockers(deactivationStatus) === null ? (
+          <p className="text-sm text-on-surface-soft">El punto ya está desactivado.</p>
+        ) : (deactivationBlockers(deactivationStatus) ?? []).length === 0 ? (
+          <p className="text-sm text-on-surface">Este punto no tiene pendientes: se puede desactivar.</p>
+        ) : (
+          <ul className="space-y-1">
+            {(deactivationBlockers(deactivationStatus) ?? []).map((blocker: PointDeactivationBlocker) => (
+              <li key={`${blocker.kind}-${"corteId" in blocker ? blocker.corteId : "entryId" in blocker ? blocker.entryId : "pieceId" in blocker ? blocker.pieceId : blocker.operationId}`}
+                className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+                <span>
+                  {deactivationBlockerText(blocker)}
+                  {"corteId" in blocker && corteReferenceById.get(blocker.corteId)
+                    ? ` · ${corteReferenceById.get(blocker.corteId)}`
+                    : ""}
+                </span>
+                <Button variant="ghost" size="sm" onClick={() => {
+                  setPointTab(deactivationBlockerTab(blocker));
+                  // #670 (UX r2): «Ver» LOCATES the record — it opens the
+                  // corte's own detail when it is in the loaded history.
+                  if ("corteId" in blocker && pointCortes.some((cut) => cut.id === blocker.corteId)) {
+                    setDetailCutId(blocker.corteId);
+                    setAdjustmentDate(cdmxToday());
+                    setAdjustmentError(null);
+                  }
+                  setDeactivationOpen(false);
+                }}>
+                  Ver
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Dialog>
       {/* #599: the detail reads only what the callables saved (PointCutDialogs). */}
       <PointCutDetailDialog
         corte={detailCut}
@@ -2919,7 +3171,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                 )}
               </div>
               )}
-              <p>Quedan {cutPlan.totals.remainingUnits} piezas en el punto.</p>
+              <p>Existencia física actual: {cutPhysicalUnits} {cutPhysicalUnits === 1 ? "pieza" : "piezas"}.</p>
+              <p>Elegibles para esta fecha: {cutEligibleUnits} {cutEligibleUnits === 1 ? "pieza" : "piezas"}.</p>
+              {cutPlan.errors.length === 0 && (
+                <p>Quedarían {cutSelectedRemainingUnits} {cutSelectedRemainingUnits === 1 ? "pieza" : "piezas"} de la selección tras el corte.</p>
+              )}
             </>
           )}
         </div>
@@ -3246,6 +3502,20 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           </div>
         </div>
       </Dialog>
+
+      {/* #774: statement of the open point — same data the screen holds. */}
+      {openPoint && (
+        <PointStatementSheet
+          open={statementOpen}
+          onClose={() => setStatementOpen(false)}
+          point={openPoint}
+          storeId={storeId}
+          entries={pointEntries}
+          operations={pointOperations}
+          orders={state.orders}
+          now={todayIso()}
+        />
+      )}
     </Screen>
   );
 }

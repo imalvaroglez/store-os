@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../design-system";
 import type { Purchase } from "../../types";
 import { PurchaseForm } from "./PurchaseForm";
 import { StalePurchaseError } from "../../app/firebase/firestoreData";
+import * as diagnostics from "../../app/firebase/incidentDiagnostics";
 
 const { upsertPurchase, upsertProduct, receivePurchase, adjustReceivedPurchase, classifyPurchasePayment, openPurchasePdf, activeStore, state, createDraftProductsForPurchase } = vi.hoisted(() => ({
   upsertPurchase: vi.fn().mockResolvedValue(undefined),
@@ -32,7 +33,7 @@ const { upsertPurchase, upsertProduct, receivePurchase, adjustReceivedPurchase, 
 
 vi.mock("../../app/StoreProvider", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../app/StoreProvider")>(),
-  useStore: () => ({ state, activeStore, upsertPurchase, upsertProduct, receivePurchase, adjustReceivedPurchase, classifyPurchasePayment, createDraftProductsForPurchase, cloud: true }),
+  useStore: () => ({ state, activeStore, upsertPurchase, upsertProduct, receivePurchase, adjustReceivedPurchase, classifyPurchasePayment, createDraftProductsForPurchase, authUser: { uid: "operator-1" }, cloud: true }),
 }));
 vi.mock("../../app/firebase/purchaseDocument", () => ({ openPurchasePdf }));
 
@@ -49,12 +50,31 @@ function open(value = purchase()) {
 }
 
 beforeEach(() => { createDraftProductsForPurchase.mockClear().mockResolvedValue(undefined); upsertPurchase.mockClear(); upsertProduct.mockReset().mockResolvedValue(undefined); receivePurchase.mockReset().mockResolvedValue("received"); adjustReceivedPurchase.mockReset().mockResolvedValue(undefined); openPurchasePdf.mockReset().mockResolvedValue("blob:original"); });
+afterEach(() => vi.unstubAllEnvs());
+
+function enableDiagnosticCapture() {
+  vi.stubEnv("DEV", true);
+  vi.stubEnv("VITE_FIREBASE_PROJECT_ID", "store-os-dev");
+  vi.stubEnv("VITE_STORE_OS_DIAGNOSTICS_ENABLED", "true");
+}
 
 it("starts a manual purchase without offering PDF import", () => {
   open({ ...purchase(), lines: [], subtotal: 0, totalConfirmed: 0 });
   expect(screen.getByRole("button", { name: "+ Agregar línea" })).toBeVisible();
   expect(screen.queryByRole("button", { name: "Importar pedido (PDF)" })).not.toBeInTheDocument();
   expect(screen.queryByText(/importa su PDF/)).not.toBeInTheDocument();
+});
+
+it("records the real purchase editor opening with an operation id and session", async () => {
+  enableDiagnosticCapture();
+  const report = vi.spyOn(diagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
+  open();
+  await waitFor(() => expect(report).toHaveBeenCalled());
+  expect(report.mock.calls[0][0]).toMatchObject({ operation: "purchase", storeId: "olivia" });
+  expect(report.mock.calls[0][1]).toMatch(/^ses_[a-f0-9]{32}$/);
+  expect(report.mock.calls[0][0].sessionId).toBe(report.mock.calls[0][1]);
+  expect(report.mock.calls[0][2][0]).toMatchObject({ type: "editor_create_opened" });
+  report.mockRestore();
 });
 
 it("opens the document for a purchase stored before ticket-level references", async () => {
@@ -98,6 +118,8 @@ describe("sale expenses and post-reception adjustments (FER-02)", () => {
   });
 
   it("adds a sale expense after receiving and keeps the received evidence intact", async () => {
+    enableDiagnosticCapture();
+    const report = vi.spyOn(diagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
     const value = receivedPurchase();
     adjustReceivedPurchase.mockResolvedValueOnce({
       ...value,
@@ -114,12 +136,16 @@ describe("sale expenses and post-reception adjustments (FER-02)", () => {
     expect(purchaseArg.id).toBe("purchase");
     expect(expenseArg).toMatchObject({ category: "customer_delivery", amount: 25 });
     expect(expenseArg.id).toBeTruthy();
+    const diagnosticContext = adjustReceivedPurchase.mock.calls[0][2];
+    expect(diagnosticContext.operation).toBe("receiving");
+    expect(report.mock.calls.some((call) => call[0].operationId === diagnosticContext.operationId && call[2].some((event) => event.type === "save_succeeded"))).toBe(true);
     // The append-only entry is visible with its exact allocation.
     expect(screen.getByText(/Entrega a clienta/)).toBeVisible();
     expect(screen.getAllByText("$25.00").length).toBeGreaterThan(0);
     expect(screen.getByText(/repartido entre 4 piezas/)).toBeVisible();
     // The original inventory snapshot stays untouched.
     expect(screen.getByText("Costo completo de las piezas").parentElement).toHaveTextContent("$65.80");
+    report.mockRestore();
   });
 
   it("rejects a late expense without a positive amount", async () => {
@@ -144,9 +170,15 @@ describe("sale expenses and post-reception adjustments (FER-02)", () => {
 });
 
 describe("purchase amount entry", () => {
+  it("uses the visible purchase line labels as the accessible names", () => {
+    open();
+    expect(screen.getByRole("textbox", { name: "Producto del ticket" })).toBeVisible();
+    expect(screen.getByRole("textbox", { name: "Costo por pieza" })).toBeVisible();
+  });
+
   it("keeps the decimal separator when entering a cost one key at a time", async () => {
     open();
-    const cost = screen.getByLabelText("Costo unitario") as HTMLInputElement;
+    const cost = screen.getByLabelText("Costo por pieza") as HTMLInputElement;
     fireEvent.change(cost, { target: { value: "" } });
     for (const char of "16.45") fireEvent.change(cost, { target: { value: cost.value + char } });
     expect(cost).toHaveValue("16.45");
@@ -161,7 +193,7 @@ describe("purchase amount entry", () => {
     fireEvent.change(search, { target: { value: "Anillo" } });
     expect(within(screen.getByRole("listbox")).getAllByRole("option")).toHaveLength(1);
     fireEvent.click(screen.getByRole("option", { name: /Anillo/ }));
-    expect(screen.getByLabelText("Costo unitario")).toHaveValue("16.45");
+    expect(screen.getByLabelText("Costo por pieza")).toHaveValue("16.45");
     fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
     await waitFor(() => expect(upsertPurchase).toHaveBeenCalledOnce());
     expect(upsertPurchase.mock.calls[0][0].lines[0]).toMatchObject({ productId: "ring", unitCost: 16.45 });
@@ -173,7 +205,7 @@ describe("purchase amount entry", () => {
     open(value);
     fireEvent.change(screen.getByRole("combobox", { name: "Producto en Store OS" }), { target: { value: "Anillo" } });
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Producto en Store OS" }), { key: "Enter" });
-    expect(screen.getByLabelText("Costo unitario")).toHaveValue(String(amount));
+    expect(screen.getByLabelText("Costo por pieza")).toHaveValue(String(amount));
     fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
     await waitFor(() => expect(upsertPurchase).toHaveBeenCalledOnce());
     expect(upsertPurchase.mock.calls[0][0].lines[0]).toMatchObject({ productId: "ring", unitCost: amount, sourceAmountType: "unknown" });
@@ -192,6 +224,8 @@ describe("purchase amount entry", () => {
     expect(upsertPurchase.mock.calls[0][0].tickets[0]).toMatchObject({ discount: 0.5, shipping: 0.5, tax: 0.5, totalConfirmed: 0.5 });
   });
   it("lets the operator clear and type 70 pieces without restoring an unwanted leading one", async () => {
+    enableDiagnosticCapture();
+    const report = vi.spyOn(diagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
     open();
     const quantity = screen.getByLabelText("Cantidad", { exact: true }) as HTMLInputElement;
     fireEvent.change(quantity, { target: { value: "" } });
@@ -201,15 +235,21 @@ describe("purchase amount entry", () => {
     fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
     await waitFor(() => expect(upsertPurchase).toHaveBeenCalledOnce());
     expect(upsertPurchase.mock.calls[0][0].lines[0].quantity).toBe(70);
+    await waitFor(() => expect(report.mock.calls.some((call) => call[2].some((event) => event.type === "draft_saved"))).toBe(true));
+    const saveContext = report.mock.calls.find((call) => call[2].some((event) => event.type === "draft_saved")!)![0];
+    expect(upsertPurchase.mock.calls[0][3].operationId).toBe(saveContext.operationId);
+    report.mockRestore();
   });
   it("does not save an invalid visible amount as a silent zero", () => {
     open();
-    fireEvent.change(screen.getByLabelText("Costo unitario"), { target: { value: "abc" } });
+    fireEvent.change(screen.getByLabelText("Costo por pieza"), { target: { value: "abc" } });
     fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
     expect(upsertPurchase).not.toHaveBeenCalled();
     expect(screen.getByText("Revisa los importes y las cantidades que estás escribiendo.")).toBeVisible();
   });
   it("explains a Firebase receipt failure in Spanish and keeps the purchase open", async () => {
+    enableDiagnosticCapture();
+    const report = vi.spyOn(diagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
     receivePurchase.mockRejectedValueOnce(Object.assign(new Error("Missing or insufficient permissions"), { code: "permission-denied" }));
     const value = purchase();
     value.lines[0].productId = "ring";
@@ -217,22 +257,30 @@ describe("purchase amount entry", () => {
     fireEvent.click(screen.getByRole("button", { name: "Recibir mercancía" }));
     await waitFor(() => expect(screen.getByText("No se pudo recibir la mercancía. Intenta de nuevo.")).toBeVisible());
     expect(screen.queryByText("Missing or insufficient permissions")).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Costo unitario")).toHaveValue("16.45");
+    expect(screen.getByLabelText("Costo por pieza")).toHaveValue("16.45");
+    expect(screen.getByLabelText("Costo por pieza")).toHaveValue("16.45");
+    await waitFor(() => expect(report.mock.calls.some((call) => call[2].some((event) => event.type === "receive_rejected"))).toBe(true));
+    const received = report.mock.calls.find((call) => call[2].some((event) => event.type === "receive_rejected")!)!;
+    expect(received[0].operation).toBe("receiving");
+    expect(received[0].sessionId).toBe(received[1]);
+    expect(received[2].find((event) => event.type === "receive_rejected")).toMatchObject({ stage: "persistence", errorCode: "firestore/permission-denied", attempt: 1 });
+    expect(JSON.stringify(received[2])).not.toMatch(/permission denied|Missing or insufficient permissions/i);
+    report.mockRestore();
   });
 
   it("does not move an edited cost to another line when the preceding row is removed", () => {
     const value = purchase();
     value.lines.push({ lineId: "second", productId: "", name: "Segunda", quantity: 1, unitCost: 7 });
     open(value);
-    fireEvent.change(screen.getAllByLabelText("Costo unitario")[1], { target: { value: "7.05" } });
+    fireEvent.change(screen.getAllByLabelText("Costo por pieza")[1], { target: { value: "7.05" } });
     fireEvent.click(screen.getAllByRole("button", { name: "Quitar línea" })[0]);
-    expect(screen.getByLabelText("Costo unitario")).toHaveValue("7.05");
+    expect(screen.getByLabelText("Costo por pieza")).toHaveValue("7.05");
   });
 
   it("locks product lookup and costs for a received purchase", () => {
     open({ ...purchase(), status: "received" });
     expect(screen.getByRole("combobox", { name: "Producto en Store OS" })).toBeDisabled();
-    expect(screen.getByLabelText("Costo unitario")).toBeDisabled();
+    expect(screen.getByLabelText("Costo por pieza")).toBeDisabled();
     expect(screen.queryByRole("button", { name: "Guardar borrador" })).not.toBeInTheDocument();
   });
 
@@ -258,7 +306,7 @@ describe("purchase amount entry", () => {
     fireEvent.click(screen.getByRole("button", { name: "Crear producto" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Nuevo producto" })).not.toBeInTheDocument());
     expect(upsertProduct).toHaveBeenCalledTimes(2);
-    expect(screen.getByLabelText("Costo unitario")).toHaveValue("16.45");
+    expect(screen.getByLabelText("Costo por pieza")).toHaveValue("16.45");
   });
 
   it("opens historical ticket PDFs and preserves their line associations when saving", async () => {
@@ -330,16 +378,16 @@ describe("ticket capture and journey review (#206)", () => {
 
   it("captures only the active ticket, preserves its money text and saves every ticket", async () => {
     open(journey());
-    expect(screen.getAllByLabelText("Producto", { exact: true })).toHaveLength(1);
-    expect(screen.getByLabelText("Producto", { exact: true })).toHaveValue("Pieza A");
+    expect(screen.getAllByLabelText("Producto del ticket", { exact: true })).toHaveLength(1);
+    expect(screen.getByLabelText("Producto del ticket", { exact: true })).toHaveValue("Pieza A");
     expect(screen.queryByLabelText("Ticket de esta línea")).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Total pagado", { exact: true }), { target: { value: "10." } });
     fireEvent.click(screen.getByRole("tab", { name: /#B/ }));
-    expect(screen.getByLabelText("Producto", { exact: true })).toHaveValue("Pieza B");
+    expect(screen.getByLabelText("Producto del ticket", { exact: true })).toHaveValue("Pieza B");
     fireEvent.click(screen.getByRole("button", { name: "+ Agregar línea" }));
     fireEvent.click(screen.getByRole("tab", { name: /#A/ }));
     expect(screen.getByLabelText("Total pagado", { exact: true })).toHaveValue("10.");
-    expect(screen.getAllByLabelText("Producto", { exact: true })).toHaveLength(1);
+    expect(screen.getAllByLabelText("Producto del ticket", { exact: true })).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
     await waitFor(() => expect(upsertPurchase).toHaveBeenCalledOnce());
     expect(upsertPurchase.mock.calls[0][0].lines.map((line: { ticketId: string }) => line.ticketId)).toEqual(["a", "b", "b"]);
@@ -369,7 +417,7 @@ describe("ticket capture and journey review (#206)", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Revisión general" }));
     fireEvent.click(screen.getByText("Revisar productos (2 renglones)", { exact: true }));
     expect(screen.getByRole("button", { name: "Todas (2)" })).toBeVisible();
-    expect(screen.getAllByLabelText("Producto", { exact: true })).toHaveLength(2);
+    expect(screen.getAllByLabelText("Producto del ticket", { exact: true })).toHaveLength(2);
     expect(screen.getByRole("region", { name: "Resumen de tickets" })).toHaveTextContent("#A");
     expect(screen.getByRole("region", { name: "Resumen de tickets" })).toHaveTextContent("#B");
   });
@@ -383,7 +431,7 @@ describe("ticket capture and journey review (#206)", () => {
     expect(screen.getByRole("button", { name: "Guardando…" })).toBeDisabled();
     reject(new Error("offline"));
     await waitFor(() => expect(screen.getByText("No se pudo guardar la compra. Revisa tu conexión e intenta de nuevo.")).toBeVisible());
-    expect(screen.getByLabelText("Producto", { exact: true })).toHaveValue("Pieza A");
+    expect(screen.getByLabelText("Producto del ticket", { exact: true })).toHaveValue("Pieza A");
   });
 });
 
@@ -441,14 +489,14 @@ it("locks adding and removing trip expenses while a draft save is pending", asyn
 
 it("does not replace an invalid captured cost with zero through individual product creation", async () => {
   open();
-  fireEvent.change(screen.getByLabelText("Costo unitario"), { target: { value: "" } });
+  fireEvent.change(screen.getByLabelText("Costo por pieza"), { target: { value: "" } });
   fireEvent.change(screen.getByRole("combobox", { name: "Producto en Store OS" }), { target: { value: "Nueva pieza" } });
   fireEvent.click(screen.getByRole("button", { name: "+ Crear nuevo producto" }));
   expect(screen.queryByRole("dialog", { name: "Nuevo producto" })).not.toBeInTheDocument();
   expect(upsertProduct).not.toHaveBeenCalled();
-  await waitFor(() => expect(screen.getByLabelText("Costo unitario")).toHaveFocus());
-  expect(screen.getByLabelText("Costo unitario")).toHaveValue("");
-  fireEvent.change(screen.getByLabelText("Costo unitario"), { target: { value: "16.45" } });
+  await waitFor(() => expect(screen.getByLabelText("Costo por pieza")).toHaveFocus());
+  expect(screen.getByLabelText("Costo por pieza")).toHaveValue("");
+  fireEvent.change(screen.getByLabelText("Costo por pieza"), { target: { value: "16.45" } });
   fireEvent.focus(screen.getByRole("combobox", { name: "Producto en Store OS" }));
   fireEvent.click(screen.getByRole("button", { name: "+ Crear nuevo producto" }));
   expect(screen.getByRole("dialog", { name: "Nuevo producto" })).toBeVisible();
@@ -468,7 +516,7 @@ describe("ticket code preservation (PO report in #206)", () => {
     fireEvent.change(search, { target: { value: "Anillo" } });
     fireEvent.click(screen.getByRole("option", { name: /Anillo/ }));
     expect(screen.getByLabelText("Producto del ticket")).toHaveValue("123-ABC");
-    expect(screen.getByLabelText("Costo unitario")).toHaveValue("80");
+    expect(screen.getByLabelText("Costo por pieza")).toHaveValue("80");
     fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
     await waitFor(() => expect(upsertPurchase).toHaveBeenCalledOnce());
     expect(upsertPurchase.mock.calls[0][0].lines[0]).toMatchObject({ productId: "ring", name: "123-ABC", unitCost: 80 });
@@ -490,10 +538,28 @@ describe("ticket code preservation (PO report in #206)", () => {
       status: publish ? "published" : "draft", isPublic: publish,
     });
     expect(screen.getByLabelText("Producto del ticket")).toHaveValue("123-ABC");
-    expect(screen.getByLabelText("Costo unitario")).toHaveValue("80");
+    expect(screen.getByLabelText("Costo por pieza")).toHaveValue("80");
     fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
     await waitFor(() => expect(upsertPurchase).toHaveBeenCalledOnce());
     expect(upsertPurchase.mock.calls[0][0].lines[0]).toMatchObject({ name: "123-ABC", unitCost: 80 });
+    expect(upsertPurchase.mock.calls[0][0].lines[0].productId).toBeTruthy();
+  });
+
+  it("keeps an explicitly edited commercial name after linking and saving the new product", async () => {
+    open(ticketPurchase());
+    const commercialName = "Aretes Órbita azul";
+    fireEvent.change(screen.getByLabelText("Producto del ticket"), { target: { value: commercialName } });
+    fireEvent.focus(screen.getByRole("combobox", { name: "Producto en Store OS" }));
+    fireEvent.click(screen.getByRole("button", { name: "+ Crear nuevo producto" }));
+    const sheet = screen.getByRole("dialog", { name: "Nuevo producto" });
+    expect(within(sheet).getByLabelText("Nombre")).toHaveValue(commercialName);
+    fireEvent.click(within(sheet).getByRole("button", { name: "Crear producto" }));
+    await waitFor(() => expect(upsertProduct).toHaveBeenCalledOnce());
+
+    expect(screen.getByLabelText("Producto del ticket")).toHaveValue(commercialName);
+    fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
+    await waitFor(() => expect(upsertPurchase).toHaveBeenCalledOnce());
+    expect(upsertPurchase.mock.calls[0][0].lines[0]).toMatchObject({ name: commercialName, unitCost: 80 });
     expect(upsertPurchase.mock.calls[0][0].lines[0].productId).toBeTruthy();
   });
 
@@ -881,5 +947,80 @@ describe("#558 — forma de pago por ticket de surtido", () => {
     expect(await screen.findByText(/cambió en otra pestaña o dispositivo/i)).toBeTruthy();
     // La captura sobrevive: el selector conserva la elección hecha.
     expect((screen.getByLabelText(/Forma de pago/) as HTMLSelectElement).value).toBe("cash");
+  });
+});
+
+describe("#651 anomalous cost alerts (never block the value)", () => {
+  beforeEach(() => {
+    state.purchases = [{
+      id: "hist", storeId: "olivia", status: "received", date: "2026-11-01",
+      lines: [{ lineId: "h1", ticketId: "t", productId: "ring", name: "Anillo", quantity: 5, unitCost: 32 }],
+      createdAt: "", updatedAt: "",
+    } as Purchase];
+    (state.products[0] as { price?: number }).price = 9999;
+  });
+
+  function anomalous(): Purchase {
+    return {
+      ...purchase(),
+      lines: [{ lineId: "line", ticketId: "ticket:purchase", productId: "ring", name: "Anillo", quantity: 10, unitCost: 3200 }],
+      subtotal: 32000, totalConfirmed: 32000,
+      tickets: [{ id: "ticket:purchase", totalConfirmed: 32000 }],
+    };
+  }
+
+  it("alerts before receiving and preserves the exceptional value with a reason", async () => {
+    open(anomalous());
+    // Criterio 1: 10 unidades × 32 = 320 esperado; 3,200 por unidad dispara la alerta.
+    expect(await screen.findByText(/orden de magnitud/)).toBeInTheDocument();
+    expect(screen.getByText(/3,200/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Recibir mercancía/ }));
+    expect(await screen.findByText(/Confirma el motivo de cada costo excepcional/)).toBeInTheDocument();
+    expect(receivePurchase).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Motivo del costo excepcional"), { target: { value: "Lote premium del proveedor" } });
+    fireEvent.click(screen.getByRole("button", { name: /Confirmar costo excepcional/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Recibir mercancía/ }));
+    await waitFor(() => expect(receivePurchase).toHaveBeenCalled());
+    const saved = upsertPurchase.mock.calls[0][0] as Purchase;
+    expect(saved.costAnomalyConfirmations?.line).toMatchObject({
+      reason: "Lote premium del proveedor",
+      unitCost: 3200,
+      warnings: ["order_of_magnitude"],
+      // B1 (FI-F3): la autorización de una cifra anómala lleva responsable.
+      by: "operator-1",
+    });
+  });
+
+  it("only confirms PENDING anomalies and never overwrites an existing reason (UX-2)", async () => {
+    const withTwo = {
+      ...anomalous(),
+      lines: [
+        { lineId: "line", ticketId: "ticket:purchase", productId: "ring", name: "Anillo", quantity: 10, unitCost: 3200 },
+        { lineId: "line2", ticketId: "ticket:purchase", productId: "ring", name: "Anillo", quantity: 1, unitCost: 4000 },
+      ],
+      costAnomalyConfirmations: {
+        line: { reason: "Lote anterior", at: "2026-12-01T00:00:00Z", unitCost: 3200, warnings: ["order_of_magnitude" as const], by: "operator-0" },
+      },
+      subtotal: 36000, totalConfirmed: 36000,
+      tickets: [{ id: "ticket:purchase", totalConfirmed: 36000 }],
+    };
+    open(withTwo);
+    fireEvent.click(screen.getByRole("button", { name: /Recibir mercancía/ }));
+    expect(await screen.findByText(/Confirma el motivo de cada costo excepcional/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Motivo del costo excepcional"), { target: { value: "Escasez de proveedor" } });
+    fireEvent.click(screen.getByRole("button", { name: /Confirmar costo excepcional/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Recibir mercancía/ }));
+    await waitFor(() => expect(receivePurchase).toHaveBeenCalled());
+    const saved = upsertPurchase.mock.calls[0][0] as Purchase;
+    // La confirmación previa queda intacta (sin sobrescribir su motivo/actor).
+    expect(saved.costAnomalyConfirmations?.line).toMatchObject({ reason: "Lote anterior", by: "operator-0" });
+    expect(saved.costAnomalyConfirmations?.line2).toMatchObject({ reason: "Escasez de proveedor", by: "operator-1" });
+  });
+
+  it("receives a normal cost without any anomaly prompt", async () => {
+    open({ ...anomalous(), lines: [{ lineId: "line", ticketId: "ticket:purchase", productId: "ring", name: "Anillo", quantity: 10, unitCost: 32 }], subtotal: 320, totalConfirmed: 320, tickets: [{ id: "ticket:purchase", totalConfirmed: 320 }] });
+    expect(screen.queryByText(/Costos excepcionales por confirmar/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Recibir mercancía/ }));
+    await waitFor(() => expect(receivePurchase).toHaveBeenCalled());
   });
 });

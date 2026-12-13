@@ -1,4 +1,4 @@
-import { test as base, expect, type Page } from "@playwright/test";
+import { test as base, expect, type Page } from "./guarded-test";
 import {
   ADMIN_EMAIL,
   FIRESTORE_REST,

@@ -53,7 +53,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
   beforeAll(async () => {
     env = await initializeTestEnvironment({
       projectId: "store-os-dev",
-      firestore: { rules: readFileSync("firestore.rules", "utf8") },
+      firestore: { rules: readFileSync("firestore.rules", "utf8"), ...(process.env.FIRESTORE_EMULATOR_HOST ? { host: process.env.FIRESTORE_EMULATOR_HOST.split(":")[0], port: Number(process.env.FIRESTORE_EMULATOR_HOST.split(":")[1]) } : {}) },
     });
     operator = await emulatedClientApp(`stk-op-${Date.now()}`);
     outsider = await emulatedClientApp(`stk-out-${Date.now()}`);
@@ -111,6 +111,58 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
     expect(e2.unitCostCents).toBe(30000); // costo del color como evidencia
     const op = (await getDoc(doc(holder.db, "pointOperations/surt_sur-1"))).data()!;
     expect(op).toMatchObject({ kind: "surtido", units: 3, physicalDate: "2026-11-22" });
+  });
+
+  it("#670 cada operación estampa la revisión del punto EXACTAMENTE una vez (surtido, retiro y corrección)", async () => {
+    // Own store/point + product: the shared chain of state above (and the #671
+    // suite's "nothing was written" expectations on pt-store) stay untouched.
+    const RSTORE = "pt-store-rev";
+    const RPT = "pt-store__revision";
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "adminStores/pt-store-rev"), { ownerUid: "tx-user", memberUids: [operator.uid] });
+      await setDoc(doc(fs, `points/${RPT}`), {
+        id: RPT, storeId: RSTORE, name: "Punto revisión", active: true,
+        priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "products/p9"), {
+        storeId: RSTORE, name: "Llavero", sku: "P9", category: "other", isPublic: true,
+        cost: 50, prices: { t_retail: 120 }, quantityOnHand: 5, createdAt: NOW, updatedAt: NOW,
+      });
+    });
+    const revisionOf = async (): Promise<number> => {
+      let value = 0; // withSecurityRulesDisabled resolves void — capture inside
+      await env.withSecurityRulesDisabled(async (ctx) => {
+        const snap = await ctx.firestore().doc(`points/${RPT}`).get();
+        value = snap.exists ? (snap.get("operationRevision") as number | undefined) ?? 0 : -1;
+      });
+      return value;
+    };
+    expect(await revisionOf()).toBe(0);
+    await callStock(operator.app, "stockPointFromWarehouse", {
+      storeId: RSTORE, pointId: RPT, intentId: "sur-rev", physicalDate: "2026-11-22",
+      lines: [{ productId: "p9", qty: 2, markedPriceCents: 12000 }],
+    });
+    expect(await revisionOf()).toBe(1); // un surtido crea evidencia: UNA estampa
+    await callStock(operator.app, "withdrawFromPoint", {
+      storeId: RSTORE, pointId: RPT, intentId: "wdr-rev", physicalDate: "2026-11-22",
+      lines: [{ productId: "p9", qty: 2 }],
+      expectedAllocations: [{ entryId: "pe_sur-rev_0", quantity: 2 }],
+    });
+    expect(await revisionOf()).toBe(2); // dos piezas, UNA estampa (no una por pieza/producto)
+    await callStock(operator.app, "stockPointFromWarehouse", {
+      storeId: RSTORE, pointId: RPT, intentId: "sur-rev2", physicalDate: "2026-11-22",
+      lines: [{ productId: "p9", qty: 1, markedPriceCents: 12000 }],
+    });
+    expect(await revisionOf()).toBe(3);
+    await callStock(operator.app, "correctPointStocking", {
+      storeId: RSTORE, pointId: RPT, originalOperationId: "surt_sur-rev2",
+      intentId: "671-corr-rev", motive: "Corregir el precio de etiqueta.",
+      changes: [{ entryId: "pe_sur-rev2_0",
+        expected: { quantity: 1, variantId: null, variantSizeId: null, markedPriceCents: 12000 },
+        after: { quantity: 1, variantId: null, variantSizeId: null, markedPriceCents: 12500 } }],
+    });
+    expect(await revisionOf()).toBe(4); // la corrección también estampa UNA vez (#670/#671)
   });
 
   it("reintentar el MISMO intento y la MISMA carga no duplica nada; otra carga con ese intento se rechaza (#617)", async () => {
@@ -471,7 +523,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#598 revalidación del re
   beforeAll(async () => {
     env2 = await initializeTestEnvironment({
       projectId: "store-os-dev",
-      firestore: { rules: readFileSync("firestore.rules", "utf8") },
+      firestore: { rules: readFileSync("firestore.rules", "utf8"), ...(process.env.FIRESTORE_EMULATOR_HOST ? { host: process.env.FIRESTORE_EMULATOR_HOST.split(":")[0], port: Number(process.env.FIRESTORE_EMULATOR_HOST.split(":")[1]) } : {}) },
     });
     operator = await emulatedClientApp(`rw-op-${Date.now()}`);
     concurrentOperator = await emulatedClientApp(`rw-op-concurrent-${Date.now()}`);
@@ -876,7 +928,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#617 la repetición de un
   beforeAll(async () => {
     env3 = await initializeTestEnvironment({
       projectId: "store-os-dev",
-      firestore: { rules: readFileSync("firestore.rules", "utf8") },
+      firestore: { rules: readFileSync("firestore.rules", "utf8"), ...(process.env.FIRESTORE_EMULATOR_HOST ? { host: process.env.FIRESTORE_EMULATOR_HOST.split(":")[0], port: Number(process.env.FIRESTORE_EMULATOR_HOST.split(":")[1]) } : {}) },
     });
     operator = await emulatedClientApp(`sur-op-${Date.now()}`);
     await env3.withSecurityRulesDisabled(async (ctx) => {
@@ -974,7 +1026,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#671 corrige surtidos con
   beforeAll(async () => {
     env4 = await initializeTestEnvironment({
       projectId: "store-os-dev",
-      firestore: { rules: readFileSync("firestore.rules", "utf8") },
+      firestore: { rules: readFileSync("firestore.rules", "utf8"), ...(process.env.FIRESTORE_EMULATOR_HOST ? { host: process.env.FIRESTORE_EMULATOR_HOST.split(":")[0], port: Number(process.env.FIRESTORE_EMULATOR_HOST.split(":")[1]) } : {}) },
     });
     operator = await emulatedClientApp(`corr671-op-${Date.now()}`);
     otherOperator = await emulatedClientApp(`corr671-other-${Date.now()}`);

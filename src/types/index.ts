@@ -1,4 +1,5 @@
 import { moneyToCents } from "../lib/money";
+import type { CostAnomalyConfirmation } from "../features/inventory/costAnomaly";
 
 // Store OS data model. Verbatim from the product brief.
 // Code/types in English; UI labels in Spanish (Mexico).
@@ -21,6 +22,10 @@ export type Store = {
   ownerUid?: string;
   memberUids?: string[];
   pendingInvites?: string[]; // emails invited but not yet signed up
+  // #652: authorized treasury counterparties (private store config) — the
+  // ids an ownerLedgerEvent counterpartyId may name beyond owner/members.
+  // Absent = only owner and members are authorized counterparties.
+  ownerLedgerCounterpartyIds?: string[];
   // Editable public storefront content. Absent on legacy stores until migrated;
   // screens fall back to defaults via emptyStorefront().
   storefront?: Storefront;
@@ -36,6 +41,10 @@ export type Store = {
   // #254: suggested-price rules per level (product > category > general).
   // Absent = no suggestions beyond the legacy single-markup assistant.
   pricingRules?: PricingRulesConfig;
+  // #772: per-store folio counter consumed by the order-creating transaction
+  // (read-then-increment inside the same tx; Firestore rules pin the bump to
+  // exactly +1). Absent = the store has not issued a folio yet (starts at 1).
+  orderFolioSeq?: number;
 };
 
 /** #253: a packaging material Fer buys (bolsa, cartoncito, moño…). */
@@ -417,6 +426,13 @@ export type Order = {
   schemaVersion?: number;
   createdAt: string;
   updatedAt: string;
+  // #772: readable store-scoped folio identity, stamped once by the creating
+  // transaction and never edited afterwards. The document id stays the ONLY
+  // canonical identifier (links always carry it); these fields just make the
+  // folio sequential per store and easy to read out loud. Absent = legacy
+  // order, presented through the derived orderReference suffix.
+  folioPrefix?: string;
+  folioSeq?: number;
   // Installment plan (#165). Absent = ordinary order (behavior unchanged).
   installments?: OrderInstallmentPlan;
   /** Witness set when the FIRST confirmed positive abono landed (PO 2026-11-03
@@ -471,6 +487,15 @@ export type Order = {
    * derived money effects flow through customerCredit — never a second
    * balance). Absent = no incidents. */
   incidents?: OrderIncident[];
+  /** Server-owned, order-wide cash obligation reserved by agreed incidents.
+   * Client saves carry it verbatim; only trusted incident/refund transactions
+   * may create, increase, release, or reconcile it. */
+  incidentRefundCommittedCents?: number;
+  /** Server-owned per-incident reserve ledger used to reconcile closures. */
+  incidentRefundCommitments?: Record<string, number>;
+  /** Append-only incident event ledger. Incident terms remain in `incidents`; this
+   * ledger keeps client event appends separate so rules can freeze those terms. */
+  incidentEvents?: OrderIncidentEventRecord[];
   /** #184: direct sale-side charges on this order (loose expenses assigned
    * here and supply consumptions). Append-only evidence; reduces the order's
    * profit, never its sale total or the clienta's balance. */
@@ -482,6 +507,18 @@ export type Order = {
    * as committed and "Falta cobrar", and its commercial actions are closed.
    * Conversion happens exactly once (the rules reject a second attempt). */
   convertedToPointId?: string;
+
+  /** #773: the commercial date the operator declared for this order
+   * (YYYY-MM-DD, store's local calendar). It is a DISTINCT fact from the
+   * technical `createdAt`, the verified deliveries (#333) and the collections:
+   * the monthly close does NOT read it — sales recognition keeps using the
+   * effective date required by the approved rule. Absent = never declared
+   * (unknown is never filled in with another available date). */
+  commercialDate?: string;
+  /** #773: append-only audit trail of every commercial-date edit after
+   * creation. Ordinary saves carry it verbatim; the rules reject a change of
+   * `commercialDate` without exactly one consistent new entry. */
+  commercialDateEdits?: OrderCommercialDateEdit[];
 
   // Read-only compatibility for one migration pass and old local fixtures.
   // New writes never include these fields.
@@ -512,6 +549,11 @@ export type PointOfSale = {
   /** #599: the suggestion as its exact decimal text ("0.58"), once edited from the ficha. */
   commissionRateDecimal?: string;
   active: boolean;
+  /** #670: when the point stopped selling (kept, with the whole history). */
+  deactivatedAt?: string;
+  /** #670: shared revision every commercial operation stamps, so a
+   * concurrent deactivation can never commit over a fresh balance. */
+  operationRevision?: number;
   createdAt: string;
   updatedAt: string;
 };
@@ -695,6 +737,19 @@ export type OrderDepositCorrection = {
   at: string;
 };
 
+/** #773: one audited edit of the order's COMMERCIAL date — the operator
+ * declared that the sale operated on a different local date than the
+ * technical creation. `from`/`to` are YYYY-MM-DD (from is null when the date
+ * was previously absent); `reason` is the operator's mandatory motive.
+ * Append-only evidence, exactly like the deposit corrections ledger. */
+export type OrderCommercialDateEdit = {
+  from: string | null;
+  to: string;
+  reason: string;
+  by: string;
+  at: string;
+};
+
 /** #333: pieces of one order line handed to the clienta in a delivery event.
  * Keyed by the exact stock dimension (variant-aware), like the reservation. */
 export type OrderDeliveryLine = {
@@ -793,6 +848,11 @@ export type OrderIncidentEvent = {
   detail?: Record<string, string | number>;
 };
 
+export type OrderIncidentEventRecord = {
+  incidentId: string;
+  event: OrderIncidentEvent;
+};
+
 export type OrderIncident = {
   id: string;
   /** Line of the origin order the incident is about. */
@@ -827,6 +887,13 @@ export type OrderIncident = {
      * authoritative). Zero when nothing is refundable or the clienta chose
      * credit. Kept distinct from the sale adjustment by design. */
     refundOwedCents?: number;
+    /** #742: the amount agreed as CREDIT for her orders (destination
+     * credit_accepted) while the incident is NOT yet confirmed. During that
+     * window it is a live reservation — a cancellation must respect it just
+     * like a pending cash refund, or she would hold cash AND credit. The
+     * confirmation releases it (the saldo a favor becomes real); it is never
+     * cash-to-hand, so refundOwedCents stays 0 (#189 intact). */
+    creditPendingCents?: number;
     /** Clienta's explicit choice for the reconciled difference: pending refund
      * or accepted credit (only accepted credit may auto-compensate, #189). */
     destination?: "refund_pending" | "credit_accepted";
@@ -1043,6 +1110,28 @@ export type CardPayment = {
   createdBy: string;
 };
 
+/** #652: one confirmed owner/counterparty economic event — append-only money
+ * evidence (same doctrine as CardPayment). The debt arises ONLY from a
+ * confirmed fact with an explicit authorized counterparty; corrections are
+ * reversal events that keep the original (nothing is ever edited or removed). */
+export type OwnerLedgerEvent = {
+  id: string;
+  storeId: string;
+  kind: "personal_charge_covered" | "personal_withdrawal" | "third_party_advance" | "reimbursement" | "advance_settlement" | "reimbursement_reversal";
+  /** Authorized counterparty of this store (private configuration). */
+  counterpartyId: string;
+  amountCents: number;
+  /** The event's OWN effective date (YYYY-MM-DD), store TZ. */
+  economicDate: string;
+  concept: string;
+  /** Linked source record (cargo/ticket/movimiento/compra/gasto/estado). */
+  originRef?: string;
+  /** A reversal names the event it corrects. */
+  reverses?: string;
+  createdAt: string;
+  createdBy: string;
+};
+
 /** #279: per-store T0 — the day the financial module activated. Records
  * before this instant belong to the pre-module world and never enter the
  * from-activation position. */
@@ -1145,6 +1234,9 @@ export type Purchase = {
   tickets?: PurchaseTicket[];
   costingMethod?: "latest_purchase";
   costAllocations?: PurchaseCostAllocation[];
+  /** #651: per-line reason an anomalous (but legitimate) cost was accepted.
+   * Advisory evidence only — blocking validation lives in #764's rules. */
+  costAnomalyConfirmations?: Record<string, CostAnomalyConfirmation>;
   supplierId?: string;
   date: string; // purchase date (default today)
   // purchase-ux2: true while `date` came from an inferred PDF date label

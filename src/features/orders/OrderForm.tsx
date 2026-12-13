@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore, newCustomer } from "../../app/StoreProvider";
+import { DevelopmentDiagnosticsNotice } from "../../app/DevelopmentDiagnosticsNotice";
 import {
   Badge,
   Button,
@@ -17,12 +18,12 @@ import {
   useToast,
 } from "../../design-system";
 import { customersForStore } from "../../lib/selectors";
-import { defaultTier, tiersForStore } from "../../lib/pricing";
+import { defaultTier, orderTierRecommendation, tiersForStore, type CartQtyLine } from "../../lib/pricing";
 import { combinationSku, isVariantProduct, variantHasSizes, variantStock } from "../../lib/variants";
 import { lineNeedsSize, lineSoldWithoutSize } from "../../lib/inventory";
 import { variantEffectivePrice } from "../../lib/variantPrice";
 import { formatMoney, moneyToCents, parseAmount, sanitizeDecimalInput, sanitizeIntegerInput } from "../../lib/money";
-import { effectiveOrderStatus, orderItems, orderReference, orderTotals, paymentStatusForOrder, tierWarning } from "../../lib/orders";
+import { effectiveOrderStatus, orderFolioLabel, orderItems, orderTotals, paymentStatusForOrder, tierWarning } from "../../lib/orders";
 import { attributeProjectedShortageToLines, orderWillHoldPieces, stockDimensionKey } from "../../lib/inventory";
 import { formatOrderUnitPrice, orderAmountCents } from "../../lib/orderMoney";
 import { itemsProfitBreakdown } from "../../lib/saleProfit";
@@ -31,6 +32,7 @@ import { CreditCoverageError, CreditCustomerChangeError, DeliveryWithBalanceErro
 import { IncidentEvidenceError, incidentClosedNoChange } from "./incidents";
 import { DeliveryEvidenceError, deliveredByDimension, deliveryEvidenceError, pendingDeliveries } from "../../lib/deliveries";
 import { orderDraftKey, loadOrderDraft, saveOrderDraft, clearOrderDraft, type OrderDraftSnapshot } from "./orderDraft";
+import { createIncidentContext, isDevelopmentIncidentCaptureEnabled, reportOperationalEvents, safeIncidentErrorCode, type OperationalEvent } from "../../app/firebase/incidentDiagnostics";
 import { groupOrderLines } from "./orderGrouping";
 import { ORDER_STATUS_LABELS } from "./orderStatus";
 import {
@@ -142,6 +144,36 @@ export function OrderForm({
 }) {
   const { state, activeStore, upsertOrder, draftOwnerId } = useStore();
   const toast = useToast();
+  const operationalCaptureEnabled = isDevelopmentIncidentCaptureEnabled(import.meta.env.DEV, import.meta.env.VITE_FIREBASE_PROJECT_ID, import.meta.env.VITE_STORE_OS_DIAGNOSTICS_ENABLED === "true");
+  const operationalSession = useRef(`ses_${crypto.randomUUID().replace(/-/g, "")}`);
+  const operationalContext = useRef(createIncidentContext("order", order.storeId, operationalSession.current));
+  const operationalStartedAt = useRef(performance.now());
+  const operationalSequence = useRef(0);
+  const operationalAttempts = useRef(0);
+  const saveStartedAt = useRef<number | null>(null);
+  const operationalQueue = useRef<OperationalEvent[]>([]);
+  const openTraceRecorded = useRef(false);
+  const recordOperational = (event: Omit<OperationalEvent, "sequence" | "elapsedMs">) => {
+    if (!operationalCaptureEnabled) return;
+    const validation = event.type === "order_validation_rejected";
+    operationalQueue.current.push({ ...event, ...(validation ? { stage: "validation" as const, errorCode: `validation.order.${event.reason ?? "invalid_fields"}` } : {}), sequence: ++operationalSequence.current, elapsedMs: Math.max(0, Math.round(performance.now() - operationalStartedAt.current)) });
+    if (operationalQueue.current.length >= 8) void flushOperational();
+  };
+  const flushOperational = async () => {
+    if (!operationalCaptureEnabled) return;
+    const events = operationalQueue.current.splice(0, 25);
+    await reportOperationalEvents(operationalContext.current, operationalSession.current, events);
+  };
+  useEffect(() => {
+    const flushOnExit = () => { void flushOperational(); };
+    window.addEventListener("pagehide", flushOnExit);
+    return () => {
+      window.removeEventListener("pagehide", flushOnExit);
+      void flushOperational();
+    };
+    // This listener only flushes already-created operational events.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const isTiered = activeStore?.type === "inventory_tiered";
   const tiers = tiersForStore(activeStore);
   const defaultPriceTier = defaultTier(activeStore)?.id ?? tiers[0]?.id;
@@ -164,6 +196,15 @@ export function OrderForm({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftKey]);
   const [draftRestored, setDraftRestored] = useState(!!restoredDraft);
+  useEffect(() => {
+    if (!openTraceRecorded.current) {
+      openTraceRecorded.current = true;
+      recordOperational({ type: isNew ? "order_create_opened" : "order_edit_opened" });
+      if (restoredDraft) recordOperational({ type: "order_draft_restored" });
+    }
+    // Initial editor state is one operation trace.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [lines, setLines] = useState<DraftLine[]>(() =>
     restoredDraft?.lines as DraftLine[] ?? (initialItems.length ? initialItems.map(lineFromItem) : [lineFromItem()])
   );
@@ -206,6 +247,8 @@ export function OrderForm({
     restoredDraft?.firstDueDate ?? order.installments?.firstDueDate ?? ""
   );
   const [promisedDate, setPromisedDate] = useState(restoredDraft?.promisedDate ?? order.promisedDate ?? "");
+  // #773: declared once at creation (the field renders only for new orders).
+  const [commercialDate, setCommercialDate] = useState(restoredDraft?.commercialDate ?? "");
   const [orderStatus, setOrderStatus] = useState<OrderStatus>(
     restoredDraft?.orderStatus ?? effectiveOrderStatus(order)
   );
@@ -228,13 +271,14 @@ export function OrderForm({
   const mutationId = useRef(restoredDraft?.mutationId ?? uid("mutation"));
   const mutationPayload = useRef(restoredDraft?.mutationPayload ?? "");
   const draftSaved = useRef(!!restoredDraft);
+  const draftTraceOutcome = useRef<"none" | "saved" | "failed">("none");
   const loadedUpdatedAt = useRef(restoredDraft?.orderUpdatedAt ?? order.updatedAt);
 
   // Persist the draft on every real change. The first-render snapshot doubles
   // as the baseline: an untouched editor never (re)writes a draft, so simply
   // opening an order never raises the "recovered draft" banner next time.
   const snapshotDraft = () =>
-    JSON.stringify({ orderUpdatedAt: loadedUpdatedAt.current, orderId: restoredDraft?.orderId ?? order.id, orderCreatedAt: restoredDraft?.orderCreatedAt ?? order.createdAt, expectedRevision: expectedRevision.current, mutationId: mutationId.current, mutationPayload: mutationPayload.current, customerId, customerQuery, lines, deposit, promisedDate, orderStatus, notes, installmentsOn, cuotasText, frequency, firstDueDate });
+    JSON.stringify({ orderUpdatedAt: loadedUpdatedAt.current, orderId: restoredDraft?.orderId ?? order.id, orderCreatedAt: restoredDraft?.orderCreatedAt ?? order.createdAt, expectedRevision: expectedRevision.current, mutationId: mutationId.current, mutationPayload: mutationPayload.current, customerId, customerQuery, lines, deposit, promisedDate, commercialDate, orderStatus, notes, installmentsOn, cuotasText, frequency, firstDueDate });
   const baselineSnapshot = useRef(snapshotDraft());
   const discardedDraft = useRef(false);
   useEffect(() => {
@@ -250,8 +294,15 @@ export function OrderForm({
       ...(JSON.parse(current) as Omit<OrderDraftSnapshot, "savedAt">),
       savedAt: new Date().toISOString(),
     });
+    if (draftSaved.current && draftTraceOutcome.current !== "saved") {
+      draftTraceOutcome.current = "saved";
+      recordOperational({ type: "order_draft_saved" });
+    } else if (!draftSaved.current && draftTraceOutcome.current !== "failed") {
+      draftTraceOutcome.current = "failed";
+      recordOperational({ type: "order_draft_save_failed", reason: "draft_storage_unavailable" });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draftKey, customerId, customerQuery, lines, deposit, promisedDate, orderStatus, notes, installmentsOn, cuotasText, frequency, firstDueDate, conflictingDraft]);
+  }, [draftKey, customerId, customerQuery, lines, deposit, promisedDate, commercialDate, orderStatus, notes, installmentsOn, cuotasText, frequency, firstDueDate, conflictingDraft]);
 
   function discardDraft() {
     if (!clearOrderDraft(draftKey)) {
@@ -269,6 +320,7 @@ export function OrderForm({
     setFrequency(order.installments?.frequency ?? "");
     setFirstDueDate(order.installments?.firstDueDate ?? "");
     setPromisedDate(order.promisedDate ?? "");
+    setCommercialDate("");
     setOrderStatus(effectiveOrderStatus(order));
     setNotes(order.notes ?? "");
   }
@@ -299,6 +351,9 @@ export function OrderForm({
   // manually-priced lines keep their price (priceSource === "manual").
   const [pendingCustomer, setPendingCustomer] = useState<Customer | null>(null);
   const [orderTierOverride, setOrderTierOverride] = useState("");
+  // #701: a rejected tier recommendation stays hidden while the commercial
+  // condition holds; it returns when the condition is lost and regained.
+  const [dismissedTierRec, setDismissedTierRec] = useState<string | null>(null);
   const selectedCustomer = customers.find((customer) => customer.id === customerId);
   const assignedTier = selectedCustomer?.assignedPriceTierId;
   const missingTier = isTiered && !!assignedTier && !tiers.some((tier) => tier.id === assignedTier) && !orderTierOverride;
@@ -330,6 +385,7 @@ export function OrderForm({
       return { ...line, priceTier: isTiered ? tier : undefined, unitPriceText: price == null ? "" : String(price), unitPrice: price ?? 0 };
     }));
     setOrderTierOverride("");
+    setDismissedTierRec(null); // #701: a new customer reevaluates the recommendation.
     setCustomerId(customer.id);
     setCustomerQuery(customer.name);
     setPendingCustomer(null);
@@ -348,6 +404,14 @@ export function OrderForm({
       const price = effectiveLinePrice(products.find((product) => product.id === line.productId), line, tier);
       return { ...line, priceTier: tier, unitPriceText: price == null ? "" : String(price), unitPrice: price ?? 0 };
     }));
+  }
+
+  // #701: apply a content-qualified tier to every automatic line in one
+  // coherent action (same repricing rule as applyCustomer/resolveMissingTier).
+  // Manual prices survive; lines without the tier's price go «Por confirmar».
+  function applyRecommendedTier(tierId: string) {
+    resolveMissingTier(tierId);
+    setDismissedTierRec(null);
   }
 
   // OLI-012 (#93): category review mode with per-line focus recovery.
@@ -427,6 +491,41 @@ export function OrderForm({
     }
     return pieces;
   }, [lines]);
+  // #701: content-qualified tier recommendation from the SHARED qualification
+  // rules of the public cart (tierQualifies via orderTierRecommendation) — the
+  // draft's lines reduced to what qualification needs. Recommendation only:
+  // prices never change without the operator's explicit confirmation.
+  const tierRecommendation = useMemo(() => {
+    if (!isTiered) return null;
+    const cartLines: CartQtyLine[] = lines.flatMap((line) => {
+      const quantity = quantityFromText(line.quantityText);
+      const product = line.productId ? products.find((item) => item.id === line.productId) : undefined;
+      if (quantity == null || !product) return [];
+      const unitPrices: Record<string, number> = {};
+      for (const tier of tiers) {
+        const price = effectiveLinePrice(product, line, tier.id);
+        if (price != null) unitPrices[tier.id] = price;
+      }
+      return [{ qty: quantity, unitPrices }];
+    });
+    return orderTierRecommendation(tiers, cartLines, currentTier);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- effectiveLinePrice is a stable pure helper.
+  }, [isTiered, lines, products, tiers, currentTier]);
+  const recommendedTier = tierRecommendation ? tiers.find((tier) => tier.id === tierRecommendation.tierId) : undefined;
+  const recommendationKey = tierRecommendation && recommendedTier ? `${tierRecommendation.direction}:${tierRecommendation.tierId}` : null;
+  // Losing the condition clears the dismissal, so regaining it re-offers.
+  useEffect(() => {
+    if (!recommendationKey) setDismissedTierRec(null);
+  }, [recommendationKey]);
+  const showTierRecommendation = !!(tierRecommendation && recommendedTier && dismissedTierRec !== recommendationKey);
+  // Lines that would stay «Por confirmar» after applying: the banner must say
+  // so BEFORE the operator confirms (never a silent partial mass application).
+  const recommendationMissingPrices = useMemo(() => {
+    if (!showTierRecommendation || !recommendedTier) return 0;
+    return lines.filter((line) => line.priceSource === "automatic" && line.productId
+      && effectiveLinePrice(products.find((item) => item.id === line.productId), line, recommendedTier.id) == null).length;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- effectiveLinePrice is a stable pure helper.
+  }, [showTierRecommendation, recommendedTier, lines, products]);
   // #309 + #325: per-line shortage from the SHARED canonical derivation —
   // PROJECTED onto the draft in progress. The SAVED order's holds return to
   // the shelf first, and the gate uses the DRAFT's lifecycle state: a draft
@@ -564,6 +663,13 @@ export function OrderForm({
       updateLine(line.key, { productId: undefined, productName: line.productQuery.trim(), productQuery: line.productQuery });
       return;
     }
+    recordOperational({ type: "order_product_selected", productId: product.id, productStatus: product.status ?? "published" });
+    if (product.status === "archived") {
+      recordOperational({ type: "order_validation_rejected", reason: "archived_product", productId: product.id, productStatus: "archived" });
+      void flushOperational();
+      toast.error("No se puede agregar un producto archivado a un pedido.");
+      return;
+    }
     const manualTier = isTiered && line.priceSource === "manual" && !!line.priceTier;
     const priceTier = manualTier ? line.priceTier : currentTier;
     const tierPrice = isTiered ? product.prices?.[priceTier ?? ""] : product.price;
@@ -630,6 +736,7 @@ export function OrderForm({
       updateLine(line.key, { variantId: undefined, variantColor: undefined, variantSku: undefined, variantSizeId: undefined, variantSize: undefined, variantSizeSku: undefined });
       return;
     }
+    recordOperational({ type: "order_variant_selected", productId: product.id, variantId: variant.id, productStatus: product.status ?? "published" });
     // #467: selecting a color re-prices the AUTOMATIC line with the color's
     // EFFECTIVE price (own map or shared design price) — orders and catalog
     // read the same source. A sin-precio level empties the automatic price
@@ -669,6 +776,7 @@ export function OrderForm({
       updateLine(line.key, { variantSizeId: undefined, variantSize: undefined, variantSizeSku: undefined });
       return;
     }
+    recordOperational({ type: "order_size_selected", productId: product.id, variantId: variant.id, sizeId: size.id, productStatus: product.status ?? "published" });
     updateLine(line.key, {
       variantSizeId: size.id,
       variantSize: size.size,
@@ -727,11 +835,12 @@ export function OrderForm({
 
   async function submit() {
     if (savingRef.current || conflictingDraft) return;
-    if (!totals) { toast.error("Revisa los importes o cantidades demasiado grandes."); return; }
-    if (!customerId || customerQuery !== selectedCustomer?.name) {      toast.error("Elige una clienta para guardar el pedido.");
+    if (!totals) { recordOperational({ type: "order_validation_rejected", reason: "invalid_amount" }); void flushOperational(); toast.error("Revisa los importes o cantidades demasiado grandes."); return; }
+    if (!customerId || customerQuery !== selectedCustomer?.name) { recordOperational({ type: "order_validation_rejected", reason: "missing_customer" }); void flushOperational(); toast.error("Elige una clienta para guardar el pedido.");
       return;
     }
     if (missingTier) {
+      recordOperational({ type: "order_validation_rejected", reason: "missing_tier" }); void flushOperational();
       toast.error("Elige un nivel de precio disponible.");
       return;
     }
@@ -739,6 +848,7 @@ export function OrderForm({
     // se puede reservar la existencia correcta.
     for (const [index, line] of lines.entries()) {
       if (line.needsProductChoice && exactProductMatches(line.productQuery).length > 1) {
+        recordOperational({ type: "order_validation_rejected", reason: "ambiguous_product" }); void flushOperational();
         toast.error(`Hay varias fichas con ese nombre. Elige el producto del artículo ${index + 1} en la lista.`);
         setFocusPrefersQuantity(false);
         setFocusLine(line.key);
@@ -747,6 +857,7 @@ export function OrderForm({
       }
       const product = line.productId ? products.find((item) => item.id === line.productId) : undefined;
       if (product && isVariantProduct(product) && line.productId && !line.variantId) {
+        recordOperational({ type: "order_validation_rejected", reason: "missing_variant", productId: product.id, productStatus: product.status ?? "published" }); void flushOperational();
         toast.error(`Elige el color del artículo ${index + 1} (${product.name}).`);
         return;
       }
@@ -754,6 +865,7 @@ export function OrderForm({
       // sells by size needs its exact talla — without it no combination is
       // reserved and the sale could not discount the right shelf.
       if (product && lineNeedsSize(order, line, product)) {
+        recordOperational({ type: "order_validation_rejected", reason: "missing_size", productId: product.id, variantId: line.variantId, productStatus: product.status ?? "published" }); void flushOperational();
         const variant = product.variants?.find((v) => v.id === line.variantId);
         toast.error(`Elige la talla del artículo ${index + 1} (${variant?.color ?? product.name}).`);
         return;
@@ -765,10 +877,12 @@ export function OrderForm({
       const quantity = parseAmount(line.quantityText);
       const unitPrice = parseAmount(line.unitPriceText);
       if (!productName || !quantity || !Number.isSafeInteger(quantity) || quantity <= 0) {
+        recordOperational({ type: "order_validation_rejected", reason: "invalid_quantity" }); void flushOperational();
         toast.error("Cada línea necesita un nombre y una cantidad entera positiva.");
         return;
       }
       if (unitPrice == null || unitPrice < 0) {
+        recordOperational({ type: "order_validation_rejected", reason: "invalid_unit_price" }); void flushOperational();
         toast.error("Revisa los precios de las líneas.");
         return;
       }
@@ -793,6 +907,7 @@ export function OrderForm({
       });
     }
     if (deposit.trim() && parseAmount(deposit) == null) {
+      recordOperational({ type: "order_validation_rejected", reason: "invalid_deposit" }); void flushOperational();
       toast.error("Revisa el anticipo.");
       return;
     }
@@ -801,6 +916,7 @@ export function OrderForm({
     // re-checks against the saved doc for two-session safety).
     const deliveredStrandError = deliveryEvidenceError(order, normalizedItems);
     if (deliveredStrandError) {
+      recordOperational({ type: "order_validation_rejected", reason: "delivery_evidence" }); void flushOperational();
       toast.error(deliveredStrandError);
       return;
     }
@@ -811,10 +927,12 @@ export function OrderForm({
       effectiveOrderStatus(order) !== "delivered" &&
       pendingDeliveries({ ...order, items: normalizedItems } as Order).length > 0
     ) {
+      recordOperational({ type: "order_validation_rejected", reason: "pending_delivery" }); void flushOperational();
       toast.error("Quedan piezas sin registrar su entrega: usa el botón «Entregar» de la tarjeta para registrar qué recibió la clienta.");
       return;
     }
     if (hasPaymentEvidence && numberFromText(deposit) > (order.deposit ?? 0)) {
+      recordOperational({ type: "order_validation_rejected", reason: "payment_evidence" }); void flushOperational();
       toast.error("El anticipo no puede subir cuando el pedido ya tiene cobros. Registra un cobro.");
       return;
     }
@@ -823,6 +941,7 @@ export function OrderForm({
       order.inheritedDepositMaterialized !== true &&
       numberFromText(deposit) < (order.deposit ?? 0);
     if (loweringWithEvidence && !depositCorrectionNote.trim()) {
+      recordOperational({ type: "order_validation_rejected", reason: "deposit_correction_reason" }); void flushOperational();
       toast.error("Escribe el motivo de la corrección del anticipo: queda como registro firmado de quién, cuánto y por qué.");
       return;
     }
@@ -844,6 +963,7 @@ export function OrderForm({
           agreedBy: order.installments?.agreedBy ?? draftOwnerId,
         };
       } catch (error) {
+        recordOperational({ type: "order_validation_rejected", reason: "invalid_installment_plan" }); void flushOperational();
         toast.error(error instanceof Error ? error.message : "Revisa el plan de pagos.");
         return;
       }
@@ -865,6 +985,12 @@ export function OrderForm({
       orderStatus,
       paymentStatus: paymentStatusForOrder({ ...order, items: normalizedItems, deposit: paid }),
       ...(promisedDate ? { promisedDate } : {}),
+      // #773: creation declares the commercial date once; later edits go
+      // through the consultation card's audited flow, so the editor only
+      // ever carries the stored evidence verbatim (never drops it).
+      ...(isNew && commercialDate ? { commercialDate } : {}),
+      ...(order.commercialDate && !isNew ? { commercialDate: order.commercialDate } : {}),
+      ...(order.commercialDateEdits?.length && !isNew ? { commercialDateEdits: order.commercialDateEdits } : {}),
       ...(notes.trim() ? { notes: notes.trim() } : {}),
       // #165: the plan + its one-shot reservation mark + edit evidence travel
       // with the order; dropping them on edit would un-reserve by accident.
@@ -891,13 +1017,21 @@ export function OrderForm({
     try {
       savingRef.current = true;
       setSaving(true);
+      saveStartedAt.current = performance.now();
+      operationalAttempts.current += 1;
+      recordOperational({ type: "order_save_attempted", attempt: operationalAttempts.current });
+      void flushOperational();
       await upsertOrder(next, {
         expectedRevision: expectedRevision.current,
         mutationId: mutationId.current,
         ...(confirmDeliveredWithBalance ? { confirmDeliveredWithBalance: true } : {}),
         ...(depositCorrectionNote ? { depositCorrectionNote } : {}),
+        diagnosticContext: operationalContext.current,
       });
       const cleared = clearOrderDraft(draftKey);
+      recordOperational({ type: "order_save_succeeded", attempt: operationalAttempts.current, durationMs: Math.max(0, Math.round(performance.now() - (saveStartedAt.current ?? performance.now()))) });
+      saveStartedAt.current = null;
+      void flushOperational();
       setDepositCorrectionNote("");
       pendingDepositNoteRef.current = null;
       toast.success("Pedido guardado");
@@ -905,6 +1039,16 @@ export function OrderForm({
       setPendingDeliveryCents(null);
       onDone();
     } catch (error) {
+      const reason = error instanceof StaleOrderError ? "stale_revision"
+        : error instanceof OrderAlreadySavedError ? "already_saved"
+          : error instanceof IncidentEvidenceError ? "incident_evidence"
+            : error instanceof DeliveryEvidenceError ? "delivery_evidence"
+              : error instanceof CreditCoverageError ? "credit_coverage"
+                : error instanceof CreditCustomerChangeError ? "customer_change"
+                  : error instanceof DeliveryWithBalanceError ? "delivery_balance_confirmation" : "server_rejected";
+      recordOperational({ type: "order_save_rejected", reason, attempt: operationalAttempts.current, stage: "persistence", errorCode: safeIncidentErrorCode(error, "order", "persistence"), durationMs: Math.max(0, Math.round(performance.now() - (saveStartedAt.current ?? performance.now()))) });
+      saveStartedAt.current = null;
+      void flushOperational();
       if (error instanceof StaleOrderError) {
         toast.error(error.current?.convertedToPointId
           ? "El pedido se convirtió en surtido de un punto de venta. Tu captura se conservó; el cobro se administra en Puntos de venta."
@@ -1011,7 +1155,8 @@ export function OrderForm({
   }
 
   return (
-    <div className="space-y-6 pb-8">
+    <div className="mx-auto w-full max-w-5xl space-y-6 pb-8">
+      <DevelopmentDiagnosticsNotice enabled={import.meta.env.DEV && import.meta.env.VITE_FIREBASE_PROJECT_ID === "store-os-dev" && import.meta.env.VITE_STORE_OS_DIAGNOSTICS_ENABLED === "true"} />
       <fieldset disabled={saving} className="space-y-6">
       {conflictingDraft && (
         <div className="rounded-lg bg-warning/10 p-3 space-y-3">
@@ -1037,6 +1182,7 @@ export function OrderForm({
         </div>
       )}
       <div className="space-y-2">
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2 max-w-4xl">
         <SearchSelect
           label="Cliente"
           placeholder="Busca por nombre o teléfono"
@@ -1057,7 +1203,23 @@ export function OrderForm({
           }}
         />
         <Button variant="ghost" size="sm" onClick={() => setNewCustomerOpen(true)}>+ Nuevo cliente</Button>
+        </div>
         {isTiered && selectedCustomer && !missingTier && <p className="text-sm text-ink-soft" aria-live="polite">Precio para este pedido: <strong className="text-ink">{tiers.find((tier) => tier.id === currentTier)?.label ?? "Precio de la tienda"}</strong>. Se aplica a los productos nuevos; los precios ajustados a mano se conservan.</p>}
+        {showTierRecommendation && recommendedTier && (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg bg-warning/10 p-3" role="status">
+            <p className="text-sm text-ink">
+              {tierRecommendation!.direction === "upgrade"
+                ? <>Este pedido ya califica para precio <strong>{recommendedTier.label}</strong>. ¿Deseas aplicarlo a todas las piezas?</>
+                : <>Este pedido ya no cumple el mínimo para precio <strong>{tiers.find((tier) => tier.id === currentTier)?.label}</strong>. ¿Deseas cambiar a <strong>{recommendedTier.label}</strong>?</>}
+              {recommendationMissingPrices > 0 && <> {recommendationMissingPrices === 1 ? "1 línea quedará" : `${recommendationMissingPrices} líneas quedarán`} «Por confirmar» por falta de precio en ese nivel.</>}
+              {" "}Los precios ajustados a mano se conservan.
+            </p>
+            <Button variant="ghost" size="sm" onClick={() => applyRecommendedTier(recommendedTier.id)}>
+              {tierRecommendation!.direction === "upgrade" ? `Aplicar precio ${recommendedTier.label}` : `Cambiar a ${recommendedTier.label}`}
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => recommendationKey && setDismissedTierRec(recommendationKey)}>Conservar precios actuales</Button>
+          </div>
+        )}
         {missingTier && <p className="text-danger">El nivel de precio de esta clienta ya no está disponible. Elige uno para este pedido.</p>}
         {isTiered && assignedTier && !tiers.some((tier) => tier.id === assignedTier) && (
           <SelectField label="Nivel de precio para el pedido" value={orderTierOverride} onChange={resolveMissingTier} options={[{ value: "", label: "Selecciona un nivel" }, ...tiers.map((tier) => ({ value: tier.id, label: tier.label }))]} />
@@ -1170,7 +1332,10 @@ export function OrderForm({
                   <IconButton
                     variant="ghost"
                     aria-label={`Eliminar artículo ${captureIndex + 1}`}
-                    onClick={() => setLines((current) => current.filter((item) => item.key !== line.key))}
+                    onClick={() => {
+                      recordOperational({ type: "order_line_removed", ...(line.productId ? { productId: line.productId } : {}), ...(line.variantId ? { variantId: line.variantId } : {}), ...(line.variantSizeId ? { sizeId: line.variantSizeId } : {}) });
+                      setLines((current) => current.filter((item) => item.key !== line.key));
+                    }}
                     className="text-lg"
                   >
                     ×
@@ -1213,6 +1378,7 @@ export function OrderForm({
                 const chosenSize = selected?.sizes?.find((s) => s.id === line.variantSizeId);
                 const soldWithoutSize = lineSoldWithoutSize(order, line);
                 return (
+<div className="max-w-2xl">
                   <>
                     <SelectField
                       label="Color"
@@ -1251,6 +1417,7 @@ export function OrderForm({
                       </p>
                     )}
                   </>
+                </div>
                 );
               })()}
               {/* #467: the badge marks a price Fer actually TYPED — a manual
@@ -1377,7 +1544,7 @@ export function OrderForm({
           )}
         </Card>
       )}
-      <div className="grid grid-cols-2 gap-2">
+      <div className={`grid grid-cols-1 gap-3 max-w-4xl ${installmentsOn ? "sm:grid-cols-2" : "sm:grid-cols-2 lg:grid-cols-3"}`}>
         {!installmentsOn && (
           <TextField
             label="Anticipo"
@@ -1391,6 +1558,10 @@ export function OrderForm({
           />
         )}
         <TextField label="Fecha prometida" type="date" value={promisedDate} onChange={(event) => setPromisedDate(event.target.value)} />
+        <SelectField label="Estado del pedido" value={orderStatus} onChange={setOrderStatus} options={STATUS_OPTIONS} />
+        {isNew && (
+          <TextField label="Fecha comercial (opcional)" type="date" value={commercialDate} onChange={(event) => setCommercialDate(event.target.value)} hint="La fecha con la que operó la venta, si se capturó después." />
+        )}
       </div>
       {hasPaymentEvidence &&
         order.inheritedDepositMaterialized !== true &&
@@ -1408,10 +1579,9 @@ export function OrderForm({
             />
           </div>
         )}
-      <SelectField label="Estado del pedido" value={orderStatus} onChange={setOrderStatus} options={STATUS_OPTIONS} />
       <TextArea label="Notas" value={notes} onChange={(event) => setNotes(event.target.value)} />
 
-    <div role="group" aria-label="Resumen detallado del pedido" className="md:sticky md:bottom-3 z-10 rounded-xl border border-edge bg-paper/95 p-4 shadow-lift backdrop-blur-sm">
+      <div role="group" aria-label="Resumen detallado del pedido" className="rounded-xl border border-edge bg-paper/95 p-4 shadow-lift">
         <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:grid-cols-3 lg:grid-cols-5">
           <StatRow label="Piezas">{draftPieces ?? "—"}</StatRow>
           <StatRow label="Total">{totals ? <Money exact amount={totals.estimatedTotal} /> : "—"}</StatRow>
@@ -1453,18 +1623,18 @@ export function OrderForm({
           sticks above the bottom nav while the form scrolls (md: the row stays
           in its natural place at the end).
         */}
-        <div ref={actionBarRef} className="fixed inset-x-0 bottom-[var(--bottom-nav-height,4.75rem)] md:static md:inset-auto z-20 mt-4 mb-0 border-t border-edge bg-paper/95 backdrop-blur-sm px-4 py-2.5 shadow-lift md:border-0 md:bg-transparent md:px-0 md:py-0 md:shadow-none md:backdrop-blur-none" aria-label="Acciones del pedido">
+        <div ref={actionBarRef} role="group" aria-label="Acciones del pedido" className="fixed inset-x-0 bottom-[var(--bottom-nav-height,4.75rem)] md:static md:inset-auto z-20 mt-4 mb-0 border-t border-edge bg-paper/95 backdrop-blur-sm px-4 py-2.5 shadow-lift md:border-0 md:bg-transparent md:px-0 md:py-0 md:shadow-none md:backdrop-blur-none">
           <div className="flex flex-col gap-2 md:flex-row md:items-center md:gap-3">
             <div role="group" aria-label="Resumen del pedido" className="space-y-0.5 text-xs md:hidden">
               <p className="flex justify-between gap-2"><span>Piezas {draftPieces ?? "—"}</span>{" "}<span className="flex justify-between gap-1"><span>Total</span>{" "}{totals ? <Money exact amount={totals.estimatedTotal} /> : "—"}</span></p>
               <p className="flex justify-between gap-2"><span>Saldo</span>{" "}{totals ? <Money exact amount={totals.balance} /> : "—"}</p>
             </div>
             <div className="flex w-full gap-3 md:flex-1">
-              {onCancel && <Button variant="ghost" full onClick={onCancel}>Cancelar</Button>}
-              <Button full size="lg" onClick={submit} disabled={saving || !!conflictingDraft || !customerId || lines.length === 0 || lines.some((line) => quantityFromText(line.quantityText) == null) || !totals}>Guardar pedido</Button>
+              {onCancel && <Button variant="ghost" full onClick={() => { recordOperational({ type: "order_cancelled" }); void flushOperational(); onCancel(); }}>Cancelar</Button>}
+              <Button full size="lg" aria-describedby={!customerId ? "order-save-reason" : undefined} onClick={submit} disabled={saving || !!conflictingDraft || !customerId || lines.length === 0 || lines.some((line) => quantityFromText(line.quantityText) == null) || !totals}>Guardar pedido</Button>
             </div>
             {!customerId && (
-              <p className="text-xs text-on-surface-soft -mt-2">Elige o crea una clienta para poder guardar.</p>
+              <p id="order-save-reason" className="text-xs text-on-surface-soft">Elige o crea una clienta para poder guardar.</p>
             )}
           </div>
         </div>
@@ -1556,7 +1726,7 @@ export function OrderForm({
                   : "Tu captura parte de una revisión anterior; esta es la versión vigente del pedido. Tu captura sigue abierta en el formulario."}
             </p>
             <p className="text-sm text-on-surface-soft">
-              {orderReference(savedVersion.order.id)} · {savedVersion.order.customerName ?? savedVersion.order.customerId ?? "clienta"} ·{" "}
+              {orderFolioLabel(savedVersion.order)} · {savedVersion.order.customerName ?? savedVersion.order.customerId ?? "clienta"} ·{" "}
               {ORDER_STATUS_LABELS[effectiveOrderStatus(savedVersion.order)] ?? effectiveOrderStatus(savedVersion.order)} · revisión{" "}
               {savedVersion.order.revision ?? 0}
             </p>

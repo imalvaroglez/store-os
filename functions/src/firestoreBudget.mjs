@@ -10,24 +10,27 @@ const { protos } = require("@google-cloud/firestore-api");
 // preview and server refusal read the same rule.
 
 export const MAX_TRANSACTION_WRITES = 500;
-/** Corte creation: per-entry updates + corte doc + close revision, reserving
- * room for a later anulación (+1 fixed) or corrección (+2 fixed) — pieces of
- * a corte that exists must always be able to come back. */
-export const CUT_FIXED_WRITES = 4;
+/** Corte creation: per-entry updates + corte doc + close revision + the
+ * point's shared revision stamp (#670), reserving room for a later
+ * anulación or corrección — pieces of a corte that exists must always be
+ * able to come back. Every operation stamps EXACTLY once. */
+export const CUT_FIXED_WRITES = 6;
 /** A retiro: one update per distinct product doc, one per consumed entry,
- * the operation document. */
-export const WITHDRAW_FIXED_WRITES = 1;
-/** A surtido writes each distinct warehouse product, each point entry, and the operation. */
-export const STOCK_FIXED_WRITES = 1;
-/** A surtido correction writes each changed product and entry, the correction
- * operation, and the affected close revision. */
-export const STOCK_CORRECTION_FIXED_WRITES = 2;
+ * the operation document, and the point's shared revision stamp (#670). */
+export const WITHDRAW_FIXED_WRITES = 2;
+/** A surtido writes each distinct warehouse product, each point entry, the
+ * operation, and the shared revision stamp (#670). */
+export const STOCK_FIXED_WRITES = 2;
+/** A surtido correction writes the correction operation, the affected close
+ * revision, and the point's shared revision stamp (#670). */
+export const STOCK_CORRECTION_FIXED_WRITES = 3;
 /** Anulación: per-entry restores + the annulment doc + the corte status
- * update + the close revision. */
-export const ANNUL_FIXED_WRITES = 3;
+ * update + the close revision + the shared revision stamp (#670). */
+export const ANNUL_FIXED_WRITES = 5;
 /** Corrección: per-entry net delta + the replacement corte + the correction
- * doc + the original's status update + the close revision. */
-export const CORRECTION_FIXED_WRITES = 4;
+ * doc + the original's status update + the close revision + the shared
+ * revision stamp (#670). */
+export const CORRECTION_FIXED_WRITES = 6;
 export const MAX_STOCK_CORRECTION_FOOTPRINT_BYTES = 8 * 1024 * 1024;
 
 /** Serialize the exact Write protos produced by the installed Firestore SDK.

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "./guarded-test";
 
 test("prints a long receipt from the admin sheet without clipping or unrelated content", async ({ page }) => {
   await page.goto("/e2e/receipt-print-fixture.html");

@@ -1,3 +1,4 @@
+import { LOOPBACK_CHROMIUM_ARGS } from "./scripts/firebase-emulator-policy.mjs";
 import { defineConfig } from "@playwright/test";
 import { getFirebaseTestMatch, getFoundationTestMatch } from "./scripts/e2e-functions-routing.mjs";
 
@@ -30,6 +31,7 @@ export default defineConfig({
   // wipes + signs up, so everything must run strictly sequentially.
   workers: 1,
   use: {
+    launchOptions: { args: LOOPBACK_CHROMIUM_ARGS },
     baseURL: "http://localhost:5174",
     viewport: { width: 1280, height: 800 },
     actionTimeout: 10_000,
@@ -46,13 +48,13 @@ export default defineConfig({
     // Mobile viewport-sensitive specs run first.
     {
       name: "mobile",
-      testMatch: /(^|\/)(smoke|responsive|theme|purchase-ticket-flow|pricing-strategy|admin-areas|mobile-nav|point-cuts-ux|packaging)\.spec\.ts$/,
+      testMatch: /(^|\/)(smoke|responsive|theme|purchase-ticket-flow|purchase-name-preservation|pricing-strategy|admin-areas|mobile-nav|card-keyboard|point-cuts-ux|packaging|order-tier-recommendation)\.spec\.ts$/,
       use: { viewport: { width: 390, height: 844 } },
     },
     // Desktop: the same viewport-sensitive specs at desktop size.
     {
       name: "desktop",
-      testMatch: /(^|\/)(smoke|responsive|theme|purchase-ticket-flow|pricing-strategy|admin-areas|mobile-nav|point-cuts-ux|packaging)\.spec\.ts$/,
+      testMatch: /(^|\/)(smoke|responsive|theme|purchase-ticket-flow|purchase-name-preservation|pricing-strategy|admin-areas|mobile-nav|card-keyboard|point-cuts-ux|packaging|order-tier-recommendation)\.spec\.ts$/,
       use: { viewport: { width: 1280, height: 800 } },
     },
     // firebase.spec + public-catalog.spec: auth/bootstrap + anonymous catalog.

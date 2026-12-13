@@ -220,11 +220,11 @@ describe("color por línea (#399)", () => {
 // #308 — nombre de archivo ordenable: referencia primero, luego clienta.
 describe("receiptFileName (#308)", () => {
   it("referencia primero y clienta sanitizada", () => {
-    expect(receiptFileName("order_4ddabf", "María José Pérez")).toBe("Pedido-4DDABF-Maria-Jose-Perez");
+    expect(receiptFileName("4DDABF", "María José Pérez")).toBe("Pedido-4DDABF-Maria-Jose-Perez");
   });
   it("sin clienta queda sólo la referencia; vacío y espacios no rompen", () => {
-    expect(receiptFileName("order_4ddabf")).toBe("Pedido-4DDABF");
-    expect(receiptFileName("order_4ddabf", "   ")).toBe("Pedido-4DDABF");
+    expect(receiptFileName("4DDABF")).toBe("Pedido-4DDABF");
+    expect(receiptFileName("4DDABF", "   ")).toBe("Pedido-4DDABF");
   });
   it("nombre larguísimo se acota", () => {
     expect(receiptFileName("o1", "a".repeat(120)).length).toBeLessThanOrEqual("Pedido-O1-".length + 40);

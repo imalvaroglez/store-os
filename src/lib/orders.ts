@@ -1,4 +1,4 @@
-import type { InstallmentFrequency, Order, OrderCreditLedgerEntry, OrderDelivery, OrderDeliveryLine, OrderIncident, OrderItem, OrderSaleExpense, OrderStatus, PaymentStatus, PriceTierDef } from "../types";
+import type { InstallmentFrequency, Order, OrderCommercialDateEdit, OrderCreditLedgerEntry, OrderDelivery, OrderDeliveryLine, OrderIncident, OrderIncidentEvent, OrderItem, OrderSaleExpense, OrderStatus, PaymentStatus, PriceTierDef } from "../types";
 import { CURRENT_ORDER_SCHEMA_VERSION } from "../types";
 import { incidentsRefundCommittedCents, incidentsSaleAdjustmentCents } from "./orderMoney";
 import { formatMoney } from "./money";
@@ -166,6 +166,38 @@ export function orderReference(id: string): string {
   return id.replace(/[^a-zA-Z0-9]/g, "").slice(-6).toUpperCase() || id.slice(-6).toUpperCase();
 }
 
+/** #772: fallback folio prefix when the store has no skuPrefix set. */
+export const DEFAULT_ORDER_FOLIO_PREFIX = "SO";
+
+/** #772: UPPERCASE A-Z0-9, 1–8 chars, no accents — same shape the SKU prefix
+ * normalizer produces, kept local so orders.ts stays dependency-free. */
+export function normalizeOrderFolioPrefix(raw: string | undefined): string {
+  return (raw ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, 8);
+}
+
+export type OrderFolioSource = Pick<Order, "id"> & Partial<Pick<Order, "folioPrefix" | "folioSeq">>;
+
+/**
+ * #772: the ONE canonical folio the operator reads. New orders carry a
+ * store-scoped sequential folio (`PREFIX-000001`); legacy orders keep the
+ * derived reference suffix — same function, so every screen coincides.
+ * The document id remains the only navigation identity.
+ */
+export function orderFolioLabel(order: OrderFolioSource): string {
+  const prefix = typeof order.folioPrefix === "string" ? order.folioPrefix : "";
+  if (prefix && typeof order.folioSeq === "number" && Number.isSafeInteger(order.folioSeq) && order.folioSeq > 0) {
+    return `${prefix}-${String(order.folioSeq).padStart(6, "0")}`;
+  }
+  return orderReference(order.id);
+}
+
+/** #772: folio for an id-only reference when the order collection is in
+ * scope; falls back to the derived suffix (never blocks a read). */
+export function orderFolioLabelById(orders: readonly Order[] | undefined, id: string): string {
+  const found = orders?.find((order) => order.id === id);
+  return found ? orderFolioLabel(found) : orderReference(id);
+}
+
 export function orderStatusIsOpen(status: OrderStatus | undefined): boolean {
   return status === "asked" || status === "quoted" || status === "confirmed" || status === "preparing" || status === "ready";
 }
@@ -264,6 +296,63 @@ function isWellFormedSaleExpense(entry: unknown): entry is OrderSaleExpense {
     && typeof charge.at === "string" && typeof charge.by === "string";
 }
 
+// #773 — commercial date (audited edit of the order's declared local date).
+
+/** A real local calendar date in the store's convention: YYYY-MM-DD that
+ * round-trips through Date (rejects 2026-02-31, 2026-13-01, garbage). */
+export function isValidCommercialDate(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [y, m, d] = value.split("-").map(Number);
+  if (y < 2020 || y > 2035) return false; // same horizon as deliveries (#333).
+  const utc = new Date(Date.UTC(y, m - 1, d));
+  return utc.getUTCFullYear() === y && utc.getUTCMonth() === m - 1 && utc.getUTCDate() === d;
+}
+
+/** A ledger entry is carried verbatim only when well-formed (the migration
+ * never repairs or invents audit evidence). */
+function isWellFormedCommercialDateEdit(entry: unknown): entry is OrderCommercialDateEdit {
+  const edit = entry as Partial<OrderCommercialDateEdit> & Record<string, unknown>;
+  return (edit.from === null || isValidCommercialDate(edit.from))
+    && isValidCommercialDate(edit.to)
+    && typeof edit.reason === "string" && !!edit.reason.trim()
+    && typeof edit.by === "string" && !!edit.by
+    && typeof edit.at === "string" && !!edit.at;
+}
+
+export type CommercialDateEditInput = {
+  /** New commercial date (YYYY-MM-DD, required — clearing is not an edit). */
+  to: string;
+  /** Mandatory operator motive, preserved verbatim in the ledger. */
+  reason: string;
+  by: string;
+  at?: string;
+};
+
+/** #773: apply ONE audited commercial-date edit. Pure: validates the input
+ * (real calendar date, different from the current value, non-empty motive)
+ * and returns the order with the new date and exactly one appended ledger
+ * entry (`from` = previous value or null when previously absent). Throws
+ * `Error` on any invalid input — the caller surfaces it, never a silent no-op. */
+export function applyCommercialDateEdit(order: Order, input: CommercialDateEditInput): Order {
+  const reason = input.reason.trim();
+  if (!isValidCommercialDate(input.to)) throw new Error("La fecha comercial debe ser una fecha válida YYYY-MM-DD.");
+  if (reason.length < 3) throw new Error("El motivo de la corrección es obligatorio.");
+  const from = order.commercialDate ?? null;
+  if (input.to === from) throw new Error("La fecha comercial es igual a la registrada.");
+  const entry: OrderCommercialDateEdit = {
+    from,
+    to: input.to,
+    reason,
+    by: input.by,
+    at: input.at ?? new Date().toISOString(),
+  };
+  return {
+    ...order,
+    commercialDate: input.to,
+    commercialDateEdits: [...(order.commercialDateEdits ?? []), entry],
+  };
+}
+
 /** #203: an incident is carried verbatim only when well-formed. */
 function isWellFormedIncident(entry: unknown): entry is OrderIncident {
   const incident = entry as Record<string, unknown>;
@@ -295,6 +384,25 @@ function isWellFormedDelivery(entry: unknown): entry is OrderDelivery {
 export function migrateOrder(rawOrder: unknown, now = new Date().toISOString()): Order {
   const raw = (rawOrder ?? {}) as Partial<Order> & Record<string, unknown>;
   const id = String(raw.id ?? "");
+  const rawIncidents = Array.isArray(raw.incidents) ? raw.incidents : [];
+  const incidentsById = new Map<string, OrderIncidentEvent[]>();
+  if (Array.isArray(raw.incidentEvents)) {
+    for (const record of raw.incidentEvents as Array<{ incidentId?: unknown; event?: unknown }>) {
+      if (typeof record?.incidentId !== "string" || !record.event || typeof record.event !== "object") continue;
+      const events = incidentsById.get(record.incidentId) ?? [];
+      events.push(record.event as OrderIncidentEvent);
+      incidentsById.set(record.incidentId, events);
+    }
+  }
+  const incidentsWithEvents = rawIncidents.map((value) => {
+    const incident = value as OrderIncident;
+    return {
+      ...incident,
+      events: Array.isArray(raw.incidentEvents)
+        ? incidentsById.get(incident.id) ?? []
+        : Array.isArray(incident.events) ? incident.events : [],
+    };
+  });
   // Stable line identity for grouping/allocations: keep an existing lineId, else
   // derive deterministically from order id + position (fixed on first migration).
   const items = orderItems(raw).map((item, index) => ({
@@ -313,6 +421,10 @@ export function migrateOrder(rawOrder: unknown, now = new Date().toISOString()):
     // #524: the point-of-sale conversion link is order evidence — losing it
     // on migration resurrected converted orders as collectible after reload.
     ...(typeof raw.convertedToPointId === "string" && raw.convertedToPointId ? { convertedToPointId: raw.convertedToPointId } : {}),
+    // #772: the folio identity is stamped once at creation — carried
+    // verbatim when well-formed, never repaired or invented here.
+    ...(typeof raw.folioPrefix === "string" && raw.folioPrefix ? { folioPrefix: raw.folioPrefix } : {}),
+    ...(typeof raw.folioSeq === "number" && Number.isSafeInteger(raw.folioSeq) && raw.folioSeq > 0 ? { folioSeq: raw.folioSeq } : {}),
     items,
     // v1 advanced to status='paid' without ever raising deposit; a migrated
     // collected sale must not show a phantom balance ("Falta cobrar").
@@ -347,8 +459,10 @@ export function migrateOrder(rawOrder: unknown, now = new Date().toISOString()):
       ? { creditLedger: raw.creditLedger.filter(isWellFormedCreditEntry) } : {}),
     // #203: incidents are append-only evidence on the order — carried
     // verbatim when the array is well-formed, never rebuilt or dropped.
-    ...(Array.isArray(raw.incidents) && raw.incidents.length > 0
-      ? { incidents: raw.incidents.filter(isWellFormedIncident) } : {}),
+    ...(incidentsWithEvents.length > 0
+      ? { incidents: incidentsWithEvents.filter(isWellFormedIncident) } : {}),
+    ...(Array.isArray(raw.incidentEvents)
+      ? { incidentEvents: raw.incidentEvents as Order["incidentEvents"] } : {}),
     // #333: the delivery ledger and the saldo-gate authorization are
     // evidence — carried verbatim, never rebuilt or dropped (UX review P1:
     // a legacy paymentStatus used to erase them on every cloud load).
@@ -361,6 +475,11 @@ export function migrateOrder(rawOrder: unknown, now = new Date().toISOString()):
     // carried verbatim, never rebuilt or dropped.
     ...(Array.isArray(raw.saleExpenses) && raw.saleExpenses.length > 0
       ? { saleExpenses: raw.saleExpenses.filter(isWellFormedSaleExpense) } : {}),
+    // #773: the declared commercial date and its audit trail are evidence —
+    // carried verbatim when well-formed, never repaired or invented.
+    ...(isValidCommercialDate(raw.commercialDate) ? { commercialDate: raw.commercialDate } : {}),
+    ...(Array.isArray(raw.commercialDateEdits) && raw.commercialDateEdits.some(isWellFormedCommercialDateEdit)
+      ? { commercialDateEdits: raw.commercialDateEdits.filter(isWellFormedCommercialDateEdit) } : {}),
     schemaVersion: CURRENT_ORDER_SCHEMA_VERSION,
     createdAt: typeof raw.createdAt === "string" ? raw.createdAt : now,
     updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : now,

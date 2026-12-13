@@ -59,6 +59,14 @@ function isoNow() {
   return new Date().toISOString();
 }
 
+
+// #670: the point's shared revision stamp — called at the START of the
+// transaction's write phase (all reads already done; Firestore requires
+// reads before writes). See readPoint for why every operation writes it — EXACTLY once per operation (#670 return: never per item).
+function stampPointRevision(tx, db, pointId) {
+  tx.update(db.collection("points").doc(pointId), { operationRevision: FieldValue.increment(1) });
+}
+
 async function readPoint(tx, db, storeId, pointId) {
   const snap = await tx.get(db.collection("points").doc(pointId));
   if (!snap.exists || (snap.get("storeId") ?? "") !== storeId) {
@@ -235,6 +243,10 @@ export const stockPointFromWarehouse = onCall(
           "Este surtido toca demasiados productos y entregas para una sola operación. Hazlo en partes más pequeñas."
         );
       }
+      // Write phase: every operation — this one included — stamps the point's
+      // shared revision EXACTLY once, so deactivation can never race a
+      // surtido that is about to create point evidence (#670).
+      stampPointRevision(tx, db, pointId);
       for (const [productId, total] of surTotals) {
         const snap = productSnaps.get(productId);
         if (total.plain > 0) {
@@ -537,6 +549,9 @@ export const withdrawFromPoint = onCall(
           "Este retiro toca demasiadas entregas y productos distintos para una sola operación. Retíralo en partes más pequeñas."
         );
       }
+      // Write phase: ONE shared-revision stamp for the whole retiro (#670) —
+      // never one per product, so the budget stays WITHDRAW_FIXED_WRITES.
+      stampPointRevision(tx, db, pointId);
       const restoredDocs = new Set();
       for (const [restoreKey] of restores) {
         const [productId] = restoreKey.split(":");
@@ -815,6 +830,10 @@ export function createCorrectPointStockingHandler({
         throw new HttpsError("resource-exhausted", "El tamaño de los cambios excede el límite seguro de una transacción.");
       }
 
+      // Write phase: like every trusted point operation, the correction
+      // stamps the point's shared revision EXACTLY once (#670), so a
+      // deactivation can never race evidence this correction is about to write.
+      stampPointRevision(tx, db, pointId);
       for (const { ref, data } of productUpdates) tx.update(ref, data);
       for (const { ref, data } of entryUpdates) tx.update(ref, data);
       tx.create(correctionRef, correctionData);
