@@ -1016,6 +1016,36 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     : displayedResultCents < 0 ? "danger"
       : displayedResultCents > 0 && (existingClose !== null || !close.costCoverage.partialByMissingCost) ? "success"
         : "default";
+  // #794 composition: divergence and pending-correction notices are facts
+  // about the period, visible even when the sealed version lacks verifiable
+  // totals — no sealed amounts, reparto CTAs or authorization travel with them.
+  const sealedCloseNotices = (
+    <>
+      {(typeof existingClose?.fingerprint === "string"
+        ? existingClose.fingerprint !== snapshotFingerprint(close)
+        : Object.entries({
+            salesCents: close.salesCents,
+            costCents: close.costCents,
+            expensesCents: close.expensesCents,
+            operatingResultCents: close.operatingResultCents,
+            collectionsCents: close.collectionsCents,
+          }).some(([key, live]) => {
+            const sealed = existingClose?.totals[key as keyof ExistingClose["totals"]];
+            return typeof sealed === "number" && sealed !== live;
+          })) && (
+        <p className="text-xs text-warning mt-2">
+          Los datos actuales del periodo difieren de esta versión sellada. Revisa el impacto y registra una corrección
+          nueva si corresponde (#202); este cierre y sus importes no se editan.
+        </p>
+      )}
+      {pendingOriginAdjustments.length > 0 && (
+        <p className="text-xs text-warning mt-2">
+          {pendingOriginAdjustments.length === 1 ? "Hay una corrección" : `Hay ${pendingOriginAdjustments.length} correcciones`} pendiente(s)
+          {" "}de aplicar desde este periodo. La versión sellada sigue intacta.
+        </p>
+      )}
+    </>
+  );
   const heroLabel = sealedCloseResultUnavailable ? "RESULTADO NO DISPONIBLE"
     : displayedResultCents < 0 ? "PÉRDIDA OPERATIVA ESTIMADA" : "GANANCIA OPERATIVA ESTIMADA";
 
@@ -1504,6 +1534,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             <p className="text-sm text-on-surface-soft mt-1">
               La versión {existingClose.version} no contiene cobertura y totales verificables; no se muestran importes ni se habilita el reparto.
             </p>
+            {sealedCloseNotices}
           </Card>
         ) : official.state === "cerrado" && existingClose ? (
           <Card>
@@ -1546,31 +1577,8 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             ) : distributionsFailed ? (
               <p role="alert" className="text-xs text-danger mt-2">No se pudo verificar si esta versión del cierre tiene un reparto autorizado.</p>
             ) : null}
-            {/* Divergence: later edits recalculate a DIFFERENT live figure —
-                visible, never silently overriding the sealed version. */}
-            {(typeof existingClose.fingerprint === "string"
-              ? existingClose.fingerprint !== snapshotFingerprint(close)
-              : Object.entries({
-                  salesCents: close.salesCents,
-                  costCents: close.costCents,
-                  expensesCents: close.expensesCents,
-                  operatingResultCents: close.operatingResultCents,
-                  collectionsCents: close.collectionsCents,
-                }).some(([key, live]) => {
-                  const sealed = existingClose.totals[key as keyof typeof existingClose.totals];
-                  return typeof sealed === "number" && sealed !== live;
-                })) && (
-                <p className="text-xs text-warning mt-2">
-                  Los datos actuales del periodo difieren de esta versión sellada. Revisa el impacto y registra una corrección
-                  nueva si corresponde (#202); este cierre y sus importes no se editan.
-                </p>
-              )}
-            {pendingOriginAdjustments.length > 0 && (
-              <p className="text-xs text-warning mt-2">
-                {pendingOriginAdjustments.length === 1 ? "Hay una corrección" : `Hay ${pendingOriginAdjustments.length} correcciones`} pendiente(s)
-                {" "}de aplicar desde este periodo. La versión sellada sigue intacta.
-              </p>
-            )}
+            {/* Divergence and pending corrections — shared with the incomplete-close view. */}
+            {sealedCloseNotices}
             <p className="text-xs text-on-surface-soft mt-1">
               Autorizado por {ownerName || "la dueña"} el {official.closedAt?.slice(0, 10)}. Los importes de esta versión son
               inmutables; correcciones posteriores generan una nueva versión (#202), nunca editan ésta.

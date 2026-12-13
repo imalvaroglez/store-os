@@ -358,7 +358,9 @@ describe("#455 estados del contrato", () => {
     mocks.loadLatestClose.mockReset().mockRejectedValue(new Error("offline"));
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
 
-    await waitFor(() => expect(screen.getByText(/No se pudieron verificar todas las fuentes financieras/i)).toBeTruthy());
+    // Composition with #629: the failure notice may appear both as the
+    // sources alert card and as a preparation impediment bullet.
+    await waitFor(() => expect(screen.getAllByText(/No se pudieron verificar todas las fuentes financieras/i).length).toBeGreaterThan(0));
     const unavailable = screen.getByText("RESULTADO NO DISPONIBLE");
     const heroCard = unavailable.parentElement;
     expect(heroCard?.querySelector("p.tnum")?.textContent).toBe("—");
