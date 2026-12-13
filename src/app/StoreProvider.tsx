@@ -44,6 +44,7 @@ import type {
   RegisterPointCutResult,
   RegisterPointCutPaymentParams,
   RegisterPointCutPaymentResult,
+  ApplyPendingPointCutAdjustmentParams,
   AnnulPointCutParams,
   AnnulPointCutResult,
   CorrectPointCutParams,
@@ -57,6 +58,7 @@ import {
   registerPointCutPaymentTrusted,
   annulPointCutTrusted,
   correctPointCutTrusted,
+  applyPendingPointCutAdjustmentTrusted,
   stockPointTrusted,
   withdrawFromPointTrusted,
   deliverExhibitorsTrusted,
@@ -413,7 +415,7 @@ type StoreContextValue = {
   /** #279: from-activation position state + its on-demand actions. */
   financial: { status: "idle" | "loading" | "ready" | "error"; activatedAt?: string; cardPayments: CardPayment[] };
   loadFinancialPosition: () => Promise<void>;
-  registerCardPayment: (input: { amountCents: number; date: string; note?: string }) => Promise<void>;
+  registerCardPayment: (input: { amountCents: number; date: string; note?: string; cyclePeriod?: string; cycleEvidence?: string }) => Promise<void>;
   /**
    * A background WRITE that Firestore rejected (the initial LOAD failure is
    * `stateError` instead). `retry` replays the failed operation — never a page
@@ -539,6 +541,7 @@ type StoreContextValue = {
   /** #583: correct the latest unpaid corte's capture in one atomic
    * replacement (motive required; date/commission stay the original's). */
   correctPointCut: (params: CorrectPointCutParams) => Promise<CorrectPointCutResult>;
+  applyPendingPointCutAdjustment: (params: ApplyPendingPointCutAdjustmentParams) => ReturnType<typeof applyPendingPointCutAdjustmentTrusted>;
   /** #524: move available warehouse pieces to the point (label price
    * confirmed by the operator); republishes public availability after. */
   stockPoint: (params: { storeId: string; pointId: string; physicalDate: string; intentId: string; lines: StockPointLine[] }) => Promise<StockPointResult>;
@@ -997,7 +1000,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setFinancial((prev) => ({ ...prev, status: "error" }));
       }
     },
-    registerCardPayment: async (input: { amountCents: number; date: string; note?: string }) => {
+    registerCardPayment: async (input: { amountCents: number; date: string; note?: string; cyclePeriod?: string; cycleEvidence?: string }) => {
       const currentUser = requireAuthenticatedUser();
       const storeId = state.activeStoreId;
       if (!storeId) throw new Error("No hay una tienda activa.");
@@ -1005,6 +1008,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         id: uid("cardpay"),
         storeId,
         date: input.date,
+        ...(input.cyclePeriod ? { cyclePeriod: input.cyclePeriod, cycleEvidence: input.cycleEvidence?.trim() } : {}),
         amountCents: input.amountCents,
         ...(input.note ? { note: input.note } : {}),
         createdAt: nowIso(),
@@ -2023,6 +2027,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     correctPointCut: async (params) => {
       requireAuthenticatedUser();
       return correctPointCutTrusted(params);
+    },
+    applyPendingPointCutAdjustment: async (params) => {
+      requireAuthenticatedUser();
+      return applyPendingPointCutAdjustmentTrusted(params);
     },
     stockPoint: async (params) => {
       requireAuthenticatedUser();

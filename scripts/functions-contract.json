@@ -44,6 +44,7 @@
     "releaseCredit",
     "convertOrderToFirstSurtido",
     "savePointIdentity",
+    "authorizeProfitDistribution",
     "stockPointFromWarehouse",
     "withdrawFromPoint",
     "registerPointCut",
@@ -53,7 +54,10 @@
     "deliverPointExhibitors",
     "confirmPointExhibitorCost",
     "withdrawPointExhibitors",
-    "managePointOperationIntent"
+    "managePointOperationIntent",
+    "refundPointCutCredit",
+    "applyPointCutCredit",
+    "applyPendingPointCutAdjustment"
   ],
   "developmentCallables": [
     "recordDevelopmentIncident",
