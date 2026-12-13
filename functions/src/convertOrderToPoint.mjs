@@ -70,6 +70,11 @@ function itemsOf(order) {
   return Array.isArray(order.items) ? order.items : [];
 }
 
+// #670: ONE shared-revision stamp per operation — see pointStock.mjs.
+function stampPointRevision(tx, db, pointId) {
+  tx.update(db.collection("points").doc(pointId), { operationRevision: FieldValue.increment(1) });
+}
+
 function isoNow() {
   return new Date().toISOString();
 }
@@ -365,6 +370,7 @@ export const convertOrderToFirstSurtido = onCall(
 
       const at = isoNow();
       const by = req.auth.uid;
+      stampPointRevision(tx, db, pointId); // ONE per conversión — creates point evidence (#670)
       tx.update(orderSnap.ref, {
         convertedToPointId: pointId,
         revision: FieldValue.increment(1),

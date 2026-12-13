@@ -34,6 +34,10 @@ const mocks = vi.hoisted(() => ({
   withdrawPointExhibitors: vi.fn(),
   closes: [] as Array<{ period: string }>,
   updatePointCommission: vi.fn(),
+  updatePointPriceTier: vi.fn(),
+  pointDeactivationStatus: vi.fn(),
+  deactivatePoint: vi.fn(),
+  reactivatePoint: vi.fn(),
 }));
 
 vi.mock("../../app/firebase/firestoreData", async (importOriginal) => {
@@ -54,6 +58,10 @@ vi.mock("../../app/StoreProvider", async (importOriginal) => {
       savePoint: mocks.savePoint,
       renamePoint: mocks.renamePoint,
       updatePointCommission: mocks.updatePointCommission,
+      updatePointPriceTier: mocks.updatePointPriceTier,
+      pointDeactivationStatus: mocks.pointDeactivationStatus,
+      deactivatePoint: mocks.deactivatePoint,
+      reactivatePoint: mocks.reactivatePoint,
       convertOrderToFirstSurtido: mocks.convertOrderToFirstSurtido,
       registerPointCut: mocks.registerPointCut,
       managePointOperationIntent: mocks.managePointOperationIntent,
@@ -185,6 +193,14 @@ beforeEach(() => {
   mocks.withdrawPointExhibitors.mockResolvedValue({ withdrawn: true, pieces: 1 });
   mocks.updatePointCommission.mockReset();
   mocks.updatePointCommission.mockResolvedValue(undefined);
+  mocks.updatePointPriceTier.mockReset();
+  mocks.updatePointPriceTier.mockResolvedValue(undefined);
+  mocks.pointDeactivationStatus.mockReset();
+  mocks.pointDeactivationStatus.mockResolvedValue({ active: true, blockers: [] });
+  mocks.deactivatePoint.mockReset();
+  mocks.deactivatePoint.mockResolvedValue({ deactivated: true, pointId: "", deactivatedAt: NOW });
+  mocks.reactivatePoint.mockReset();
+  mocks.reactivatePoint.mockResolvedValue(null);
   mocks.closes = [];
 });
 
@@ -552,6 +568,20 @@ describe("Puntos de venta (#524 primer corte UI)", () => {
     await waitFor(() => expect(mocks.renamePoint).toHaveBeenCalledTimes(2));
     expect(await screen.findByText(/Ya existe un punto activo con ese nombre/i)).toBeInTheDocument();
     expect(campo).toHaveFocus();
+  });
+
+  it("#670: el rechazo por nombre ocupado muestra en pantalla el punto que lo sostiene", async () => {
+    state.points = [{ id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro",
+      active: true, commissionRate: 0.2, createdAt: NOW, updatedAt: NOW }];
+    mocks.renamePoint.mockRejectedValueOnce(
+      new PointNameTakenError("Ya existe un punto activo con ese nombre: «Mostrador centro»."));
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+    fireEvent.click(screen.getByRole("button", { name: "Editar punto" }));
+    fireEvent.change(screen.getByLabelText(/Nombre del punto/), { target: { value: "Mostrador principal" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+    expect(await screen.findByText("Ya existe un punto activo con ese nombre: «Mostrador centro»."))
+      .toBeInTheDocument();
   });
 
   it("#611: al reabrir «Nuevo punto» no queda un motivo viejo tras crear con éxito", async () => {
@@ -5881,5 +5911,68 @@ describe("#611 r2 endurecimiento (adversarial): puntos ciegos Unicode y conviven
     fireEvent.change(screen.getByLabelText("Nombre del punto"), { target: { value: "   " } });
     expect(screen.getByRole("button", { name: "Crear punto" })).toBeDisabled();
     expect(screen.getByText(/caracteres que no se ven/i)).toBeInTheDocument();
+  });
+});
+
+describe("#670 configuración y ciclo de vida del punto", () => {
+  function pointFixture(active = true) {
+    state.points = [{
+      id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro",
+      active, createdAt: NOW, updatedAt: NOW, ...(active ? {} : { deactivatedAt: NOW }),
+    } as typeof state.points[number]];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+  }
+
+  it("cambia el nivel de precio de forma prospectiva y conserva el resto", async () => {
+    pointFixture();
+    fireEvent.click(screen.getByRole("button", { name: "Nivel de precio" }));
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "t_girly" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+    await screen.findByText(/Nivel de precio actualizado/i);
+    expect(mocks.updatePointPriceTier).toHaveBeenCalledTimes(1);
+    const [point, tierId] = mocks.updatePointPriceTier.mock.calls[0];
+    expect(point.id).toBe("store_olivia__mostrador");
+    expect(tierId).toBe("t_girly");
+  });
+
+  it("la desactivación nombra cada saldo pendiente por separado, sin botón de confirmar", async () => {
+    pointFixture();
+    mocks.pointDeactivationStatus.mockResolvedValue({
+      active: true,
+      blockers: [
+        { kind: "receivable", corteId: "corte_1", dueCents: 5000 },
+        { kind: "exhibitors", pieceId: "pex_1", name: "Vitrina chica" },
+      ],
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Desactivar punto" }));
+    expect(await screen.findByText(/saldo por cobrar de \$50\.00/)).toBeTruthy();
+    expect(screen.getByText(/Exhibidor «Vitrina chica» asignado/)).toBeTruthy();
+    expect(document.getElementById("point-deactivate-submit")).toBeNull();
+    expect(mocks.deactivatePoint).not.toHaveBeenCalled();
+  });
+
+  it("sin pendientes: confirmar desactiva el punto", async () => {
+    pointFixture();
+    fireEvent.click(screen.getByRole("button", { name: "Desactivar punto" }));
+    await screen.findByText(/se puede desactivar/i);
+    fireEvent.click(document.getElementById("point-deactivate-submit")!);
+    await screen.findByText(/Punto «Mostrador centro» desactivado/i);
+    expect(mocks.deactivatePoint).toHaveBeenCalledWith("store_olivia", "store_olivia__mostrador");
+  });
+
+  it("un punto desactivado se lista, se lee su historial y se reactiva", async () => {
+    mocks.reactivatePoint.mockResolvedValue({
+      id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro",
+      active: true, createdAt: NOW, updatedAt: NOW,
+    });
+    pointFixture(false);
+    expect(screen.getAllByText(/Desactivado/).length).toBeGreaterThan(0);
+    expect(screen.getByRole("status").textContent).toMatch(/Punto desactivado/);
+    // Las acciones comerciales quedan fuera; sólo reactivar opera.
+    expect(screen.queryByRole("button", { name: "Surtir del almacén" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: /Reactivar/ }));
+    await screen.findByText(/reactivado/i);
+    expect(mocks.reactivatePoint).toHaveBeenCalledWith("store_olivia", "store_olivia__mostrador");
   });
 });

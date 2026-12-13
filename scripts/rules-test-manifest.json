@@ -207,6 +207,11 @@
       "required": true
     },
     {
+      "file": "src/app/firebase/pointConfiguration.emulator.test.ts",
+      "runner": "functions",
+      "required": true
+    },
+    {
       "file": "src/app/firebase/incidentsNoChange.emulator.test.ts",
       "runner": "functions",
       "required": true

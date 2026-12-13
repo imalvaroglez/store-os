@@ -48,6 +48,7 @@
     "releaseIncidentCreditReservation",
     "convertOrderToFirstSurtido",
     "savePointIdentity",
+    "configurePoint",
     "authorizeProfitDistribution",
     "stockPointFromWarehouse",
     "withdrawFromPoint",

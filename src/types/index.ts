@@ -521,6 +521,11 @@ export type PointOfSale = {
   /** #599: the suggestion as its exact decimal text ("0.58"), once edited from the ficha. */
   commissionRateDecimal?: string;
   active: boolean;
+  /** #670: when the point stopped selling (kept, with the whole history). */
+  deactivatedAt?: string;
+  /** #670: shared revision every commercial operation stamps, so a
+   * concurrent deactivation can never commit over a fresh balance. */
+  operationRevision?: number;
   createdAt: string;
   updatedAt: string;
 };

@@ -6,7 +6,7 @@
 // registry is OPERATIONAL ONLY: nothing here touches products, pointEntries,
 // pointOperations, cash, cortes or the monthly close.
 import { onCall, HttpsError } from "firebase-functions/v2/https";
-import { getFirestore } from "firebase-admin/firestore";
+import { getFirestore, FieldValue } from "firebase-admin/firestore";
 
 // Mirrors firestore.rules isAllowlistedSuperAdmin (see applyCredit.mjs).
 const PLATFORM_ADMIN_EMAILS = new Set([
@@ -46,6 +46,14 @@ function isRealDate(text) {
 
 function isoNow() {
   return new Date().toISOString();
+}
+
+
+// #670: the point's shared revision stamp — called at the START of the
+// transaction's write phase (all reads already done; Firestore requires
+// reads before writes). See readPoint for why every operation writes it — EXACTLY once per operation (#670 return: never per item).
+function stampPointRevision(tx, db, pointId) {
+  tx.update(db.collection("points").doc(pointId), { operationRevision: FieldValue.increment(1) });
 }
 
 async function readPoint(tx, db, storeId, pointId) {
@@ -118,6 +126,7 @@ export const deliverPointExhibitors = onCall(
 
       const at = isoNow();
       const by = req.auth.uid;
+      stampPointRevision(tx, db, pointId); // ONE per delivery (#670)
       let index = 0;
       lines.forEach((line, lineIndex) => {
         for (let n = 0; n < line.quantity; n += 1) {
@@ -293,6 +302,7 @@ export const withdrawPointExhibitors = onCall(
 
       const at = isoNow();
       const by = req.auth.uid;
+      stampPointRevision(tx, db, pointId); // ONE per withdrawal (#670)
       const picked = [];
       for (const [key, quantity] of wanted) {
         const row = byRow.get(key) ?? [];
