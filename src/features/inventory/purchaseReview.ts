@@ -50,6 +50,12 @@ export function purchaseReviewIssues(purchase: Purchase, drafts: Record<string, 
         } else if (variantHasSizes(variant) && !variant.sizes?.some((size) => size.id === line.variantSizeId)) {
           issues.push({ ticketId: ticket.id, target: `size:${line.lineId}`, message: `${name}: elige la talla comprada de ese color.` });
         }
+      } else if (product && line.variantId) {
+        issues.push({
+          ticketId: ticket.id,
+          target: `variant:${line.lineId}`,
+          message: `${product.name}: el producto ya no se vende por color. Vuelve a vincular el producto para quitar el color guardado antes de recibir.`,
+        });
       }
     }
     const totals = purchase.tickets ? purchaseTicketTotals(purchase, ticket.id) : purchaseTotals(purchase);

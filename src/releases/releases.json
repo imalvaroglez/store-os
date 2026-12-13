@@ -1,9 +1,25 @@
 [
   {
+    "version": "1.34.0",
+    "date": "2026.12.12",
+    "title": "Dinero conciliable en cortes y tarjeta Plata, y pedidos que avisan su preparación",
+    "notes": [
+      "La tarjeta de la lista de pedidos ya no muestra un RECIBIDO equivocado mientras la información del dinero se actualiza: el valor mostrado siempre concilia con el total del pedido.",
+      "Preparar un pedido ahora muestra qué materiales hacen falta y cuánto queda pendiente de preparación; un pedido con empaques pendientes no se ve como listo.",
+      "Al capturar un producto, colores y tallas se registran en un solo paso, con clave automática, sin claves repetidas y heredando los costos.",
+      "En compras, una línea que conserva el color de una pieza que ya no se vende por color queda señalada al guardar, para corregirla a tiempo.",
+      "El cierre puede conciliar cortes ya cobrados y sus ajustes, incluso de meses ya cerrados, conservando la trazabilidad de cada mes.",
+      "La tarjeta compartida Plata registra sus ciclos nominales y la disponibilidad por ciclo, para conciliar obligaciones sin inventar cifras."
+    ]
+  },
+  {
     "version": "1.33.0",
     "date": "2026.12.11",
-    "title": "Avisos accionables al ampliar pedidos y liberación más confiable",
+    "title": "Cobros con fecha explícita y avisos accionables al ampliar pedidos",
     "notes": [
+      "Al cobrar un pedido con anticipo previo, la app pide la fecha en que ese anticipo se recibió — estímala si no la recuerdas; ya no se registra ningún cobro con una fecha inventada en silencio.",
+      "El cierre del mes muestra aparte el impacto estimado de los pedidos de meses anteriores entregados sin evidencia, según su fecha prometida, sin mezclarlo con el resultado verificado.",
+      "La cola de pedidos sin fecha del cierre indica su referencia estimada o que no tiene, sin cambiar la atribución verificada; el mes consultado se conserva al volver.",
       "Al agregar piezas a un pedido pagado por partes, si no hay existencia suficiente el aviso dice qué renglón, producto, color y talla la necesitan y cuánto falta; y solo confirma que tu captura quedó en este dispositivo cuando de verdad se guardó.",
       "Las liberaciones diarias arrancan en cuanto la revisión completa de la app termina en verde (a partir de las 06:00), sin esperar al horario fijo.",
       "Más revisiones automáticas del ciclo del dinero antes de cada liberación: las suites obligatorias se validan contra un manifiesto."
