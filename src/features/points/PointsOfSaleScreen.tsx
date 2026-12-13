@@ -10,6 +10,7 @@ import { pointIdentityRefusal } from "../../app/firebase/pointFunctions";
 import type { RegisterPointCutParams, WithdrawFromPointParams } from "../../app/firebase/pointFunctions";
 import { useStore } from "../../app/StoreProvider";
 import { PendingAttemptNotice, PointInventory } from "./PointInventory";
+import { PointStatementSheet } from "./PointStatementSheet";
 import type { PointSelection } from "./pointInventoryModel";
 import { soldInCorte } from "./pointInventoryModel";
 import { StockPointDialog } from "./StockPointDialog";
@@ -320,6 +321,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   intentManagerRef.current = managePointOperationIntent;
   const toast = useToast();
   const [creating, setCreating] = useState(false);
+  // #774: the administradora's inventory statement (screen + PDF + WhatsApp).
+  const [statementOpen, setStatementOpen] = useState(false);
   const creationAttempt = useRef<PointOfSale | null>(null);
   const [name, setName] = useState("");
   const [createError, setCreateError] = useState<string | null>(null);
@@ -1856,6 +1859,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                   setCommissionError(null);
                   setEditingCommission(openPoint);
                 }}>Comisión del punto</Button>
+                <Button variant="ghost" size="sm" onClick={() => setStatementOpen(true)}>Extracto</Button>
               </div>
             </div>
             {openSummary ? (
@@ -3221,6 +3225,20 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           </div>
         </div>
       </Dialog>
+
+      {/* #774: statement of the open point — same data the screen holds. */}
+      {openPoint && (
+        <PointStatementSheet
+          open={statementOpen}
+          onClose={() => setStatementOpen(false)}
+          point={openPoint}
+          storeId={storeId}
+          entries={pointEntries}
+          operations={pointOperations}
+          orders={state.orders}
+          now={todayIso()}
+        />
+      )}
     </Screen>
   );
 }
