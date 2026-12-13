@@ -88,6 +88,7 @@ demás sesiones operan por REST y encolan sus transiciones:
 node scripts/board-reconcile.mjs enqueue 632 --target por-liberar --evidence "QA12: compuertas completas"
 node scripts/board-reconcile.mjs run
 node scripts/board-reconcile.mjs queue
+node scripts/board-reconcile.mjs sync          # recuperación stateless
 ```
 
 - Cola persistente en `~/.local/share/store-os/board-queue.json`; cache de IDs de proyecto/campo/opciones/ítems en `board-cache.json`.
@@ -95,6 +96,7 @@ node scripts/board-reconcile.mjs queue
 - Verifica el estado canónico antes de aplicar cada cambio; read-after-write en cada mutación.
 - Detecta divergencias y re-objeta las entradas obsoletas al estado canónico.
 - Ante un rate limit **real** de GraphQL termina ordenadamente conservando los pendientes; sin temporizadores, esperas ni ciclos de reintento. No se confía en la lectura de `rate_limit` (puede venir cacheada): el agotamiento se detecta en la operación.
+- **Recuperación stateless (PO, 2026-12-13):** la cola local es una optimización, nunca una dependencia. `sync` deriva todo lo pendiente comparando las etiquetas canónicas (REST) con la columna de cada issue abierta en el tablero (consulta específica por issue) y lo aplica con read-after-write: tras una interrupción, agotamiento de cuota o pérdida del archivo de cola, la siguiente ejecución de `sync` reconstruye y completa la sincronización sin perder transiciones.
 - Prohibido contratar servicios, usar cuentas adicionales o eludir límites de GitHub.
 
 ## Prevención
