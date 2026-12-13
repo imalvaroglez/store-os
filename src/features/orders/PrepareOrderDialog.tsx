@@ -3,7 +3,7 @@ import { Button, Dialog, useToast } from "../../design-system";
 import { useStore } from "../../app/StoreProvider";
 import { CONVERTED_ORDER_MESSAGE, ConvertedOrderError, StaleOrderError } from "../../app/firebase/firestoreData";
 import { orderLineLabel } from "./orderTicket";
-import { effectiveOrderStatus, orderItems, orderReference, orderTotals } from "../../lib/orders";
+import { effectiveOrderStatus, orderFolioLabel, orderItems, orderTotals } from "../../lib/orders";
 import { ORDER_STATUS_LABELS, advancedMessage, advanceOrder } from "./orderStatus";
 import type { Order } from "../../types";
 
@@ -94,7 +94,7 @@ function PrepareConfirmation({ order, onClose, onConverted }: { order: Order; on
       }
     >
       <p className="text-sm font-semibold text-ink">
-        #{orderReference(order.id)} · {order.customerName || customer?.name || "Sin cliente"}
+        #{orderFolioLabel(order)} · {order.customerName || customer?.name || "Sin cliente"}
       </p>
       <p className="text-sm text-on-surface mt-1">
         {preview || "Sin productos"}{items.length > 2 ? ` y ${items.length - 2} más` : ""} ·{" "}

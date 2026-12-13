@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useStore } from "../../app/StoreProvider";
 import { Button, Money } from "../../design-system";
-import { orderReference } from "../../lib/orders";
+import { orderFolioLabelById } from "../../lib/orders";
 import { priorDebtsView } from "./customerCredit";
 import { ORDER_STATUS_LABELS } from "./orderStatus";
 
@@ -100,7 +100,7 @@ export function PriorDebtsPanel({
               {view.rows.map((row) => (
                 <li key={row.orderId} className="flex items-center justify-between gap-3">
                   <span className="min-w-0 truncate text-sm text-on-surface">
-                    Pedido {orderReference(row.orderId)} · {ORDER_STATUS_LABELS[row.orderStatus]}
+                    Pedido {orderFolioLabelById(state.orders, row.orderId)} · {ORDER_STATUS_LABELS[row.orderStatus]}
                   </span>
                   <span className="flex shrink-0 items-center gap-2">
                     <Money exact amount={row.pendingCents / 100} />

@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./guarded-test";
 import { ADMIN_EMAIL, FIRESTORE_REST as FS, gotoClean, mintUserToken, toFields, seedEmulatorFixtures, signIn, ensureStoreActive } from "./helpers";
 
 // End-to-end for the PUBLIC CLOUD CATALOG (/catalogo/:slug) against the

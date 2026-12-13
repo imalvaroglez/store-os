@@ -1,4 +1,4 @@
-import { test as base, expect, type Page } from "@playwright/test";
+import { test as base, expect, type Page } from "./guarded-test";
 import { orderReference } from "../src/lib/orders";
 import {
   adminToken,
@@ -266,7 +266,7 @@ test("#714 invalid order quantities stay out of summaries and block saving", asy
   await expect(recoveredDraft).toHaveCount(0);
 });
 
-test("@functions #568 entrega la última pieza desde Pedidos y la incorpora al primer surtido", async ({ sharedPage: page }) => {
+test("@functions #568 entrega la última pieza desde Pedidos y la incorpora al primer surtido", async ({ sharedPage: page }, testInfo) => {
   await gotoSantiHome(page);
   await switchToStore(page, "Olivia");
   const suffix = Date.now();
@@ -302,6 +302,24 @@ test("@functions #568 entrega la última pieza desde Pedidos y la incorpora al p
   await expect(card.getByRole("button", { name: "Entregar", exact: true })).toBeVisible();
   await card.getByRole("button", { name: "Entregar", exact: true }).click();
   const delivery = page.getByRole("dialog", { name: /entrega/i });
+  const deliveryGeometry = await delivery.evaluate((dialog) => {
+    const date = dialog.querySelector<HTMLInputElement>('input[type="date"]');
+    const action = [...dialog.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Registrar entrega");
+    const rect = dialog.getBoundingClientRect();
+    return {
+      dialogWidth: rect.width,
+      dateWidth: date?.getBoundingClientRect().width ?? 0,
+      actionWidth: action?.getBoundingClientRect().width ?? 0,
+      clientWidth: dialog.clientWidth,
+      scrollWidth: dialog.scrollWidth,
+    };
+  });
+  expect(deliveryGeometry.dialogWidth).toBeLessThanOrEqual(page.viewportSize()?.width ?? 1280);
+  expect(deliveryGeometry.dateWidth).toBeGreaterThan(0);
+  expect(deliveryGeometry.dateWidth).toBeLessThanOrEqual(360);
+  expect(deliveryGeometry.scrollWidth).toBeLessThanOrEqual(deliveryGeometry.clientWidth);
+  if (testInfo.project.name === "mobile") expect(deliveryGeometry.actionWidth).toBeGreaterThanOrEqual(200);
+  else expect(deliveryGeometry.actionWidth).toBeLessThan(deliveryGeometry.dialogWidth / 2);
   await delivery.getByLabel("Entregar").fill("1");
   await delivery.getByRole("button", { name: "Registrar entrega" }).click();
   await expect(card.getByText("Entregado", { exact: true })).toBeVisible();
@@ -436,12 +454,12 @@ test("create a multi-line order with live totals", async ({ sharedPage: page }, 
     const productFields = page.getByLabel("Producto");
     await productFields.first().fill(`Producto especial ${index}`);
     await page.getByLabel("Cantidad").first().fill(String(index + 1));
-    await page.getByLabel("Precio unitario").first().fill("100");
+    await page.getByLabel("Precio unitario").first().fill("2000");
   }
 
   // .first(): the fixed action bar (#234) renders a second Total/Saldo on
   // mobile (hidden on desktop) — the summary's value is the first match.
-  await expect(page.getByText("$8,700").first()).toBeVisible();
+  await expect(page.getByText("$132,200").first()).toBeVisible();
   if (testInfo.project.name === "mobile") {
     const actionBar = page.locator('[aria-label="Acciones del pedido"]');
     const summaryRows = actionBar.locator('[role="group"][aria-label="Resumen del pedido"] p');
@@ -450,7 +468,7 @@ test("create a multi-line order with live totals", async ({ sharedPage: page }, 
       await expect(actionBar).toBeVisible();
       await expect(page.getByRole("group", { name: "Resumen detallado del pedido" })).toBeVisible();
       expect(await page.getByRole("group", { name: "Resumen detallado del pedido" }).evaluate((element) => getComputedStyle(element).position)).toBe("static");
-      await expect(summaryRows).toHaveText(["Piezas 66 Total $8,700.00", "Saldo $8,700.00"]);
+      await expect(summaryRows).toHaveText(["Piezas 66 Total $132,200.00", "Saldo $132,200.00"]);
       for (const row of await summaryRows.all()) {
         await expect(row).toBeVisible();
         expect(await row.evaluate((element) => element.getBoundingClientRect().width)).toBeGreaterThan(0);
@@ -483,9 +501,9 @@ test("create a multi-line order with live totals", async ({ sharedPage: page }, 
     }
   } else {
     await expect(page.locator('[aria-label="Acciones del pedido"] [aria-label="Resumen del pedido"]')).toBeHidden();
-    expect(await page.getByRole("group", { name: "Resumen detallado del pedido" }).evaluate((element) => getComputedStyle(element).position)).toBe("sticky");
+    expect(await page.getByRole("group", { name: "Resumen detallado del pedido" }).evaluate((element) => getComputedStyle(element).position)).toBe("static");
   }
-  await page.getByLabel("Anticipo").fill("8700");
+  await page.getByLabel("Anticipo").fill("132200");
   await expect(page.getByText("$0").first()).toBeVisible();
   if (testInfo.project.name === "mobile") {
     await expect(page.locator('[aria-label="Acciones del pedido"] [aria-label="Resumen del pedido"] p').nth(1)).toHaveText("Saldo $0.00");
@@ -513,6 +531,96 @@ test("orders can be searched and filtered by KPI", async ({ sharedPage: page }) 
   expect(searchBox).toBeTruthy();
   expect(firstTitle).toBeTruthy();
   expect(firstTitle!.y - (searchBox!.y + searchBox!.height)).toBeGreaterThanOrEqual(16);
+});
+
+test("#806 repeated order-list hydration keeps each payment total with its source order", async ({ sharedPage: page }) => {
+  const suffix = `qa806-${Date.now()}`;
+  const targetId = `e2e_806_target_${suffix}1`;
+  const neighborId = `e2e_806_neighbor_${suffix}2`;
+  const targetName = `Objetivo ${suffix}`;
+  const now = new Date().toISOString();
+  const order = (id: string, customerName: string, unitPrice: number, receivedCents: number, orderStatus: "confirmed" | "cancelled") => ({
+    id,
+    storeId: "store_santi",
+    customerId: "cust_santi_1",
+    customerName,
+    items: [{ lineId: `${id}-line`, productName: `Producto ${suffix}`, quantity: 1, unitPrice, subtotal: unitPrice }],
+    deposit: 0,
+    paymentsReceivedCents: receivedCents,
+    paymentsRevision: 1,
+    orderStatus,
+    paymentStatus: "paid",
+    createdAt: now,
+    updatedAt: now,
+    schemaVersion: 2,
+  });
+
+  await gotoSantiHome(page);
+  await writeEmulatorDocAsOwner("orders", targetId, order(targetId, targetName, 900, 30000, "confirmed"));
+  await writeEmulatorDocAsOwner("orders", neighborId, order(neighborId, `Vecino ${suffix}`, 500, 50000, "cancelled"));
+
+  const auth = await adminToken("admin@store.os", "password123");
+  const sourceResponse = await fetch(`${FIRESTORE_REST}/orders/${targetId}`, {
+    headers: { Authorization: `Bearer ${auth.token}` },
+  });
+  const sourceText = await sourceResponse.text();
+  expect(sourceResponse.ok, sourceText).toBe(true);
+  const source = JSON.parse(sourceText) as { fields?: Record<string, { integerValue?: string }> };
+  expect(source.fields?.paymentsReceivedCents?.integerValue).toBe("30000");
+  expect(source.fields?.paymentsRevision?.integerValue).toBe("1");
+
+  for (let load = 0; load < 5; load += 1) {
+    await gotoSantiHome(page);
+    await page.evaluate((marker: string) => {
+      const windowWithSamples = window as Window & { __qa806TargetCardSamples?: string[] };
+      windowWithSamples.__qa806TargetCardSamples = [];
+      const capture = () => {
+        for (const heading of document.querySelectorAll("h3")) {
+          if (!heading.textContent?.includes(marker)) continue;
+          const card = heading.closest(".bg-surface");
+          if (card?.textContent && /recibido/i.test(card.textContent)) {
+            windowWithSamples.__qa806TargetCardSamples?.push(card.innerText);
+          }
+        }
+      };
+      new MutationObserver(capture).observe(document.body, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+      });
+      capture();
+    }, targetName);
+    await page.getByRole("button", { name: /^Ventas/ }).click();
+    await page.getByRole("menuitem", { name: "Pedidos", exact: true }).or(page.getByRole("button", { name: "Pedidos", exact: true })).click();
+    await page.getByLabel("Buscar pedidos").fill(suffix);
+    const targetHeading = page.getByRole("heading", {
+      name: `#${orderReference(targetId)} · ${targetName}`,
+    });
+    const neighborHeading = page.getByRole("heading", {
+      name: `#${orderReference(neighborId)} · Vecino ${suffix}`,
+    });
+    await expect(targetHeading).toBeVisible();
+    const targetCard = targetHeading.locator("xpath=ancestor::div[contains(@class, 'bg-surface')][1]");
+    const neighborCard = neighborHeading.locator("xpath=ancestor::div[contains(@class, 'bg-surface')][1]");
+    // Tren 13-dic (#689/#742 × #806): la tarjeta cancelada aprobada muestra
+    // Total + Total recibido + Por devolver — el vecino pagado suma $500.00
+    // tres veces. La intención del guard (aislamiento por hidratación entre
+    // tarjetas) se conserva: el objetivo jamás muestra el $500 del vecino.
+    await expect(neighborCard.getByText("$500.00", { exact: true })).toHaveCount(3);
+    await expect(targetCard.getByText("$300.00", { exact: true })).toBeVisible();
+    await expect(targetCard.getByText("$600.00", { exact: true })).toBeVisible();
+    await expect(targetCard.getByText("$500.00", { exact: true })).toHaveCount(0);
+
+    const samples = await page.evaluate(() =>
+      (window as Window & { __qa806TargetCardSamples?: string[] }).__qa806TargetCardSamples ?? []
+    );
+    expect(samples.length, `load ${load + 1} should capture the target card after its payment rows render`).toBeGreaterThan(0);
+    for (const sample of samples) {
+      expect(sample, `load ${load + 1} transient card sample`).toContain("$300.00");
+      expect(sample, `load ${load + 1} transient card sample`).toContain("$600.00");
+      expect(sample, `load ${load + 1} transient card sample`).not.toContain("$500.00");
+    }
+  }
 });
 
 test("una zona vacía de una tarjeta cancelada no ejecuta la acción del pedido vecino (#715)", async ({ sharedPage: page }, testInfo) => {

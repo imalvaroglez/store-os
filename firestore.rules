@@ -31,6 +31,23 @@ service cloud.firestore {
     function canOperateStore(storeId) {
       return isSuperAdmin() || isMember(storeId);
     }
+    // #652 (devolución Testing 12-dic): treasury counterparties authorized by
+    // the store's PRIVATE config — owner, members, and the explicit
+    // ownerLedgerCounterpartyIds list (projected from `stores` like the other
+    // membership fields). Free-text counterparties can no longer create debt.
+    function authorizedOwnerCounterparties(storeId, counterpartyId) {
+      let store = adminStore(storeId);
+      return counterpartyId == store.ownerUid
+        || store.get('memberUids', []).hasAny([counterpartyId])
+        || store.get('ownerLedgerCounterpartyIds', []).hasAny([counterpartyId]);
+    }
+    // CDMX is UTC-6 year-round. Shift the request's server time before
+    // truncating to a date so the UTC midnight boundary cannot admit tomorrow.
+    function isPaymentDateNotAfterTodayCdmx(value) {
+      let parts = value.split('-');
+      return timestamp.date(int(parts[0]), int(parts[1]), int(parts[2]))
+        <= (request.time - duration.value(6, 'h')).date();
+    }
     function roleIs(r) { return request.resource.data.role == r; }
     // Verified email from the Firebase Auth JWT. The doc-body email field is
     // client-supplied and trivially spoofable, so super_admin escalation MUST be
@@ -185,7 +202,17 @@ service cloud.firestore {
         // business-content fields; affectedKeys() IS emulator-supported
         // (unlike affectedPaths()) and is already proven in inviteeJoinOk.
         || (canOperateStore(id)
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['packaging', 'pricingRules', 'updatedAt'])))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['packaging', 'pricingRules', 'updatedAt']))
+        // #772: the per-store folio counter is transactional order-creation
+        // state, not settings — the ONLY member-writeable change is the
+        // exact +1 bump the creating transaction issues (absent counter
+        // starts at 1, so the first bump writes 2). No skips, no rewinds,
+        // no other field may ride along.
+        || (canOperateStore(id)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['orderFolioSeq', 'updatedAt'])
+            && request.resource.data.orderFolioSeq is int
+            && request.resource.data.orderFolioSeq >= 2
+            && request.resource.data.orderFolioSeq == resource.data.get('orderFolioSeq', 1) + 1))
 
       allow delete: if isSuperAdmin() || isOwner(id);
     }
@@ -256,7 +283,14 @@ service cloud.firestore {
             ? data.get("pointRevision", -1) == get(ref).data.revision
             : data.get("pointRevision", 0) == 0);
       }
-      allow get: if canOperateStore(resource.data.storeId);
+      // #773 r2 (B5): editOrderCommercialDate probes the 12 deterministic
+      // close ids per period inside its transaction; in an OPEN period none of
+      // them exist, and a get of a missing doc evaluates the rule with
+      // resource == null — resource.data.storeId would then be an evaluation
+      // error and deny EVERYONE, making the edit permanently impossible in the
+      // exact case it must work (same null-safe pattern as profitDistributions
+      // and the authorizeMonthlyClose precedent: the first close was blocked).
+      allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
       // #202 r2: closes carry the money split (netCents/ferCents/…) — an
       // unfiltered LIST leaked them to any signed-up user (class #176).
       allow list: if canOperateStore(resource.data.storeId);
@@ -298,6 +332,67 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // #629: an owner may add append-only evidence for the real date of an
+    // existing undated receipt. It cannot change money, method, or the receipt.
+    match /paymentDateConfirmations/{id} {
+      // The client transaction reads its deterministic target before the
+      // first confirmation exists. Scope that missing-doc read to the store
+      // prefix in the id; existing documents remain scoped by stored storeId.
+      allow get: if (resource == null && canOperateStore(id.split('__')[0]))
+        || canOperateStore(resource.data.storeId);
+      allow list: if canOperateStore(resource.data.storeId);
+      allow create: if isOwner(request.resource.data.storeId)
+        && request.resource.data.keys().hasOnly([
+          'id', 'storeId', 'kind', 'orderId', 'paymentId', 'amountCents', 'method',
+          'date', 'evidenceRef', 'revision', 'supersedes', 'createdAt', 'createdBy'
+        ])
+        && request.resource.data.keys().hasAll([
+          'id', 'storeId', 'kind', 'orderId', 'paymentId', 'amountCents', 'method',
+          'date', 'evidenceRef', 'revision', 'supersedes', 'createdAt', 'createdBy'
+        ])
+        && request.resource.data.id == id
+        && request.resource.data.kind == 'payment_date_confirmation'
+        && request.resource.data.orderId is string && request.resource.data.orderId.size() > 0
+        && request.resource.data.paymentId is string && request.resource.data.paymentId.size() > 0
+        && request.resource.data.amountCents is int && request.resource.data.amountCents > 0
+        && request.resource.data.amountCents <= 9007199254740991
+        && request.resource.data.method in ['cash', 'transfer', 'unknown']
+        && request.resource.data.date is string
+        // Validate Gregorian calendar days, including the leap-year rule;
+        // shape-only validation would admit dates such as February 31.
+        && request.resource.data.date.matches('^(?:[0-9]{4}-(?:(?:01|03|05|07|08|10|12)-(?:0[1-9]|[12][0-9]|3[01])|(?:04|06|09|11)-(?:0[1-9]|[12][0-9]|30)|02-(?:0[1-9]|1[0-9]|2[0-8]))|(?:[0-9]{2}(?:0[48]|[2468][048]|[13579][26])|(?:0[48]|[2468][048]|[13579][26])00)-02-29)$')
+        && isPaymentDateNotAfterTodayCdmx(request.resource.data.date)
+        && request.resource.data.evidenceRef is string
+        && request.resource.data.evidenceRef.size() > 0
+        && request.resource.data.evidenceRef.size() <= 200
+        && request.resource.data.revision is int && request.resource.data.revision > 0
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.createdBy == request.auth.uid
+        && exists(/databases/$(database)/documents/orders/$(request.resource.data.orderId))
+        && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)).data.storeId == request.resource.data.storeId
+        && exists(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId))
+        && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data.storeId == request.resource.data.storeId
+        && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data.orderId == request.resource.data.orderId
+        && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data.kind == 'payment'
+        && !('date' in get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data)
+        && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data.method == request.resource.data.method
+        && ((('amountCents' in get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data)
+              && get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data.amountCents == request.resource.data.amountCents)
+            || (!('amountCents' in get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data)
+              && receiptCents(get(/databases/$(database)/documents/orders/$(request.resource.data.orderId)/payments/$(request.resource.data.paymentId)).data.amount) == request.resource.data.amountCents))
+        && ((request.resource.data.revision == 1 && request.resource.data.supersedes == null)
+          || (request.resource.data.revision > 1
+            && request.resource.data.supersedes is string
+            && exists(/databases/$(database)/documents/paymentDateConfirmations/$(request.resource.data.supersedes))
+            && get(/databases/$(database)/documents/paymentDateConfirmations/$(request.resource.data.supersedes)).data.storeId == request.resource.data.storeId
+            && get(/databases/$(database)/documents/paymentDateConfirmations/$(request.resource.data.supersedes)).data.orderId == request.resource.data.orderId
+            && get(/databases/$(database)/documents/paymentDateConfirmations/$(request.resource.data.supersedes)).data.paymentId == request.resource.data.paymentId
+            && get(/databases/$(database)/documents/paymentDateConfirmations/$(request.resource.data.supersedes)).data.amountCents == request.resource.data.amountCents
+            && get(/databases/$(database)/documents/paymentDateConfirmations/$(request.resource.data.supersedes)).data.method == request.resource.data.method
+            && get(/databases/$(database)/documents/paymentDateConfirmations/$(request.resource.data.supersedes)).data.revision == request.resource.data.revision - 1));
+      allow update, delete: if false;
+    }
+
     // #630: adopted transition cost bases — the FROZEN catalog cost that
     // governed when a recognized line of pre-policy merchandise first adopted
     // it. Create-only by the store's own operators; immutable afterwards
@@ -320,18 +415,18 @@ service cloud.firestore {
 
     // #631: the period's collections reconciliation — Fer's observed totals
     // per medium plus personal-card-charge and prior-distribution-transfer
-    // annotations. Members read; only the OWNER writes (money evidence), and
-    // the doc is editable while the period lives with client-side
+    // annotations. Members may prepare and save reconciliation evidence; the
+    // separate official close remains owner-only. The doc is editable while the period lives with client-side
     // revision-based optimistic concurrency (delete keeps evidence honest:
     // a reconciliation is superseded by saving, never erased).
     match /closeReconciliations/{id} {
       allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
       allow list: if canOperateStore(resource.data.storeId);
-      allow create: if isOwner(request.resource.data.storeId)
+      allow create: if isMember(request.resource.data.storeId)
         && request.resource.data.id == id
         && request.resource.data.updatedBy == request.auth.uid;
-      allow update: if isOwner(resource.data.storeId)
-        && isOwner(request.resource.data.storeId)
+      allow update: if isMember(resource.data.storeId)
+        && isMember(request.resource.data.storeId)
         && request.resource.data.updatedBy == request.auth.uid;
       allow delete: if false;
     }
@@ -388,6 +483,9 @@ service cloud.firestore {
     // config entity (categories idiom: id carries storeId, doc repeats it).
     // Deletes are denied on purpose: a point is deactivated (`active`) so its
     // entries and operations keep a reachable parent.
+    // #670: `active` itself is callable-only (configurePoint/savePointIdentity
+    // with the five zero balances / name revalidation); a client write may
+    // never flip it in either direction.
     match /points/{id} {
       allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
       allow list: if canOperateStore(resource.data.storeId);
@@ -396,8 +494,7 @@ service cloud.firestore {
       allow update: if canOperateStore(resource.data.storeId)
         && resource.data.storeId == request.resource.data.storeId
         && request.resource.data.name == resource.data.name
-        && (request.resource.data.active == resource.data.active
-          || request.resource.data.active == false);
+        && request.resource.data.active == resource.data.active;
       allow delete: if false;
     }
     // #524 pointEntries/{id} and pointOperations/{id} — AUDITABLE EVIDENCE of
@@ -649,6 +746,33 @@ service cloud.firestore {
         && entry.get('at', '') is string && entry.get('at', '').size() > 0
         && entry.get('by', '') == request.auth.uid;
     }
+    // #773: the commercial date moves ONLY with one consistent, signed ledger
+    // append (the depositCorrections discipline): the entry's `from` matches
+    // the doc's own previous value (null when
+    // previously absent) — the `to` is the new date, and the caller signs
+    // the motive. A rewritten PREFIX cannot be verified in CEL (same ponytail
+    // as above): the editing transaction carries the trail verbatim and every
+    // other write keeps it deep-equal. The OPEN-PERIOD barrier (never touch a
+    // period with an authorized close) is enforced fail-closed by the editing
+    // transaction reading `closes` before writing; these rules guarantee the
+    // audit shape of every date change that DOES land.
+    function validCommercialDateEdit(before, after) {
+      let prev = before.get('commercialDateEdits', []);
+      let next = after.get('commercialDateEdits', []);
+      let entry = next.size() > 0 ? next[next.size() - 1] : {};
+      let to = after.get('commercialDate', '');
+      // #773 (B3, devolución Testing): append-ONLY — the previous entries
+      // travel verbatim (same discipline as validDeliveryAppend); rewriting
+      // an earlier entry while appending a valid one is denied.
+      return next is list && prev is list && next.hasAll(prev)
+        && next.size() == prev.size() + 1
+        && to is string && to.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && entry.get('from', null) == before.get('commercialDate', null)
+        && entry.get('to', '') == to
+        && entry.get('reason', '') is string && !entry.get('reason', '').matches('^\\s*$')
+        && entry.get('at', '') is string && entry.get('at', '').size() > 0
+        && entry.get('by', '') == request.auth.uid;
+    }
     // #333: the delivery ledger is strictly append-only. A write touching
     // `deliveries` keeps it VERBATIM identical or appends exactly ONE
     // well-formed event signed by the caller. Structural essentials of the
@@ -801,7 +925,18 @@ service cloud.firestore {
     // Keep the full client update policy in a helper so its expression count
     // stays below Firestore's per-rule evaluation limit.
     function validOrderNonIncidentUpdate(id, before, after) {
-      return orderFinancialEvidenceUnchanged(before, after)
+      // #773: the commercial date never moves silently — only with exactly
+      // one signed, consistent ledger append — and the ledger itself is
+      // verbatim-carried or appended, never rewritten. Top-level AND: the
+      // evidence-unchanged shortcut below must never bypass these guards.
+      return (!after.diff(before).affectedKeys()
+             .hasAny(['commercialDate'])
+            || validCommercialDateEdit(before, after))
+        && (!('commercialDateEdits' in before) && !('commercialDateEdits' in after)
+            || after.get('commercialDateEdits', [])
+                == before.get('commercialDateEdits', [])
+            || validCommercialDateEdit(before, after))
+        && (orderFinancialEvidenceUnchanged(before, after)
         || (
         // #380 prototype: saldo a favor moves ONLY through the trusted
         // applyCredit/releaseCredit callables. The Admin SDK bypasses rules
@@ -884,7 +1019,7 @@ service cloud.firestore {
                   // verdict.
                   || after.diff(before).affectedKeys()
                     .hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision']))))
-        );
+        ));
     }
     match /orders/{id} {
       allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
@@ -894,9 +1029,37 @@ service cloud.firestore {
         // #380 (revisión r2, CRÍTICO): a fabricated create must not arrive
         // with credit either — cancellation would launder it into real,
         // spendable saldo a favor. Same deny-list discipline as money.
-        && !request.resource.data.keys().hasAny(['creditAppliedCents', 'creditConsumedCents', 'creditLedger', 'incidentRefundCommittedCents', 'incidentRefundCommitments']);
+        && !request.resource.data.keys().hasAny(['creditAppliedCents', 'creditConsumedCents', 'creditLedger', 'incidentRefundCommittedCents', 'incidentRefundCommitments'])
+        // #772: a folio may ONLY be born from the creating transaction —
+        // well-formed prefix + a sequence number inside the store's ISSUED
+        // series (the paired stores/{storeId} update in the same transaction
+        // bumps the counter by exactly +1). An upper bound, not equality:
+        // under contention the retried transaction commits a read that is one
+        // step behind the counter, and an exact match would turn that retry
+        // into a fatal PERMISSION_DENIED instead of a retry.
+        && (!('folioSeq' in request.resource.data)
+            || (request.resource.data.folioSeq is int
+                && request.resource.data.folioSeq >= 1
+                && request.resource.data.folioSeq
+                  <= get(/databases/$(database)/documents/stores/$(request.resource.data.storeId)).data.get('orderFolioSeq', 1)
+                && request.resource.data.get('folioPrefix', '') is string
+                && request.resource.data.folioPrefix.matches('[A-Z0-9]{1,8}')))
+        // #773 (B2): the audited commercial-date ledger is born ONLY through
+        // the editing transaction — a create arriving with a fabricated
+        // history (forged `by`) or a malformed date (which would brick every
+        // future edit) is denied.
+        && !request.resource.data.keys().hasAny(['commercialDateEdits'])
+        && (!('commercialDate' in request.resource.data)
+            || (request.resource.data.commercialDate is string
+                && request.resource.data.commercialDate.matches('^\\d{4}-\\d{2}-\\d{2}$')));
       allow update: if canOperateStore(resource.data.storeId)
         && resource.data.storeId == request.resource.data.storeId
+        // #772: the folio identity is stamped once at creation and is never
+        // editable — any change (including removal) from a client SDK is
+        // denied. Verbatim carries (unchanged keys) keep ordinary saves
+        // working.
+        && !request.resource.data.diff(resource.data).affectedKeys()
+          .hasAny(['folioPrefix', 'folioSeq'])
         && validOrderClientUpdate(id, resource.data, request.resource.data);
       // Preserve the parent of immutable money evidence, including net-zero
       // corrections, any stock still held by an installment reservation, and
@@ -971,6 +1134,62 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // #652: owner/counterparty receivables and third-party advances —
+    // append-only money evidence (same doctrine as cardPayments). The debt
+    // arises only from a confirmed fact: explicit authorized counterparty,
+    // exact cents, own effective date and a non-empty concept. Corrections
+    // are reversal events (reverses); originals are never edited or removed.
+    // Devolución Testing 12-dic: the counterparty must be AUTHORIZED by the
+    // store's private config (owner, members, or the configured
+    // ownerLedgerCounterpartyIds list); a non-reversal event REQUIRES a
+    // non-empty originRef (linked source); a reversal REQUIRES a non-empty
+    // reverses naming an existing event of the same store (an unlinked
+    // reversal would create debt without reverting anything); and the
+    // economic date must be calendar-plausible (no 31st in 30-day months,
+    // no Feb 30/31 — Feb 29 is allowed regardless of leap year, a bounded
+    // residual the client-side full-calendar gate closes).
+    match /ownerLedgerEvents/{id} {
+      allow get, list: if canOperateStore(resource.data.storeId);
+      allow create: if canOperateStore(request.resource.data.storeId)
+        && request.resource.data.amountCents is int
+        && request.resource.data.amountCents >= 0
+        && request.resource.data.amountCents < 9007199254740991
+        && request.resource.data.counterpartyId is string
+        && request.resource.data.counterpartyId.matches('^\\S(.*\\S)?$')
+        && authorizedOwnerCounterparties(request.resource.data.storeId, request.resource.data.counterpartyId)
+        && request.resource.data.economicDate is string
+        && request.resource.data.economicDate.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$')
+        && !request.resource.data.economicDate.matches('^\\d{4}-(0[469]|11)-31$')
+        && !request.resource.data.economicDate.matches('^\\d{4}-02-3[01]$')
+        && (!request.resource.data.economicDate.matches('^\\d{4}-02-29$')
+          || request.resource.data.economicDate.matches('^([0-9]{2}(0[48]|[2468][048]|[13579][26])|(0[48]|[2468][048]|[13579][26])00)-02-29$'))
+        && request.resource.data.concept is string
+        && request.resource.data.concept.matches('^\\S(.*\\S)?$')
+        && request.resource.data.kind is string
+        && request.resource.data.kind in ['personal_charge_covered', 'personal_withdrawal', 'third_party_advance', 'reimbursement', 'advance_settlement', 'reimbursement_reversal']
+        && ((request.resource.data.kind != 'reimbursement_reversal'
+            && request.resource.data.originRef is string
+            && request.resource.data.originRef.matches('^\\S(.*\\S)?$'))
+          || (request.resource.data.kind == 'reimbursement_reversal'
+            && request.resource.data.reverses is string
+            && request.resource.data.reverses.matches('^\\S(.*\\S)?$')
+            // #652 (bloqueo F3 12-dic): a reversal is BOUND to its original —
+            // deterministic id (one reversal per original; a second collides
+            // with the existing doc and cannot be created), target must be a
+            // reimbursement of the same store and counterparty, and the amount
+            // may not exceed the original. Cash can never go negative.
+            && id == request.resource.data.reverses + '_rev'
+            && get(/databases/$(database)/documents/ownerLedgerEvents/$(request.resource.data.reverses)).data.storeId == request.resource.data.storeId
+            && get(/databases/$(database)/documents/ownerLedgerEvents/$(request.resource.data.reverses)).data.kind == 'reimbursement'
+            && get(/databases/$(database)/documents/ownerLedgerEvents/$(request.resource.data.reverses)).data.counterpartyId == request.resource.data.counterpartyId
+            && request.resource.data.amountCents <= get(/databases/$(database)/documents/ownerLedgerEvents/$(request.resource.data.reverses)).data.amountCents))
+        && (!request.resource.data.keys().hasAny(['reverses'])
+          || request.resource.data.reverses is string)
+        && request.resource.data.createdAt is string
+        && request.resource.data.createdBy == request.auth.uid;
+      allow update, delete: if false;
+    }
+
     match /slugs/{slug} {
       allow get: if isSignedIn();
       allow list: if false;
@@ -1037,6 +1256,36 @@ service cloud.firestore {
         && ownsStoreSlug(request.resource.data.storeId, slug);
       allow update: if canOperateStore(resource.data.storeId)
         && resource.data.storeId == request.resource.data.storeId;
+      allow delete: if canOperateStore(resource.data.storeId);
+    }
+
+    // #547: publicCatalogSegments/{id} — the ACTIVE version's summary
+    // segments (id = {slug}__{version}__{index}). Anonymous read requires the
+    // segment's version to BE the manifest's active version: staging segments
+    // of the next publication never serve. The manifest read this rule costs
+    // is counted in the visit budget. Incremental edits rewrite a segment
+    // UNDER ITS OWN version (never flipping the pointer here).
+    match /publicCatalogSegments/{id} {
+      // #547 r2 (QA): staged segments are verified by their signed-in owner
+      // BEFORE the manifest exists (first publication) and while the pointer
+      // still names the previous version — the anonymous-only form crashed
+      // with a Null value error on the missing manifest (get().data.version)
+      // and blocked every first publication. Signed-in get matches the
+      // existing list exposure; anonymous reads keep requiring the manifest
+      // to exist AND name this segment's version as active.
+      allow get: if (isSignedIn() && canOperateStore(resource.data.storeId))
+        || (!isSignedIn() && resource.data.version is string
+          && exists(/databases/$(database)/documents/publicCatalogs/$(resource.data.storeSlug))
+          && get(/databases/$(database)/documents/publicCatalogs/$(resource.data.storeSlug)).data.version == resource.data.version);
+      // Listing is used only by the signed-in owner's orphan cleanup, which
+      // constrains storeId. A bare signed-in check exposes every tenant's
+      // segment summaries to any authenticated user.
+      allow list: if isSignedIn() && canOperateStore(resource.data.storeId);
+      allow create: if canOperateStore(request.resource.data.storeId)
+        && ownsStoreSlug(request.resource.data.storeId, request.resource.data.storeSlug);
+      allow update: if canOperateStore(resource.data.storeId)
+        && resource.data.storeId == request.resource.data.storeId
+        && resource.data.version == request.resource.data.version;
       allow delete: if canOperateStore(resource.data.storeId);
     }
 

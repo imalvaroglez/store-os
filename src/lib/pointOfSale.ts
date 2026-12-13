@@ -405,15 +405,19 @@ export function cutChain(
 export function corteUndoImpediments(
   corte: { id: string; status?: string; confirmedAt?: string; effectiveDate?: string; replacesCorteId?: string },
   pointOperations: UndoOperation[],
-  sealedPeriods: ReadonlySet<string>
+  sealedPeriods: ReadonlySet<string>,
+  options: { allowPaid?: boolean; allowSealed?: boolean; financialEvidence?: { dueCents: number } | null } = {},
 ): CorteUndoCheck {
   const reasons: string[] = [];
   if (corte.status === "anulado") reasons.push("Este corte ya está anulado.");
-  if (corte.status === "cobrado" || pointOperations.some((op) => op.kind === "cobro" && op.corteId === corte.id)) {
+  if (!options.allowPaid && (corte.status === "cobrado" || pointOperations.some((op) => op.kind === "cobro" && op.corteId === corte.id))) {
     reasons.push("El corte ya tiene su cobro registrado.");
   }
+  if (options.allowPaid && corte.status === "cobrado" && options.financialEvidence?.dueCents !== 0) {
+    reasons.push("No se puede comprobar la evidencia de cobro completa; revisa el corte antes de continuar.");
+  }
   const period = (corte.effectiveDate ?? "").slice(0, 7);
-  if (period && sealedPeriods.has(period)) {
+  if (!options.allowSealed && period && sealedPeriods.has(period)) {
     reasons.push("El mes de este corte ya tiene un cierre autorizado; el ajuste se registra en la revisión de ajustes de ese cierre.");
   }
   // A replacement stands where the ORIGINAL stood: what was confirmed after
@@ -488,16 +492,18 @@ export type CortePlan = {
  * plan in functions/src/pointCutMath.mjs) keep the same numbers — the port
  * tests fail if they drift. */
 export const MAX_TRANSACTION_WRITES = 500;
-/** A corte creation writes one update per touched entry, the corte document
- * and the close-revision counter; its later anulación adds one more fixed
- * document and a correction up to two more, so creation reserves all four —
- * the pieces of a corte that exists must always be able to come back. */
-export const CUT_FIXED_WRITES = 4;
+/** A corte creation writes one update per touched entry, the corte document,
+ * the close-revision counter and the point's shared revision stamp (#670);
+ * its later anulación or corrección needs at least as many fixed writes
+ * (every operation stamps EXACTLY once), so creation reserves all — the
+ * pieces of a corte that exists must always be able to come back. */
+export const CUT_FIXED_WRITES = 6;
 /** A retiro writes one update per distinct product doc, one per consumed
- * entry and the operation document; it has no revert path of its own. */
-export const WITHDRAW_FIXED_WRITES = 1;
-/** A surtido updates distinct warehouse products, creates point entries and records one operation. */
-export const STOCK_FIXED_WRITES = 1;
+ * entry, the operation document and the shared revision stamp (#670). */
+export const WITHDRAW_FIXED_WRITES = 2;
+/** A surtido updates distinct warehouse products, creates point entries,
+ * records one operation and stamps the point's shared revision (#670). */
+export const STOCK_FIXED_WRITES = 2;
 
 /** #605 (H2): can this retiro commit in ONE transaction? `distinctProducts`
  * are the product docs its lines restore; `touchedEntries` the entry docs

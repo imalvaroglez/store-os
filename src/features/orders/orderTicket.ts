@@ -1,7 +1,7 @@
 import type { Order, OrderItem } from "../../types";
 import { formatMoneyPlain, moneyToCents } from "../../lib/money";
 import { orderAmountCents } from "../../lib/orderMoney";
-import { effectiveOrderStatus, orderItems, orderReference, orderTotals } from "../../lib/orders";
+import { effectiveOrderStatus, orderFolioLabel, orderItems, orderTotals } from "../../lib/orders";
 import { groupOrderLines } from "./orderGrouping";
 import { ORDER_STATUS_LABELS } from "./orderStatus";
 
@@ -55,7 +55,7 @@ export function orderTicketText(order: Order, storeName: string, currentCustomer
   const date = order.createdAt ? longDate(order.createdAt) : "";
 
   const lines: string[] = [
-    `*Detalle de pedido #${orderReference(order.id)}*`,
+    `*Detalle de pedido #${orderFolioLabel(order)}*`,
     `*Tienda:* ${clean(storeName) || "Tienda"}`,
     `*Cliente:* ${clean(order.customerName || currentCustomerName || "Sin cliente")}`,
     `*Estado:* ${ORDER_STATUS_LABELS[effectiveOrderStatus(order)]}`,
@@ -84,7 +84,7 @@ export function orderTicketText(order: Order, storeName: string, currentCustomer
  * flow sets it as document.title so the browser's "Guardar como PDF"
  * suggests it (the only filename StoreOS controls); accents transliterate,
  * anything else collapses to dashes, missing name falls back to ref-only. */
-export function receiptFileName(orderId: string, customerName?: string): string {
+export function receiptFileName(reference: string, customerName?: string): string {
   const safe = (value: string) =>
     value
       .normalize("NFD")
@@ -94,7 +94,7 @@ export function receiptFileName(orderId: string, customerName?: string): string 
       .slice(0, 40)
       .replace(/-+$/g, ""); // a cut can land mid-separator — no trailing dash
   const client = safe(customerName ?? "");
-  return `Pedido-${orderReference(orderId)}${client ? `-${client}` : ""}`;
+  return `Pedido-${reference}${client ? `-${client}` : ""}`;
 }
 
 /** "31 de octubre, 2026" — Fer's date style. Calendar dates parse at local

@@ -10,6 +10,7 @@ import {
   CANONICAL_TIERS,
   REGULAR_TIER_ID,
   type CartQtyLine,
+  orderTierRecommendation,
 } from "./pricing";
 import type { PriceTierDef } from "../types";
 import { migrateCatalog } from "./catalog";
@@ -256,5 +257,46 @@ describe("calculateOrderPricing — resumen canónico del pedido", () => {
     const pricing = calculateOrderPricing(customTiers, [{ qty: 5, unitPrices: tenPieces[0].unitPrices }])!;
 
     expect(pricing.baseTier.tier.id).toBe("t_girly");
+  });
+});
+
+// --- #701: recomendación de nivel comercial para el pedido administrativo.
+// Recomienda el tier más profundo que califica por contenido (o el base cuando
+// ninguno califica), comparado con la tarifa aplicada al pedido.
+describe("orderTierRecommendation — recomendación por contenido del pedido", () => {
+  it("Regular con 1–4 piezas: sin recomendación", () => {
+    expect(orderTierRecommendation(cartTiers, [{ qty: 4, unitPrices: tenPieces[0].unitPrices }], "t_retail")).toBeNull();
+  });
+
+  it("5ª pieza: propone Girly (mejora) aunque el pedido esté a Regular", () => {
+    expect(orderTierRecommendation(cartTiers, tenPieces, "t_retail")).toEqual({ tierId: "t_girly", direction: "upgrade" });
+  });
+
+  it("sin proponer de nuevo cuando ya está aplicado el tier calificado", () => {
+    expect(orderTierRecommendation(cartTiers, tenPieces, "t_girly")).toBeNull();
+  });
+
+  it("Iconic por monto a precios Iconic (no por subtotal Regular): 12 × $90 = $1,080", () => {
+    expect(orderTierRecommendation(cartTiers, [{ qty: 12, unitPrices: tenPieces[0].unitPrices }], "t_girly")).toEqual({ tierId: "t_iconic", direction: "upgrade" });
+  });
+
+  it("12 × $140 Regular = $1,680 pero $990 a precio Iconic: NO propone Iconic", () => {
+    expect(orderTierRecommendation(cartTiers, [{ qty: 11, unitPrices: tenPieces[0].unitPrices }], "t_retail")?.tierId).toBe("t_girly");
+  });
+
+  it("pierde el mínimo tras aplicar Girly: propone bajar al tier que califique", () => {
+    expect(orderTierRecommendation(cartTiers, [{ qty: 4, unitPrices: tenPieces[0].unitPrices }], "t_girly")).toEqual({ tierId: "t_retail", direction: "downgrade" });
+  });
+
+  it("Iconic aplicado y 22 × $45 Iconic = $990: propone Girly (5 piezas cumplen)", () => {
+    const lines: CartQtyLine[] = [{ qty: 22, unitPrices: { t_retail: 70, t_girly: 55, t_iconic: 45 } }];
+    expect(orderTierRecommendation(cartTiers, lines, "t_iconic")).toEqual({ tierId: "t_girly", direction: "downgrade" });
+  });
+
+  it("respeta tiers ocultos y tier aplicado inexistente: sin recomendación", () => {
+    const withHidden = cartTiers.map((t) => (t.id === "t_iconic" ? { ...t, hidden: true } : t));
+    expect(orderTierRecommendation(withHidden, [{ qty: 12, unitPrices: tenPieces[0].unitPrices }], "t_girly")).toBeNull();
+    expect(orderTierRecommendation(cartTiers, tenPieces, "t_inexistente")).toBeNull();
+    expect(orderTierRecommendation(cartTiers, [], "t_retail")).toBeNull();
   });
 });

@@ -15,11 +15,20 @@ export type ExistingClose = {
   version: number;
   authorizedByUid: string;
   authorizedAt: string;
-  totals: { operatingResultCents?: number };
+  totals: {
+    salesCents?: number;
+    costCents?: number;
+    expensesCents?: number;
+    operatingResultCents?: number;
+    collectionsCents?: number;
+  };
+  coverageComplete?: boolean;
 };
 
 export type CloseStatus = {
   state: "en_curso" | "en_revision" | "listo" | "cerrado";
+  /** Financial preparation is independent from calendar eligibility to close. */
+  preparation: "al_dia" | "requiere_atencion";
   canClose: boolean;
   impediments: CloseImpediment[];
   closedBy?: string;
@@ -50,6 +59,9 @@ export function closeStatus(input: {
   close: MonthlyClose;
   existing?: ExistingClose;
   activationDate?: string;
+  /** Failed payment evidence read means the collection total is incomplete. */
+  paymentsFailed?: boolean;
+  adjustmentsFailed?: boolean;
   /** #631 r2: a SAVED collections reconciliation whose source fingerprint no
    * longer matches the live origins — the verification is stale and must be
    * redone before the period can be declared íntegro. */
@@ -62,6 +74,7 @@ export function closeStatus(input: {
   if (existing) {
     return {
       state: "cerrado",
+      preparation: "al_dia",
       canClose: false,
       impediments: [],
       closedBy: existing.authorizedByUid,
@@ -70,19 +83,14 @@ export function closeStatus(input: {
     };
   }
 
-  if (today <= lastDayOfMonth(month)) {
-    return {
-      state: "en_curso",
-      canClose: false,
-      impediments: [{ reason: "El mes aún no termina" }],
-    };
-  }
+  const periodOpen = today <= lastDayOfMonth(month);
 
   const firstDay = `${month.year}-${String(month.month).padStart(2, "0")}-01`;
   const partialFromActivation = !!input.activationDate && input.activationDate > firstDay;
   if (partialFromActivation) {
     return {
-      state: "en_revision",
+      state: periodOpen ? "en_curso" : "en_revision",
+      preparation: "requiere_atencion",
       canClose: false,
       impediments: [
         {
@@ -94,12 +102,14 @@ export function closeStatus(input: {
 
   const impediments: CloseImpediment[] = [];
   if (input.sourcesIssue) impediments.push({ reason: input.sourcesIssue });
+  if (input.paymentsFailed) impediments.push({ reason: "No se pudieron verificar los cobros del periodo" });
+  if (input.adjustmentsFailed) impediments.push({ reason: "No se pudieron verificar las correcciones pendientes del periodo" });
   const c = close.coverage;
   if (c.deliveredWithoutDate.length > 0) {
     impediments.push({ reason: `Faltan fechas de entrega verificables que podrían afectar ${monthName}`, queue: "pedidos" });
   }
   if (!close.settlement && c.unconfirmedCollections.length > 0) {
-    impediments.push({ reason: `Hay cobros sin fecha que podrían pertenecer a ${monthName}`, queue: "cobros" });
+    impediments.push({ reason: "Hay cobros sin periodo confirmado; revisa su impacto antes de cerrar o repartir", queue: "cobros" });
   }
   if (c.linesWithoutCost.length > 0) {
     impediments.push({ reason: `Hay un costo desconocido que podría afectar ${monthName}`, queue: "costo" });
@@ -125,9 +135,11 @@ export function closeStatus(input: {
     impediments.push({ reason: "La cobertura financiera del periodo está incompleta." });
   }
   if (impediments.length > 0) {
-    return { state: "en_revision", canClose: false, impediments };
+    return { state: periodOpen ? "en_curso" : "en_revision", preparation: "requiere_atencion", canClose: false, impediments };
   }
-  return { state: "listo", canClose: true, impediments: [] };
+  return periodOpen
+    ? { state: "en_curso", preparation: "al_dia", canClose: false, impediments: [] }
+    : { state: "listo", preparation: "al_dia", canClose: true, impediments: [] };
 }
 
 /** Deterministic doc id: retry of the same intent = the same doc. */

@@ -58,6 +58,11 @@ describe("OrderPaymentsSheet", () => {
     renderSheet({ ...order, customerName: "Ana QA" });
     expect(screen.getByRole("heading", { name: `Cobros del pedido #${orderReference(order.id)} · Ana QA` })).toBeTruthy();
   });
+
+  it("#772 M1: título usa el folio canónico cuando el pedido lo tiene (una sola identidad por hoja)", () => {
+    renderSheet({ ...order, customerName: "Ana QA", folioPrefix: "SO", folioSeq: 5 });
+    expect(screen.getByRole("heading", { name: "Cobros del pedido #SO-000005 · Ana QA" })).toBeTruthy();
+  });
   beforeEach(() => {
     store.payments = [];
     store.state.orders = [];
@@ -91,6 +96,18 @@ describe("OrderPaymentsSheet", () => {
     expect(screen.getByText(/El saldo histórico no se incluye en el total por cobrar; el cobro se registra en el corte del punto/)).toBeInTheDocument();
     expect(screen.getByText("Por cobrar en total").parentElement).toHaveTextContent("$800.00");
     expect(screen.getByText("Por cobrar en total").parentElement).not.toHaveTextContent("$1,600.00");
+  });
+
+  it("does not register a cobro when its reception date is empty", async () => {
+    const { container } = renderSheet();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Registrar cobro" })).toBeEnabled());
+    const dateInput = container.querySelector<HTMLInputElement>('input[type="date"]');
+    expect(dateInput).not.toBeNull();
+    fireEvent.change(dateInput!, { target: { value: "2026-11-02" } });
+    fireEvent.change(dateInput!, { target: { value: "" } });
+    fireEvent.change(screen.getByLabelText("Monto"), { target: { value: "150" } });
+    fireEvent.click(screen.getByRole("button", { name: "Registrar cobro" }));
+    expect(store.registerOrderPayment).not.toHaveBeenCalled();
   });
 
   it("registers a cobro with amount, method and date through the store action", async () => {
