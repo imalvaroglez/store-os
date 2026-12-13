@@ -128,9 +128,9 @@ test("manual purchase keeps decimals and cost through search, save, themes and r
   await page.getByLabel("Folio del ticket").fill("QA-DECIMALES");
   await page.getByLabel("Forma de pago").selectOption("cash");
   await page.getByRole("button", { name: "+ Agregar línea" }).click();
-  await page.getByLabel("Producto", { exact: true }).fill("Pieza del ticket");
+  await page.getByLabel("Producto del ticket", { exact: true }).fill("Pieza del ticket");
   await page.getByLabel("Cantidad", { exact: true }).fill("4");
-  const cost = page.getByLabel("Costo unitario", { exact: true });
+  const cost = page.getByLabel("Costo por pieza", { exact: true });
   await cost.fill("");
   await cost.pressSequentially("16.45");
   await expect(cost).toHaveValue("16.45");
@@ -153,7 +153,7 @@ test("manual purchase keeps decimals and cost through search, save, themes and r
     await ensureStoreActive(page, "Joyería");
     await page.getByText("#QA-DECIMALES", { exact: true }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    await expect(page.getByLabel("Costo unitario", { exact: true })).toHaveValue("16.45");
+    await expect(page.getByLabel("Costo por pieza", { exact: true })).toHaveValue("16.45");
     await expect(page.getByLabel("Forma de pago")).toHaveValue("cash");
     for (const width of [390, 1280]) {
       await page.setViewportSize({ width, height: 844 });
@@ -199,9 +199,9 @@ test("one journey receives two suppliers and distributes 44 pesos over 70 pieces
     await expect(supplier).toHaveCount(0);
     await page.getByLabel("Folio del ticket").fill(folio);
     await page.getByRole("button", { name: "+ Agregar línea" }).click();
-    await page.getByLabel("Producto", { exact: true }).fill("Anillo del ticket");
+    await page.getByLabel("Producto del ticket", { exact: true }).fill("Anillo del ticket");
     await page.getByLabel("Cantidad", { exact: true }).fill(String(quantity));
-    await page.getByLabel("Costo unitario", { exact: true }).fill("10");
+    await page.getByLabel("Costo por pieza", { exact: true }).fill("10");
     await page.getByRole("combobox", { name: "Producto en Store OS" }).fill("QA-TRIP");
     await page.getByRole("option", { name: /Anillo para viaje QA/ }).click();
     await expect(page.getByRole("button", { name: "Recibir mercancía" })).toBeDisabled();
@@ -261,9 +261,9 @@ test("create one private product from purchase search and receive it only on con
   await page.getByLabel("Nombre de la compra", { exact: true }).fill("Producto nuevo QA");
   await page.getByLabel("Folio del ticket").fill("QA-CREAR");
   await page.getByRole("button", { name: "+ Agregar línea" }).click();
-  await page.getByLabel("Producto", { exact: true }).fill("Diseño nuevo unitario QA");
+  await page.getByLabel("Producto del ticket", { exact: true }).fill("Diseño nuevo unitario QA");
   await page.getByLabel("Cantidad", { exact: true }).fill("2");
-  await page.getByLabel("Costo unitario", { exact: true }).fill("16.45");
+  await page.getByLabel("Costo por pieza", { exact: true }).fill("16.45");
   await page.getByRole("combobox", { name: "Producto en Store OS" }).fill("Diseño nuevo unitario QA");
   await expect(page.getByRole("listbox").getByRole("option")).toHaveCount(0);
   await page.getByRole("button", { name: "+ Crear nuevo producto" }).click();
@@ -273,7 +273,7 @@ test("create one private product from purchase search and receive it only on con
   await productForm.getByLabel("Menudeo", { exact: true }).fill("50");
   await productForm.getByRole("button", { name: "Crear producto", exact: true }).click();
   await expect(productForm).toHaveCount(0);
-  await expect(page.getByLabel("Costo unitario", { exact: true })).toHaveValue("16.45");
+  await expect(page.getByLabel("Costo por pieza", { exact: true })).toHaveValue("16.45");
   await page.getByLabel("Total pagado", { exact: true }).fill("32.90");
   await page.getByRole("button", { name: "Guardar borrador" }).click();
   await expect(page.getByText("Borrador guardado.")).toBeVisible();
@@ -314,7 +314,7 @@ test("50-line review: filters, global resolution, bulk create, receive", async (
 
   // Filter shows only the unknown lines.
   await page.getByRole("button", { name: "Importes (50)" }).click();
-  const nameInputs = page.locator('input[aria-label="Producto"]');
+  const nameInputs = page.locator('input[aria-label="Producto del ticket"]');
   await expect(nameInputs.first()).toBeVisible();
   await expect(nameInputs).toHaveCount(50);
 
@@ -469,8 +469,8 @@ test("locked after receive: controls disabled", async ({ sharedPage: page }) => 
   await ensureStoreActive(page, "Joyería");
   await page.getByText("#9999").first().click();
   await expect(page.getByText("Recibida").first()).toBeVisible();
-  await expect(page.locator('input[aria-label="Producto"]').first()).toBeDisabled();
+  await expect(page.locator('input[aria-label="Producto del ticket"]').first()).toBeDisabled();
   await expect(page.locator('input[aria-label="Cantidad"]').first()).toBeDisabled();
-  await expect(page.locator('input[aria-label="Costo unitario"]').first()).toBeDisabled();
+  await expect(page.locator('input[aria-label="Costo por pieza"]').first()).toBeDisabled();
   await expect(page.getByLabel("Total pagado")).toBeDisabled();
 });

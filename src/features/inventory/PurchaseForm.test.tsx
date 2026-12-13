@@ -144,9 +144,15 @@ describe("sale expenses and post-reception adjustments (FER-02)", () => {
 });
 
 describe("purchase amount entry", () => {
+  it("uses the visible purchase line labels as the accessible names", () => {
+    open();
+    expect(screen.getByRole("textbox", { name: "Producto del ticket" })).toBeVisible();
+    expect(screen.getByRole("textbox", { name: "Costo por pieza" })).toBeVisible();
+  });
+
   it("keeps the decimal separator when entering a cost one key at a time", async () => {
     open();
-    const cost = screen.getByLabelText("Costo unitario") as HTMLInputElement;
+    const cost = screen.getByLabelText("Costo por pieza") as HTMLInputElement;
     fireEvent.change(cost, { target: { value: "" } });
     for (const char of "16.45") fireEvent.change(cost, { target: { value: cost.value + char } });
     expect(cost).toHaveValue("16.45");
@@ -161,7 +167,7 @@ describe("purchase amount entry", () => {
     fireEvent.change(search, { target: { value: "Anillo" } });
     expect(within(screen.getByRole("listbox")).getAllByRole("option")).toHaveLength(1);
     fireEvent.click(screen.getByRole("option", { name: /Anillo/ }));
-    expect(screen.getByLabelText("Costo unitario")).toHaveValue("16.45");
+    expect(screen.getByLabelText("Costo por pieza")).toHaveValue("16.45");
     fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
     await waitFor(() => expect(upsertPurchase).toHaveBeenCalledOnce());
     expect(upsertPurchase.mock.calls[0][0].lines[0]).toMatchObject({ productId: "ring", unitCost: 16.45 });
@@ -173,7 +179,7 @@ describe("purchase amount entry", () => {
     open(value);
     fireEvent.change(screen.getByRole("combobox", { name: "Producto en Store OS" }), { target: { value: "Anillo" } });
     fireEvent.keyDown(screen.getByRole("combobox", { name: "Producto en Store OS" }), { key: "Enter" });
-    expect(screen.getByLabelText("Costo unitario")).toHaveValue(String(amount));
+    expect(screen.getByLabelText("Costo por pieza")).toHaveValue(String(amount));
     fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
     await waitFor(() => expect(upsertPurchase).toHaveBeenCalledOnce());
     expect(upsertPurchase.mock.calls[0][0].lines[0]).toMatchObject({ productId: "ring", unitCost: amount, sourceAmountType: "unknown" });
@@ -204,7 +210,7 @@ describe("purchase amount entry", () => {
   });
   it("does not save an invalid visible amount as a silent zero", () => {
     open();
-    fireEvent.change(screen.getByLabelText("Costo unitario"), { target: { value: "abc" } });
+    fireEvent.change(screen.getByLabelText("Costo por pieza"), { target: { value: "abc" } });
     fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
     expect(upsertPurchase).not.toHaveBeenCalled();
     expect(screen.getByText("Revisa los importes y las cantidades que estás escribiendo.")).toBeVisible();
@@ -217,22 +223,22 @@ describe("purchase amount entry", () => {
     fireEvent.click(screen.getByRole("button", { name: "Recibir mercancía" }));
     await waitFor(() => expect(screen.getByText("No se pudo recibir la mercancía. Intenta de nuevo.")).toBeVisible());
     expect(screen.queryByText("Missing or insufficient permissions")).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Costo unitario")).toHaveValue("16.45");
+    expect(screen.getByLabelText("Costo por pieza")).toHaveValue("16.45");
   });
 
   it("does not move an edited cost to another line when the preceding row is removed", () => {
     const value = purchase();
     value.lines.push({ lineId: "second", productId: "", name: "Segunda", quantity: 1, unitCost: 7 });
     open(value);
-    fireEvent.change(screen.getAllByLabelText("Costo unitario")[1], { target: { value: "7.05" } });
+    fireEvent.change(screen.getAllByLabelText("Costo por pieza")[1], { target: { value: "7.05" } });
     fireEvent.click(screen.getAllByRole("button", { name: "Quitar línea" })[0]);
-    expect(screen.getByLabelText("Costo unitario")).toHaveValue("7.05");
+    expect(screen.getByLabelText("Costo por pieza")).toHaveValue("7.05");
   });
 
   it("locks product lookup and costs for a received purchase", () => {
     open({ ...purchase(), status: "received" });
     expect(screen.getByRole("combobox", { name: "Producto en Store OS" })).toBeDisabled();
-    expect(screen.getByLabelText("Costo unitario")).toBeDisabled();
+    expect(screen.getByLabelText("Costo por pieza")).toBeDisabled();
     expect(screen.queryByRole("button", { name: "Guardar borrador" })).not.toBeInTheDocument();
   });
 
@@ -258,7 +264,7 @@ describe("purchase amount entry", () => {
     fireEvent.click(screen.getByRole("button", { name: "Crear producto" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Nuevo producto" })).not.toBeInTheDocument());
     expect(upsertProduct).toHaveBeenCalledTimes(2);
-    expect(screen.getByLabelText("Costo unitario")).toHaveValue("16.45");
+    expect(screen.getByLabelText("Costo por pieza")).toHaveValue("16.45");
   });
 
   it("opens historical ticket PDFs and preserves their line associations when saving", async () => {
@@ -330,16 +336,16 @@ describe("ticket capture and journey review (#206)", () => {
 
   it("captures only the active ticket, preserves its money text and saves every ticket", async () => {
     open(journey());
-    expect(screen.getAllByLabelText("Producto", { exact: true })).toHaveLength(1);
-    expect(screen.getByLabelText("Producto", { exact: true })).toHaveValue("Pieza A");
+    expect(screen.getAllByLabelText("Producto del ticket", { exact: true })).toHaveLength(1);
+    expect(screen.getByLabelText("Producto del ticket", { exact: true })).toHaveValue("Pieza A");
     expect(screen.queryByLabelText("Ticket de esta línea")).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Total pagado", { exact: true }), { target: { value: "10." } });
     fireEvent.click(screen.getByRole("tab", { name: /#B/ }));
-    expect(screen.getByLabelText("Producto", { exact: true })).toHaveValue("Pieza B");
+    expect(screen.getByLabelText("Producto del ticket", { exact: true })).toHaveValue("Pieza B");
     fireEvent.click(screen.getByRole("button", { name: "+ Agregar línea" }));
     fireEvent.click(screen.getByRole("tab", { name: /#A/ }));
     expect(screen.getByLabelText("Total pagado", { exact: true })).toHaveValue("10.");
-    expect(screen.getAllByLabelText("Producto", { exact: true })).toHaveLength(1);
+    expect(screen.getAllByLabelText("Producto del ticket", { exact: true })).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
     await waitFor(() => expect(upsertPurchase).toHaveBeenCalledOnce());
     expect(upsertPurchase.mock.calls[0][0].lines.map((line: { ticketId: string }) => line.ticketId)).toEqual(["a", "b", "b"]);
@@ -369,7 +375,7 @@ describe("ticket capture and journey review (#206)", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Revisión general" }));
     fireEvent.click(screen.getByText("Revisar productos (2 renglones)", { exact: true }));
     expect(screen.getByRole("button", { name: "Todas (2)" })).toBeVisible();
-    expect(screen.getAllByLabelText("Producto", { exact: true })).toHaveLength(2);
+    expect(screen.getAllByLabelText("Producto del ticket", { exact: true })).toHaveLength(2);
     expect(screen.getByRole("region", { name: "Resumen de tickets" })).toHaveTextContent("#A");
     expect(screen.getByRole("region", { name: "Resumen de tickets" })).toHaveTextContent("#B");
   });
@@ -383,7 +389,7 @@ describe("ticket capture and journey review (#206)", () => {
     expect(screen.getByRole("button", { name: "Guardando…" })).toBeDisabled();
     reject(new Error("offline"));
     await waitFor(() => expect(screen.getByText("No se pudo guardar la compra. Revisa tu conexión e intenta de nuevo.")).toBeVisible());
-    expect(screen.getByLabelText("Producto", { exact: true })).toHaveValue("Pieza A");
+    expect(screen.getByLabelText("Producto del ticket", { exact: true })).toHaveValue("Pieza A");
   });
 });
 
@@ -441,14 +447,14 @@ it("locks adding and removing trip expenses while a draft save is pending", asyn
 
 it("does not replace an invalid captured cost with zero through individual product creation", async () => {
   open();
-  fireEvent.change(screen.getByLabelText("Costo unitario"), { target: { value: "" } });
+  fireEvent.change(screen.getByLabelText("Costo por pieza"), { target: { value: "" } });
   fireEvent.change(screen.getByRole("combobox", { name: "Producto en Store OS" }), { target: { value: "Nueva pieza" } });
   fireEvent.click(screen.getByRole("button", { name: "+ Crear nuevo producto" }));
   expect(screen.queryByRole("dialog", { name: "Nuevo producto" })).not.toBeInTheDocument();
   expect(upsertProduct).not.toHaveBeenCalled();
-  await waitFor(() => expect(screen.getByLabelText("Costo unitario")).toHaveFocus());
-  expect(screen.getByLabelText("Costo unitario")).toHaveValue("");
-  fireEvent.change(screen.getByLabelText("Costo unitario"), { target: { value: "16.45" } });
+  await waitFor(() => expect(screen.getByLabelText("Costo por pieza")).toHaveFocus());
+  expect(screen.getByLabelText("Costo por pieza")).toHaveValue("");
+  fireEvent.change(screen.getByLabelText("Costo por pieza"), { target: { value: "16.45" } });
   fireEvent.focus(screen.getByRole("combobox", { name: "Producto en Store OS" }));
   fireEvent.click(screen.getByRole("button", { name: "+ Crear nuevo producto" }));
   expect(screen.getByRole("dialog", { name: "Nuevo producto" })).toBeVisible();
@@ -468,7 +474,7 @@ describe("ticket code preservation (PO report in #206)", () => {
     fireEvent.change(search, { target: { value: "Anillo" } });
     fireEvent.click(screen.getByRole("option", { name: /Anillo/ }));
     expect(screen.getByLabelText("Producto del ticket")).toHaveValue("123-ABC");
-    expect(screen.getByLabelText("Costo unitario")).toHaveValue("80");
+    expect(screen.getByLabelText("Costo por pieza")).toHaveValue("80");
     fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
     await waitFor(() => expect(upsertPurchase).toHaveBeenCalledOnce());
     expect(upsertPurchase.mock.calls[0][0].lines[0]).toMatchObject({ productId: "ring", name: "123-ABC", unitCost: 80 });
@@ -490,7 +496,7 @@ describe("ticket code preservation (PO report in #206)", () => {
       status: publish ? "published" : "draft", isPublic: publish,
     });
     expect(screen.getByLabelText("Producto del ticket")).toHaveValue("123-ABC");
-    expect(screen.getByLabelText("Costo unitario")).toHaveValue("80");
+    expect(screen.getByLabelText("Costo por pieza")).toHaveValue("80");
     fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
     await waitFor(() => expect(upsertPurchase).toHaveBeenCalledOnce());
     expect(upsertPurchase.mock.calls[0][0].lines[0]).toMatchObject({ name: "123-ABC", unitCost: 80 });
