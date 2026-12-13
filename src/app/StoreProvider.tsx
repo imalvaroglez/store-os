@@ -140,6 +140,7 @@ import {
   deleteOrderWithStockTx,
   fetchOrderPayments,
   registerOrderPayment,
+  editOrderCommercialDate,
   materializeInheritedDepositTx,
   applyCustomerCreditTx,
   releaseCustomerCreditTx,
@@ -600,6 +601,9 @@ type StoreContextValue = {
   /** Register a cobro/adjustment idempotently; requires a session. */
   registerOrderPayment: (order: Order, input: PaymentRecordInput) => Promise<void>;
   materializeInheritedDeposit: (order: Order, input: { method: "cash" | "transfer"; date: string }) => Promise<void>;
+  /** #773: edit the order's commercial date with its mandatory audit entry.
+   * Refuses fail-closed when either period has an authorized close. */
+  editCommercialDate: (order: Order, to: string, reason: string) => Promise<void>;
 };
 
 const StoreContext = createContext<StoreContextValue | null>(null);
@@ -1859,6 +1863,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // Canonical amounts replace a versioned snapshot; a retried receipt is
       // never added to the local accumulator and late responses cannot undo it.
       dispatch({ type: "APPLY_ORDER_PAYMENTS", order: result.order });
+    },
+    // #773: the audited commercial-date edit — the refusal (period with an
+    // authorized close) reaches the operator verbatim; success replaces the
+    // order via the same reconcile path as the money writes.
+    editCommercialDate: async (order, to, reason) => {
+      if (!cloud || !user) throw new Error("Editar la fecha comercial requiere iniciar sesión.");
+      const edited = await editOrderCommercialDate(user, order.id, to, reason);
+      dispatch({ type: "APPLY_ORDER_PAYMENTS", order: edited });
     },
     // #455 r5: date the TOTAL anticipo captured at creation (no cobro will
     // ever ride it) — materializes the inherited receipt with the operator's

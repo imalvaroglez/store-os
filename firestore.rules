@@ -273,7 +273,14 @@ service cloud.firestore {
             ? data.get("pointRevision", -1) == get(ref).data.revision
             : data.get("pointRevision", 0) == 0);
       }
-      allow get: if canOperateStore(resource.data.storeId);
+      // #773 r2 (B5): editOrderCommercialDate probes the 12 deterministic
+      // close ids per period inside its transaction; in an OPEN period none of
+      // them exist, and a get of a missing doc evaluates the rule with
+      // resource == null — resource.data.storeId would then be an evaluation
+      // error and deny EVERYONE, making the edit permanently impossible in the
+      // exact case it must work (same null-safe pattern as profitDistributions
+      // and the authorizeMonthlyClose precedent: the first close was blocked).
+      allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
       // #202 r2: closes carry the money split (netCents/ferCents/…) — an
       // unfiltered LIST leaked them to any signed-up user (class #176).
       allow list: if canOperateStore(resource.data.storeId);
@@ -729,6 +736,33 @@ service cloud.firestore {
         && entry.get('at', '') is string && entry.get('at', '').size() > 0
         && entry.get('by', '') == request.auth.uid;
     }
+    // #773: the commercial date moves ONLY with one consistent, signed ledger
+    // append (the depositCorrections discipline): the entry's `from` matches
+    // the doc's own previous value (null when
+    // previously absent) — the `to` is the new date, and the caller signs
+    // the motive. A rewritten PREFIX cannot be verified in CEL (same ponytail
+    // as above): the editing transaction carries the trail verbatim and every
+    // other write keeps it deep-equal. The OPEN-PERIOD barrier (never touch a
+    // period with an authorized close) is enforced fail-closed by the editing
+    // transaction reading `closes` before writing; these rules guarantee the
+    // audit shape of every date change that DOES land.
+    function validCommercialDateEdit(before, after) {
+      let prev = before.get('commercialDateEdits', []);
+      let next = after.get('commercialDateEdits', []);
+      let entry = next.size() > 0 ? next[next.size() - 1] : {};
+      let to = after.get('commercialDate', '');
+      // #773 (B3, devolución Testing): append-ONLY — the previous entries
+      // travel verbatim (same discipline as validDeliveryAppend); rewriting
+      // an earlier entry while appending a valid one is denied.
+      return next is list && prev is list && next.hasAll(prev)
+        && next.size() == prev.size() + 1
+        && to is string && to.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && entry.get('from', null) == before.get('commercialDate', null)
+        && entry.get('to', '') == to
+        && entry.get('reason', '') is string && !entry.get('reason', '').matches('^\\s*$')
+        && entry.get('at', '') is string && entry.get('at', '').size() > 0
+        && entry.get('by', '') == request.auth.uid;
+    }
     // #333: the delivery ledger is strictly append-only. A write touching
     // `deliveries` keeps it VERBATIM identical or appends exactly ONE
     // well-formed event signed by the caller. Structural essentials of the
@@ -924,6 +958,16 @@ service cloud.firestore {
             || after.get('deliveries', [])
                 == before.get('deliveries', [])
             || validDeliveryAppend(id, before, after))
+        // #773: the commercial date never moves silently — only with exactly
+        // one signed, consistent ledger append — and the ledger itself is
+        // verbatim-carried or appended, never rewritten.
+        && (!after.diff(before).affectedKeys()
+             .hasAny(['commercialDate'])
+            || validCommercialDateEdit(before, after))
+        && (!('commercialDateEdits' in before) && !('commercialDateEdits' in after)
+            || after.get('commercialDateEdits', [])
+                == before.get('commercialDateEdits', [])
+            || validCommercialDateEdit(before, after))
         // #478: the installment reservation marker never changes once
         // present, and may only be BORN on money it can point to: a doc
         // that ALREADY carries received money (the legitimate edit path
@@ -988,7 +1032,15 @@ service cloud.firestore {
                 && request.resource.data.folioSeq
                   <= get(/databases/$(database)/documents/stores/$(request.resource.data.storeId)).data.get('orderFolioSeq', 1)
                 && request.resource.data.get('folioPrefix', '') is string
-                && request.resource.data.folioPrefix.matches('[A-Z0-9]{1,8}')));
+                && request.resource.data.folioPrefix.matches('[A-Z0-9]{1,8}'))
+        // #773 (B2): the audited commercial-date ledger is born ONLY through
+        // the editing transaction — a create arriving with a fabricated
+        // history (forged `by`) or a malformed date (which would brick every
+        // future edit) is denied.
+        && !request.resource.data.keys().hasAny(['commercialDateEdits'])
+        && (!('commercialDate' in request.resource.data)
+            || (request.resource.data.commercialDate is string
+                && request.resource.data.commercialDate.matches('^\\d{4}-\\d{2}-\\d{2}$'))));
       allow update: if canOperateStore(resource.data.storeId)
         && resource.data.storeId == request.resource.data.storeId
         // #772: the folio identity is stamped once at creation and is never

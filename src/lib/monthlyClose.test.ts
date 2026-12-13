@@ -1342,3 +1342,36 @@ it("keeps cash-only reconciliation outstanding without blocking a proven operati
   }));
   expect(withoutSettlement).toMatchObject({ salesCents: 0, coverage: { complete: false } });
 });
+
+describe("monthlyClose #773 — la fecha comercial no alimenta el reconocimiento", () => {
+  const deliveredOrder = (id: string, extra: Partial<Order>): Order => order({
+    id,
+    orderStatus: "delivered",
+    items: [{ lineId: `${id}_L0`, productId: "p1", productName: "Pinza", quantity: 2, unitPrice: 100, subtotal: 200 }],
+    deliveries: [{
+      id: `${id}-d1`,
+      orderId: id,
+      storeId: "s1",
+      deliveredAt: "2026-12-10",
+      recordedAt: "2026-12-10T16:00:00.000Z",
+      by: "u1",
+      lines: [{ productId: "p1", quantity: 2 }],
+    }],
+    ...extra,
+  });
+
+  it("el resultado del cierre es idéntico con y sin commercialDate (caso negativo F3)", () => {
+    const base = deliveredOrder("o1", {});
+    const withCommercial = deliveredOrder("o1", {
+      // Declarada en OTRO mes: si el cierre la leyera, la venta cambiaría de periodo.
+      commercialDate: "2026-11-15",
+      commercialDateEdits: [{ from: null, to: "2026-11-15", reason: "Captura tardía", by: "u1", at: "2026-12-11T00:00:00.000Z" }],
+    });
+    const a = monthlyClose(inputs({ orders: [base], paymentsByOrder: { o1: [payment("pay1", 20000, "2026-12-10")] } }));
+    const b = monthlyClose(inputs({ orders: [withCommercial], paymentsByOrder: { o1: [payment("pay1", 20000, "2026-12-10")] } }));
+    expect(b).toEqual(a);
+    // Y la venta efectivamente quedó atribuida por la ENTREGA de diciembre.
+    expect(a.salesCents).toBe(20000);
+    expect(a.details.sales).toHaveLength(1);
+  });
+});

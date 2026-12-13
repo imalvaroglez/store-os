@@ -503,6 +503,18 @@ export type Order = {
    * Conversion happens exactly once (the rules reject a second attempt). */
   convertedToPointId?: string;
 
+  /** #773: the commercial date the operator declared for this order
+   * (YYYY-MM-DD, store's local calendar). It is a DISTINCT fact from the
+   * technical `createdAt`, the verified deliveries (#333) and the collections:
+   * the monthly close does NOT read it — sales recognition keeps using the
+   * effective date required by the approved rule. Absent = never declared
+   * (unknown is never filled in with another available date). */
+  commercialDate?: string;
+  /** #773: append-only audit trail of every commercial-date edit after
+   * creation. Ordinary saves carry it verbatim; the rules reject a change of
+   * `commercialDate` without exactly one consistent new entry. */
+  commercialDateEdits?: OrderCommercialDateEdit[];
+
   // Read-only compatibility for one migration pass and old local fixtures.
   // New writes never include these fields.
   productId?: string;
@@ -714,6 +726,19 @@ export type OrderDepositCorrection = {
   from: number;
   to: number;
   note: string;
+  by: string;
+  at: string;
+};
+
+/** #773: one audited edit of the order's COMMERCIAL date — the operator
+ * declared that the sale operated on a different local date than the
+ * technical creation. `from`/`to` are YYYY-MM-DD (from is null when the date
+ * was previously absent); `reason` is the operator's mandatory motive.
+ * Append-only evidence, exactly like the deposit corrections ledger. */
+export type OrderCommercialDateEdit = {
+  from: string | null;
+  to: string;
+  reason: string;
   by: string;
   at: string;
 };

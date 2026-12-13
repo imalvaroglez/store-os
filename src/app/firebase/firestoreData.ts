@@ -69,12 +69,13 @@ import { linkDocId, normalizeSupplierCode, type SupplierProductLink } from "../.
 import { variantEffectivePrice } from "../../lib/variantPrice";
 import { effectivePurchaseStatus, recalcPurchaseStatus, type PurchaseExpense } from "../../types";
 import { todayIso } from "../../lib/dates";
-import { creditFieldCents, DEFAULT_ORDER_FOLIO_PREFIX, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, normalizeOrderFolioPrefix, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
+import { uid } from "../../lib/ids";
+import { applyCommercialDateEdit, creditFieldCents, DEFAULT_ORDER_FOLIO_PREFIX, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, normalizeOrderFolioPrefix, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
 import { rulesSignature } from "../../lib/pricingRules";
 import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../features/orders/installments";
 import { DeliveryEvidenceError, deliveryEvidenceError, deliveryValidationError, orderFullyDelivered } from "../../lib/deliveries";
 import { buildManualPriceEvents, priceChangeEvent, type PriceChangeEvent, type RuleChangeEvent } from "../../lib/priceDiagnostics";
-import { buildCloseSnapshot, CloseSourcesConflict, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
+import { buildCloseSnapshot, CloseSourcesConflict, closeDocId, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
 import { cdmxToday, paymentDateConfirmationDocId, type HistoricalFinancialAdjustment, type UndatedPaymentDateConfirmation } from "../../lib/monthlyClose";
 import { validPeriod, type SettlementCloseEvidence } from "../../lib/orderSettlement";
 import type { ProfitDistributionDoc } from "../../lib/profitDistribution";
@@ -666,6 +667,89 @@ export async function authorizeProfitDistribution(
 ): Promise<{ id: string }> {
   const { storeId, period, closeId, intentId, authorizedAmountCents, split } = doc_;
   return authorizeProfitDistributionTrusted({ storeId, period, closeId, intentId, authorizedAmountCents, split });
+}
+
+/** #773: the commercial date cannot move into (or out of) a period with an
+ * authorized close. Spanish + actionable by PO design: the barrier is the
+ * close, never an arbitrary time window; corrections after a close go through
+ * the versioned adjustment path (#202). */
+export function commercialDatePeriodClosedError(period: string): Error {
+  const error = new Error(
+    `El periodo ${period} ya tiene un cierre autorizado: la fecha comercial no puede editarse ahí. Usa un ajuste posterior al cierre.`,
+  );
+  error.name = "CommercialDatePeriodClosed";
+  return error;
+}
+
+/**
+ * #773 (fin:F3): edit an order's COMMERCIAL date with its mandatory audit
+ * entry. The technical createdAt, deliveries and payments are untouched, and
+ * the monthly close never reads the commercial date (sales recognition keeps
+ * the approved effective-date rule). Fail-closed: if either the old or the
+ * new date's period has an authorized close, the edit refuses before any
+ * write; inside the transaction the rules enforce the signed, consistent
+ * ledger append (a concurrent edit that landed in between is rejected by the
+ * from-mismatch, never silently overwritten). */
+export async function editOrderCommercialDate(
+  user: AppUser,
+  orderId: string,
+  to: string,
+  reason: string,
+): Promise<Order> {
+  const { db } = getFirebase();
+  const orderRef = doc(db, "orders", orderId);
+  const at = new Date().toISOString();
+  const mutationId = uid("commercial-date-");
+  // B1 (devolución Testing): the open-period barrier is verified INSIDE the
+  // transaction against the fresh snapshot — an authorized close landing
+  // between the read and the commit aborts the edit, and a concurrent
+  // commercial-date change is caught by the from-mismatch, never by stale
+  // pre-tx periods.
+  return runTransaction(db, async (tx) => {
+    const fresh = await tx.get(orderRef);
+    if (!fresh.exists()) throw new Error("El pedido no existe.");
+    const order = migrateOrder({ ...fresh.data(), id: orderId });
+    const periods = Array.from(new Set(
+      [order.commercialDate?.slice(0, 7), to.slice(0, 7)].filter((p): p is string => !!p)
+    ));
+    for (const period of periods) {
+      // B1: the barrier reads INSIDE the transaction. The web SDK's
+      // Transaction.get only accepts DocumentReferences (no queries), so the
+      // deterministic close-doc id makes the exact doc readable: any version
+      // is an authorized close (state: "closed" by construction — same
+      // semantics as loadLatestClose). Versions start at 1 and retrying the
+      // same intent keeps the same id; a doc that appears between read and
+      // commit aborts the transaction and the edit lands nowhere.
+      // period is "YYYY-MM"; closeDocId expects {year, month}. Retry of
+      // the same intent keeps the same id and versions are contiguous from
+      // 1, so scanning a FIXED 12-version horizon covers every snapshot the
+      // store can have — a large scan trips the emulator's 1000-expression
+      // CEL cap.
+      const [year, month] = period.split("-").map(Number);
+      const ids = Array.from({ length: 12 }, (_, i) => closeDocId(order.storeId, { year, month }, 12 - i));
+      for (const id of ids) {
+        const closeSnap = await tx.get(doc(db, "closes", id));
+        if (closeSnap.exists()) throw commercialDatePeriodClosedError(period);
+      }
+    }
+    const edited = applyCommercialDateEdit(order, { to, reason, by: user.uid, at });
+    // B4 (devolución Testing): bump the business revision so the canonical
+    // doc wins reconcileOrderPayments — without this the screen keeps the
+    // previous date/history until a reload and a retry looks like "equal".
+    const withRevision: Order = {
+      ...edited,
+      revision: (order.revision ?? 0) + 1,
+      lastMutationId: mutationId,
+    };
+    await tx.update(orderRef, {
+      commercialDate: edited.commercialDate,
+      commercialDateEdits: edited.commercialDateEdits,
+      revision: withRevision.revision,
+      lastMutationId: mutationId,
+      updatedAt: at,
+    });
+    return withRevision;
+  });
 }
 
 /** #458: read the latest AUTHORIZED close snapshot for a period (if any). */
