@@ -93,10 +93,27 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
     const newConsumed: Record<string, boolean> = { ...consumed };
     const newProblems: Record<string, string> = {};
     let okCount = 0;
+    // B4 (devolución 13-dic): only a CONFIRMED order admits physical
+    // consumption — asked/quoted are commercial states whose sale is not
+    // committed yet. The status is re-read here (fresh prop) and the
+    // transaction re-checks cancelled races server-side.
+    const status = effectiveOrderStatus(order);
+    if (status !== "confirmed" && status !== "preparing" && status !== "ready") {
+      setBusy(false);
+      toast.error("Confirma el pedido antes de registrar empaques.");
+      return;
+    }
     for (const line of suggestion.lines) {
       // H1: a line already consumed (this run or a previous one) is never
       // re-charged — retrying after a partial failure only retries the rest.
       if (consumed[line.materialId]) continue;
+      // B3: a rotated lot is never chargeable from this sheet — the cost of
+      // the already-consumed units is not reconcilable here.
+      const prepLine = prepView.lines.find((l) => l.materialId === line.materialId);
+      if (prepLine?.rotatedLot) {
+        newProblems[line.materialId] = "lote cambiado con consumos previos — revisa la conciliación";
+        continue;
+      }
       const units = Math.round(Number(unitsByMaterial[line.materialId] ?? "0"));
       if (units <= 0) continue;
       // QA14 (F3) + devolución r3: a line whose committed units already cover
@@ -155,6 +172,10 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
       const units = Math.round(Number(unitsByMaterial[line.materialId] ?? "0"));
       if (units <= 0) return acc;
       const prepLine = prepView.lines.find((l) => l.materialId === line.materialId);
+      // B3: a rotated lot makes the pending cost unverifiable from this
+      // sheet — the new lot's unit cost does not describe the order's real
+      // packaging cost.
+      if (prepLine?.rotatedLot) return { total: acc.total, known: false };
       // B2: a PLANNING-ONLY material (no supply link by design) never charges
       // — it does not make the real-cost estimate unknown. A material whose
       // link is broken or whose lot cost cannot be verified does.
@@ -182,6 +203,23 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
     if (line.units > 0 && alreadyConsumed(line) >= line.units) return false;
     return !expenseFor(line);
   });
+  // UX/B5: a registered preparation whose consumptions are not fully matched
+  // by well-formed, non-negative charges is NOT «complete» — the consult view
+  // must surface the exception instead of showing an empty, silent sheet.
+  const consumptionCount = state.expenses
+    .filter((e) => e.storeId === order.storeId && e.supply)
+    .reduce((sum, e) => sum + (e.supply?.consumptions ?? []).filter((c) => c.orderId === order.id).length, 0);
+  function chargesCompleteForConsult(): boolean {
+    const charges = (order.saleExpenses ?? []).filter((charge) => charge.supplyConsumptionId);
+    if (charges.length !== consumptionCount) return false;
+    return charges.every((charge) =>
+      Number.isSafeInteger(charge.amountCents) && charge.amountCents >= 0 &&
+      state.expenses.some((e) =>
+        e.storeId === order.storeId &&
+        (e.supply?.consumptions ?? []).some((c) => c.id === charge.supplyConsumptionId)
+      )
+    );
+  }
 
   return (
     <Sheet open onClose={onClose} title={`Empaques del pedido #${orderFolioLabel(order)} · ${customerName}`}>
@@ -223,8 +261,17 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                 ? "Consulta de materiales. Los cargos registrados conservan su costo original."
                 : "Confirma solo las unidades que usaste. Deja en cero los materiales pendientes."}
             </p>
+            {/* UX (devolución 13-dic): a registered-but-unverifiable cost
+                stays visible for reconciliation — an empty/invisible consult
+                sheet hides the exact exception the operator must act on. */}
+            {prepView.status === "registered" && !chargesCompleteForConsult() && (
+              <p className="text-xs text-warning">
+                Hay consumos cuyo cargo no se puede verificar. Revisa la conciliación antes de cerrar el periodo; el costo queda por verificar.
+              </p>
+            )}
             <ul className="space-y-2">
               {suggestion.lines.map((line) => {
+                    const prepLine = prepView.lines.find((l) => l.materialId === line.materialId);
                 const expense = expenseFor(line);
                 const already = alreadyConsumed(line);
                 const fullyConsumed = already >= line.units && line.units > 0;
@@ -249,7 +296,7 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                       ) : null}
                     </div>
                     <div className="flex flex-wrap items-end gap-2">
-                      {!order.convertedToPointId && prepView.status !== "registered" && effectiveOrderStatus(order) !== "cancelled" && (
+                      {!order.convertedToPointId && prepView.status !== "registered" && effectiveOrderStatus(order) !== "cancelled" && !prepLine?.rotatedLot && (
                         <div className="w-28">
                           <TextField
                             label="Unidades"
@@ -267,7 +314,9 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                       )}
                       <p className="pb-2 text-xs text-on-surface-soft">
                         {already > 0 ? `ya consumidos ${already} · ` : ""}
-                        {expense
+                        {prepLine?.rotatedLot
+                          ? "lote cambiado con consumos previos — costo por verificar"
+                          : expense
                           ? `${available} disponibles × ${unitCost == null ? "costo por verificar" : formatMoneyExact(unitCost / 100)}`
                           : line.estimatedCost !== undefined
                             ? `estimado ${formatMoneyExact(line.estimatedCost)} c/u (sin suministro)`

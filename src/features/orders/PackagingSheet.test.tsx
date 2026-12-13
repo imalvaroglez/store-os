@@ -414,4 +414,47 @@ describe("#840 — correcciones B1/B4/B5", () => {
     expect(screen.getByText(/2026-11-19/)).toBeTruthy();
     expect(screen.queryByText(/2026-11-20/)).toBeNull();
   });
+
+  it("B4 — pedido «preguntó» (asked): run() rechaza antes de consumir cualquier suministro", async () => {
+    state.expenses.push(supplyExpense("exp_bolsas", 600, "Bolsas"));
+    const asked = { ...iconicOrder(1), orderStatus: "asked" } as never;
+    render(<ToastProvider><PackagingSheet order={asked} onClose={() => {}} /></ToastProvider>);
+    const button = screen.queryByRole("button", { name: /Confirmar preparación/i });
+    if (button) fireEvent.click(button);
+    // F3 negative: an unconfirmed order never consumes supplies — the guard
+    // fires before any consumeSupply call, even from a stale view.
+    await vi.waitFor(() => {
+      expect(mocks.consumeSupply).not.toHaveBeenCalled();
+    });
+  });
+
+  it("B3/B6 — lote rotado con consumo previo: no se capturan unidades nuevas y run() no consume el lote nuevo", async () => {
+    // The OLD lot keeps the order's consumption; the material now points to a
+    // NEW lot. The historical units must not vanish and the rotated material
+    // must not offer a fresh capture on the new lot.
+    const viejo = supplyExpense("exp_bolsas_vieja", 600, "Bolsas lote viejo");
+    viejo.supply!.consumptions = [
+      { id: "c1", at: "2026-11-08T00:00:00.000Z", by: "u1", quantity: 1, orderId: "order_pk", materialId: "m_bolsa" },
+    ];
+    state.expenses.push(viejo);
+    state.expenses.push(supplyExpense("exp_bolsas_nueva", 600, "Bolsas lote nueva"));
+    state.expenses.push(supplyExpense("exp_rosa", 50, "Bolsas rosa"));
+    state.stores[0].packaging!.materials = state.stores[0].packaging!.materials.map((m) =>
+      m.id === "m_bolsa" ? { ...m, supplyExpenseId: "exp_bolsas_nueva" } : m
+    );
+    render(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>);
+    // The rotated material shows its historical consumption, never a capture.
+    expect(screen.getByText(/ya consumidos 1/)).toBeTruthy();
+    expect(screen.getByText(/lote cambiado con consumos previos/)).toBeTruthy();
+    const inputs = screen.queryAllByLabelText(/Unidades/i);
+    // rosa/mono remain capturable; the rotated bolsa must NOT offer a field.
+    expect(inputs.length).toBeLessThan(3);
+    const button = screen.queryByRole("button", { name: /Confirmar preparación/i });
+    if (button) fireEvent.click(button);
+    await vi.waitFor(() => {
+      const calls = mocks.consumeSupply.mock.calls as unknown as [{ id: string }][];
+      // F3 negative: the rotated lot is never charged from this sheet.
+      expect(calls.every((call) => call[0].id !== "exp_bolsas_nueva")).toBe(true);
+    });
+  });
 });

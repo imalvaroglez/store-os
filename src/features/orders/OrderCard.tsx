@@ -108,6 +108,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
       Number.isSafeInteger(charge.amountCents) && charge.amountCents >= 0));
   const actualCents = supplyCharges.reduce((sum, charge) => sum + charge.amountCents, 0);
   const prepPending = !isConverted && status !== "cancelled" && status !== "delivered"
+    && (status === "confirmed" || status === "preparing" || status === "ready")
     && (prepView.status === "pending" || prepView.status === "partial");
   const verb = nextActionVerb(status);
   // #165/#168 read model for plan orders: Recibido/Saldo come from the order
@@ -371,13 +372,15 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
           {pendingMaterials.slice(0, 3).map((line) => (
             <p key={line.materialId} className="text-xs text-ink-soft">
               {line.pendingUnits} × {line.name}
-              {line.unitEstimateCents !== null && ` · aprox. ${formatMoneyExact(line.unitEstimateCents / 100)} c/u`}
+              {line.rotatedLot
+                ? " · costo por verificar (lote cambiado con consumos previos)"
+                : line.unitEstimateCents !== null && ` · aprox. ${formatMoneyExact(line.unitEstimateCents / 100)} c/u`}
             </p>
           ))}
           {pendingMaterials.length > 3 && <p className="text-xs">Y {pendingMaterials.length - 3} más en el estimado</p>}
           {prepPending && prepView.estimatedPendingTotalKnown && profitView?.profitCents != null &&
             !profitView.linesWithoutCost && chargesComplete && (
-            <p className="text-sm font-semibold">Ganancia estimada con empaques: {formatMoneyExact((profitView.profitCents - Math.round(prepView.estimatedPendingTotal * 100)) / 100)}</p>
+            <p className="text-sm font-semibold">Ganancia estimada con empaques: {formatMoneyExact((profitView.profitCents - prepView.estimatedPendingTotalCents) / 100)}</p>
           )}
           {prepView.status !== "registered" && (
             <p className="text-xs text-on-surface-soft">
@@ -386,9 +389,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
                   a total («unknown is never zero»). */}
               {prepView.estimatedPendingTotalKnown
                 ? <>Materiales estimados: <Money exact amount={prepView.estimatedPendingTotal} /></>
-                : prepView.estimatedPendingTotal > 0
-                  ? <>Materiales estimados: al menos <Money exact amount={prepView.estimatedPendingTotal} /> (estimación incompleta: hay material pendiente sin costo)</>
-                  : "Materiales estimados: No disponible — hay material pendiente sin costo verificable"}
+                : "Materiales estimados: No disponible — hay material pendiente sin costo verificable"}
             </p>
           )}
         </div>

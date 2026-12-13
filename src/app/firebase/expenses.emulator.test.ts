@@ -111,6 +111,23 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("loose expense transaction
     ).rejects.toThrow(/disponibles/i);
   });
 
+// #840 B6 (devolución Testing 13-dic): a cross-store consumption attempt is
+// rejected inside the transaction and writes NOTHING — store isolation is a
+// proven unreachable outcome, not an assumed one.
+it("#840 B6: consumeSupplyTx nunca cruza tiendas y no escribe nada al intentarlo", async () => {
+  await setDoc(doc(holder.db, "expenses/exp2-xstore"), {
+    ...expense("exp2-xstore", { amount: 15, category: "supplies", description: "Bolsas ajenas" }),
+    id: "exp2-xstore",
+    supply: { quantityInitial: 100, consumptions: [] },
+  });
+  await expect(consumeSupplyTx({
+    expenseId: "exp2-xstore", storeId: "foreign-store",
+    consumption: { id: "con-xstore", at: "2026-11-06T12:00:00Z", by: "exp2-user", quantity: 1 },
+  })).rejects.toThrow(/otra tienda/i);
+  const stash = (await getDoc(doc(holder.db, "expenses/exp2-xstore"))).data()!;
+  expect(stash.supply.consumptions).toHaveLength(0);
+});
+
 // #840 B4 (devolución Testing 13-dic): a cancelled order never admits a
 // physical consumption — rejected inside the transaction, nothing written.
 it("#840 B4: un pedido cancelado rechaza el consumo de empaques sin escribir nada", async () => {

@@ -588,10 +588,11 @@ describe("bloque Preparación (#427)", () => {
     render(<ToastProvider><OrderCard order={prepOrder} onEdit={() => {}} /></ToastProvider>);
     const estimate = screen.getByText(/Materiales estimados/i).closest("p");
     expect(estimate).not.toBeNull();
-    // Muestra el subtotal conocido con la marca explícita de incompletitud.
-    expect(estimate).toHaveTextContent(/al menos/i);
-    expect(estimate).toHaveTextContent(/\$/);
-    expect(estimate).not.toHaveTextContent(/^\s*Materiales estimados:\s*\$[\d,.]+\s*$/);
+    // B2 (devolución 13-dic): a mixed known/unknown estimate never reads as
+    // money — the whole planning total is NOT AVAILABLE when any cost is
+    // unverifiable («unknown is never zero»).
+    expect(estimate).toHaveTextContent(/No disponible/i);
+    expect(estimate?.querySelector(".tnum")).toBeNull();
     expect(screen.getByText(/1 × Caja/)).toBeTruthy();
   });
 

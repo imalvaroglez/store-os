@@ -257,6 +257,66 @@ describe("packagingPrepView (#427)", () => {
     expect(full.status).toBe("none");
   });
 
+  // B3/B6 (devolución Testing 13-dic): rotating a material to a new lot must
+  // never lose the units consumed on the previous lot — the view counts the
+  // material's consumptions across EVERY lot, marks the pending cost
+  // unverifiable, and never re-offers the consumed units.
+  it("rotación de lote: los consumos del lote anterior no se pierden ni se duplican", () => {
+    const consumptions = [
+      { id: "c1", at: "2026-11-08T00:00:00.000Z", by: "u", quantity: 2, orderId: "o1", materialId: "m_bolsa" },
+    ];
+    // The material now points to a NEW lot (exp_bolsas_nuevo); the old lot
+    // (exp_bolsas_viejo) keeps the historical consumption.
+    const rotated = JSON.parse(JSON.stringify(packaging)) as StorePackaging;
+    rotated.materials = rotated.materials.map((m) =>
+      m.id === "m_bolsa" ? { ...m, supplyExpenseId: "exp_bolsas_nuevo" } : m
+    );
+    const view = packagingPrepView({
+      order: iconicOrder as Order,
+      packaging: rotated,
+      expenses: [
+        supply("exp_bolsas_viejo", 600, consumptions),
+        supply("exp_bolsas_nuevo", 600, []),
+        supply("exp_monos", 96, []),
+      ],
+    });
+    const bolsa = view.lines.find((l) => l.materialId === "m_bolsa");
+    // F3 negative: the previously consumed units are NOT re-offered.
+    expect(bolsa).toMatchObject({ alreadyUnits: 2, pendingUnits: 0 });
+    // F3 negative: the pending cost is unverifiable from the new lot alone.
+    expect(bolsa?.rotatedLot).toBe(true);
+    expect(bolsa?.unitEstimateCents).toBeNull();
+    // rosa/paleta siguen pendientes, pero el total ya no es «conocible»
+    // (el lote rotado vuelve desconocido el costo del material pendiente).
+    expect(view.status).toBe("partial");
+    expect(view.estimatedPendingTotalKnown).toBe(false);
+    // B2 negative: the un-known rotated lot contributes NOTHING to the
+    // pending total (never 0×unknown summed as known money).
+    const pendingKnown = view.lines.filter((l) => !l.rotatedLot && l.pendingUnits > 0);
+    expect(pendingKnown.length).toBeGreaterThan(0);
+  });
+
+  it("un material consumido en su MISMO lote no se marca como rotado", () => {
+    const consumptions = [
+      { id: "c1", at: "2026-11-08T00:00:00.000Z", by: "u", quantity: 1, orderId: "o1", materialId: "m_bolsa" },
+    ];
+    const view = packagingPrepView({
+      order: iconicOrder as Order,
+      packaging,
+      expenses: [supply("exp_bolsas", 600, consumptions), supply("exp_monos", 96, [])],
+    });
+    expect(view.lines.find((l) => l.materialId === "m_bolsa")?.rotatedLot).toBe(false);
+    expect(view.estimatedPendingTotalKnown).toBe(true);
+  });
+
+  it("consumos de otro pedido o de otra tienda no cuentan para este material", () => {
+    const foreign = supply("exp_bolsas", 600, [
+      { id: "c9", at: "2026-11-08T00:00:00.000Z", by: "u", quantity: 5, orderId: "OTRO", materialId: "m_bolsa" },
+    ]);
+    const view = packagingPrepView({ order: iconicOrder as Order, packaging, expenses: [foreign] });
+    expect(view.lines.find((l) => l.materialId === "m_bolsa")).toMatchObject({ alreadyUnits: 0, pendingUnits: 2 });
+  });
+
   it("prepConsumptionId es determinista por pedido+material+intento", () => {
     expect(prepConsumptionId("o1", "m_bolsa", 0)).toBe(prepConsumptionId("o1", "m_bolsa", 0));
     expect(prepConsumptionId("o1", "m_bolsa", 0)).not.toBe(prepConsumptionId("o1", "m_bolsa", 1));

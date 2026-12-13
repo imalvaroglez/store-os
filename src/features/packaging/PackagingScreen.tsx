@@ -113,6 +113,16 @@ export function PackagingScreen() {
   const dirty = JSON.stringify(draft) !== JSON.stringify(savedPackaging);
   const returnCategoryId = new URLSearchParams(window.location.search).get("categoria");
   const hasAvailableSupplies = supplies.some((expense) => supplyAvailableQuantity(expense) > 0);
+  // B3 (devolución Testing 13-dic): a material whose linked lot already has
+  // consumptions can never move to a different lot — rotating mid-preparation
+  // would orphan the historical charges on the old lot and invite a double
+  // consumption. Evidence is the store's own supply consumption ledger.
+  const materialInUse = (materialId: string) => {
+    if (!materialId) return false;
+    return supplies.some((expense) =>
+      (expense.supply?.consumptions ?? []).some((c) => c.materialId === materialId)
+    );
+  };
 
   // A draft belongs to one signed-in person and store. Restore it after route
   // changes/reloads, but never carry it across a store or account switch.
@@ -287,9 +297,17 @@ export function PackagingScreen() {
                     </div>
                     <div className="flex gap-1">
               {(hasAvailableSupplies || !!material.supplyExpenseId) && (
-                        <Button size="sm" variant="ghost" onClick={() => setSupplySetup({ material })}>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={materialInUse(material.id)}
+                          onClick={() => setSupplySetup({ material })}
+                        >
                           {material.supplyExpenseId ? "Cambiar lote" : "Vincular suministro"}
                         </Button>
+                      )}
+                      {material.supplyExpenseId && materialInUse(material.id) && (
+                        <span className="text-xs text-warning self-center">lote con consumos</span>
                       )}
                       <Button size="sm" variant="ghost" onClick={() => setMaterialDialog(material)}>Editar</Button>
                       <Button size="sm" variant="ghost" onClick={() => removeMaterial(material.id)}>Eliminar</Button>
