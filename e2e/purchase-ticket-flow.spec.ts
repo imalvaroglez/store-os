@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./guarded-test";
 import { adminToken, FIRESTORE_REST, ensureStoreActive, gotoClean, loginAsFirstAdmin, writeEmulatorDoc } from "./helpers";
 import { classifyProjectionFailure, projectionProbeMarker } from "../src/lib/projectionProbe";
 import { PUBLIC_PROJECTION_WAIT_BUDGET_MS, waitForPublicProjectionResponse } from "../src/lib/publicProjectionWait";

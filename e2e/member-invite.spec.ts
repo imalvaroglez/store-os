@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./guarded-test";
 import { loginAsFirstAdmin, signUp, unique } from "./helpers";
 
 // reliable-member-invitations: the end-to-end closure. A invites B by email →

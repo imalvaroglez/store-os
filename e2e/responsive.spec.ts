@@ -1,4 +1,4 @@
-import { test as base, expect, type Page } from "@playwright/test";
+import { test as base, expect, type Page } from "./guarded-test";
 import { loginAsFirstAdmin, gotoSantiHome, openCatalog } from "./helpers";
 
 // Responsive-layout assertions against the Firebase Emulator, at BOTH mobile and

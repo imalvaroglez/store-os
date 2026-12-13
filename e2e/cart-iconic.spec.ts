@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./guarded-test";
 
 // Exercise the production bundle against synthetic anonymous REST projections.
 // No Firebase account, data writes or real storefront are used.
