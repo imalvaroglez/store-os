@@ -11,6 +11,8 @@ import sys
 import time
 import uuid
 
+from resources import claim
+
 
 def encode(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False,
@@ -46,6 +48,8 @@ CREATE TABLE events(
  body TEXT NOT NULL);
 CREATE INDEX history ON events(key,seq);
 CREATE INDEX by_issue ON events(issue,kind,seq);
+CREATE TABLE claims(resource TEXT PRIMARY KEY, key TEXT NOT NULL);
+CREATE INDEX claims_key ON claims(key);
 CREATE TABLE runs(owner TEXT PRIMARY KEY, seq INTEGER REFERENCES events);
 CREATE TABLE stories(issue INTEGER, seq INTEGER REFERENCES events, PRIMARY KEY(issue,seq));
 CREATE TABLE heads(key TEXT PRIMARY KEY, seq INTEGER UNIQUE REFERENCES events);
@@ -55,6 +59,9 @@ CREATE TABLE segments(
  kind TEXT, hash TEXT, UNIQUE(line,part));
 CREATE TABLE refs(issue INTEGER, segment INTEGER REFERENCES segments,
  PRIMARY KEY(issue,segment));
+CREATE TABLE analysis(segment INTEGER PRIMARY KEY REFERENCES segments,
+ facts TEXT, kind TEXT, body TEXT);
+CREATE INDEX analysis_kind ON analysis(kind,segment);
 CREATE TABLE mapping(segment INTEGER PRIMARY KEY REFERENCES segments,
  event INTEGER REFERENCES events, disposition TEXT NOT NULL);
 """
@@ -134,7 +141,7 @@ def fields(data, names):
 def validate(data):
     require(isinstance(data, dict) and len(encode(data)) <= 1800)
     require(not re.search(rb"(?i)bearer |gh[pousr]_|github_pat_|-----BEGIN|AIza|"
-                          rb"password[=:]|[\w.+-]+@[\w.-]+\.", encode(data)), "redact")
+                          rb"password[=:]|[\w.+-]+@(?![a-f0-9]{40}\b)[\w.-]+", encode(data)), "redact")
 
 
 def candidate(data):
@@ -146,7 +153,8 @@ def change(kind, op, data, old, now, issue, key):
     validate(data)
     if kind == "lease":
         if op == "acquire":
-            fields(data, "owner role branch worktree pr sha activity progress recovery")
+            fields({k: v for k,v in data.items() if k != "resources"},
+                   "owner role branch worktree pr sha activity progress recovery")
             token(data["owner"])
             require(len(encode(data)) <= 1200)
             if old:
@@ -155,8 +163,15 @@ def change(kind, op, data, old, now, issue, key):
                     require(old["until"] <= now and data["recovery"] != "-", "busy")
             return dict(data, start=now, heartbeat=now, until=now+900,
                         state="RUNNING", skipped=0)
-        require(old and old["state"] == "RUNNING" and old["until"] > now, "expired")
+        require(old and old["state"] == "RUNNING", "expired")
         result = {k: v for k, v in old.items() if k not in ("seq", "key", "issue", "at")}
+        if op == "settle":
+            fields(data, "operation evidence outcome")
+            require(old.get("flight") == data["operation"] and data["evidence"] != "-"
+                    and data["outcome"] in ("confirmed", "not-applied"), "unresolved")
+            del result["flight"]
+            return dict(result, resolution=data)
+        require(old["until"] > now, "expired")
         if op == "skip":
             fields(data, "caller")
             require(token(data["caller"]) != old["owner"])
@@ -167,6 +182,11 @@ def change(kind, op, data, old, now, issue, key):
             result.update(data)
             require(len(encode(result)) <= 1550)
             return dict(result, heartbeat=now, until=now+900)
+        require(not old.get("flight"), "in-flight")
+        if op == "dispatch":
+            fields(data, "owner operation")
+            result.pop("resolution", None)
+            return dict(result, flight=token(data["operation"]))
         require(op in ("complete", "fail"))
         fields(data, "owner result")
         return dict(result, state="COMPLETED" if op == "complete" else "FAILED",
@@ -237,7 +257,13 @@ def mutate(db, request, key, issue, expected, op, data, fence=None):
                         and fence == [lease["owner"], lease["seq"]], "fenced")
                 if kind == "assignment":
                     require(data["owner"] == lease["owner"], "owner")
+            if kind == "lease" and op == "acquire":
+                require(not old or not old.get("flight"), "in-flight")
             body = change(kind, op, data, old, now, issue, key)
+            if kind == "lease" and op == "acquire":
+                claim(db, key, data.get("resources", []), data["recovery"], now, latest)
+            if kind == "lease" and op in ("complete", "fail"):
+                db.execute("DELETE FROM claims WHERE key=?", (key,))
             validate(body)
             seq = db.execute("INSERT INTO events VALUES(NULL,?,?,?,?,?,?,?)",
                              (request, fp, key, issue, kind, now, encode(body).decode())).lastrowid
@@ -294,9 +320,17 @@ def query(db, role, issue, key=None, sha=None, after=0, snapshot=None, history=F
         items = [record(r) for r in rows[:4]]
         if role == "testing":
             for i, item in enumerate(items):
+                if item["key"].startswith("decision:"):
+                    items[i] = {k: item[k] for k in ("key", "seq", "date", "state", "issue")}
+                    source = item["source"].split(" ")[0]
+                    if re.fullmatch(r"(?:AGENTS|LOOPS|docs/[A-Za-z0-9_-]+)\.md(?:@[a-f0-9]{40})?", source):
+                        items[i]["source"] = source
+                    else:
+                        items[i]["needsSource"] = True
                 if item["key"].startswith("lease:"):
                     items[i] = {k: item[k] for k in ("key", "seq", "state", "owner", "until",
                                                       "heartbeat", "skipped", "start")}
+                    items[i]["pendingExternal"] = bool(item.get("flight"))
         return dict(items=items, snapshot=version, now=int(time.time()),
                     next=items[-1]["seq"] if len(rows) > 4 else None)
 
@@ -312,9 +346,28 @@ def main():
             raw = sys.stdin.buffer.read(4097)
             require(len(raw) <= 4096)
             return {"query": query, "mutate": mutate}[command](db, **json.loads(raw))
+        if command in ("coverage", "handoffs", "owners"):
+            from semantic import coverage, reconcile_handoffs, reconcile_owners
+            handler = {"coverage": coverage, "handoffs": reconcile_handoffs, "owners": reconcile_owners}[command]
+            return handler(db, folder, Path(sys.argv[2]))
+        if command in ("analyze", "queue"):
+            from semantic import analyze, page
+            if command == "analyze":
+                return analyze(db, folder, Path(sys.argv[2]))
+            return page(db, *sys.argv[2:])
         if command == "promote":
             from promote import load
             return load(db, folder, sys.argv[2])
+        if command == "profile":
+            from routes import prepare
+            file = Path(sys.argv[2])
+            with file.open("xb") as out:
+                out.write(encode(prepare(folder, os.environ["STORE_MEMORY_ID"])))
+            return dict(profile=digest(file.read_bytes()))
+        if command == "recover":
+            from recovery import recover
+            return recover(Path(sys.argv[2]), sys.argv[3], folder,
+                           os.environ["STORE_MEMORY_ID"], Path(sys.argv[4]))
         if command == "checkpoint":
             from recovery import clone
             return clone(db, folder, sys.argv[2])

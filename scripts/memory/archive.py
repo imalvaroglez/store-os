@@ -99,9 +99,12 @@ def admin(db, folder, command, args):
         return ingest(db, raw, command == "import")
     if command == "restore":
         restored = restore(db, raw)
-        with (folder / "recovered.jsonl").open("xb") as out:
-            out.write(restored)
-        require((folder / "recovered.jsonl").read_bytes() == raw)
+        destination = folder / "recovered.jsonl"
+        if not destination.exists():
+            with destination.open("xb") as out:
+                out.write(restored)
+        private(destination)
+        require(destination.read_bytes() == raw, "existing-restore")
         return dict(sha256=digest(raw))
     require(command == "part")
     segment, start = map(int, args)

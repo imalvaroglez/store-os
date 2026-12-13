@@ -178,7 +178,8 @@ with ledger.transaction(db):
         self.assertEqual(unpack(self.cli("verify").stdout)["unclassified"], 2)
         self.assertEqual(unpack(self.cli("find", "845", "0").stdout)["ids"], [2])
         self.assertEqual(unpack(self.cli("part", "3", "0").stdout)["next"], 6000)
-        self.assertEqual(self.cli("restore").returncode, 0)
+        for _ in range(2):
+            self.assertEqual(self.cli("restore").returncode, 0)
         self.assertEqual((self.folder / "recovered.jsonl").read_bytes(), raw)
         with self.assertRaises(ValueError):
             archive.ingest(self.db, raw*2, True)
