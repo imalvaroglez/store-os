@@ -26,6 +26,10 @@ export type Store = {
   // ids an ownerLedgerEvent counterpartyId may name beyond owner/members.
   // Absent = only owner and members are authorized counterparties.
   ownerLedgerCounterpartyIds?: string[];
+  // #653 (devolución Testing 13-dic, B1): which authorized counterparty HOLDS
+  // each distribution share (mismo titular). A share without a recorded holder
+  // can never be compensated — unknown is not "anyone". Private store config.
+  distributionHolders?: Partial<Record<"ferCents" | "oliviaCents" | "investorCents", string>>;
   // Editable public storefront content. Absent on legacy stores until migrated;
   // screens fall back to defaults via emptyStorefront().
   storefront?: Storefront;

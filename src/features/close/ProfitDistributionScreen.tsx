@@ -245,21 +245,26 @@ export function ProfitDistributionScreen() {
   const availabilityReady = liquidity !== null;
   const availabilityFailed = liquidityEvidence.status === "error" || financial.status === "error" || stateStatus === "error";
 
-  // #653 — the compensation desglose over the amount under review. Elections
-  // are explicit per share; the pure engine clamps nothing silently (its
-  // blockers are surfaced below). Amount = min(share, confirmed balance).
+  // #653 (devolución Testing 13-dic, B1) — mismo titular de extremo a extremo:
+  // the store records which authorized counterparty holds each share; only
+  // that party is offered (and accepted) for the share's compensation. A share
+  // without a recorded holder is NEVER compensable — unknown is not "anyone".
+  const holderByShare = activeStore?.distributionHolders;
+  const holderOf = (shareKey: ShareKey) => holderByShare?.[shareKey];
   const elections: CompensationElection[] = useMemo(() => {
     if (!review || receivableParties === null) return [];
     const keys: ShareKey[] = ["ferCents", "oliviaCents", "investorCents"];
     return keys.flatMap((shareKey) => {
       const partyId = compensationParty[shareKey];
       if (!partyId) return [];
+      if (holderOf(shareKey) !== partyId) return [];
       const party = receivableParties.find((candidate) => candidate.counterpartyId === partyId);
       if (!party) return [];
       const amount = Math.min(review.split[shareKey], party.balanceCents);
       return amount > 0 ? [{ shareKey, counterpartyId: partyId, amountCents: amount }] : [];
     });
-  }, [review, receivableParties, compensationParty]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [review, receivableParties, compensationParty, holderByShare]);
   const compensated = useMemo(() => {
     if (!review) return null;
     return compensatedDistribution({
@@ -268,8 +273,9 @@ export function ProfitDistributionScreen() {
       receivables: receivableParties ?? [],
       elections,
       receivablesEvidenceStatus: receivableParties === null ? "unknown" : "confirmed",
+      holderByShare,
     });
-  }, [review, receivableParties, elections]);
+  }, [review, receivableParties, elections, holderByShare]);
   const effective = useMemo(() => {
     if (!liquidity || !compensated) return null;
     return effectiveDistributionLiquidity({
@@ -617,22 +623,32 @@ export function ProfitDistributionScreen() {
                       <div className="space-y-1">
                         {(["ferCents", "oliviaCents", "investorCents"] as const).map((shareKey) => {
                           const label = shareKey === "ferCents" ? "Fer 50%" : shareKey === "oliviaCents" ? "Fondo Olivia 30%" : "Inversionista 20%";
+                          // B1: only the share's RECORDED holder is offered —
+                          // a cross-holder choice is impossible in the UI, not
+                          // merely warned about.
+                          const holder = holderByShare?.[shareKey];
+                          const holderParty = holder ? receivableParties.find((party) => party.counterpartyId === holder) : undefined;
                           return (
                             <div key={shareKey} className="flex flex-wrap items-center justify-between gap-2">
                               <span className="text-xs text-on-surface-soft">{label}</span>
                               <div className="w-56 max-w-full">
-                                <SelectField
-                                  label="Compensar deuda de"
-                                  value={compensationParty[shareKey] ?? ""}
-                                  onChange={(value) => setCompensationParty((current) => ({ ...current, [shareKey]: value }))}
-                                  options={[
-                                    { value: "", label: "Sin compensación" },
-                                    ...receivableParties.map((party) => ({
-                                      value: party.counterpartyId,
-                                      label: `${party.counterpartyId} · debe ${money(party.balanceCents)}`,
-                                    })),
-                                  ]}
-                                />
+                                {!holder ? (
+                                  <p className="text-xs text-on-surface-soft">
+                                    Titular no registrado: registra quién recibe esta participación en Configuración → Reparto para poder compensarla.
+                                  </p>
+                                ) : !holderParty || holderParty.balanceCents <= 0 ? (
+                                  <p className="text-xs text-on-surface-soft">Sin deuda por cobrar confirmada del titular {holder}.</p>
+                                ) : (
+                                  <SelectField
+                                    label="Compensar deuda de"
+                                    value={compensationParty[shareKey] ?? ""}
+                                    onChange={(value) => setCompensationParty((current) => ({ ...current, [shareKey]: value }))}
+                                    options={[
+                                      { value: "", label: "Sin compensación" },
+                                      { value: holderParty.counterpartyId, label: `${holderParty.counterpartyId} · debe ${money(holderParty.balanceCents)}` },
+                                    ]}
+                                  />
+                                )}
                               </div>
                             </div>
                           );

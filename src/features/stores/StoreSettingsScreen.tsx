@@ -55,6 +55,13 @@ export function StoreSettingsScreen({
   // #652 (devolución Testing 12-dic): authorized treasury counterparties —
   // private store config; only owner/admin edits; append/remove by id.
   const treasuryParties = store?.ownerLedgerCounterpartyIds ?? [];
+  // #653 B1: candidates to hold a distribution share — exactly the ids the
+  // callable accepts as authorized counterparties (owner, members, treasury).
+  const holderOptions = [...new Set([
+    store?.ownerUid,
+    ...(store?.memberUids ?? []),
+    ...treasuryParties,
+  ].filter((id): id is string => Boolean(id)))];
   const [newPartyId, setNewPartyId] = useState("");
   const [partyError, setPartyError] = useState<string | null>(null);
   const [inviteMsg, setInviteMsg] = useState<string | null>(null);
@@ -457,6 +464,44 @@ export function StoreSettingsScreen({
           }}>
             Autorizar contraparte
           </Button>
+        </div>
+      )}
+
+      {isOwnerOrAdmin && (
+        <div className="space-y-2">
+          <h3 className="text-xs font-semibold text-ink-soft uppercase tracking-wide">Reparto — titulares de participación</h3>
+          <p className="text-sm text-ink-soft">
+            Quién recibe cada participación del reparto (50/30/20). La compensación contra saldos por cobrar sólo se ofrece
+            al titular registrado de la misma participación; una participación sin titular no se puede compensar.
+          </p>
+          {([
+            { shareKey: "ferCents", label: "Fer 50%" },
+            { shareKey: "oliviaCents", label: "Fondo Olivia 30%" },
+            { shareKey: "investorCents", label: "Inversionista 20%" },
+          ] as const).map(({ shareKey, label }) => (
+            <SelectField
+              key={shareKey}
+              label={`Titular de ${label}`}
+              value={store?.distributionHolders?.[shareKey] ?? ""}
+              onChange={async (value) => {
+                // Clearing DELETES the key (an undefined value would be
+                // stripped from the merge patch and silently keep the old
+                // holder — a stale holder must never survive a clear).
+                const next = { ...store?.distributionHolders };
+                if (value) next[shareKey] = value;
+                else delete next[shareKey];
+                try {
+                  await updateStore({ id: store!.id, distributionHolders: next });
+                } catch {
+                  toast.error("No se pudo guardar el titular. Intenta de nuevo.");
+                }
+              }}
+              options={[
+                { value: "", label: "Sin titular registrado" },
+                ...holderOptions.map((id) => ({ value: id, label: id })),
+              ]}
+            />
+          ))}
         </div>
       )}
 

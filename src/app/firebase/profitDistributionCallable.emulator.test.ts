@@ -103,7 +103,11 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#632 autorización de rep
     const uid = ownerUid;
     await env.withSecurityRulesDisabled(async (context) => {
       const adminDb = context.firestore();
-      await setDoc(doc(adminDb, "adminStores/comp-store"), { ownerUid: uid, memberUids: [uid], ownerLedgerCounterpartyIds: ["operadora"] });
+      await setDoc(doc(adminDb, "adminStores/comp-store"), {
+        ownerUid: uid, memberUids: [uid], ownerLedgerCounterpartyIds: ["operadora"],
+        // B1 (devolución 13-dic): mismo titular — operadora ES la titular de la participación de Fer.
+        distributionHolders: { ferCents: "operadora" },
+      });
       await setDoc(doc(adminDb, "closes/comp-store__2026-11__v1"), {
         id: "comp-store__2026-11__v1", storeId: "comp-store", period: "2026-11", version: 1,
         state: "closed", totals: { operatingResultCents: 100000 },
@@ -142,5 +146,86 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#632 autorización de rep
       ...base, intentId: "comp-stranger",
       compensations: [{ shareKey: "ferCents", counterpartyId: "cualquiera", amountCents: 1000 }],
     })).rejects.toMatchObject({ code: "functions/invalid-argument" });
+  });
+
+  it("#653 B1 — el servidor rechaza una compensación cruzada (no sólo la lib pura) y no escribe eventos", async () => {
+    const uid = ownerUid;
+    await env.withSecurityRulesDisabled(async (context) => {
+      const adminDb = context.firestore();
+      await setDoc(doc(adminDb, "adminStores/cross-store"), {
+        ownerUid: uid, memberUids: [uid], ownerLedgerCounterpartyIds: ["titular-fer", "otra"],
+        distributionHolders: { ferCents: "titular-fer" },
+      });
+      await setDoc(doc(adminDb, "closes/cross-store__2026-11__v1"), {
+        id: "cross-store__2026-11__v1", storeId: "cross-store", period: "2026-11", version: 1,
+        state: "closed", totals: { operatingResultCents: 100000 },
+      });
+      await setDoc(doc(adminDb, "ownerLedgerEvents/cross-c1"), {
+        id: "cross-c1", storeId: "cross-store", kind: "personal_charge_covered", counterpartyId: "otra",
+        amountCents: 20000, economicDate: "2026-11-05", concept: "Cargo ajeno", originRef: "src-x", createdAt: "2026-11-05T00:00:00Z", createdBy: uid,
+      });
+    });
+    const base = {
+      storeId: "cross-store", period: "2026-11", closeId: "cross-store__2026-11__v1", intentId: "cross-1",
+      authorizedAmountCents: 10000, split: { ferCents: 5000, oliviaCents: 3000, investorCents: 2000 },
+    };
+    // La deuda existe y es de una contraparte autorizada, pero NO es la
+    // titular de la participación: rechazada en servidor, dentro de la tx.
+    await expect(call({
+      ...base,
+      compensations: [{ shareKey: "ferCents", counterpartyId: "otra", amountCents: 2000 }],
+    })).rejects.toMatchObject({ code: "functions/invalid-argument" });
+    // Participación sin titular registrado: fail-closed, nunca "cualquiera".
+    await expect(call({
+      ...base, intentId: "cross-2",
+      compensations: [{ shareKey: "investorCents", counterpartyId: "otra", amountCents: 1000 }],
+    })).rejects.toMatchObject({ code: "functions/invalid-argument" });
+    // M1: dos elecciones sobre la MISMA participación.
+    await expect(call({
+      ...base, intentId: "cross-3",
+      compensations: [
+        { shareKey: "ferCents", counterpartyId: "titular-fer", amountCents: 500 },
+        { shareKey: "ferCents", counterpartyId: "otra", amountCents: 500 },
+      ],
+    })).rejects.toMatchObject({ code: "functions/invalid-argument" });
+    let events = 0;
+    await env.withSecurityRulesDisabled(async (context) => {
+      events = (await context.firestore().collection("ownerLedgerEvents").where("storeId", "==", "cross-store").get()).size;
+    });
+    expect(events).toBe(1); // sólo el cargo original; ninguna compensación escrita
+  });
+
+  it("#653 M2 — un reintento con compensaciones distintas al intento ya usado es rechazado", async () => {
+    const uid = ownerUid;
+    await env.withSecurityRulesDisabled(async (context) => {
+      const adminDb = context.firestore();
+      await setDoc(doc(adminDb, "adminStores/replay-store"), {
+        ownerUid: uid, memberUids: [uid], ownerLedgerCounterpartyIds: ["tit-fer"],
+        distributionHolders: { ferCents: "tit-fer" },
+      });
+      await setDoc(doc(adminDb, "closes/replay-store__2026-11__v1"), {
+        id: "replay-store__2026-11__v1", storeId: "replay-store", period: "2026-11", version: 1,
+        state: "closed", totals: { operatingResultCents: 100000 },
+      });
+      await setDoc(doc(adminDb, "ownerLedgerEvents/replay-c1"), {
+        id: "replay-c1", storeId: "replay-store", kind: "personal_charge_covered", counterpartyId: "tit-fer",
+        amountCents: 20000, economicDate: "2026-11-05", concept: "Cargo", originRef: "src-r", createdAt: "2026-11-05T00:00:00Z", createdBy: uid,
+      });
+    });
+    const base = {
+      storeId: "replay-store", period: "2026-11", closeId: "replay-store__2026-11__v1", intentId: "replay-1",
+      authorizedAmountCents: 10000, split: { ferCents: 5000, oliviaCents: 3000, investorCents: 2000 },
+    };
+    const compensations = [{ shareKey: "ferCents", counterpartyId: "tit-fer", amountCents: 2000 }];
+    await expect(call({ ...base, compensations })).resolves.toMatchObject({ data: { id: "replay-store__2026-11__replay-1" } });
+    // Replay idéntico: idempotente.
+    await expect(call({ ...base, compensations })).resolves.toMatchObject({ data: { id: "replay-store__2026-11__replay-1" } });
+    // Replay con OTRAS compensaciones: rechazado — el intento ya se usó.
+    await expect(call({
+      ...base,
+      compensations: [{ shareKey: "ferCents", counterpartyId: "tit-fer", amountCents: 1000 }],
+    })).rejects.toMatchObject({ code: "functions/already-exists" });
+    // Replay SIN compensaciones sobre un intento compensado: también rechazado.
+    await expect(call({ ...base })).rejects.toMatchObject({ code: "functions/already-exists" });
   });
 });

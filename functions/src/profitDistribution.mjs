@@ -26,6 +26,16 @@ function sameSplit(actual, expected) {
   return actual && shareOrder.every(({ key }) => Number.isSafeInteger(actual[key]) && actual[key] === expected[key]);
 }
 
+/** M2 (#653 devolución 13-dic): canonical election comparison for replays —
+ * same set of (shareKey, counterpartyId, amountCents) triples regardless of
+ * order, with no extra or missing entries. */
+function sameCompensations(saved, incoming) {
+  const keyOf = (election) => `${election.shareKey}|${election.counterpartyId}|${election.amountCents}`;
+  const savedKeys = saved.map(keyOf).sort().join(";");
+  const incomingKeys = incoming.map(keyOf).sort().join(";");
+  return savedKeys === incomingKeys;
+}
+
 function latestByPeriod(closes) {
   const latest = new Map();
   for (const close of closes) {
@@ -99,10 +109,22 @@ function validateCompensations({ storeSnap, split, compensations, ledgerSnap, di
     ...(store.ownerLedgerCounterpartyIds ?? []),
   ].filter(Boolean));
   const balances = confirmedReceivableBalances(ledgerSnap.docs.map((snapshot) => snapshot.data()));
+  // #653 (devolución Testing 13-dic, B1): mismo titular de extremo a extremo.
+  // The store records which authorized counterparty HOLDS each share; an
+  // election naming any other party — or a share with NO recorded holder — is
+  // rejected outright (unknown holder is not "anyone", fail closed).
+  const holders = store.distributionHolders ?? {};
   const used = new Map();
   for (const election of compensations) {
     if (!authorized.has(election.counterpartyId)) {
       throw new HttpsError("invalid-argument", "La contraparte no está autorizada en esta tienda.");
+    }
+    const holder = holders[election.shareKey];
+    if (typeof holder !== "string" || !holder || holder !== election.counterpartyId) {
+      throw new HttpsError(
+        "invalid-argument",
+        "Solo el mismo titular: la contraparte no es la titular registrada de esta participación.",
+      );
     }
     if (election.amountCents > split[election.shareKey]) {
       throw new HttpsError("invalid-argument", "La compensación supera la participación autorizada.");
@@ -144,11 +166,13 @@ export const authorizeProfitDistribution = onCall(
     }
     const seenElections = new Set();
     for (const election of compensations) {
-      const key = `${election.shareKey}|${election.counterpartyId}`;
-      if (seenElections.has(key)) {
+      // M1 (devolución 13-dic): one election per SHARE, not per
+      // share×counterparty — two elections could otherwise split one share
+      // across parties and obscure the same-holder guarantee.
+      if (seenElections.has(election.shareKey)) {
         throw new HttpsError("invalid-argument", "Cada compensación se elige una sola vez por participación.");
       }
-      seenElections.add(key);
+      seenElections.add(election.shareKey);
     }
 
     const db = getFirestore();
@@ -171,8 +195,13 @@ export const authorizeProfitDistribution = onCall(
       if (existingSnap.exists) {
         const saved = existingSnap.data();
         if (saved.authorizedAmountCents !== authorizedAmountCents || saved.closeId !== closeId ||
-          saved.authorizedByUid !== req.auth.uid || !sameSplit(saved.split, split)) {
-          throw new HttpsError("already-exists", "Este intento ya se usó con otro importe.");
+          saved.authorizedByUid !== req.auth.uid || !sameSplit(saved.split, split) ||
+          // M2 (devolución 13-dic): the compensations ARE part of the intent's
+          // identity — a replay carrying different elections must not pass as
+          // the same authorization (it would silently mismatch the ledger
+          // events already written under the deterministic ids).
+          !sameCompensations(Array.isArray(saved.compensations) ? saved.compensations : [], compensations)) {
+          throw new HttpsError("already-exists", "Este intento ya se usó con otro importe o compensación.");
         }
         // #653: a replayed intent replays its compensations too. The
         // distribution and its non-monetary events were written in ONE
@@ -219,6 +248,7 @@ export const authorizeProfitDistribution = onCall(
       tx.create(distributionRef, {
         id: distributionRef.id, intentId, storeId, period, closeId, authorizedAmountCents, split,
         status: "authorized", authorizedByUid: req.auth.uid, authorizedAt: now, createdBy: req.auth.uid, createdAt: now,
+        compensations,
       });
       const economicDate = cdmxDateString();
       for (const election of compensations) {
