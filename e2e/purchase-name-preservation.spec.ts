@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./guarded-test";
 import { adminToken, ensureStoreActive, FIRESTORE_REST, gotoClean, loginAsFirstAdmin, writeEmulatorDoc } from "./helpers";
 
 // #690 (P0 reporte 2-dic): al guardar un ticket con altas nuevas cuyos nombres

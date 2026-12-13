@@ -1,4 +1,4 @@
-import { test as base, expect, type Page } from "@playwright/test";
+import { test as base, expect, type Page } from "./guarded-test";
 import { FIRESTORE_REST, gotoClean, loginAsFirstAdmin, switchToStore, writeEmulatorDocAsOwner } from "./helpers";
 
 // Firestore REST PATCH without updateMask REPLACES the document, so a tier
