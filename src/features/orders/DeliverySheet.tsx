@@ -116,6 +116,7 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
       open={open}
       onClose={onClose}
       title={order.convertedToPointId ? "Historial de entregas" : `Entrega del pedido #${orderReference(order.id)} · ${customerName}`}
+      className="md:!w-full md:!max-w-2xl"
     >
       <div className="space-y-4">
         <div className="grid grid-cols-3 gap-3">
@@ -148,42 +149,44 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
         {/* #563: a converted order's delivery evidence is history — the
             sheet consults; registering new deliveries belongs to the
             merchandise's real whereabouts (the point), not this pedido. */}
-        {!order.convertedToPointId && (
-        <div className="space-y-3 rounded-xl bg-surface p-3 ring-1 ring-edge">
-          {pending.map((line) => (
-            <div key={line.key} className="flex items-end justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-sm text-on-surface wrap-break-word">{nameFor(line.productId, line.variantId, line.variantSizeId)}</p>
-                <p className="text-xs text-on-surface-soft">Pendientes: {line.quantity}</p>
+        {!order.convertedToPointId && pending.length > 0 && (
+          <>
+            <div className="space-y-3 rounded-xl bg-surface p-3 ring-1 ring-edge">
+              {pending.map((line) => (
+                <div key={line.key} className="flex items-end justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm text-on-surface wrap-break-word">{nameFor(line.productId, line.variantId, line.variantSizeId)}</p>
+                    <p className="text-xs text-on-surface-soft">Pendientes: {line.quantity}</p>
+                  </div>
+                  <div className="w-28 shrink-0">
+                    <TextField
+                      label="Entregar"
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      value={quantityFor(line.key, line.quantity)}
+                      onChange={(event) =>
+                        setQuantityText((current) => ({ ...current, [line.key]: sanitizeIntegerInput(event.target.value) }))
+                      }
+                    />
+                  </div>
+                </div>
+              ))}
+              <div className="w-full max-w-xs">
+                <TextField label="Fecha de entrega" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
               </div>
-              <div className="w-28 shrink-0">
-                <TextField
-                  label="Entregar"
-                  type="text"
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  value={quantityFor(line.key, line.quantity)}
-                  onChange={(event) =>
-                    setQuantityText((current) => ({ ...current, [line.key]: sanitizeIntegerInput(event.target.value) }))
-                  }
-                />
-              </div>
-            </div>
-          ))}
-          {pending.length > 0 && (
-            <>
-              <TextField label="Fecha de entrega" type="date" value={date} onChange={(event) => setDate(event.target.value)} />
               <p className="text-xs text-on-surface-soft">
                 La fecha es la del día en que la clienta recibió las piezas; si registras tarde, escribe la fecha real.
               </p>
-            </>
-          )}
-        </div>
-        )}
-        {!order.convertedToPointId && (
-          <Button full disabled={saving || pending.length === 0} onClick={() => void submit()}>
-            {saving ? "Registrando…" : "Registrar entrega"}
-          </Button>
+            </div>
+            {/* #667: keep the comfortable mobile target and size the action to its
+                label on desktop instead of stretching it across the sheet. */}
+            <div className="flex justify-end">
+              <Button full className="sm:w-auto" disabled={saving} onClick={() => void submit()}>
+                {saving ? "Registrando…" : "Registrar entrega"}
+              </Button>
+            </div>
+          </>
         )}
         {order.convertedToPointId && (
           <div className="space-y-2">
@@ -198,11 +201,11 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
           title="Entregar con saldo pendiente"
           onClose={() => setBalanceConfirmCents(null)}
           footer={
-            <div className="flex w-full flex-col gap-2">
-              <Button full onClick={() => { setBalanceConfirmCents(null); void submit(true); }}>
+            <div className="flex w-full flex-col gap-2 sm:flex-row sm:justify-end">
+              <Button full className="sm:w-auto" onClick={() => { setBalanceConfirmCents(null); void submit(true); }}>
                 Entregar y registrar autorización
               </Button>
-              <Button full variant="secondary" onClick={() => setBalanceConfirmCents(null)}>Cancelar</Button>
+              <Button full className="sm:w-auto" variant="secondary" onClick={() => setBalanceConfirmCents(null)}>Cancelar</Button>
             </div>
           }
         >
