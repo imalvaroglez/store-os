@@ -111,6 +111,28 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("loose expense transaction
     ).rejects.toThrow(/disponibles/i);
   });
 
+// #840 B4 (devolución Testing 13-dic): a cancelled order never admits a
+// physical consumption — rejected inside the transaction, nothing written.
+it("#840 B4: un pedido cancelado rechaza el consumo de empaques sin escribir nada", async () => {
+  await setDoc(doc(holder.db, "expenses/exp2-cancel"), {
+    ...expense("exp2-cancel", { amount: 15, category: "supplies", description: "Bolsas cancel" }),
+    id: "exp2-cancel",
+    supply: { quantityInitial: 100, consumptions: [] },
+  });
+  await setDoc(doc(holder.db, "orders/exp2-cancelled"), {
+    id: "exp2-cancelled", storeId: "exp2-store", orderStatus: "cancelled",
+    items: [], createdAt: "2026-11-01T00:00:00Z", updatedAt: "2026-11-01T00:00:00Z",
+  });
+  await expect(consumeSupplyTx({
+    expenseId: "exp2-cancel", storeId: "exp2-store",
+    consumption: { id: "con-cancel", at: "2026-11-06T12:00:00Z", by: "exp2-user", quantity: 1, orderId: "exp2-cancelled" },
+  })).rejects.toThrow(/cancelado/i);
+  const stash = (await getDoc(doc(holder.db, "expenses/exp2-cancel"))).data()!;
+  expect(stash.supply.consumptions).toHaveLength(0);
+  const order = (await getDoc(doc(holder.db, "orders/exp2-cancelled"))).data()!;
+  expect(order.saleExpenses ?? []).toHaveLength(0);
+});
+
   it("#427: a preparation retry with the SAME stable id never double-charges and materialId persists", async () => {
     await setDoc(doc(holder.db, "expenses/exp2-prep"), {
       ...expense("exp2-prep", { amount: 15, category: "supplies", description: "Bolsas prep" }),
@@ -239,6 +261,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#279 — clasificación d
       updateDoc(doc(holder.db, "purchases/cls-received"), { totalConfirmed: 99, paymentMethod: "cash", updatedAt: "2026-11-07T10:01:00Z" })
     ).rejects.toThrow(/PERMISSION/i);
   });
+
+
 });
 
 describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("declassify payment method persists (#279 r2 M1)", () => {

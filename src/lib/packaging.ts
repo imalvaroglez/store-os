@@ -10,11 +10,15 @@ import { supplyAvailableQuantity, supplyAverageUnitCostCents } from "./expenses"
 /** Commercial estimate rounded to cents. Real consumption still distributes
  * each remaining cent through supplyChargeCents, preserving the exact outlay. */
 export function supplyEstimateCents(expense: LooseExpense): number | null {
+  // B1 (devolución Testing 13-dic): a NON-finite or negative amount is an
+  // unreadable cost, never $0.00 — unknown is never zero.
+  const raw = expense.amount;
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0) return null;
   const quantity = expense.supply?.quantityInitial;
   if (!Number.isSafeInteger(quantity) || (quantity ?? 0) <= 0) return null;
   try {
     const average = supplyAverageUnitCostCents(expense);
-    return Number.isSafeInteger(average) ? average : null;
+    return Number.isSafeInteger(average) && average >= 0 ? average : null;
   } catch {
     return null;
   }
@@ -117,6 +121,8 @@ export type PackagingPrepLine = PackagingSuggestionLine & {
   unitEstimateCents: number | null;
   /** The material's supply link resolves to a visible expense of this store. */
   linked: boolean;
+  /** B2: no supply link configured — planning-only by design (never charges). */
+  planningOnly: boolean;
 };
 
 export type PackagingPrepView = {
@@ -162,7 +168,7 @@ export function packagingPrepView(input: {
     if (legacy > 0) legacyByExpense.set(expenseId, legacy);
   }
   const lines: PackagingPrepLine[] = [];
-  let pendingTotal = 0;
+  let pendingTotalCents = 0;
   // F3: an unverifiable unit cost never sums as zero — the pending estimate is
   // flagged unknown instead («unknown is never zero»).
   let pendingEstimateUnknown = false;
@@ -185,14 +191,22 @@ export function packagingPrepView(input: {
       ? expenses.find((e) => e.id === line.supplyExpenseId && e.storeId === order.storeId && e.supply)
       : undefined;
     const pendingUnits = Math.max(0, line.units - already);
+    // B2 (devolución 13-dic): a BROKEN link (supplyExpenseId set but the
+    // expense is missing/foreign) reads as UNKNOWN — never the plan figure.
+    // A material with NO supply link is planning-only by design: it never
+    // charges, so its plan estimate cannot make the real cost unknown.
+    const planningOnly = !line.supplyExpenseId;
     const unitEstimateCents = expense
       ? supplyEstimateCents(expense)
-      : line.estimatedCost !== undefined ? Math.round(line.estimatedCost * 100) : null;
+      : planningOnly && line.estimatedCost !== undefined ? Math.round(line.estimatedCost * 100) : null;
     if (already > 0) consumedCount += 1;
     if (pendingUnits > 0) {
       pendingCount += 1;
-      if (unitEstimateCents === null) pendingEstimateUnknown = true;
-      pendingTotal += pendingUnits * (unitEstimateCents !== null ? unitEstimateCents / 100 : 0);
+      // Unknown when the charge-relevant cost is unverifiable (broken link or
+      // unreadable lot) OR when even the planning figure is absent — the card
+      // has no number to show, never $0.00.
+      if (unitEstimateCents === null && (!planningOnly || line.estimatedCost === undefined)) pendingEstimateUnknown = true;
+      pendingTotalCents += pendingUnits * (unitEstimateCents ?? 0);
     }
     lines.push({
       ...line,
@@ -201,6 +215,7 @@ export function packagingPrepView(input: {
       available: expense ? supplyAvailableQuantity(expense) : null,
       unitEstimateCents,
       linked: Boolean(expense),
+      planningOnly,
     });
   }
   const status = lines.length === 0
@@ -210,7 +225,7 @@ export function packagingPrepView(input: {
       : consumedCount > 0
         ? "partial"
         : "pending";
-  return { lines, status, estimatedPendingTotal: pendingTotal, estimatedPendingTotalKnown: !pendingEstimateUnknown };
+  return { lines, status, estimatedPendingTotal: pendingTotalCents / 100, estimatedPendingTotalKnown: !pendingEstimateUnknown };
 }
 
 /** #427 — stable consumption id: order + material + attempt index. Retrying

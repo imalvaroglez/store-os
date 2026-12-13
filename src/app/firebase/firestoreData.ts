@@ -4723,6 +4723,11 @@ export async function consumeSupplyTx(params: {
       if ((orderData.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
       // #563: a converted order is history — this transaction is closed for it.
       assertOrderNotConverted(orderData);
+      // #840 B4 (devolución 13-dic): a CANCELLED order never admits a physical
+      // consumption — the in-tx re-check also covers a cancellation race.
+      if (orderData.orderStatus === "cancelled") {
+        throw new Error("Un pedido cancelado no admite consumo de empaques.");
+      }
     }
     const updatedAt = consumption.at;
     const nextSupply = {

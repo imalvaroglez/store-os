@@ -10,13 +10,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../../app/StoreProvider";
 import { Button, Sheet, TextField, useToast } from "../../design-system";
-import { supplyAvailableQuantity, supplyAverageUnitCostCents } from "../../lib/expenses";
+import { supplyAvailableQuantity } from "../../lib/expenses";
 import { formatMoneyExact } from "../../lib/money";
+import { cdmxDateOf } from "../../lib/monthlyClose";
 import { effectiveOrderStatus, orderFolioLabel } from "../../lib/orders";
 import {
   packagingPrepView,
   prepConsumptionId,
   suggestOrderPackaging,
+  supplyEstimateCents,
   type PackagingSuggestionLine,
 } from "../../lib/packaging";
 import type { Order } from "../../types";
@@ -152,8 +154,12 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
     (acc, line) => {
       const units = Math.round(Number(unitsByMaterial[line.materialId] ?? "0"));
       if (units <= 0) return acc;
-      const unitEstimateCents = prepView.lines.find((l) => l.materialId === line.materialId)
-        ?.unitEstimateCents ?? null;
+      const prepLine = prepView.lines.find((l) => l.materialId === line.materialId);
+      // B2: a PLANNING-ONLY material (no supply link by design) never charges
+      // — it does not make the real-cost estimate unknown. A material whose
+      // link is broken or whose lot cost cannot be verified does.
+      if (prepLine?.planningOnly) return { total: acc.total, known: acc.known };
+      const unitEstimateCents = prepLine?.unitEstimateCents ?? null;
       if (unitEstimateCents === null) return { total: acc.total, known: false };
       return { total: acc.total + (units * unitEstimateCents) / 100, known: acc.known };
     },
@@ -163,6 +169,13 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
   // Devolución Testing r4 (F3/UX): a captured material without a linked
   // supply is planning-only — the panel must say it never charges, instead
   // of promising a supply charge the flow does not execute.
+  // B5: consumption EVENTS attributed to this order whose matching order
+  // charge is missing — surfaced for reconciliation, never passed silently.
+  const consumptionEvents = state.expenses
+    .filter((e) => e.storeId === order.storeId && e.supply)
+    .reduce((sum, e) => sum + (e.supply?.consumptions ?? []).filter((c) => c.orderId === order.id).length, 0);
+  const chargeEvents = (order.saleExpenses ?? []).filter((charge) => charge.supplyConsumptionId).length;
+  const orphanConsumptions = Math.max(0, consumptionEvents - chargeEvents);
   const unlinkedCaptured = suggestion.lines.some((line) => {
     const units = Math.round(Number(unitsByMaterial[line.materialId] ?? "0"));
     if (units <= 0) return false;
@@ -182,10 +195,22 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
           </p>
         )}
         {(order.saleExpenses ?? []).filter((charge) => charge.supplyConsumptionId).map((charge) => (
-          <p key={charge.id} className="text-sm tnum">{charge.description} · {charge.at.slice(0, 10)} · {formatMoneyExact(charge.amountCents / 100)}</p>
+          <p key={charge.id} className="text-sm tnum">{charge.description} · {cdmxDateOf(charge.at)} · {formatMoneyExact(charge.amountCents / 100)}</p>
         ))}
         {effectiveOrderStatus(order) === "delivered" ? (
           <p className="text-sm">Pedido entregado. Solo se muestran cargos registrados.</p>
+        ) : effectiveOrderStatus(order) === "cancelled" ? (
+          <div className="space-y-2">
+            <p className="text-sm">Pedido cancelado. La hoja es de consulta: no se registran consumos nuevos.</p>
+            {/* B5: orphan consumptions (registered without their matching
+                charge) stay visible for reconciliation — never silently. */}
+            {orphanConsumptions > 0 && (
+              <p className="text-xs text-warning">
+                {orphanConsumptions} {orphanConsumptions === 1 ? "consumo sin cargo correspondiente" : "consumos sin cargo correspondiente"} —
+                revisa la conciliación antes de cerrar el periodo; el costo queda por verificar.
+              </p>
+            )}
+          </div>
         ) : suggestion.lines.length === 0 ? (
           <p className="text-sm text-on-surface-soft">
             No hay materiales sugeridos para los niveles de este pedido. Configura los perfiles en
@@ -207,7 +232,10 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                 // supply, availability shown can lag one consumption behind;
                 // the transaction re-validates and reports the real remainder.
                 const available = expense ? supplyAvailableQuantity(expense) : null;
-                const unitCost = expense ? supplyAverageUnitCostCents(expense) : null;
+                // B1 (devolución 13-dic): the raw average is NEVER null when the
+                // expense exists — an invalid lot fabricated a unit cost. Use
+                // the guarded estimate: unreadable lot ⇒ «costo por verificar».
+                const unitCost = expense ? supplyEstimateCents(expense) : null;
                 return (
                   <li key={line.materialId} className="space-y-1 rounded-lg border border-edge bg-surface px-3 py-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -221,7 +249,7 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                       ) : null}
                     </div>
                     <div className="flex flex-wrap items-end gap-2">
-                      {!order.convertedToPointId && prepView.status !== "registered" && (
+                      {!order.convertedToPointId && prepView.status !== "registered" && effectiveOrderStatus(order) !== "cancelled" && (
                         <div className="w-28">
                           <TextField
                             label="Unidades"
@@ -250,7 +278,7 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                 );
               })}
             </ul>
-            {!order.convertedToPointId && prepView.status !== "registered" && (
+            {!order.convertedToPointId && prepView.status !== "registered" && effectiveOrderStatus(order) !== "cancelled" && (
               <div className="space-y-2">
                 <p className="text-sm text-on-surface-soft">
                   {pendingEstimate.known

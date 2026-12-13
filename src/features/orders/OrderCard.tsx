@@ -101,9 +101,11 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
   const status = effectiveOrderStatus(order);
   const pendingMaterials = prepView.lines.filter((line) => line.pendingUnits > 0);
   const supplyCharges = (order.saleExpenses ?? []).filter((charge) => charge.supplyConsumptionId);
+  // B5 (devolución 13-dic): a negative amountCents would inflate the profit —
+  // only finite non-negative integer charges reconcile.
   const chargesComplete = supplyCharges.length === consumptions.length && consumptions.every((entry) =>
     supplyCharges.some((charge) => charge.expenseId === entry.expenseId && charge.supplyConsumptionId === entry.id &&
-      Number.isSafeInteger(charge.amountCents)));
+      Number.isSafeInteger(charge.amountCents) && charge.amountCents >= 0));
   const actualCents = supplyCharges.reduce((sum, charge) => sum + charge.amountCents, 0);
   const prepPending = !isConverted && status !== "cancelled" && status !== "delivered"
     && (prepView.status === "pending" || prepView.status === "partial");

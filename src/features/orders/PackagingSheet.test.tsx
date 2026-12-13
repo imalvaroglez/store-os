@@ -250,10 +250,11 @@ describe("PackagingSheet preparación una-confirmación (#427)", () => {
     render(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>);
     const units = screen.getAllByDisplayValue("1")[0] as HTMLInputElement; // bolsa perPiece (primera línea)
     fireEvent.change(units, { target: { value: "3" } });
-    // Total con lo capturado: bolsa 3×$0.01 + rosa $1.50 + moño est. $0.43 = $1.96
-    // (con la sugerencia fija sería $1.94: el defecto reportado por QA14).
+    // B2 (devolución 13-dic): el moño SIN enlace es planeación — nunca cobra,
+    // así que el costo real suma sólo lo vinculable: bolsa 3×$0.01 + rosa
+    // $1.50 = $1.53 (antes sumaba el estimado del moño como cargo real).
     const estimate = screen.getByText((_, el) => el?.tagName === "P" && Boolean(el.textContent?.includes("Costo real al confirmar")));
-    expect(estimate.textContent).toContain("$1.96");
+    expect(estimate.textContent).toContain("$1.53");
   });
 
   // QA14 bloqueante 1 (F3) — reintento ambiguo con estado refrescado: la
@@ -324,7 +325,11 @@ describe("PackagingSheet preparación una-confirmación (#427)", () => {
   // Devolución Testing r3 (F3) — bloqueo 1: un costo no verificable nunca se
   // muestra como «≈ $0.00»; el estimado se declara No disponible.
   it("costo no verificable: el estimado dice No disponible, no ≈ $0.00", () => {
-    state.expenses.push(supplyExpense("exp_bolsas", 600, "Bolsas"));
+    // B2: el lote vinculado existe pero su cantidad inicial es ilegible —
+    // costo desconocido, jamás el estimado del material ni $0.00.
+    const loteIlegible = supplyExpense("exp_bolsas", 600, "Bolsas");
+    (loteIlegible.supply as { quantityInitial: number }).quantityInitial = 0;
+    state.expenses.push(loteIlegible);
     state.stores[0].packaging!.materials = [
       { id: "m_bolsa", name: "Bolsa transparente", estimatedCost: 0.5, supplyExpenseId: "exp_bolsas" },
       { id: "m_caja", name: "Caja sin costo", estimatedCost: undefined, supplyExpenseId: undefined },
@@ -364,5 +369,49 @@ describe("PackagingSheet preparación una-confirmación (#427)", () => {
     render(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>); // moño sin vincular
     const estimate = screen.getByText((_, el) => el?.tagName === "P" && Boolean(el.textContent?.includes("Costo real al confirmar")));
     expect(estimate.textContent).toContain("no generan cargo al confirmar");
+  });
+});
+
+// #840 B1/B4/B5 (devolución Testing 13-dic): fail-closed del costo por lote
+// inválido, hoja de consulta en cancelados y fecha civil CDMX del cargo.
+describe("#840 — correcciones B1/B4/B5", () => {
+  it("B1 — lote con cantidad inicial inválida muestra «costo por verificar», sin costo fabricado ni error de render", () => {
+    const lote = supplyExpense("exp_bad", 0, "Lote inválido");
+    lote.amount = NaN;
+    state.expenses.push(lote);
+    state.stores[0].packaging!.materials = [
+      { id: "m_bolsa", name: "Bolsa", estimatedCost: 0.5, supplyExpenseId: "exp_bad" },
+    ];
+    state.stores[0].packaging!.byTier = {
+      t_iconic: { perPiece: [{ materialId: "m_bolsa", units: 1 }], perOrder: [] },
+    };
+    render(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>);
+    expect(screen.getByText(/costo por verificar/)).toBeTruthy();
+    expect(screen.queryByText(/\$NaN/)).toBeNull();
+    const estimate = screen.getByText((_, el) => el?.tagName === "P" && Boolean(el.textContent?.includes("Costo real al confirmar")));
+    expect(estimate.textContent).toContain("No disponible");
+  });
+
+  it("B4 — pedido cancelado: hoja de sólo consulta, sin captura ni botón de confirmar", () => {
+    state.expenses.push(supplyExpense("exp_bolsas", 600, "Bolsas"));
+    const cancelled = { ...iconicOrder(1), orderStatus: "cancelled" } as never;
+    render(<ToastProvider><PackagingSheet order={cancelled} onClose={() => {}} /></ToastProvider>);
+    expect(screen.getByText(/Pedido cancelado\. La hoja es de consulta/)).toBeTruthy();
+    expect(screen.queryByLabelText(/Unidades/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Confirmar preparación/i })).toBeNull();
+  });
+
+  it("B5 — el cargo registrado muestra su fecha civil CDMX, no el corte UTC", () => {
+    const charged = {
+      ...iconicOrder(1),
+      saleExpenses: [{
+        id: "sup_c1", at: "2026-11-20T02:30:00.000Z", by: "u1", amountCents: 150,
+        description: "Bolsas", expenseId: "exp_bolsas", supplyConsumptionId: "c1",
+      }],
+    } as never;
+    render(<ToastProvider><PackagingSheet order={charged} onClose={() => {}} /></ToastProvider>);
+    // 02:30 UTC = 20:30 del 19-nov CDMX: la fecha civil es 2026-11-19.
+    expect(screen.getByText(/2026-11-19/)).toBeTruthy();
+    expect(screen.queryByText(/2026-11-20/)).toBeNull();
   });
 });

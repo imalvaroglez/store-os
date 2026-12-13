@@ -274,8 +274,16 @@ describe("packagingPrepView (#427)", () => {
     expect(view.status).toBe("pending");
     expect(view.lines.find((l) => l.materialId === "m_rosa")?.unitEstimateCents).toBeNull();
     expect(view.estimatedPendingTotalKnown).toBe(false);
-    // Con todos los costos verificables el total sí es conocible.
-    const conocible = packagingPrepView({ order: iconicOrder as Order, packaging, expenses: [] });
+    // Con todos los costos verificables el total sí es conocible. B2: un
+    // material sin enlace configurado es planeación (nunca cobra, no vuelve
+    // desconocido el costo real); un enlace ROTO sí.
+    const planning = JSON.parse(JSON.stringify(packaging)) as StorePackaging;
+    planning.materials = planning.materials.map((m) => ({ ...m, supplyExpenseId: undefined }));
+    const conocible = packagingPrepView({ order: iconicOrder as Order, packaging: planning, expenses: [] });
     expect(conocible.estimatedPendingTotalKnown).toBe(true);
+    const roto = JSON.parse(JSON.stringify(packaging)) as StorePackaging;
+    roto.materials = roto.materials.map((m) => (m.supplyExpenseId ? { ...m, estimatedCost: m.estimatedCost } : m));
+    const rotoView = packagingPrepView({ order: iconicOrder as Order, packaging: roto, expenses: [] });
+    expect(rotoView.estimatedPendingTotalKnown).toBe(false);
   });
 });
