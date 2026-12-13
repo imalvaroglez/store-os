@@ -148,8 +148,13 @@ export function OrderPaymentsSheet({
   const totalReceivedCents = cancelled ? summary.receivedCents + refundRecordedCents : summary.receivedCents;
   const incidentRefundExecutedCents = cancelled ? incidentsRefundExecutedCents(order.incidents) : 0;
   const incidentRefundCommitted = cancelled ? incidentsRefundCommittedCents(order.incidents) : 0;
+  // #742 (Testing r6 B2): "Por devolver" mirrors the trusted server cap
+  // (refundCancelledOrder: recibido − comprometido − consumido). The committed
+  // figure includes pending refunds AND unconfirmed credit reservations —
+  // the old received − executed read let the screen exceed what a new refund
+  // may actually take.
   const refundOwedCents = cancelled
-    ? Math.max(0, summary.receivedCents - incidentRefundExecutedCents - creditFieldCents(order, "creditConsumedCents"))
+    ? Math.max(0, summary.receivedCents - incidentRefundCommitted - creditFieldCents(order, "creditConsumedCents"))
     : 0;
   const totalRefundedCents = refundRecordedCents + incidentRefundExecutedCents;
   const refundBreakdownUnavailable = cancelled && (loading || loadFailed);
@@ -613,7 +618,7 @@ export function OrderPaymentsSheet({
               {adjustDirection === "subtract" && (
                 <p className="text-xs text-on-surface-soft">
                   Puedes restar hasta {formatMoneyExact(maxAdjustmentSubtractCents(order) / 100)} — {cancelled && incidentRefundCommitted > 0
-                    ? "descontando los reembolsos ya comprometidos en incidencias."
+                    ? "descontando los reembolsos comprometidos y el crédito reservado en incidencias."
                     : "lo cobrado en este pedido."}{" "}
                   {/* #288: with a pending legacy anticipo, Recibido shows accumulator +
                       anticipo while the cap counts only cobros — same screen, two

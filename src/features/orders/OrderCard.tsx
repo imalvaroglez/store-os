@@ -15,7 +15,7 @@ import {
 } from "../../design-system";
 import { creditFieldCents, orderItems, orderReference, orderTotals, paymentStatusForOrder, effectiveOrderStatus } from "../../lib/orders";
 import { cdmxToday } from "../../lib/monthlyClose";
-import { incidentsRefundExecutedCents, incidentsSaleAdjustmentCents } from "../../lib/orderMoney";
+import { incidentsRefundCommittedCents, incidentsSaleAdjustmentCents } from "../../lib/orderMoney";
 import { shortageByDimension } from "../../lib/inventory";
 import { CONVERTED_ORDER_MESSAGE, ConvertedOrderError, StaleOrderError } from "../../app/firebase/firestoreData";
 import { orderLineLabel, orderTicketData, orderTicketText, receiptFileName } from "./orderTicket";
@@ -288,7 +288,10 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
             <Money exact amount={(planView?.receivedCents ?? Math.round(totals.paid * 100)) / 100} />
           </StatRow>
           <StatRow label="Por devolver">
-            <Money exact amount={Math.max(0, (planView?.receivedCents ?? Math.round(totals.paid * 100)) - incidentsRefundExecutedCents(order.incidents) - creditFieldCents(order, "creditConsumedCents")) / 100} />
+            {/* #742 (Testing r6 B2): mirrors the server cap — committed
+                (pending refunds + unconfirmed credit reservations), not the
+                already-executed events. */}
+            <Money exact amount={Math.max(0, (planView?.receivedCents ?? Math.round(totals.paid * 100)) - incidentsRefundCommittedCents(order.incidents) - creditFieldCents(order, "creditConsumedCents")) / 100} />
           </StatRow>
           </>
         ) : planView ? (

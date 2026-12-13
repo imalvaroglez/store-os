@@ -64,7 +64,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("cierre «Sin cambio» con
   beforeAll(async () => {
     env = await initializeTestEnvironment({
       projectId: "store-os-dev",
-      firestore: { rules: readFileSync("firestore.rules", "utf8") },
+      firestore: { rules: readFileSync("firestore.rules", "utf8"), ...(process.env.FIRESTORE_EMULATOR_HOST ? { host: process.env.FIRESTORE_EMULATOR_HOST.split(":")[0], port: Number(process.env.FIRESTORE_EMULATOR_HOST.split(":")[1]) } : {}) },
     });
     operator = await emulatedClientApp(`inc560-op-${Date.now()}`);
     await env.withSecurityRulesDisabled(async (ctx) => {
