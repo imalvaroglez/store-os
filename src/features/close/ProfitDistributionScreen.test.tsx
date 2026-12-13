@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   authorizeProfitDistribution: vi.fn(),
   loadStoreProfitDistributions: vi.fn(async () => []),
   loadCloseReconciliations: vi.fn(async () => []),
+  loadOwnerLedgerEvents: vi.fn(async () => [] as never[]),
   payments: [] as never[],
   purchases: [],
   expenses: [],
@@ -31,7 +32,8 @@ vi.mock("../../app/firebase/firestoreData", () => ({
   loadProfitDistributions: mocks.loadProfitDistributions,
   authorizeProfitDistribution: mocks.authorizeProfitDistribution,
   loadStoreProfitDistributions: mocks.loadStoreProfitDistributions,
-  loadCloseReconciliations: mocks.loadCloseReconciliations,}));
+  loadCloseReconciliations: mocks.loadCloseReconciliations,
+  loadOwnerLedgerEvents: mocks.loadOwnerLedgerEvents,}));
 
 const closeDoc = (period: string, resultCents: number, version = 1) => ({
   id: `s1__${period}__v${version}`, storeId: "s1", period, version,
@@ -45,6 +47,7 @@ beforeEach(() => {
   mocks.loadClosesForStore.mockReset().mockResolvedValue([closeDoc("2026-11", 300000)]);
   mocks.loadProfitDistributions.mockReset().mockResolvedValue([]);
   mocks.authorizeProfitDistribution.mockReset().mockResolvedValue({ id: "d1" });
+  mocks.loadOwnerLedgerEvents.mockReset().mockResolvedValue([]);
 });
 
 describe("ProfitDistributionScreen (#459 reparto real)", () => {
@@ -291,6 +294,7 @@ describe("#632 r2 — liquidez y obligaciones visibles en el reparto", () => {
     mocks.loadClosesForStore.mockReset().mockResolvedValue([closeDoc("2026-11", 300000)]);
     mocks.loadProfitDistributions.mockReset().mockResolvedValue([]);
     mocks.authorizeProfitDistribution.mockReset().mockResolvedValue({ id: "d1" });
+  mocks.loadOwnerLedgerEvents.mockReset().mockResolvedValue([]);
     mocks.loadStoreProfitDistributions.mockReset().mockResolvedValue([]);
     mocks.loadCloseReconciliations.mockReset().mockResolvedValue([]);
     mocks.state.purchases = [];
@@ -411,5 +415,71 @@ describe("#632 r2 — liquidez y obligaciones visibles en el reparto", () => {
     expect(mocks.loadStoreProfitDistributions).toHaveBeenCalledTimes(2);
     expect(mocks.loadCloseReconciliations).toHaveBeenCalledTimes(2);
     expect(mocks.authorizeProfitDistribution).not.toHaveBeenCalled();
+  });
+});
+
+describe("#653 — compensación contra saldos por cobrar confirmados", () => {
+  const ledgerWithDebt = [{
+    id: "c1", storeId: "s1", kind: "personal_charge_covered", counterpartyId: "olivia-op",
+    amountCents: 20000, economicDate: "2026-11-05", concept: "Cargo personal", originRef: "src-1",
+    createdAt: "2026-11-05T00:00:00.000Z", createdBy: "u_owner",
+  }];
+
+  async function openReview() {
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+    await waitFor(() => expect(screen.getByText(/Cerrado · v1/i)).toBeTruthy());
+    const field = screen.getByLabelText(/Importe a autorizar/i);
+    fireEvent.change(field, { target: { value: "1000" } });
+    fireEvent.click(screen.getByRole("button", { name: /Revisar y autorizar/i }));
+    await waitFor(() => expect(screen.getByRole("heading", { name: /Autorizar reparto/i })).toBeTruthy());
+  }
+
+  it("ofrece elecciones solo con evidencia confirmada y muestra el desglose exacto", async () => {
+    mocks.loadOwnerLedgerEvents.mockResolvedValue(ledgerWithDebt as never[]);
+    await openReview();
+    expect(await screen.findByText(/Compensación contra saldos por cobrar confirmados/i)).toBeTruthy();
+    const select = screen.getAllByLabelText(/Compensar deuda de/i)[0];
+    fireEvent.change(select, { target: { value: "olivia-op" } });
+    // bruto Fer $500 − compensado $200 = neto $300 · deuda restante $0
+    await waitFor(() => expect(screen.getByText(/Fer: bruto \$500\.00 − compensado \$200\.00 = neto a transferir \$300\.00 · saldo por cobrar restante \$0\.00/i)).toBeTruthy());
+    expect(screen.getByText(/Total compensado \$200\.00 · total neto a transferir \$800\.00/i)).toBeTruthy();
+  });
+
+  it("autorizar envía las elecciones de compensación al callable", async () => {
+    mocks.loadOwnerLedgerEvents.mockResolvedValue(ledgerWithDebt as never[]);
+    // Caja suficiente para el neto a transferir ($800): un cobro de punto de
+    // venta registrado tras la activación financiera.
+    mocks.state.pointOperations = [{
+      id: "cobro-1", storeId: "s1", kind: "cobro", date: "2026-11-20", amountCents: 100000,
+    }] as never[];
+    await openReview();
+    fireEvent.change(screen.getAllByLabelText(/Compensar deuda de/i)[0], { target: { value: "olivia-op" } });
+    await waitFor(() => expect(screen.getByText(/Total compensado/i)).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /^Autorizar$/i }));
+    await waitFor(() => expect(mocks.authorizeProfitDistribution).toHaveBeenCalled());
+    const payload = mocks.authorizeProfitDistribution.mock.calls[0][0];
+    expect(payload.compensations).toEqual([{ shareKey: "ferCents", counterpartyId: "olivia-op", amountCents: 20000 }]);
+  });
+
+  it("sin evidencia legible: desconocido, no cero — sin elecciones y sin bloquear lo demás", async () => {
+    mocks.loadOwnerLedgerEvents.mockRejectedValue(new Error("read failed"));
+    await openReview();
+    expect(await screen.findByText(/No se pudo leer el historial de cuentas por cobrar: desconocido, no cero/i)).toBeTruthy();
+    expect(screen.queryByLabelText(/Compensar deuda de/i)).toBeNull();
+  });
+
+  it("liquidez efectiva insuficiente bloquea el botón Autorizar", async () => {
+    mocks.loadOwnerLedgerEvents.mockResolvedValue(ledgerWithDebt as never[]);
+    // Caja baja: $100 registrados frente a $800 netos a transferir.
+    mocks.state.purchases = [];
+    mocks.loadStoreProfitDistributions.mockResolvedValue([]);
+    // La posición se deriva de payments/financial; sin cobros registrados la
+    // caja es $0 frente a $800 netos a transferir.
+    mocks.state.pointOperations = [];
+    await openReview();
+    fireEvent.change(screen.getAllByLabelText(/Compensar deuda de/i)[0], { target: { value: "olivia-op" } });
+    await waitFor(() => expect(screen.getByText(/Capacidad:/i)).toBeTruthy());
+    expect(screen.getByText(/— bloqueado/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Autorizar$/i })).toBeDisabled();
   });
 });

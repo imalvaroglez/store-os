@@ -665,8 +665,8 @@ export async function loadProfitDistributions(
 export async function authorizeProfitDistribution(
   doc_: AuthorizeProfitDistributionInput
 ): Promise<{ id: string }> {
-  const { storeId, period, closeId, intentId, authorizedAmountCents, split } = doc_;
-  return authorizeProfitDistributionTrusted({ storeId, period, closeId, intentId, authorizedAmountCents, split });
+  const { storeId, period, closeId, intentId, authorizedAmountCents, split, compensations } = doc_;
+  return authorizeProfitDistributionTrusted({ storeId, period, closeId, intentId, authorizedAmountCents, split, compensations });
 }
 
 /** #773: the commercial date cannot move into (or out of) a period with an

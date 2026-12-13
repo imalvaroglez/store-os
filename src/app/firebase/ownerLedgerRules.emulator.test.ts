@@ -53,6 +53,16 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#652 — reglas de cuenta
     expect((await getDoc(doc(holder.db, "ownerLedgerEvents/np2"))).exists()).toBe(true);
   });
 
+  // #653: una compensación de reparto es una autorización de dinero — solo
+  // puede nacer dentro de la callable confiable (que revalida el saldo
+  // confirmado en la misma transacción). Ni un miembro ni la dueña por SDK.
+  it("#653 — el SDK no puede crear una compensación de reparto (solo la callable)", async () => {
+    await expect(setDoc(doc(holder.db, "ownerLedgerEvents/comp1"), {
+      ...validEvent("comp1"), kind: "distribution_compensation",
+      originRef: "distribution-store__2026-11__first", shareKey: "ferCents",
+    })).rejects.toThrow();
+  });
+
   it("un hecho sin origen vinculado (originRef) se rechaza", async () => {
     const { originRef: _omit, ...noOrigin } = validEvent("no-orig");
     await expect(setDoc(doc(holder.db, "ownerLedgerEvents/no-orig"), noOrigin)).rejects.toThrow();

@@ -1166,7 +1166,12 @@ service cloud.firestore {
         && request.resource.data.concept is string
         && request.resource.data.concept.matches('^\\S(.*\\S)?$')
         && request.resource.data.kind is string
-        && request.resource.data.kind in ['personal_charge_covered', 'personal_withdrawal', 'third_party_advance', 'reimbursement', 'advance_settlement', 'reimbursement_reversal']
+        && request.resource.data.kind in ['personal_charge_covered', 'personal_withdrawal', 'third_party_advance', 'reimbursement', 'advance_settlement', 'reimbursement_reversal', 'distribution_compensation']
+        // #653: a distribution compensation is a MONEY authorization — it can
+        // only be born inside the trusted authorizeProfitDistribution
+        // callable (which revalidates the confirmed receivable balance in the
+        // same transaction). No client SDK create, not even the owner's.
+        && request.resource.data.kind != 'distribution_compensation'
         && ((request.resource.data.kind != 'reimbursement_reversal'
             && request.resource.data.originRef is string
             && request.resource.data.originRef.matches('^\\S(.*\\S)?$'))
