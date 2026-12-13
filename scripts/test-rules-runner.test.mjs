@@ -16,9 +16,10 @@ test("rules runner reports the exact required suite when its emulator command fa
       env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
     });
     const output = `${result.stdout}\n${result.stderr}`;
+    const manifest = JSON.parse(await readFile("scripts/rules-test-manifest.json", "utf8"));
 
     assert.equal(result.status, 23, output);
-    assert.match(output, /RULES SUITE FAILURE: src\/app\/firebase\/firestore\.rules\.test\.ts \(exit 23\)/);
+    assert.ok(output.includes(`RULES SUITE FAILURE: ${manifest.suites[0].file} (exit 23)`), output);
     assert.doesNotMatch(output, /RULES SUITES COMPLETE/);
   } finally {
     await rm(directory, { recursive: true, force: true });

@@ -10,6 +10,8 @@ export { configurePoint } from "./pointConfiguration.mjs";
 export { authorizeProfitDistribution } from "./profitDistribution.mjs";
 export { stockPointFromWarehouse, withdrawFromPoint } from "./pointStock.mjs";
 export { deliverPointExhibitors, confirmPointExhibitorCost, withdrawPointExhibitors } from "./pointExhibitors.mjs";
+export { recordDevelopmentIncident } from "./incidentDiagnostics.mjs";
+export { recordDevelopmentOperationalEvents } from "./incidentDiagnostics.mjs";
 
 // Initialize the default Admin app once (the emulator may re-evaluate this
 // module on reload; guard against double init).
