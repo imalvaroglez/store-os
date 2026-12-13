@@ -49,7 +49,7 @@ No negociables. Ningún criterio de aceptación, fecha, volumen de trabajo ni in
 - **Cada hecho económico usa su propia fecha efectiva.** Creación, entrega, cobro, cancelación, devolución y registro son fechas distintas; la fecha de actualización o de captura nunca las sustituye.
 - **Zona horaria de la tienda.** Los límites de periodo se calculan en la zona de la tienda, con pruebas en los bordes (primer día, medianoche local frente a UTC).
 - **Una fecha desconocida no se sustituye** por otra disponible (creación, cobro, promesa, movimiento bancario). Una referencia estimada se muestra aparte, rotulada como estimación y fuera de los totales.
-- **Operaciones entre periodos.** Cada hecho cae en su propio periodo: la venta a la entrega, el costo de las mismas unidades, el cobro en su fecha real, el gasto en su periodo económico y la devolución en su ejecución.
+- **Operaciones entre periodos.** Cada hecho cae en su propio periodo: la venta a la entrega, el costo de las mismas unidades, el cobro en su fecha real, el gasto en su periodo económico y la devolución en su ejecución. «La venta a la entrega» es el régimen ordinario; cuando la configuración contable de una tienda activa expresamente el régimen por liquidación total (con tienda y mes de inicio autorizados y registrados), la venta se reconoce en el mes de liquidación conforme a la sección «Reconocimiento operativo por liquidación», y la entrega conserva su propia fecha sin fijar el reconocimiento.
 
 ### Reconocimiento
 

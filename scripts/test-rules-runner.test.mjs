@@ -16,9 +16,10 @@ test("rules runner reports the exact required suite when its emulator command fa
       env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
     });
     const output = `${result.stdout}\n${result.stderr}`;
+    const manifest = JSON.parse(await readFile("scripts/rules-test-manifest.json", "utf8"));
 
     assert.equal(result.status, 23, output);
-    assert.match(output, /RULES SUITE FAILURE: src\/app\/firebase\/firestore\.rules\.test\.ts \(exit 23\)/);
+    assert.ok(output.includes(`RULES SUITE FAILURE: ${manifest.suites[0].file} (exit 23)`), output);
     assert.doesNotMatch(output, /RULES SUITES COMPLETE/);
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -46,6 +47,7 @@ test("rules runner invokes every manifest suite exactly once", async () => {
     assert.equal(started.length, manifest.suites.length);
     assert.deepEqual(started.map((match) => match[2]).sort(), manifest.suites.map((suite) => suite.file).sort());
     assert.equal(new Set(started.map((match) => match[2])).size, manifest.suites.length);
+    assert.equal(calls.filter((call) => call.includes('firebase-emulator-guard.integration.mjs')).length, 1);
     assert.match(output, new RegExp(`RULES SUITES COMPLETE: ${manifest.suites.length}/${manifest.suites.length} mandatory suites executed successfully\\.`));
   } finally {
     await rm(directory, { recursive: true, force: true });

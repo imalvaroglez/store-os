@@ -80,8 +80,9 @@ export function collectCallableContractIssues({ contract, entrySource, readModul
     return [{ code: "invalid-contract", name: "", message: "El contrato o el lector de fuentes está incompleto." }];
   }
 
-  const declared = new Set(contract.callables);
-  if (declared.size !== contract.callables.length) {
+  const declaredNames = [...contract.callables, ...(contract.developmentCallables || [])];
+  const declared = new Set(declaredNames);
+  if (declared.size !== declaredNames.length) {
     issues.push({ code: "duplicate-contract-name", name: "", message: "El contrato contiene funciones duplicadas." });
   }
 
@@ -124,7 +125,10 @@ export function collectCallableContractIssues({ contract, entrySource, readModul
       issues.push({ code: "not-callable", name, message: `La exportación ${name} no usa onCall con opciones estáticas completas.` });
       continue;
     }
-    if (stableJson(actualOptions) !== stableJson(contract.sourceOptions)) {
+    const expectedOptions = (contract.developmentCallables || []).includes(name)
+      ? contract.developmentOptions
+      : contract.sourceOptions;
+    if (!expectedOptions || stableJson(actualOptions) !== stableJson(expectedOptions)) {
       issues.push({ code: "options-mismatch", name, message: `Las opciones de ${name} difieren del contrato declarativo.` });
     }
   }

@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./guarded-test";
 
 // #484 P4c (critical review finding): the PUBLIC entry has no ThemeProvider —
 // if the CSS layer order ever inverts again, self-referential @theme tokens
