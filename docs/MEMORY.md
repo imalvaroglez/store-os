@@ -43,7 +43,7 @@ para un piloto con issue 845 y sin reserva previa.
 
 ```sh
 echo '{"role":"dev","issue":845}' | python3 client.py query
-echo '{"role":"testing","issue":0,"key":"lease:global"}' | python3 client.py query
+echo '{"issue":845,"sha":"bfb800776cbe07057a7afb6347b6f159b3659f18"}' | python3 testing.py
 echo '{"role":"dev","issue":845,"key":"decision:status"}' | python3 client.py query
 echo '{"request":"r001","key":"lease:845","issue":845,"expected":0,"op":"acquire","data":{"owner":"run-001","role":"dev","branch":"codex/memory-v2","worktree":"memory-v2/store-os","pr":"-","sha":"-","activity":"inventory","progress":"-","recovery":"-"}}' | python3 client.py mutate
 ```
@@ -66,8 +66,11 @@ ausencia de una página parcial. Un resultado vacío tampoco autoriza una acció
 | Bloqueados | `blocked`, issue | Responsable, causa, decisión pendiente, siguiente acción y condición de retorno. |
 | Retrospectiva | `retro`, issue, `history=true` | Historial paginado de la issue y global. Filtrar por clave para reconstruir recurrencias y resultados. Para archivo anterior usar `find` y `part` solo con acceso autorizado. |
 
-Para Testing y Release la única consulta sin SHA es issue 0 con clave
-`lease:global`. Una entrega ausente o desfasada bloquea su consumo. El filtro
+Para Testing y Release exigir SHA completo en consultas de issue. La ruta
+Testing fija el rol, no admite history ni comandos administrativos y filtra
+decisiones a identificador, fecha, vigencia y referencia normativa validada.
+Si aparece needsSource consultar la autoridad original antes de proceder.
+Una entrega ausente o desfasada bloquea su consumo. El filtro
 por rol protege el contexto en clientes cooperantes, no es aislamiento entre
 usuarios del SO. Nunca dar al revisor acceso al archivo, a consultas de otro
 rol o a comentarios con conclusiones del autor. Comprobar que las referencias
@@ -88,9 +91,21 @@ cabeza al releer. Reintentar una respuesta perdida con la misma solicitud
 exacta. La misma clave de petición con otro contenido falla. Ante conflicto
 releer y reevaluar, nunca reintentar a ciegas con otra versión.
 
-* `lease:global` para las cuatro automatizaciones incompatibles. `lease:N`
-  para cualquier escritor de la issue N. Tomar primero la global cuando
-  corresponda y después la específica. Una reserva no otorga la otra.
+* `lease:N` para escribir la issue N. No adquirir reserva global por iniciar
+  una automatización. Las lecturas no reservan. Un aprendizaje independiente
+  usa su propia clave inmutable. Para adquirir añadir `resources` como lista
+  de recursos físicos compartidos realmente modificados. Ejemplos
+  `["branch:codex/one","worktree:/ruta/fisica","file:/ruta/fisica/f"]`.
+  Incluir la rama y worktree en toda escritura sobre ese checkout y file
+  para archivos compartidos fuera de él. Usar la ruta física común, sin
+  enlaces ni rutas relativas. No asumir jerarquía implícita entre claves.
+  Reservar `integration:main` solo al integrar en esa referencia y
+  `reconcile:projects` solo en una reconciliación incompatible. Una lectura
+  de PR o una revisión independiente no necesita ninguna de ellas.
+  El conjunto se adquiere en una transacción. Ante conflicto dejar intactos
+  los recursos y seguir con otra issue, sin esperar, sondear ni omitir toda
+  la misión. Para cambiar el conjunto cerrar y readquirir. Un escritor que
+  omite un recurso no declarado queda fuera de esta garantía.
   `acquire` usa el ejemplo anterior con ID de ejecución irrepetible por
   recurso, p. ej. UUID más sufijo de recurso. `renew` lleva owner, activity,
   progress, branch, worktree, pr, sha. `skip` lleva caller, suma una omisión
@@ -119,11 +134,10 @@ releer y reevaluar, nunca reintentar a ciegas con otra versión.
 
 `BEGIN IMMEDIATE` serializa comparación, escritura del evento, índices y
 puntero. Journal DELETE y synchronous FULL. Un escritor obsoleto no puede
-actualizar la nueva reserva. Antes de efectos externos verificar ambas
-reservas aplicables, dueño, versión y `state=RUNNING`, `until>now`. Una
+actualizar la nueva reserva. Antes de efectos externos verificar las
+condiciones de propiedad y alcance, dueño, versión y `state=RUNNING`, `until>now`. Una
 omisión cambia seq, por lo que hay que releer. Renovar cada cinco minutos
-cuando sea posible, plazo de 15 minutos. Ante propietario válido registrar
-skip y salir sin sondeos. Tras cinco omisiones o expiración verificar avance,
+cuando sea posible, plazo de 15 minutos. Registrar skip solo para una omisión real del mismo ámbito y continuar lo compatible. Tras cinco omisiones o expiración verificar avance,
 CI, GitHub y ausencia de operación incompatible. No desplazar una reserva
 vigente. Para una vencida exigir evidencia en recovery y nueva adquisición
 condicional. El registro anterior se conserva. Nunca renovar una vencida.
@@ -131,25 +145,49 @@ Ante caída, demora, reloj incierto o pérdida de propiedad parar mutaciones,
 consultar estado real y reconciliar el resultado. SQLite no bloquea GitHub
 ni revoca una petición externa en vuelo.
 
-## Cambio mínimo preparado para las automatizaciones
+Antes de una mutación externa, persistir `dispatch` sobre la reserva con
+`{owner,operation}` (ID único), releer la versión y comprobar precondiciones
+remotas. Un resultado incierto conserva el marcador `flight` más allá del
+TTL. No repetir el efecto por recibir un recibo idempotente. Reconciliar con
+GitHub y registrar `settle` con `{operation,evidence,outcome}` solo con prueba
+de resultado definitivo (`confirmed` o `not-applied`). El operador de
+recuperación puede hacerlo tras vencer el lease. No se libera por ausencia
+momentánea de evidencia. Luego cerrar si sigue vigente o adquirir de nuevo
+con recovery. El cliente verifica forma y versión, no autenticidad de la
+prueba remota. Sin precondición segura o certeza de fin, mantener el ámbito
+bloqueado. Aunque cambie el propietario local una llamada ya emitida puede
+completarse.
 
-Al autorizar el corte, sustituir las instrucciones de transporte y registro
-global de **zcode - por iniciar**, **zcode - en progreso**, **zcode - testing**
-y **zcode - bloqueado** por el texto compartido siguiente, conservando el rol,
-horarios y criterios de cada una.
+## Seis automatizaciones · sustitución diferida
 
-> Aplica docs/MEMORY.md desde la revisión común aprobada. Verifica y adquiere
-> lease:global antes de iniciar, usa la reserva por issue y consulta la vista
-> de tu rol. Registra omisiones, progreso, heartbeat y cierre según ese contrato.
-> Sin exclusividad acreditada limita el ámbito incompatible a lectura.
+En cada definición conservar disparador, zona, horario, modelo, límites,
+responsabilidad y gates. Sustituir exclusivamente las instrucciones de
+transporte, reserva global y lectura general por el siguiente texto común,
+con el nombre de ruta de la tabla.
 
-Para **Daily Release Integrator & Guardian** sustituir recuperación general
-por la vista release por SHA y reserva de issue para escritura. Para
-**Retrospectiva continua de Store OS** sustituir descarga y anexos al grafo
-por retro paginada y lesson individual. No añadir estas dos al grupo global
-por inferencia. En Codex y ZCode retirar la entrada MCP anterior en la misma
-ventana y usar el cliente común. No mantener dos escritores. Ninguna de estas
-ediciones se aplica al integrar el PR.
+> Usa el contrato de docs/MEMORY.md y el perfil instalado por el PO.
+> Ejecuta python3 "$BIN/routes.py" "$PROFILE" RUTA query con JSON por stdin,
+> sin especificar role. Para escribir usa mutate con el mismo perfil y ruta.
+> Reserva la issue y solo los recursos incompatibles. Verifica cada recibo,
+> registra operaciones externas y continúa otros ámbitos ante conflicto.
+> Ningún fallo autoriza volver al grafo ni inicializar otra base.
+
+| Automatización | RUTA | Alcance |
+|---|---|---|
+| zcode - por iniciar | por-iniciar | Development sobre issue elegible |
+| zcode - en progreso | en-progreso | Development sobre issue asignada |
+| zcode - testing | testing | Issue y SHA exacto, solo referencias y metadatos mínimos. No entregar el perfil a revisores |
+| zcode - bloqueado | bloqueado | Impedimentos y retorno, reconciliación solo cuando proceda |
+| Daily Release Integrator & Guardian | release | Issue y SHA, integración limitada al recurso afectado |
+| Retrospectiva continua de Store OS | retrospectiva | history paginada, aprendizajes por clave |
+
+`BIN` apunta a scripts/memory de la revisión común y `PROFILE` al archivo
+privado generado con `python3 ledger.py profile /ruta/fisica/perfil.json`.
+El lanzador comprueba ruta, dispositivo, inodo, identidad y mapa cerrado de
+roles. Un cambio de base exige perfil nuevo. El mismo usuario puede llamar
+otra ruta deliberadamente. A los revisores independientes entregar solo la
+salida filtrada, nunca perfil, ruta de la base, archivo o consultas retro.
+Los textos libres de decisiones también se excluyen de Testing.
 
 ## Transición y recuperación fuera de línea
 
@@ -182,7 +220,7 @@ python3 ledger.py restore
 cmp "$STORE_MEMORY_DIR/sealed.jsonl" "$STORE_MEMORY_DIR/recovered.jsonl"
 ```
 
-4. El índice conserva número de línea, posición, hash y referencias literales
+4. Aplicar [conciliación semántica](memory-adoption.md) antes de cualquier selección de perfil. El índice conserva número de línea, posición, hash y referencias literales
    #N. `find N after` da hasta 100 IDs. `part ID offset` devuelve fragmentos
    base64 de hasta 6000 bytes y digest total. Parte cero representa la línea
    completa. Reservar estas herramientas a migración y recuperación privada.
@@ -208,7 +246,10 @@ cmp "$STORE_MEMORY_DIR/sealed.jsonl" "$STORE_MEMORY_DIR/recovered.jsonl"
 7. Rollback previo a escrituras nuevas, descartar la selección del piloto y
    restaurar configuración anterior en modo seguro. Tras escrituras v2, detener
    escritores, preservar delta y checkpoint, recuperar en directorio nuevo,
-   cotejar todos los eventos posteriores y revalidar reservas antes de cambiar
+   ejecutar con las variables del checkpoint final drenado
+   `python3 ledger.py recover /ruta/base ID_BASE /ruta/nueva`. La base inicial
+   y final deben compartir archivo, análisis y prefijo de eventos. Verificar
+   checksum, delta, vistas y perfil nuevo. Revalidar reservas antes de cambiar
    identidad en ambos clientes. Si no se recupera el delta mantener solo lectura.
    Volver al JSONL inicial por sí solo perdería cambios posteriores. No hay
    exportación automática inversa a un escritor legado.
