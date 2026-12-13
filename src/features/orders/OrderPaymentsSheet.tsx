@@ -11,7 +11,7 @@ import {
   useToast,
 } from "../../design-system";
 import { todayIso } from "../../lib/dates";
-import { effectiveOrderStatus, orderFolioLabelById, orderReference } from "../../lib/orders";
+import { effectiveOrderStatus, orderFolioLabel, orderFolioLabelById } from "../../lib/orders";
 import { uid } from "../../lib/ids";
 import { formatMoneyExact, moneyToCents, parseAmount, sanitizeMoneyInput } from "../../lib/money";
 import { navigate } from "../../lib/router";
@@ -285,7 +285,7 @@ export function OrderPaymentsSheet({
         setAdjustOpen(false);
         onClose();
       }}
-      title={`Cobros del pedido #${orderReference(order.id)} · ${customerName}`}
+      title={`Cobros del pedido #${orderFolioLabel(order)} · ${customerName}`}
     >
       <div className="space-y-4">
         <div className="grid grid-cols-3 gap-3">

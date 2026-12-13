@@ -54,6 +54,11 @@ describe("OrderPaymentsSheet", () => {
     renderSheet({ ...order, customerName: "Ana QA" });
     expect(screen.getByRole("heading", { name: `Cobros del pedido #${orderReference(order.id)} · Ana QA` })).toBeTruthy();
   });
+
+  it("#772 M1: título usa el folio canónico cuando el pedido lo tiene (una sola identidad por hoja)", () => {
+    renderSheet({ ...order, customerName: "Ana QA", folioPrefix: "SO", folioSeq: 5 });
+    expect(screen.getByRole("heading", { name: "Cobros del pedido #SO-000005 · Ana QA" })).toBeTruthy();
+  });
   beforeEach(() => {
     store.payments = [];
     store.state.orders = [];
