@@ -1,6 +1,6 @@
 # Store OS Engineering Loops
 
-Background engineering guide. The normative workflow lives in root `LOOPS.md`; this document is guidance, not a gate.
+Background engineering guide. The normative workflow lives in root `LOOPS.md`; this document is guidance, not a gate. Operational status is canonical in issue `status:*` labels (see [STATUS-MODEL.md](STATUS-MODEL.md)); GitHub Projects is a derived view.
 
 ## Classify work before choosing a loop
 

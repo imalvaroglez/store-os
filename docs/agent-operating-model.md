@@ -54,7 +54,7 @@ Decisión del PO, 7 de diciembre de 2026. Todo cambio de clase F2 o F3 lleva un 
 
 Para misiones de operadora, pruebas integrales y regresiones entre módulos, Testing prefiere Firebase conectado en `store-os-dev` y la tienda permanente Olivia QA, preparada con datos sintéticos representativos, historial comercial y escenarios complejos reutilizables. Los emuladores se reservan principalmente para TDD, CI, pruebas deterministas, concurrencia controlada y pruebas de volumen. La validación recorre ciclos comerciales completos y verifica efectos en dinero, inventario, obligaciones e historial. Conserva privacidad, aislamiento de producción, compatibilidad de versiones y estructura entre ambientes y cero costos; ningún dato sintético se copia a producción.
 
-Las consultas del tablero y de GitHub deben paginar resultados completos: GraphQL hasta `hasNextPage=false`, REST con `--paginate` o enlaces `Link`. Para `gh project item-list`, fija `--limit` con `items.totalCount` de `gh project view` y coteja el total devuelto; una respuesta truncada o que alcance el límite no acredita una consulta completa. Descubre los IDs actuales desde la API antes de usarlos.
+Las consultas de evidencia que una sesión ejecuta (issues, PR, CI, comentarios) deben paginar resultados completos: GraphQL hasta `hasNextPage=false`, REST con `--paginate` o enlaces `Link`; una respuesta truncada o que alcance el límite no acredita una consulta completa. Descubre los IDs actuales desde la API antes de usarlos. Las consultas del tablero son otra cosa: pertenecen en exclusiva al reconciliador único ([modelo de estados](STATUS-MODEL.md)) y son específicas e incrementales por issue — nunca volcados completos del proyecto.
 
 ## Contrato de entrega en la issue
 
@@ -77,9 +77,24 @@ Antes de escribir UI, Development define composición, jerarquía, estados y rec
 ## Continuidad y handoffs
 
 - Development retoma En progreso y toma Por iniciar dentro del objetivo. Usa la [Definition of Done de Development](../LOOPS.md#development) y sigue con la cola mientras corre CI. Una consulta, diagnóstico o plan de implementación no basta para pasar a Testing. Registra en la issue los bloqueos verificables y sigue con el trabajo independiente.
-- **Handoff a Testing:** tras DoD, mueve el item de GitHub Projects a Testing y publica handoffs individuales en issue y PR con SHA exacto, criterios, diff/contexto técnico imprescindible y evidencia ejecutada/pendiente; no incluyas conclusiones del autor. Si no hay sesión de Testing disponible, deja estado y handoffs preparados y continúa el trabajo ejecutable propio. No crees/reactives ni envíes instrucciones a otra sesión sin autorización expresa del PO; respeta cierres y rechazos.
-- Testing usa la issue y el PR para registrar su evidencia. Devuelve los defectos bloqueantes a En progreso con el caso reproducible. Las correcciones viajan en el PR original. Testing promueve a Por liberar con aprobación independiente para el SHA vigente, CI completo en verde y las validaciones explícitas satisfechas.
-- Release consume Por liberar y comprueba que la evidencia sigue vigente. El despliegue ordinario usa GitHub Actions con CI completo, paridad, release guard y verificación de producción. Solo la publicación verificada cierra la historia de producto.
+- **Handoff a Testing:** tras DoD, aplica la etiqueta `status:testing` por REST (`scripts/issue-status.mjs set`) conforme al [modelo de estados](STATUS-MODEL.md) y publica handoffs individuales en issue y PR con SHA exacto, criterios, diff/contexto técnico imprescindible y evidencia ejecutada/pendiente; no incluyas conclusiones del autor. Si no hay sesión de Testing disponible, deja estado y handoffs preparados y continúa el trabajo ejecutable propio. No crees/reactives ni envíes instrucciones a otra sesión sin autorización expresa del PO; respeta cierres y rechazos.
+- Testing consume `status:testing` y usa la issue y el PR para registrar su evidencia. Devuelve los defectos bloqueantes a `status:en-progreso` con el caso reproducible. Las correcciones viajan en el PR original. Testing promueve a `status:por-liberar` con aprobación independiente para el SHA vigente, CI completo en verde y las validaciones explícitas satisfechas.
+- Release consume `status:por-liberar` por REST y comprueba que la evidencia sigue vigente. Solo después de acreditar la publicación productiva aplica `status:done` y cierra la issue. Un fallo de GraphQL no impide una publicación cuya elegibilidad pueda acreditarse completamente con fuentes autorizadas. El despliegue ordinario usa GitHub Actions con CI completo, paridad, release guard y verificación de producción. Solo la publicación verificada cierra la historia de producto.
+
+## Resiliencia y eficiencia de la API de GitHub (PO, 2026-12-12)
+
+El estado operativo canónico vive en las etiquetas `status:*` de las issues
+(ver [STATUS-MODEL.md](STATUS-MODEL.md), ampliación de esta política del mismo
+día): Development, Testing y Release operan por REST sin depender de GraphQL;
+la sincronización ordinaria del tablero pertenece exclusivamente al
+reconciliador de la gestión de Bloqueados (`scripts/board-reconcile.mjs`).
+
+
+- Antes de cualquier operación GraphQL, consulta la cuota disponible. Prefiere REST para issues, PR, CI, comentarios, dependencias y evidencia.
+- Evita volcados completos y repetidos del tablero: reutiliza identificadores y snapshots de la memoria compartida y realiza consultas incrementales y específicas. Coordina las operaciones GraphQL entre sesiones para evitar consultas redundantes y agotamiento concurrente.
+- Si GraphQL está agotado, **no esperes su restablecimiento**: registra en la memoria compartida una transición pendiente con issue e identificador del ítem, estado anterior conocido y destino, PR/SHA y evidencia justificativa, fecha, sesión y motivo del aplazamiento. Continúa de inmediato con el trabajo ejecutable, sin temporizadores ni esperas prolongadas.
+- Al comienzo de cada ejecución reconcilia las transiciones pendientes: verifica que la evidencia y el estado siguen vigentes antes de mover, confirma con read-after-write y elimina los pendientes satisfechos.
+- Una limitación administrativa del tablero no es un bloqueo técnico de la historia, y no se declara ejecutado un movimiento no confirmado. Si no queda trabajo ejecutable, concluye la ejecución con los pendientes persistidos para el siguiente ciclo.
 
 ## Cierre de cambios y worktrees
 

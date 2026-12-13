@@ -1,0 +1,34 @@
+# Control preventivo ligero del modelo de estados (PO, 2026-12-12).
+# Detecta issues sin exactamente una etiqueta `status:*` antes de que el
+# problema se reproduzca. Semilla de ejecución mínima, sólo REST con el token
+# nativo del repositorio: sin servicios, cuentas ni capacidad facturable.
+name: status-labels-guard
+
+on:
+  schedule:
+    - cron: "20 13 * * 1" # lunes 07:20 CDMX (13:20 UTC), fuera de la ventana de release
+  workflow_dispatch:
+
+permissions:
+  issues: read
+
+concurrency:
+  group: status-labels-guard
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Auditar etiquetas de estado (REST, fail-closed)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STORE_OS_REPO: ${{ github.repository }}
+        run: node scripts/issue-status.mjs audit --all
