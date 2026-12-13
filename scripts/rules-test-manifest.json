@@ -27,6 +27,11 @@
       "required": true
     },
     {
+      "file": "src/app/firebase/commercialDate.transaction.rules.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
       "file": "src/app/firebase/creditEditInvariants.emulator.test.ts",
       "runner": "firestore",
       "required": true

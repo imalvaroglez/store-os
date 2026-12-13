@@ -262,7 +262,14 @@ service cloud.firestore {
             ? data.get("pointRevision", -1) == get(ref).data.revision
             : data.get("pointRevision", 0) == 0);
       }
-      allow get: if canOperateStore(resource.data.storeId);
+      // #773 r2 (B5): editOrderCommercialDate probes the 12 deterministic
+      // close ids per period inside its transaction; in an OPEN period none of
+      // them exist, and a get of a missing doc evaluates the rule with
+      // resource == null — resource.data.storeId would then be an evaluation
+      // error and deny EVERYONE, making the edit permanently impossible in the
+      // exact case it must work (same null-safe pattern as profitDistributions
+      // and the authorizeMonthlyClose precedent: the first close was blocked).
+      allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
       // #202 r2: closes carry the money split (netCents/ferCents/…) — an
       // unfiltered LIST leaked them to any signed-up user (class #176).
       allow list: if canOperateStore(resource.data.storeId);
