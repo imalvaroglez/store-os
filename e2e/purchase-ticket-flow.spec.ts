@@ -17,8 +17,21 @@ test("seven tickets: capture, targeted errors, save/reopen, one scroll and recei
     category: "jewelry", cost: 10, quantityOnHand: 3, prices: { t_retail: 25 }, isPublic: true, status: "published", slug: "pieza-qa-ticket",
     createdAt: "2026-11-05T12:00:00Z", updatedAt: "2026-11-05T12:00:00Z",
   });
-  const detailUrl = `${FIRESTORE_REST}/publicProducts/store_joyeria__pieza-qa-ticket`;
-  expect((await fetch(detailUrl)).status).toBe(404);
+  const detailUrl = async () => {
+    const storeResponse = await fetch(`${FIRESTORE_REST}/publicStores/joyeria`);
+    if (storeResponse.status === 404) {
+      return `${FIRESTORE_REST}/publicProducts/store_joyeria__pieza-qa-ticket`;
+    }
+    expect(storeResponse.ok).toBe(true);
+    const store = await storeResponse.json();
+    const version = store.fields?.catalogVersion?.stringValue;
+    const id = version
+      ? `store_joyeria__pieza-qa-ticket__${version}`
+      : "store_joyeria__pieza-qa-ticket";
+    return `${FIRESTORE_REST}/publicProducts/${encodeURIComponent(id)}`;
+  };
+  const initialDetailUrl = await detailUrl();
+  expect((await fetch(initialDetailUrl)).status).toBe(404);
   const tickets = Array.from({ length: 7 }, (_, i) => ({ id: `qa-ticket-${i}`, folio: `QA-T-${i + 1}`, supplierName: `Proveedor QA ${i + 1}`, totalConfirmed: 50 }));
   const lines = tickets.flatMap((ticket, i) => Array.from({ length: 5 }, (_, j) => ({
     lineId: `qa-line-${i}-${j}`, ticketId: ticket.id, productId: "ticket_flow_product",
@@ -149,12 +162,13 @@ test("seven tickets: capture, targeted errors, save/reopen, one scroll and recei
   // exceptions fail immediately instead of being retried as absence.
   const PROJECTION_POLL_BUDGET = PUBLIC_PROJECTION_WAIT_BUDGET_MS;
   const pollProbe = { status: 0, checks: 0 };
+  const activeDetailUrl = await detailUrl();
   let projectionResponse: Response;
   try {
     projectionResponse = await waitForPublicProjectionResponse(
       async () => {
         pollProbe.checks += 1;
-        const response = await fetch(detailUrl);
+        const response = await fetch(activeDetailUrl);
         pollProbe.status = response.status;
         return response;
       },

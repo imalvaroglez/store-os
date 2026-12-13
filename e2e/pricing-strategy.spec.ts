@@ -271,6 +271,11 @@ test("recorrido completo: revisar y aplicar precios desde Estrategia, sin salir 
   expect(pricey.number("quantityOnHand")).toBe(1);
   expect(prices(other).t_iconic).toBe(60); // otra categoría: intacta
 
+  // #547: the public catalog publishes as a tiny versioned MANIFEST plus
+  // segment docs (publicCatalogSegments/{slug}__{version}__{index}); the old
+  // monolithic products field is gone. Read the manifest, then the segments
+  // it references, and find Alessandra there — same anonymous contract the
+  // storefront reader uses (loadPublicCatalogDoc).
   const publicResponse = await fetch(`${FIRESTORE_REST}/publicCatalogs/${STORE_ID}`, {
     headers: { Authorization: `Bearer ${auth.token}` },
   });
@@ -283,10 +288,24 @@ test("recorrido completo: revisar y aplicar precios desde Estrategia, sin salir 
     arrayValue?: { values?: FirestoreValue[] };
   };
   const publicFields = (await publicResponse.json() as { fields: Record<string, FirestoreValue> }).fields;
-  const publicProducts = publicFields.products?.arrayValue?.values ?? [];
-  const publicAlessandra = publicProducts
+  const manifestVersion = publicFields.version?.stringValue;
+  const segmentRefs = publicFields.segments?.arrayValue?.values ?? [];
+  // Without segments this store never republished after the apply: the
+  // manifest is the projection's contract, so its absence fails closed.
+  expect(manifestVersion).toBeTruthy();
+  expect(segmentRefs.length).toBeGreaterThan(0);
+  const segmentDocs = await Promise.all(segmentRefs.map(async (ref) => {
+    const response = await fetch(`${FIRESTORE_REST}/publicCatalogSegments/${ref.mapValue?.fields?.id?.stringValue}`, {
+      headers: { Authorization: `Bearer ${auth.token}` },
+    });
+    expect(response.ok).toBeTruthy();
+    return (await response.json() as { fields: Record<string, FirestoreValue> }).fields;
+  }));
+  const segmentProducts = segmentDocs.flatMap((fields) => fields.products?.arrayValue?.values ?? []);
+  const publicAlessandra = segmentProducts
     .map((value) => value.mapValue?.fields)
     .find((fields) => fields?.name?.stringValue === "Alessandra");
+  expect(publicAlessandra).toBeTruthy();
   const publicPrices = publicAlessandra?.prices?.mapValue?.fields;
   expect(Number(publicPrices?.t_retail?.integerValue ?? publicPrices?.t_retail?.doubleValue)).toBe(120);
   expect(Number(publicPrices?.t_girly?.integerValue ?? publicPrices?.t_girly?.doubleValue)).toBe(90);
