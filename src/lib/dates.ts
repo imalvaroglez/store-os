@@ -22,6 +22,20 @@ export function nowIso(): string {
   return new Date().toISOString();
 }
 
+/**
+ * #652: a YYYY-MM-DD string must be a REAL calendar date — a well-formed
+ * "2026-02-31" is not a valid economic date. Round-trips through the UTC
+ * constructor so timezone never shifts the day. (Firestore rules still
+ * enforce shape; this is the full-calendar client-side gate.)
+ */
+export function isValidCalendarDate(iso: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false;
+  const [year, month, day] = iso.split("-").map(Number);
+  if (month < 1 || month > 12 || day < 1) return false;
+  const daysInMonth = [31, (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return day <= daysInMonth[month - 1];
+}
+
 // Spanish-month date labels ("ago 19", "12 may 25") → ISO dates.
 // Single client-side authority: the parser only emits the raw label.
 // No Date.parse — Spanish month names are not reliably locale-parsed.
