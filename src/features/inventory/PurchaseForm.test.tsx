@@ -32,7 +32,7 @@ const { upsertPurchase, upsertProduct, receivePurchase, adjustReceivedPurchase, 
 
 vi.mock("../../app/StoreProvider", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../app/StoreProvider")>(),
-  useStore: () => ({ state, activeStore, upsertPurchase, upsertProduct, receivePurchase, adjustReceivedPurchase, classifyPurchasePayment, createDraftProductsForPurchase, cloud: true }),
+  useStore: () => ({ state, activeStore, upsertPurchase, upsertProduct, receivePurchase, adjustReceivedPurchase, classifyPurchasePayment, createDraftProductsForPurchase, authUser: { uid: "operator-1" }, cloud: true }),
 }));
 vi.mock("../../app/firebase/purchaseDocument", () => ({ openPurchasePdf }));
 
@@ -881,5 +881,80 @@ describe("#558 — forma de pago por ticket de surtido", () => {
     expect(await screen.findByText(/cambió en otra pestaña o dispositivo/i)).toBeTruthy();
     // La captura sobrevive: el selector conserva la elección hecha.
     expect((screen.getByLabelText(/Forma de pago/) as HTMLSelectElement).value).toBe("cash");
+  });
+});
+
+describe("#651 anomalous cost alerts (never block the value)", () => {
+  beforeEach(() => {
+    state.purchases = [{
+      id: "hist", storeId: "olivia", status: "received", date: "2026-11-01",
+      lines: [{ lineId: "h1", ticketId: "t", productId: "ring", name: "Anillo", quantity: 5, unitCost: 32 }],
+      createdAt: "", updatedAt: "",
+    } as Purchase];
+    (state.products[0] as { price?: number }).price = 9999;
+  });
+
+  function anomalous(): Purchase {
+    return {
+      ...purchase(),
+      lines: [{ lineId: "line", ticketId: "ticket:purchase", productId: "ring", name: "Anillo", quantity: 10, unitCost: 3200 }],
+      subtotal: 32000, totalConfirmed: 32000,
+      tickets: [{ id: "ticket:purchase", totalConfirmed: 32000 }],
+    };
+  }
+
+  it("alerts before receiving and preserves the exceptional value with a reason", async () => {
+    open(anomalous());
+    // Criterio 1: 10 unidades × 32 = 320 esperado; 3,200 por unidad dispara la alerta.
+    expect(await screen.findByText(/orden de magnitud/)).toBeInTheDocument();
+    expect(screen.getByText(/3,200/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Recibir mercancía/ }));
+    expect(await screen.findByText(/Confirma el motivo de cada costo excepcional/)).toBeInTheDocument();
+    expect(receivePurchase).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Motivo del costo excepcional"), { target: { value: "Lote premium del proveedor" } });
+    fireEvent.click(screen.getByRole("button", { name: /Confirmar costo excepcional/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Recibir mercancía/ }));
+    await waitFor(() => expect(receivePurchase).toHaveBeenCalled());
+    const saved = upsertPurchase.mock.calls[0][0] as Purchase;
+    expect(saved.costAnomalyConfirmations?.line).toMatchObject({
+      reason: "Lote premium del proveedor",
+      unitCost: 3200,
+      warnings: ["order_of_magnitude"],
+      // B1 (FI-F3): la autorización de una cifra anómala lleva responsable.
+      by: "operator-1",
+    });
+  });
+
+  it("only confirms PENDING anomalies and never overwrites an existing reason (UX-2)", async () => {
+    const withTwo = {
+      ...anomalous(),
+      lines: [
+        { lineId: "line", ticketId: "ticket:purchase", productId: "ring", name: "Anillo", quantity: 10, unitCost: 3200 },
+        { lineId: "line2", ticketId: "ticket:purchase", productId: "ring", name: "Anillo", quantity: 1, unitCost: 4000 },
+      ],
+      costAnomalyConfirmations: {
+        line: { reason: "Lote anterior", at: "2026-12-01T00:00:00Z", unitCost: 3200, warnings: ["order_of_magnitude" as const], by: "operator-0" },
+      },
+      subtotal: 36000, totalConfirmed: 36000,
+      tickets: [{ id: "ticket:purchase", totalConfirmed: 36000 }],
+    };
+    open(withTwo);
+    fireEvent.click(screen.getByRole("button", { name: /Recibir mercancía/ }));
+    expect(await screen.findByText(/Confirma el motivo de cada costo excepcional/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Motivo del costo excepcional"), { target: { value: "Escasez de proveedor" } });
+    fireEvent.click(screen.getByRole("button", { name: /Confirmar costo excepcional/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Recibir mercancía/ }));
+    await waitFor(() => expect(receivePurchase).toHaveBeenCalled());
+    const saved = upsertPurchase.mock.calls[0][0] as Purchase;
+    // La confirmación previa queda intacta (sin sobrescribir su motivo/actor).
+    expect(saved.costAnomalyConfirmations?.line).toMatchObject({ reason: "Lote anterior", by: "operator-0" });
+    expect(saved.costAnomalyConfirmations?.line2).toMatchObject({ reason: "Escasez de proveedor", by: "operator-1" });
+  });
+
+  it("receives a normal cost without any anomaly prompt", async () => {
+    open({ ...anomalous(), lines: [{ lineId: "line", ticketId: "ticket:purchase", productId: "ring", name: "Anillo", quantity: 10, unitCost: 32 }], subtotal: 320, totalConfirmed: 320, tickets: [{ id: "ticket:purchase", totalConfirmed: 320 }] });
+    expect(screen.queryByText(/Costos excepcionales por confirmar/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Recibir mercancía/ }));
+    await waitFor(() => expect(receivePurchase).toHaveBeenCalled());
   });
 });

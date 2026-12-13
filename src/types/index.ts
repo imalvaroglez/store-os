@@ -1,4 +1,5 @@
 import { moneyToCents } from "../lib/money";
+import type { CostAnomalyConfirmation } from "../features/inventory/costAnomaly";
 
 // Store OS data model. Verbatim from the product brief.
 // Code/types in English; UI labels in Spanish (Mexico).
@@ -1231,6 +1232,9 @@ export type Purchase = {
   tickets?: PurchaseTicket[];
   costingMethod?: "latest_purchase";
   costAllocations?: PurchaseCostAllocation[];
+  /** #651: per-line reason an anomalous (but legitimate) cost was accepted.
+   * Advisory evidence only — blocking validation lives in #764's rules. */
+  costAnomalyConfirmations?: Record<string, CostAnomalyConfirmation>;
   supplierId?: string;
   date: string; // purchase date (default today)
   // purchase-ux2: true while `date` came from an inferred PDF date label
