@@ -173,7 +173,10 @@ test("product save handles photo presence across simple/color and draft/publishe
 
     await page.getByRole("button", { name: "Guardar producto" }).click();
     if (scenario.saves) {
-      await expect(page.getByRole("heading", { name: "Agregar producto" })).toHaveCount(0, { timeout: 20_000 });
+      // Saving uploads each photo to the Storage emulator before closing the
+      // sheet; CI runners share CPU with vite + emulators + chromium, so the
+      // close signal can lag well past the default wait (observed >20s).
+      await expect(page.getByRole("heading", { name: "Agregar producto" })).toHaveCount(0, { timeout: 60_000 });
       await expect(page.getByText(name)).toBeVisible();
     } else {
       await expect(page.getByRole("alert")).toContainText("Para publicar, agrega una foto de portada.");
