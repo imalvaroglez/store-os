@@ -925,7 +925,18 @@ service cloud.firestore {
     // Keep the full client update policy in a helper so its expression count
     // stays below Firestore's per-rule evaluation limit.
     function validOrderNonIncidentUpdate(id, before, after) {
-      return orderFinancialEvidenceUnchanged(before, after)
+      // #773: the commercial date never moves silently — only with exactly
+      // one signed, consistent ledger append — and the ledger itself is
+      // verbatim-carried or appended, never rewritten. Top-level AND: the
+      // evidence-unchanged shortcut below must never bypass these guards.
+      return (!after.diff(before).affectedKeys()
+             .hasAny(['commercialDate'])
+            || validCommercialDateEdit(before, after))
+        && (!('commercialDateEdits' in before) && !('commercialDateEdits' in after)
+            || after.get('commercialDateEdits', [])
+                == before.get('commercialDateEdits', [])
+            || validCommercialDateEdit(before, after))
+        && (orderFinancialEvidenceUnchanged(before, after)
         || (
         // #380 prototype: saldo a favor moves ONLY through the trusted
         // applyCredit/releaseCredit callables. The Admin SDK bypasses rules
@@ -968,16 +979,6 @@ service cloud.firestore {
             || after.get('deliveries', [])
                 == before.get('deliveries', [])
             || validDeliveryAppend(id, before, after))
-        // #773: the commercial date never moves silently — only with exactly
-        // one signed, consistent ledger append — and the ledger itself is
-        // verbatim-carried or appended, never rewritten.
-        && (!after.diff(before).affectedKeys()
-             .hasAny(['commercialDate'])
-            || validCommercialDateEdit(before, after))
-        && (!('commercialDateEdits' in before) && !('commercialDateEdits' in after)
-            || after.get('commercialDateEdits', [])
-                == before.get('commercialDateEdits', [])
-            || validCommercialDateEdit(before, after))
         // #478: the installment reservation marker never changes once
         // present, and may only be BORN on money it can point to: a doc
         // that ALREADY carries received money (the legitimate edit path
@@ -1018,7 +1019,7 @@ service cloud.firestore {
                   // verdict.
                   || after.diff(before).affectedKeys()
                     .hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision']))))
-        );
+        ));
     }
     match /orders/{id} {
       allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
@@ -1042,7 +1043,7 @@ service cloud.firestore {
                 && request.resource.data.folioSeq
                   <= get(/databases/$(database)/documents/stores/$(request.resource.data.storeId)).data.get('orderFolioSeq', 1)
                 && request.resource.data.get('folioPrefix', '') is string
-                && request.resource.data.folioPrefix.matches('[A-Z0-9]{1,8}'))
+                && request.resource.data.folioPrefix.matches('[A-Z0-9]{1,8}')))
         // #773 (B2): the audited commercial-date ledger is born ONLY through
         // the editing transaction — a create arriving with a fabricated
         // history (forged `by`) or a malformed date (which would brick every
@@ -1050,7 +1051,7 @@ service cloud.firestore {
         && !request.resource.data.keys().hasAny(['commercialDateEdits'])
         && (!('commercialDate' in request.resource.data)
             || (request.resource.data.commercialDate is string
-                && request.resource.data.commercialDate.matches('^\\d{4}-\\d{2}-\\d{2}$'))));
+                && request.resource.data.commercialDate.matches('^\\d{4}-\\d{2}-\\d{2}$')));
       allow update: if canOperateStore(resource.data.storeId)
         && resource.data.storeId == request.resource.data.storeId
         // #772: the folio identity is stamped once at creation and is never

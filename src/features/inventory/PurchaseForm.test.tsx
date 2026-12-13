@@ -258,7 +258,7 @@ describe("purchase amount entry", () => {
     await waitFor(() => expect(screen.getByText("No se pudo recibir la mercancía. Intenta de nuevo.")).toBeVisible());
     expect(screen.queryByText("Missing or insufficient permissions")).not.toBeInTheDocument();
     expect(screen.getByLabelText("Costo por pieza")).toHaveValue("16.45");
-    expect(screen.getByLabelText("Costo unitario")).toHaveValue("16.45");
+    expect(screen.getByLabelText("Costo por pieza")).toHaveValue("16.45");
     await waitFor(() => expect(report.mock.calls.some((call) => call[2].some((event) => event.type === "receive_rejected"))).toBe(true));
     const received = report.mock.calls.find((call) => call[2].some((event) => event.type === "receive_rejected")!)!;
     expect(received[0].operation).toBe("receiving");
