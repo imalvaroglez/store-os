@@ -254,11 +254,75 @@ export function runOnce({ adapter, rest, queue, cache, max = 25 }) {
   return results;
 }
 
+/**
+ * Sincronización stateless (continuidad, PO 2026-12-13). Deriva el trabajo
+ * pendiente comparando las etiquetas canónicas (REST) con la columna de cada
+ * issue en el tablero (consulta específica por issue), sin depender de la
+ * cola local: tras una interrupción, agotamiento de cuota o pérdida del
+ * archivo de cola, `sync` reconstruye y aplica todo lo pendiente.
+ * `listIssues()` devuelve [{number, labels}] de las issues ABIERTAS.
+ */
+export function syncFromCanonical({ adapter, rest, cache, listIssues, max = 100 }) {
+  const results = { moved: [], skipped: [], exhausted: false, checked: 0 };
+  let resolved;
+  try {
+    resolved = resolveField(adapter, cache);
+  } catch (error) {
+    if (error instanceof RateLimitExhausted) return { ...results, exhausted: true };
+    throw error;
+  }
+  for (const issue of listIssues()) {
+    if (results.moved.length >= max) break;
+    const canonical = tryStatusFromLabels(issue.labels ?? rest.getIssueLabels(issue.number));
+    if (canonical === null) {
+      results.skipped.push({ issue: issue.number, reason: "sin estado canónico" });
+      continue;
+    }
+    const expected = STATUS_LABELS[canonical].column;
+    if (!expected) continue; // cancelado: sin columna canónica
+    let item;
+    try {
+      item = findItem(adapter, resolved, issue.number);
+    } catch (error) {
+      if (error instanceof RateLimitExhausted) { results.exhausted = true; break; }
+      throw error;
+    }
+    if (!item) {
+      results.skipped.push({ issue: issue.number, reason: "sin ítem en el tablero" });
+      continue;
+    }
+    if (item.column === expected) { results.checked += 1; continue; }
+    try {
+      moveItem(adapter, resolved, item.id, canonical);
+      const after = findItem(adapter, resolved, issue.number);
+      if (after?.column !== expected) throw new Error(`read-after-write falló en #${issue.number}`);
+    } catch (error) {
+      if (error instanceof RateLimitExhausted) { results.exhausted = true; break; }
+      throw error;
+    }
+    results.moved.push({ issue: issue.number, column: expected });
+  }
+  return results;
+}
+
+function listOpenIssues() {
+  const issues = [];
+  for (let page = 1; ; page += 1) {
+    const batch = JSON.parse(sh("gh", ["api", `repos/${REPO}/issues?state=open&per_page=100&page=${page}`]));
+    if (!batch.length) break;
+    for (const issue of batch) {
+      if (issue.pull_request) continue;
+      issues.push({ number: issue.number, labels: issue.labels.map((l) => l.name) });
+    }
+  }
+  return issues;
+}
+
 // ---- CLI -------------------------------------------------------------------
 
 function usage(code = 1) {
   process.stderr.write(
-    "uso: board-reconcile.mjs enqueue <n> --target <estado> --evidence \"...\" | run [--max n] | queue | divergences\n",
+    "uso: board-reconcile.mjs enqueue <n> --target <estado> --evidence \"...\" | run [--max n] | queue | divergences | sync [--max n]\n",
   );
   process.exit(code);
 }
@@ -318,6 +382,21 @@ try {
       console.error(`rate limit de GraphQL alcanzado; ${queue.pending.length} pendientes conservadas para la siguiente ejecución`);
     }
     console.log(`cola restante: ${queue.pending.length}`);
+  } else if (command === "sync") {
+    // Recuperación stateless: no depende de la cola local.
+    const cache = loadCache();
+    const results = syncFromCanonical({
+      adapter: realAdapter,
+      rest: restGh,
+      cache,
+      listIssues: listOpenIssues,
+      max: Number(opts.max || 100),
+    });
+    saveCache(cache);
+    for (const m of results.moved) console.log(`movida #${m.issue} → ${m.column}`);
+    for (const sk of results.skipped) console.log(`omitida #${sk.issue}: ${sk.reason ?? sk.canonical}`);
+    console.log(`ya sincronizadas: ${results.checked}`);
+    if (results.exhausted) console.error("rate limit de GraphQL alcanzado; la siguiente ejecución de sync reconvoca el pendiente (stateless)");
   } else if (command === "divergences") {
     // Comparación puntual: sólo las issues en cola, nunca un volcado completo.
     const cache = loadCache();

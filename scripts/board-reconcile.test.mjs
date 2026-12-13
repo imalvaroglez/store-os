@@ -12,7 +12,7 @@ import path from "node:path";
 const stateDir = mkdtempSync(path.join(tmpdir(), "board-reconcile-test-"));
 process.env.STORE_OS_STATE_DIR = stateDir;
 process.on("exit", () => rmSync(stateDir, { recursive: true, force: true }));
-const { enqueue, runOnce, RateLimitExhausted, runGraphql } = await import("./board-reconcile.mjs");
+const { enqueue, runOnce, syncFromCanonical, RateLimitExhausted, runGraphql } = await import("./board-reconcile.mjs");
 
 function fakeAdapters({ labelsByIssue, items, columns }) {
   const calls = [];
@@ -187,4 +187,57 @@ describe("runOnce", () => {
     const projectQueries = probe.calls.slice(callsBefore).filter((c) => c.query.includes("projectV2(number")).length;
     expect(projectQueries).toBe(0); // consultas incrementales, sin re-descubrir
   });
+
+
 });
+describe("syncFromCanonical (stateless)", () => {
+  it("deriva el trabajo de etiqueta↔columna sin cola local y corrige divergencias", () => {
+    const state = baseState();
+    state.labelsByIssue[632] = ["status:por-liberar", "fin:F3"]; // tablero: Testing → divergente
+    const { adapter, rest } = fakeAdapters(state);
+    const results = syncFromCanonical({
+      adapter, rest, cache: {},
+      listIssues: () => [{ number: 632, labels: state.labelsByIssue[632] }, { number: 806, labels: state.labelsByIssue[806] }],
+    });
+    expect(results.moved).toEqual([{ issue: 632, column: "Por liberar" }]);
+    expect(results.checked).toBe(1); // 806 ya sincronizada
+    expect(state.items[632].column).toBe("Por liberar");
+  });
+
+  it("se abstiene ante canónico desconocido y ante cancelado (sin columna)", () => {
+    const state = baseState();
+    state.labelsByIssue[632] = ["fin:F3"]; // sin estado
+    state.labelsByIssue[806] = ["status:cancelado"];
+    state.items[806].column = "Done";
+    const { adapter, rest } = fakeAdapters(state);
+    const results = syncFromCanonical({
+      adapter, rest, cache: {},
+      listIssues: () => [{ number: 632, labels: state.labelsByIssue[632] }, { number: 806, labels: state.labelsByIssue[806] }],
+    });
+    expect(results.moved).toEqual([]);
+    expect(results.skipped).toEqual([{ issue: 632, reason: "sin estado canónico" }]);
+    expect(state.items[806].column).toBe("Done"); // cancelado no se toca
+  });
+
+  it("recupera todo lo pendiente tras pérdida de la cola (stateless)", () => {
+    const state = baseState();
+    state.labelsByIssue[806] = ["status:por-liberar"]; // tablero Testing → divergente
+    const { adapter, rest } = fakeAdapters(state);
+    // sin cola alguna: el trabajo se deriva por completo del canónico
+    const results = syncFromCanonical({
+      adapter, rest, cache: {},
+      listIssues: () => [{ number: 632, labels: ["status:por-liberar"] }, { number: 806, labels: ["status:por-liberar"] }],
+    });
+    expect(results.moved).toHaveLength(2);
+  });
+
+  it("corta ordenadamente ante rate limit real y la siguiente ejecución reconvoca", () => {
+    const state = baseState();
+    const { adapter, rest, probe } = fakeAdapters(state);
+    probe.setBudget(0);
+    const results = syncFromCanonical({ adapter, rest, cache: {}, listIssues: () => [{ number: 632, labels: ["status:por-liberar"] }] });
+    expect(results.exhausted).toBe(true);
+    expect(results.moved).toEqual([]);
+  });
+});
+
