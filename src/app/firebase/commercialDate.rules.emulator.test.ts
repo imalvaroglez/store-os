@@ -18,6 +18,7 @@ let env: RulesTestEnvironment;
 const PROJ = FIREBASE_DEV_PROJECT_ID;
 
 beforeAll(async () => {
+  if (!process.env.FIRESTORE_EMULATOR_HOST) return;
   env = await initializeTestEnvironment({
     projectId: PROJ,
     firestore: { rules: readFileSync("firestore.rules", "utf8") },
@@ -48,7 +49,7 @@ async function memberDb() {
   return env.authenticatedContext("u2").firestore();
 }
 
-describe("#773 commercial date ledger (orders update rules)", () => {
+describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#773 commercial date ledger (orders update rules)", () => {
   it("a member CAN set the date at creation-style create (declaration)", async () => {
     const db = await memberDb();
     await assertSucceeds(setDoc(doc(db, "orders/o773-new"), { ...ORDER, id: "o773-new", commercialDate: "2026-12-10" }));
