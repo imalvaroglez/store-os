@@ -62,4 +62,18 @@ describe("#785 selección de variante para recibir", () => {
     const issues = purchaseReviewIssues(purchase({ lines: [{ ...line(10), variantId: "gold", variantSizeId: "size7" } as never] }), {}, [variantProduct]);
     expect(issues.some((issue) => issue.target === "variant:L1" || issue.target === "size:L1")).toBe(false);
   });
+
+  it("marca la variante obsoleta cuando el producto dejó de venderse por color", () => {
+    const plainProduct = {
+      id: "prod1", storeId: "s1", name: "Anillo Sol", category: "jewelry", isPublic: false,
+      createdAt: now, updatedAt: now, variants: [],
+    } as Product;
+    const issues = purchaseReviewIssues(purchase({ lines: [{ ...line(10), variantId: "gold" } as never] }), {}, [plainProduct]);
+
+    expect(issues).toContainEqual(expect.objectContaining({
+      target: "variant:L1",
+      message: expect.stringContaining("Anillo Sol: el producto ya no se vende por color"),
+    }));
+    expect(issues.find((issue) => issue.target === "variant:L1")?.message).toMatch(/vuelve a vincular el producto/i);
+  });
 });
