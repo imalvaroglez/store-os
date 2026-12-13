@@ -602,7 +602,11 @@ test("#806 repeated order-list hydration keeps each payment total with its sourc
     await expect(targetHeading).toBeVisible();
     const targetCard = targetHeading.locator("xpath=ancestor::div[contains(@class, 'bg-surface')][1]");
     const neighborCard = neighborHeading.locator("xpath=ancestor::div[contains(@class, 'bg-surface')][1]");
-    await expect(neighborCard.getByText("$500.00", { exact: true })).toHaveCount(2);
+    // Tren 13-dic (#689/#742 × #806): la tarjeta cancelada aprobada muestra
+    // Total + Total recibido + Por devolver — el vecino pagado suma $500.00
+    // tres veces. La intención del guard (aislamiento por hidratación entre
+    // tarjetas) se conserva: el objetivo jamás muestra el $500 del vecino.
+    await expect(neighborCard.getByText("$500.00", { exact: true })).toHaveCount(3);
     await expect(targetCard.getByText("$300.00", { exact: true })).toBeVisible();
     await expect(targetCard.getByText("$600.00", { exact: true })).toBeVisible();
     await expect(targetCard.getByText("$500.00", { exact: true })).toHaveCount(0);
