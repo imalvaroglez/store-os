@@ -138,7 +138,12 @@ test("product save handles photo presence across simple/color and draft/publishe
 
     if (scenario.status === "published") {
       await page.getByRole("checkbox").first().check();
-      await page.getByLabel(/público/).first().fill("100");
+      const publicPrices = page.getByLabel(/público/);
+      const publicPriceCount = scenario.kind === "color" ? 2 : 1;
+      await expect(publicPrices).toHaveCount(publicPriceCount);
+      for (let index = 0; index < publicPriceCount; index += 1) {
+        await publicPrices.nth(index).fill("100");
+      }
     }
 
     if (scenario.photo) {
@@ -157,11 +162,13 @@ test("product save handles photo presence across simple/color and draft/publishe
         });
       });
       const photoInputs = page.locator('input[type="file"]');
-      const inputIndex = scenario.kind === "color" ? 1 : 0;
-      await photoInputs.nth(inputIndex).setInputFiles({
-        name: "producto.png", mimeType: "image/png", buffer: Buffer.from(encoded, "base64"),
-      });
-      await expect(page.locator('img[src^="blob:"]')).toBeVisible();
+      const inputIndices = scenario.kind === "color" ? [1, 2] : [0];
+      for (const inputIndex of inputIndices) {
+        await photoInputs.nth(inputIndex).setInputFiles({
+          name: "producto.png", mimeType: "image/png", buffer: Buffer.from(encoded, "base64"),
+        });
+      }
+      await expect(page.locator('img[src^="blob:"]').first()).toBeVisible();
     }
 
     await page.getByRole("button", { name: "Guardar producto" }).click();
