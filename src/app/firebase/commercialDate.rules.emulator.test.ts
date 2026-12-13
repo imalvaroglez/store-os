@@ -112,6 +112,38 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#773 commercial date ledg
     }));
   });
 
+  it("B2: REJECTS a create arriving with a fabricated ledger", async () => {
+    const db = await memberDb();
+    await assertFails(setDoc(doc(db, "orders/o773-fake"), { ...ORDER, id: "o773-fake",
+      commercialDate: "2026-12-11",
+      commercialDateEdits: [{ from: null, to: "2026-12-11", reason: "Historia fabricada", by: "u1", at: "2026-12-12T00:00:00.000Z" }],
+    }));
+  });
+
+  it("B2: REJECTS a create with a malformed commercialDate (would brick future edits)", async () => {
+    const db = await memberDb();
+    await assertFails(setDoc(doc(db, "orders/o773-bad"), { ...ORDER, id: "o773-bad", commercialDate: "10-dic-2026" }));
+  });
+
+  it("B2: ACCEPTS a create declaring a well-formed commercialDate (no ledger)", async () => {
+    const db = await memberDb();
+    await assertSucceeds(setDoc(doc(db, "orders/o773-ok"), { ...ORDER, id: "o773-ok", commercialDate: "2026-12-10" }));
+  });
+
+  it("B3: REJECTS an append whose prefix was tampered", async () => {
+    const db = await memberDb();
+    const first = [{ from: null, to: "2026-12-11", reason: "Motivo válido", by: "u2", at: "2026-12-12T00:00:00.000Z" }];
+    await assertSucceeds(updateDoc(doc(db, "orders/o773"), { commercialDate: "2026-12-11", commercialDateEdits: first }));
+    // Append + rewrite of the first entry's motive: hasAll(prev) denies it.
+    await assertFails(updateDoc(doc(db, "orders/o773"), {
+      commercialDate: "2026-12-12",
+      commercialDateEdits: [
+        { from: null, to: "2026-12-11", reason: "Motivo REESCRITO", by: "u2", at: "2026-12-12T00:00:00.000Z" },
+        { from: "2026-12-11", to: "2026-12-12", reason: "Corrección adicional", by: "u2", at: "2026-12-13T00:00:00.000Z" },
+      ],
+    }));
+  });
+
   it("an ordinary save carrying the trail verbatim still works", async () => {
     const db = await memberDb();
     const first = [{ from: null, to: "2026-12-11", reason: "Motivo válido", by: "u2", at: "2026-12-12T00:00:00.000Z" }];

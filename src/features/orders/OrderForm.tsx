@@ -207,7 +207,7 @@ export function OrderForm({
   );
   const [promisedDate, setPromisedDate] = useState(restoredDraft?.promisedDate ?? order.promisedDate ?? "");
   // #773: declared once at creation (the field renders only for new orders).
-  const [commercialDate, setCommercialDate] = useState("");
+  const [commercialDate, setCommercialDate] = useState(restoredDraft?.commercialDate ?? "");
   const [orderStatus, setOrderStatus] = useState<OrderStatus>(
     restoredDraft?.orderStatus ?? effectiveOrderStatus(order)
   );

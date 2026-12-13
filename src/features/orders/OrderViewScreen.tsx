@@ -37,7 +37,7 @@ export function OrderViewScreen({ orderId }: { orderId: string }) {
     <Screen>
       <ScreenHeader
         title={`Pedido ${orderReference(order.id)}`}
-        subtitle="Consulta — tocar para revisar, sin editar"
+        subtitle="Consulta — el pedido se edita con Editar pedido; la fecha comercial, desde su tarjeta"
         action={(
           <div className="flex flex-wrap items-center justify-end gap-2">
             <Button variant="ghost" onClick={() => navigate(returnPath ?? "/")}>

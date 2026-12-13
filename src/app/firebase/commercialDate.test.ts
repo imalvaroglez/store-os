@@ -3,20 +3,15 @@ import type { AppUser } from "./auth";
 import type { Order } from "../../types";
 
 const tx = vi.hoisted(() => ({ get: vi.fn(), update: vi.fn() }));
-const getDoc = vi.hoisted(() => vi.fn());
-type FakeSnap = { metadata: { hasPendingWrites: boolean }; docs: Array<{ data: () => unknown }> };
-const getDocs = vi.hoisted(() => vi.fn(async (): Promise<FakeSnap> => ({ metadata: { hasPendingWrites: false }, docs: [] })));
+const runTransaction = vi.hoisted(() => vi.fn());
 vi.mock("./config", () => ({ getFirebase: () => ({ db: {} }) }));
 vi.mock("firebase/firestore", async (original) => ({
   ...await original<typeof import("firebase/firestore")>(),
-  doc: vi.fn(() => ({})),
+  doc: vi.fn((_db: unknown, ...parts: string[]) => ({ __ref: parts.join("/") })),
   collection: vi.fn(() => ({})),
-  query: vi.fn(() => ({})),
+  query: vi.fn((...parts: unknown[]) => parts),
   where: vi.fn(() => ({})),
-  getDoc: (a: unknown) => getDoc(a),
-  getDocs: () => getDocs(),
-  getDocsFromServer: () => getDocs(),
-  runTransaction: vi.fn((_db, run) => run(tx)),
+  runTransaction: (_db: unknown, run: (tx: unknown) => unknown) => runTransaction(_db, run),
 }));
 import { editOrderCommercialDate } from "./firestoreData";
 
@@ -30,45 +25,66 @@ const order: Order = {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  getDocs.mockResolvedValue({ metadata: { hasPendingWrites: false }, docs: [] });
+  // Default: order exists inside the tx, no closes. The order ref ends with
+  // "orders/o773"; close refs end with "closes/<id>".
+  tx.get.mockImplementation(async (ref: unknown) => {
+    const path = (ref as { __ref: string }).__ref;
+    if (path?.startsWith("closes/")) return { exists: () => false, data: () => undefined };
+    return { exists: () => true, data: () => order };
+  });
+  runTransaction.mockImplementation((_db, run) => run(tx));
 });
 
-describe("editOrderCommercialDate (#773)", () => {
-  it("appends the signed entry and writes exactly the audited fields", async () => {
-    getDoc.mockResolvedValue({ exists: () => true, data: () => order });
-    tx.get.mockResolvedValue({ exists: () => true, data: () => ({ ...order, commercialDate: "2026-12-10" }) });
+function withCloses(closedPeriods: string[]) {
+  tx.get.mockImplementation(async (ref: unknown) => {
+    const path = (ref as { __ref: string }).__ref;
+    if (path?.startsWith("closes/")) {
+      const closed = closedPeriods.some((period) => path.includes(`__${period}__`));
+      return { exists: () => closed, data: () => undefined };
+    }
+    return { exists: () => true, data: () => order };
+  });
+}
+
+describe("editOrderCommercialDate (#773 devolución B1/B4)", () => {
+  it("appends the signed entry, bumps revision and writes exactly the audited fields", async () => {
     const edited = await editOrderCommercialDate(user, "o773", "2026-12-11", "Captura tardía");
     expect(edited.commercialDate).toBe("2026-12-11");
     expect(edited.commercialDateEdits).toEqual([
-      { from: "2026-12-10", to: "2026-12-11", reason: "Captura tardía", by: "u2", at: expect.any(String) },
+      { from: null, to: "2026-12-11", reason: "Captura tardía", by: "u2", at: expect.any(String) },
     ]);
-    expect(tx.update.mock.calls[0][1]).toEqual({
+    // B4: the canonical doc must win reconcileOrderPayments.
+    expect(edited.revision).toBe(1);
+    expect(edited.lastMutationId).toMatch(/^commercial-date-/);
+    expect(tx.update.mock.calls[0][1]).toMatchObject({
       commercialDate: "2026-12-11",
       commercialDateEdits: edited.commercialDateEdits,
+      revision: 1,
+      lastMutationId: expect.any(String),
       updatedAt: expect.any(String),
     });
     // No money/evidence field is touched by the edit.
-    expect(Object.keys(tx.update.mock.calls[0][1]).sort()).toEqual(["commercialDate", "commercialDateEdits", "updatedAt"]);
+    expect(Object.keys(tx.update.mock.calls[0][1]).sort())
+      .toEqual(["commercialDate", "commercialDateEdits", "lastMutationId", "revision", "updatedAt"]);
   });
 
-  it("refuses fail-closed when the NEW period has an authorized close", async () => {
-    getDoc.mockResolvedValue({ exists: () => true, data: () => order });
-    getDocs.mockResolvedValue({
-      metadata: { hasPendingWrites: false },
-      docs: [{ data: () => ({ storeId: "s1", period: "2026-11", version: 1 }) }],
-    });
+  it("B1: refuses fail-closed when the NEW period has an authorized close read INSIDE the transaction", async () => {
+    withCloses(["2026-11"]);
     await expect(editOrderCommercialDate(user, "o773", "2026-11-20", "Motivo")).rejects.toMatchObject({
       name: "CommercialDatePeriodClosed",
     });
     expect(tx.update).not.toHaveBeenCalled();
   });
 
-  it("refuses fail-closed when the OLD period has an authorized close", async () => {
-    getDoc.mockResolvedValue({ exists: () => true, data: () => ({ ...order, commercialDate: "2026-11-15" }) });
-    getDocs.mockImplementation(async () => ({
-      metadata: { hasPendingWrites: false },
-      docs: [{ data: () => ({ storeId: "s1", period: "2026-11", version: 1 }) }],
-    }));
+  it("B1: refuses fail-closed when the OLD period has an authorized close (fresh in-tx read)", async () => {
+    tx.get.mockImplementation(async (ref: unknown) => {
+      const path = (ref as { __ref: string }).__ref;
+      if (path?.startsWith("closes/")) {
+        const closed = path.includes("__2026-11__");
+        return { exists: () => closed, data: () => undefined };
+      }
+      return { exists: () => true, data: () => ({ ...order, commercialDate: "2026-11-15" }) };
+    });
     await expect(editOrderCommercialDate(user, "o773", "2026-12-11", "Motivo")).rejects.toMatchObject({
       name: "CommercialDatePeriodClosed",
     });
@@ -76,15 +92,30 @@ describe("editOrderCommercialDate (#773)", () => {
   });
 
   it("surfaces the helper's validation (invalid date / empty motive)", async () => {
-    getDoc.mockResolvedValue({ exists: () => true, data: () => order });
-    tx.get.mockResolvedValue({ exists: () => true, data: () => order });
     await expect(editOrderCommercialDate(user, "o773", "2026-02-31", "Motivo")).rejects.toThrow();
     await expect(editOrderCommercialDate(user, "o773", "2026-12-11", "  ")).rejects.toThrow();
   });
 
   it("a missing order refuses before any write", async () => {
-    getDoc.mockResolvedValue({ exists: () => false, data: () => undefined });
+    tx.get.mockImplementation(async (ref: unknown) => {
+      const path = (ref as { __ref: string }).__ref;
+      if (path?.startsWith("closes/")) return { exists: () => false, data: () => undefined };
+      return { exists: () => false, data: () => undefined };
+    });
     await expect(editOrderCommercialDate(user, "missing", "2026-12-11", "Motivo")).rejects.toThrow();
     expect(tx.update).not.toHaveBeenCalled();
+  });
+
+  it("B4: the edited order wins reconcileOrderPayments against the stale in-memory copy", async () => {
+    // The canonical write carries revision = previous + 1, so the strict
+    // greater-than comparison in reconcileOrderPayments adopts it without a
+    // reload — the forbidden outcome (stale card until refresh / "equal"
+    // retry error) is unreachable.
+    const { reconcileOrderPayments } = await import("../../features/orders/payments");
+    const stale: Order = { ...order, revision: 0 } as Order;
+    const edited = await editOrderCommercialDate(user, "o773", "2026-12-11", "Captura tardía");
+    const reconciled = reconcileOrderPayments(stale, edited);
+    expect(reconciled.commercialDate).toBe("2026-12-11");
+    expect(reconciled.commercialDateEdits).toEqual(edited.commercialDateEdits);
   });
 });

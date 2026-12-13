@@ -271,6 +271,7 @@ function isWellFormedSaleExpense(entry: unknown): entry is OrderSaleExpense {
 export function isValidCommercialDate(value: unknown): value is string {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const [y, m, d] = value.split("-").map(Number);
+  if (y < 2020 || y > 2035) return false; // same horizon as deliveries (#333).
   const utc = new Date(Date.UTC(y, m - 1, d));
   return utc.getUTCFullYear() === y && utc.getUTCMonth() === m - 1 && utc.getUTCDate() === d;
 }

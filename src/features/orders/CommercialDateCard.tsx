@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Button, Card, Dialog, TextField } from "../../design-system";
 import { useStore } from "../../app/StoreProvider";
+import { formatDate } from "../../lib/dates";
 import type { Order } from "../../types";
 
 // #773 — the order's COMMERCIAL date: declared at creation (OrderForm) or
@@ -10,7 +11,7 @@ import type { Order } from "../../types";
 // date) already has an authorized close — corrections after a close go through
 // the versioned adjustment path (#202), never this card.
 export function CommercialDateCard({ order }: { order: Order }) {
-  const { editCommercialDate } = useStore();
+  const { editCommercialDate, authUser } = useStore();
   const [open, setOpen] = useState(false);
   const [date, setDate] = useState(order.commercialDate ?? "");
   const [reason, setReason] = useState("");
@@ -26,6 +27,12 @@ export function CommercialDateCard({ order }: { order: Order }) {
 
   async function save() {
     if (saving) return;
+    // Pre-check the operator context: a signed-out user would otherwise hit
+    // a raw English permission error from the SDK — refuse in Spanish.
+    if (!authUser) {
+      setError("Inicia sesión para corregir la fecha comercial.");
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
@@ -47,7 +54,7 @@ export function CommercialDateCard({ order }: { order: Order }) {
           <p className="text-sm font-medium">Fecha comercial</p>
           <p className="text-sm text-on-surface-soft">
             {order.commercialDate
-              ? order.commercialDate
+              ? formatDate(order.commercialDate)
               : "Sin declarar (la creación técnica no se sustituye)"}
           </p>
         </div>
@@ -56,12 +63,12 @@ export function CommercialDateCard({ order }: { order: Order }) {
         </Button>
       </div>
       {history.length > 0 && (
-        <div className="mt-3 border-t border-outline-variant pt-3">
+        <div className="mt-3 border-t border-edge pt-3">
           <p className="text-xs font-medium text-on-surface-soft">Historial de correcciones</p>
           <ul className="mt-1 space-y-1">
             {history.map((edit, index) => (
               <li key={`${edit.at}-${index}`} className="text-xs text-on-surface-soft">
-                {edit.from ?? "sin fecha"} → {edit.to} · {edit.reason} · {edit.at.slice(0, 10)}
+                {formatDate(edit.from ?? undefined) || "sin fecha"} → {formatDate(edit.to)} · {edit.reason} · {formatDate(edit.at)}
               </li>
             ))}
           </ul>

@@ -715,7 +715,11 @@ service cloud.firestore {
       let next = after.get('commercialDateEdits', []);
       let entry = next.size() > 0 ? next[next.size() - 1] : {};
       let to = after.get('commercialDate', '');
-      return next is list && prev is list && next.size() == prev.size() + 1
+      // #773 (B3, devolución Testing): append-ONLY — the previous entries
+      // travel verbatim (same discipline as validDeliveryAppend); rewriting
+      // an earlier entry while appending a valid one is denied.
+      return next is list && prev is list && next.hasAll(prev)
+        && next.size() == prev.size() + 1
         && to is string && to.matches('^\\d{4}-\\d{2}-\\d{2}$')
         && entry.get('from', null) == before.get('commercialDate', null)
         && entry.get('to', '') == to
@@ -799,7 +803,15 @@ service cloud.firestore {
         // #380 (revisión r2, CRÍTICO): a fabricated create must not arrive
         // with credit either — cancellation would launder it into real,
         // spendable saldo a favor. Same deny-list discipline as money.
-        && !request.resource.data.keys().hasAny(['creditAppliedCents', 'creditConsumedCents', 'creditLedger']);
+        && !request.resource.data.keys().hasAny(['creditAppliedCents', 'creditConsumedCents', 'creditLedger'])
+        // #773 (B2, devolución Testing): the audited commercial-date ledger
+        // is born ONLY through the editing transaction — a create arriving
+        // with a fabricated history (forged `by`) or a malformed date (which
+        // would brick every future edit) is denied.
+        && !request.resource.data.keys().hasAny(['commercialDateEdits'])
+        && (!('commercialDate' in request.resource.data)
+            || (request.resource.data.commercialDate is string
+                && request.resource.data.commercialDate.matches('^\\d{4}-\\d{2}-\\d{2}$')));
       allow update: if canOperateStore(resource.data.storeId)
         && canOperateStore(request.resource.data.storeId)
         && resource.data.storeId == request.resource.data.storeId

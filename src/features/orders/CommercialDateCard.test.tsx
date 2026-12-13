@@ -10,8 +10,9 @@ import type { Order } from "../../types";
 // renders the append-only history.
 
 const editCommercialDate = vi.fn();
+let mockUser: { uid: string; email: string | null; role: "super_admin" | "member" } | null = { uid: "u2", email: "op@example.com", role: "member" };
 vi.mock("../../app/StoreProvider", () => ({
-  useStore: () => ({ editCommercialDate }),
+  useStore: () => ({ editCommercialDate, authUser: mockUser }),
 }));
 
 const order: Order = {
@@ -30,7 +31,7 @@ function renderCard(overrides: Partial<Order> = {}) {
   return render(<ToastProvider><CommercialDateCard order={{ ...order, ...overrides }} /></ToastProvider>);
 }
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => { vi.clearAllMocks(); mockUser = { uid: "u2", email: "op@example.com", role: "member" }; });
 
 describe("#773 CommercialDateCard", () => {
   it("shows the declared date and the audit history", () => {
@@ -38,8 +39,9 @@ describe("#773 CommercialDateCard", () => {
       commercialDate: "2026-12-10",
       commercialDateEdits: [{ from: null, to: "2026-12-10", reason: "Captura tardía", by: "u2", at: "2026-12-11T00:00:00.000Z" }],
     });
-    expect(screen.getByText("2026-12-10")).toBeTruthy();
-    expect(screen.getByText(/sin fecha → 2026-12-10 · Captura tardía/)).toBeTruthy();
+    // es-MX formatting, never raw ISO.
+    expect(screen.getAllByText(/10 dic.*2026/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/sin fecha → .* · Captura tardía/)).toBeTruthy();
   });
 
   it("an undeclared date is explicit, never substituted", () => {
@@ -56,6 +58,17 @@ describe("#773 CommercialDateCard", () => {
     fireEvent.change(screen.getByLabelText(/Motivo de la corrección/), { target: { value: "Se capturó dos días después" } });
     fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
     await waitFor(() => expect(editCommercialDate).toHaveBeenCalledWith(expect.objectContaining({ id: "o773" }), "2026-12-12", "Se capturó dos días después"));
+  });
+
+  it("refuses in Spanish when there is no session instead of a raw SDK error", async () => {
+    mockUser = null;
+    renderCard();
+    fireEvent.click(screen.getByRole("button", { name: "Declarar fecha" }));
+    fireEvent.change(screen.getByLabelText("Fecha comercial"), { target: { value: "2026-11-20" } });
+    fireEvent.change(screen.getByLabelText(/Motivo de la corrección/), { target: { value: "Motivo válido" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Inicia sesión"));
+    expect(editCommercialDate).not.toHaveBeenCalled();
   });
 
   it("surfaces the fail-closed period refusal verbatim", async () => {
