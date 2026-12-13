@@ -12,7 +12,7 @@ import {
 } from "../../design-system";
 import { todayIso } from "../../lib/dates";
 import { isValidInheritedDepositDate, paymentOperationErrorMessage, todayIsoMexicoCity } from "./payments";
-import { creditFieldCents, effectiveOrderStatus, orderReference } from "../../lib/orders";
+import { creditFieldCents, effectiveOrderStatus, orderFolioLabel, orderFolioLabelById } from "../../lib/orders";
 import { uid } from "../../lib/ids";
 import { formatMoneyExact, moneyToCents, parseAmount, sanitizeMoneyInput } from "../../lib/money";
 import { navigate } from "../../lib/router";
@@ -319,7 +319,7 @@ export function OrderPaymentsSheet({
         setAdjustOpen(false);
         onClose();
       }}
-      title={`Cobros del pedido #${orderReference(order.id)} · ${customerName}`}
+      title={`Cobros del pedido #${orderFolioLabel(order)} · ${customerName}`}
     >
       <div className="space-y-4">
         <p className="text-sm text-on-surface-soft" data-order-context>
@@ -373,7 +373,7 @@ export function OrderPaymentsSheet({
                 {(order.creditLedger ?? []).filter((entry) => entry.kind === "application").map((entry) => (
                   <li key={entry.id}>
                     <Money exact amount={entry.amountCents / 100} /> del pedido{" "}
-                    {orderReference(entry.fromOrderId)} · {new Date(entry.at).toLocaleDateString("es-MX")}
+                    {orderFolioLabelById(state.orders, entry.fromOrderId)} · {new Date(entry.at).toLocaleDateString("es-MX")}
                   </li>
                 ))}
               </ul>

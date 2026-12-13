@@ -22,7 +22,7 @@ import { combinationSku, isVariantProduct, variantHasSizes, variantStock } from 
 import { lineNeedsSize, lineSoldWithoutSize } from "../../lib/inventory";
 import { variantEffectivePrice } from "../../lib/variantPrice";
 import { formatMoney, moneyToCents, parseAmount, sanitizeDecimalInput, sanitizeIntegerInput } from "../../lib/money";
-import { effectiveOrderStatus, orderItems, orderReference, orderTotals, paymentStatusForOrder, tierWarning } from "../../lib/orders";
+import { effectiveOrderStatus, orderFolioLabel, orderItems, orderTotals, paymentStatusForOrder, tierWarning } from "../../lib/orders";
 import { attributeProjectedShortageToLines, orderWillHoldPieces, stockDimensionKey } from "../../lib/inventory";
 import { formatOrderUnitPrice, orderAmountCents } from "../../lib/orderMoney";
 import { itemsProfitBreakdown } from "../../lib/saleProfit";
@@ -1622,7 +1622,7 @@ export function OrderForm({
                   : "Tu captura parte de una revisión anterior; esta es la versión vigente del pedido. Tu captura sigue abierta en el formulario."}
             </p>
             <p className="text-sm text-on-surface-soft">
-              {orderReference(savedVersion.order.id)} · {savedVersion.order.customerName ?? savedVersion.order.customerId ?? "clienta"} ·{" "}
+              {orderFolioLabel(savedVersion.order)} · {savedVersion.order.customerName ?? savedVersion.order.customerId ?? "clienta"} ·{" "}
               {ORDER_STATUS_LABELS[effectiveOrderStatus(savedVersion.order)] ?? effectiveOrderStatus(savedVersion.order)} · revisión{" "}
               {savedVersion.order.revision ?? 0}
             </p>

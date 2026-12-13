@@ -4,7 +4,7 @@ import { useStore } from "../../app/StoreProvider";
 import { navigate } from "../../lib/router";
 import { setReturnOrigin, takeReturnOrigin } from "../../lib/returnOrigin";
 import { OrderCard } from "./OrderCard";
-import { orderReference } from "../../lib/orders";
+import { orderFolioLabel } from "../../lib/orders";
 
 // #668 — the consultation view: touching an Inicio card OPENS the exact
 // order without editing anything. Reading never writes: this screen renders
@@ -35,7 +35,7 @@ export function OrderViewScreen({ orderId }: { orderId: string }) {
   return (
     <Screen>
       <ScreenHeader
-        title={`Pedido ${orderReference(order.id)}`}
+        title={`Pedido ${orderFolioLabel(order)}`}
         subtitle="Consulta — tocar para revisar, sin editar"
         action={(
           <div className="flex flex-wrap items-center justify-end gap-2">
