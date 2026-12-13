@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useStore, newOrder } from "../../app/StoreProvider";
 import { Button, EmptyState, Screen, ScreenHeader } from "../../design-system";
 import { navigate } from "../../lib/router";
-import { takeReturnOrigin } from "../../lib/returnOrigin";
+import { useReturnOrigin } from "../../lib/returnOrigin";
 import { useRoute } from "../../app/router";
 import { OrderForm } from "./OrderForm";
 
@@ -15,7 +15,12 @@ export function OrderEditorScreen() {
   // "Comprometido" breakdown) returns THERE — same list state, same scroll —
   // instead of stranding the operator in the orders list. Consumed once on
   // mount so every exit of this visit uses the same target.
-  const [returnTo] = useState(() => (sub === "nuevo" ? undefined : takeReturnOrigin(sub)));
+  const returnTo = useReturnOrigin(sub === "nuevo" ? undefined : sub);
+  function returnFromEditor() {
+    if (returnTo === "/productos/cierre") navigate(returnTo);
+    else if (returnTo) window.history.back();
+    else navigate("/pedidos");
+  }
 
   if (!activeStore) return null;
   const order = sub === "nuevo"
@@ -46,11 +51,10 @@ export function OrderEditorScreen() {
               // catalog's exact scroll position natively (the in-app restore
               // could not survive the route-change scroll reset poisoning the
               // saved value at unmount; native restoration does, 10/10).
-              if (returnTo) window.history.back();
-              else navigate("/pedidos");
+              returnFromEditor();
             }}
           >
-            {returnTo === "/productos"
+            {returnTo === "/productos/cierre" ? "← Cierre mensual" : returnTo === "/productos"
                 ? "← Productos"
                 : returnTo === "/"
                   ? "← Inicio"
@@ -75,8 +79,8 @@ export function OrderEditorScreen() {
             key={`${draftOwnerId}::${activeStore.id}::${sub}`}
             order={order}
             isNew={sub === "nuevo"}
-            onDone={() => { if (returnTo) window.history.back(); else navigate("/pedidos"); }}
-            onCancel={() => { if (returnTo) window.history.back(); else navigate("/pedidos"); }}
+            onDone={returnFromEditor}
+            onCancel={returnFromEditor}
           />
         </div>
       )}
