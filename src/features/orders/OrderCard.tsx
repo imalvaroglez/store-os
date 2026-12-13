@@ -78,10 +78,13 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
   const customer = state.customers.find((c) => c.id === order.customerId && c.storeId === order.storeId);
   // #563: does this order already have packaging records to consult? (A
   // converted order keeps the button ONLY in that case.)
-  const orderHasPackagingRecords = (state.expenses ?? []).some(
-    (expense) => expense.storeId === order.storeId && expense.supply
-      && (expense.supply.consumptions ?? []).some((consumption) => consumption.orderId === order.id)
+  const consumptions = (state.expenses ?? []).flatMap((expense) =>
+    expense.storeId === order.storeId
+      ? (expense.supply?.consumptions ?? []).filter((entry) => entry.orderId === order.id)
+        .map((entry) => ({ expenseId: expense.id, id: entry.id }))
+      : []
   );
+  const orderHasPackagingRecords = consumptions.length > 0;
   // #427 — preparation view: what this order's packaging still needs, derived
   // from the same consumption evidence the sheet uses. Planning estimates only;
   // the real charge is the consumption transaction's supplyChargeCents.
@@ -96,7 +99,13 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
   const creditOrigins = appliedCreditOrigins(order, state.orders);
   const paymentStatus = paymentStatusForOrder(order);
   const status = effectiveOrderStatus(order);
-  const prepPending = !isConverted && status !== "cancelled"
+  const pendingMaterials = prepView.lines.filter((line) => line.pendingUnits > 0);
+  const supplyCharges = (order.saleExpenses ?? []).filter((charge) => charge.supplyConsumptionId);
+  const chargesComplete = supplyCharges.length === consumptions.length && consumptions.every((entry) =>
+    supplyCharges.some((charge) => charge.expenseId === entry.expenseId && charge.supplyConsumptionId === entry.id &&
+      Number.isSafeInteger(charge.amountCents)));
+  const actualCents = supplyCharges.reduce((sum, charge) => sum + charge.amountCents, 0);
+  const prepPending = !isConverted && status !== "cancelled" && status !== "delivered"
     && (prepView.status === "pending" || prepView.status === "partial");
   const verb = nextActionVerb(status);
   // #165/#168 read model for plan orders: Recibido/Saldo come from the order
@@ -328,7 +337,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
             : " de otro pedido de la clienta."}
         </p>
       )}
-      {profitView && profitView.profitCents != null && (
+      {chargesComplete && profitView && profitView.profitCents != null && (
         <p className="text-xs text-ink-soft mt-2">
           Ganancia estimada: <Money exact className={profitView.profitCents < 0 ? "text-danger" : ""} amount={profitView.profitCents / 100} />
           {" "}· costo de compra <Money exact amount={profitView.acquisitionCents / 100} />
@@ -345,7 +354,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
       {/* #427 — the preparation lives with the order: pending materials with
           planning estimate, so consuming them is one visible step Fer cannot
           forget. Estimates are plan-only; the real charge is the consumption. */}
-      {!isConverted && status !== "cancelled" && prepView.lines.length > 0 && (
+      {!isConverted && status !== "cancelled" && status !== "delivered" && prepView.lines.length > 0 && (
         <div className="mt-2 space-y-1 rounded-lg border border-edge bg-surface px-3 py-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-sm font-semibold text-ink">Preparación</p>
@@ -357,12 +366,17 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
               <span className="text-xs font-semibold text-on-surface-soft">Pendiente</span>
             )}
           </div>
-          {prepView.lines.filter((line) => line.pendingUnits > 0).slice(0, 3).map((line) => (
+          {pendingMaterials.slice(0, 3).map((line) => (
             <p key={line.materialId} className="text-xs text-ink-soft">
               {line.pendingUnits} × {line.name}
-              {line.unitEstimateCents !== null && ` · aprox. ${formatMoneyExact(line.unitEstimateCents / 100)}`}
+              {line.unitEstimateCents !== null && ` · aprox. ${formatMoneyExact(line.unitEstimateCents / 100)} c/u`}
             </p>
           ))}
+          {pendingMaterials.length > 3 && <p className="text-xs">Y {pendingMaterials.length - 3} más en el estimado</p>}
+          {prepPending && prepView.estimatedPendingTotalKnown && profitView?.profitCents != null &&
+            !profitView.linesWithoutCost && chargesComplete && (
+            <p className="text-sm font-semibold">Ganancia estimada con empaques: {formatMoneyExact((profitView.profitCents - Math.round(prepView.estimatedPendingTotal * 100)) / 100)}</p>
+          )}
           {prepView.status !== "registered" && (
             <p className="text-xs text-on-surface-soft">
               {/* F3: a pending material without a verifiable cost makes the
@@ -376,6 +390,9 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
             </p>
           )}
         </div>
+      )}
+      {(orderHasPackagingRecords || supplyCharges.length > 0) && (
+        <p className="mt-2 text-sm tnum">Suministros registrados: {chargesComplete ? formatMoneyExact(actualCents / 100) : "costo por verificar"}</p>
       )}
       {shortages.length > 0 && <Badge tone="warning">Faltan {shortages.reduce((sum, shortage) => sum + shortage.missing, 0)} piezas</Badge>}
       {/* #524: converted order — the merchandise (and its money) lives at a
@@ -394,9 +411,11 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
             to CONSULT records already there — the write flows live in the
             point's cut, and a button with nothing behind it would promise an
             action the transaction rejects. */}
-        {order.orderStatus !== "cancelled" && (activeStore?.packaging?.materials.length ?? 0) > 0
-          && (!isConverted || orderHasPackagingRecords) && (
-          <Button variant="ghost" onClick={() => setPackagingOpen(true)}>{prepPending ? "Preparar pedido" : "Empaques"}</Button>
+        {status !== "cancelled" && (isConverted || verb !== "Preparar") &&
+          (orderHasPackagingRecords || supplyCharges.length > 0 || (!isConverted && status !== "delivered" && prepPending)) && (
+          <Button variant={prepPending ? "secondary" : "ghost"} onClick={() => setPackagingOpen(true)}>
+            {prepPending ? (prepView.status === "partial" ? "Continuar preparación" : "Registrar empaques") : "Empaques"}
+          </Button>
         )}
         {(order.deliveries ?? []).length > 0 && status !== "cancelled" && (
           <Button variant="ghost" onClick={() => setDeliveryOpen(true)}>Entregas</Button>
@@ -512,6 +531,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
     <DeliverySheet order={displayOrder} open={deliveryOpen} onClose={() => setDeliveryOpen(false)} />
     <PrepareOrderDialog
       order={prepareOpen ? order : null}
+      onPrepared={prepPending ? () => setPackagingOpen(true) : undefined}
       onClose={() => setPrepareOpen(false)}
       onConverted={(pointId) => setConfirmedConvertedPointId(pointId)}
     />

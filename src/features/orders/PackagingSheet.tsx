@@ -12,7 +12,7 @@ import { useStore } from "../../app/StoreProvider";
 import { Button, Sheet, TextField, useToast } from "../../design-system";
 import { supplyAvailableQuantity, supplyAverageUnitCostCents } from "../../lib/expenses";
 import { formatMoneyExact } from "../../lib/money";
-import { orderFolioLabel } from "../../lib/orders";
+import { effectiveOrderStatus, orderFolioLabel } from "../../lib/orders";
 import {
   packagingPrepView,
   prepConsumptionId,
@@ -181,7 +181,12 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
             Este pedido se convirtió en surtido de un punto de venta; su mercancía se administra en Puntos de venta.
           </p>
         )}
-        {suggestion.lines.length === 0 ? (
+        {(order.saleExpenses ?? []).filter((charge) => charge.supplyConsumptionId).map((charge) => (
+          <p key={charge.id} className="text-sm tnum">{charge.description} · {charge.at.slice(0, 10)} · {formatMoneyExact(charge.amountCents / 100)}</p>
+        ))}
+        {effectiveOrderStatus(order) === "delivered" ? (
+          <p className="text-sm">Pedido entregado. Solo se muestran cargos registrados.</p>
+        ) : suggestion.lines.length === 0 ? (
           <p className="text-sm text-on-surface-soft">
             No hay materiales sugeridos para los niveles de este pedido. Configura los perfiles en
             Productos → Empaques.
@@ -189,8 +194,9 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
         ) : (
           <>
             <p className="text-sm text-on-surface-soft">
-              Sugerencia según el nivel de cada línea y el set por pedido del nivel dominante. Ajusta
-              unidades antes de confirmar; el cargo real sale de cada suministro vinculado.
+              {prepView.status === "registered" || order.convertedToPointId
+                ? "Consulta de materiales. Los cargos registrados conservan su costo original."
+                : "Confirma solo las unidades que usaste. Deja en cero los materiales pendientes."}
             </p>
             <ul className="space-y-2">
               {suggestion.lines.map((line) => {
@@ -215,7 +221,7 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                       ) : null}
                     </div>
                     <div className="flex flex-wrap items-end gap-2">
-                      {!order.convertedToPointId && (
+                      {!order.convertedToPointId && prepView.status !== "registered" && (
                         <div className="w-28">
                           <TextField
                             label="Unidades"
@@ -234,7 +240,7 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                       <p className="pb-2 text-xs text-on-surface-soft">
                         {already > 0 ? `ya consumidos ${already} · ` : ""}
                         {expense
-                          ? `${available} disponibles × ${formatMoneyExact((unitCost ?? 0) / 100)}`
+                          ? `${available} disponibles × ${unitCost == null ? "costo por verificar" : formatMoneyExact(unitCost / 100)}`
                           : line.estimatedCost !== undefined
                             ? `estimado ${formatMoneyExact(line.estimatedCost)} c/u (sin suministro)`
                             : "sin suministro vinculado"}
@@ -244,7 +250,7 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                 );
               })}
             </ul>
-            {!order.convertedToPointId && (
+            {!order.convertedToPointId && prepView.status !== "registered" && (
               <div className="space-y-2">
                 <p className="text-sm text-on-surface-soft">
                   {pendingEstimate.known
