@@ -1,3 +1,4 @@
+import type { MediumReconciliation } from "./collectionReconciliation";
 import type { MonthlyClose } from "./monthlyClose";
 
 // #458 — the OFFICIAL close. A preview is never a close: this module derives
@@ -201,7 +202,10 @@ export function buildCloseSnapshot(input: {
   uid: string;
   now: string;
   version: number;
-  reconciliationVerified?: boolean;
+  reconciliation?: {
+    current: boolean;
+    media: MediumReconciliation[];
+  };
 }) {
   const { storeId, close, uid, now, version } = input;
   const id = closeDocId(storeId, close.month, version);
@@ -213,7 +217,11 @@ export function buildCloseSnapshot(input: {
     monthLabel: close.monthLabel,
     ...(close.settlement ? {
       recognitionBasis: "settlement" as const,
-      reconciliationPending: !input.reconciliationVerified || close.coverage.unconfirmedCollections.length > 0
+      ...(input.reconciliation ? { collectionReview: input.reconciliation } : {}),
+      reconciliationPending: !input.reconciliation?.current ||
+        !["cash", "transfer"].every((medium) => input.reconciliation?.media.some((row) =>
+          row.medium === medium && row.observedCents !== null && row.status === "cuadra")) ||
+        close.coverage.unconfirmedCollections.length > 0
         || (close.settlement.reconciliationNotes?.length ?? 0) > 0,
     } : {}),
     totals: {
@@ -242,6 +250,7 @@ export type CloseSnapshotDoc = {
   monthLabel: string;
   recognitionBasis?: "settlement";
   reconciliationPending?: boolean;
+  collectionReview?: { current: boolean; media: MediumReconciliation[] };
   totals: {
     salesCents: number;
     costCents: number;
