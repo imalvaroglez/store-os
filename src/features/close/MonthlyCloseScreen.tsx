@@ -454,7 +454,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   const [detail, setDetail] = useState<null | "sales" | "costs" | "expenses" | "margin" | "result" | "collections">(null);
   // #457: which review QUEUE is open (null = none).
   const [reviewing, setReviewing] = useState(false);
-  const [queue, setQueue] = useState<null | "pedidos" | "cobros" | "costo">(null);
+  const [queue, setQueue] = useState<null | "pedidos" | "cobros" | "costo" | "evidencia" | "cortes">(null);
   // #458: the period's AUTHORIZED snapshot (null = not closed) + confirm dialog.
   const [reviewed, setReviewed] = useState<string | null>(null);
   const latestReview = useRef<string | null>(null);
@@ -679,6 +679,8 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       count: pieces,
       label: pieces === 1 ? "pieza entregada que ya no está en el pedido" : "piezas entregadas que ya no están en el pedido",
       explanation: "La evidencia de entrega se conserva; la línea salió del pedido.",
+      actionLabel: "Revisar evidencia",
+      onOpen: () => setQueue("evidencia"),
     });
   }
   if (c.unreadableData.length > 0) {
@@ -688,6 +690,8 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         ? c.unreadableData.length === 1 ? "partida pendiente de verificar" : "partidas pendientes de verificar"
         : c.unreadableData.length === 1 ? "pedido con datos no interpretables" : "pedidos con datos no interpretables",
       explanation: close.settlement ? "Incluye pendientes de liquidación o conciliación." : "Un dato dañado impide leer este pedido; no se rompe el periodo.",
+      actionLabel: "Revisar evidencia",
+      onOpen: () => setQueue("evidencia"),
     });
   }
   // #630 r2: seal every UNSEEN adopted dimension the close just used —
@@ -844,7 +848,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       setReviewed(null);
       setRetry((attempt) => attempt + 1);
     } catch (error: unknown) {
-      if (error instanceof Error && (error.name === "PointCloseConflict" || error.name === "CloseSourcesConflict")) {
+      if (error instanceof Error && (error.name === "PointCloseConflict" || error.name === "CloseSourcesConflict" || error.name === "ReconciliationInvariantError")) {
         setReviewed(null);
         setCloseError(error.message);
         setRetry((attempt) => attempt + 1);
@@ -1036,9 +1040,13 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   // #794 composition: divergence and pending-correction notices are facts
   // about the period, visible even when the sealed version lacks verifiable
   // totals — no sealed amounts, reparto CTAs or authorization travel with them.
+  // #633 B1 (devolución 13-dic): the sealed version is only compared against
+  // COMPLETE live reads — a failed/loading source must read as "verification
+  // unavailable", never as a fabricated divergence from empty inputs.
+  const liveSourcesComplete = !loading && !sourcesIssue;
   const sealedCloseNotices = (
     <>
-      {(typeof existingClose?.fingerprint === "string"
+      {(liveSourcesComplete && (typeof existingClose?.fingerprint === "string"
         ? existingClose.fingerprint !== snapshotFingerprint(close)
         : Object.entries({
             salesCents: close.salesCents,
@@ -1049,11 +1057,20 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           }).some(([key, live]) => {
             const sealed = existingClose?.totals[key as keyof ExistingClose["totals"]];
             return typeof sealed === "number" && sealed !== live;
-          })) && (
+          }))) && (
         <p className="text-xs text-warning mt-2">
           Los datos actuales del periodo difieren de esta versión sellada. Revisa el impacto y registra una corrección
           nueva si corresponde (#202); este cierre y sus importes no se editan.
         </p>
+      )}
+      {existingClose && !liveSourcesComplete && (
+        <div className="text-xs text-warning mt-2 space-y-1">
+          <p>
+            Verificación no disponible: no se pudieron leer todas las fuentes del periodo, así que esta versión sellada
+            no se puede comparar con los datos actuales. No se afirma ninguna diferencia. Usa «Reintentar fuentes» más
+            abajo para volver a verificar.
+          </p>
+        </div>
       )}
       {pendingOriginAdjustments.length > 0 && (
         <p className="text-xs text-warning mt-2">
@@ -1078,12 +1095,16 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   const reconciled = reviewCurrent && close.coverage.complete && official.impediments.length === 0 &&
     savedView.media.every((row) => row.status === "cuadra");
   const hasDifference = verified && savedView.media.some((row) => row.status === "diferencia_pendiente");
-  const needsAttention = official.preparation === "requiere_atencion" || hasDifference || reconciliationStale;
+  // #633 B5 (devolución 13-dic): unknown is never zero — a FAILED distribution
+  // verification degrades the header state; it can never read as «Periodo al día».
+  const distributionsUnknown = !distributionsLoaded || distributionsFailed;
+  const needsAttention = official.preparation === "requiere_atencion" || hasDifference || reconciliationStale || distributionsFailed;
   const preparationLabel = loading ? "Información no disponible"
     : official.preparation === "requiere_atencion" ? "Requiere atención"
     : hasDifference ? "Diferencia de cobros"
     : reconciliationStale ? "Cotejo desactualizado"
     : !isCurrentMonth && !reconciled ? "Cotejo pendiente"
+    : distributionsUnknown ? "Verificación de repartos no disponible"
     : close.settlement && (close.settlement.advanceCents > 0 || close.settlement.receivablesCents > 0)
       ? "Seguimiento pendiente" : "Periodo al día";
   const heroLabel = sealedCloseResultUnavailable ? "RESULTADO NO DISPONIBLE"
@@ -1103,7 +1124,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           </div>
         }
         badge={existingClose ? undefined : (
-          <Badge tone={needsAttention ? "warning" : loading || (!isCurrentMonth && !reconciled) ? "neutral" : "success"}>
+          <Badge tone={needsAttention ? "warning" : loading || distributionsUnknown || (!isCurrentMonth && !reconciled) ? "neutral" : "success"}>
             {preparationLabel}
           </Badge>
         )}
@@ -1141,6 +1162,28 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           </div>}
         </Card>
 
+        {/* #633 B1 (devolución 13-dic): source failures and the retry surface
+            for SEALED periods too — hiding them behind !existingClose let a
+            failed read look like a fabricated divergence. */}
+        {sources && sourcesIssue && !paymentsFailed && (
+          <Card><p role="alert">{sourcesIssue}</p><Button onClick={() => setRetry((attempt) => attempt + 1)}>Reintentar fuentes</Button></Card>
+        )}
+        {paymentsFailed && (
+          <Card className="bg-terracotta-soft/60! ring-terracotta/20">
+            <p className="text-sm font-semibold text-terracotta">No se pudieron cargar los cobros.</p>
+            <p className="text-xs text-on-surface-soft">
+              Ventas y gastos no dependen de ellos; los cobros de este mes quedan como no disponibles.
+              Revisa tu conexión e inténtalo de nuevo.
+            </p>
+            <Button onClick={() => setRetry((attempt) => attempt + 1)}>Reintentar fuentes</Button>
+          </Card>
+        )}
+        {adjustmentsFailed && (
+          <Card className="bg-terracotta-soft/60! ring-terracotta/20">
+            <p className="text-sm font-semibold text-terracotta">No se pudieron verificar los ajustes pendientes.</p>
+            <p className="text-xs text-on-surface-soft">Vuelve a entrar antes de confirmar el cierre de este periodo.</p>
+          </Card>
+        )}
         {!existingClose && <>
         {/* The 5-row formula — aligned, tabular, subtotals as separators. */}
         {!loading && !paymentsFailed && close.salesCents === 0 && close.expensesCents === 0 && close.collectionsCents === 0 ? (
@@ -1380,9 +1423,9 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                   <strong>{row.label}</strong>
                   <span className="text-right tnum">Registrado {loading || paymentsFailed ? "—" : signedMoney(row.registeredCents)}</span>
                   <span className="sm:text-right tnum">Observado {reconError || loading || row.observedCents == null ? "—" : signedMoney(row.observedCents)}</span>
-                  <span className="text-right tnum">{loading || paymentsFailed || reconError ? "Por verificar" : row.differenceCents == null ? "Sin cotejar" :
-                    row.differenceCents === 0 && verified ? "Cuadra" : "Diferencia " + signedMoney(row.differenceCents) +
-                      (!verified ? " · por verificar" : row.attributedCents ? " · reparto previo " + signedMoney(row.attributedCents) : "")}</span>
+                  <span className="text-right tnum">{loading || paymentsFailed || reconError ? "Por verificar" : row.observedCents == null ? "Sin cotejar" :
+                    !verified ? "Por verificar" : row.status === "cuadra" ? "Cuadra" : "Diferencia " + signedMoney(row.differenceCents ?? 0) +
+                      (row.attributedCents ? " · reparto previo " + signedMoney(row.attributedCents) : "")}</span>
                 </div>
               ))}
             </div>}
@@ -1590,25 +1633,6 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           <TextField label="Motivo del retiro" value={statementRetirementReason} onChange={(event) => setStatementRetirementReason(event.target.value)} />
         </Dialog>
 
-        {sources && sourcesIssue && !paymentsFailed && (
-          <Card><p role="alert">{sourcesIssue}</p><Button onClick={() => setRetry((attempt) => attempt + 1)}>Reintentar fuentes</Button></Card>
-        )}
-        {paymentsFailed && (
-          <Card className="bg-terracotta-soft/60! ring-terracotta/20">
-            <p className="text-sm font-semibold text-terracotta">No se pudieron cargar los cobros.</p>
-            <p className="text-xs text-on-surface-soft">
-              Ventas y gastos no dependen de ellos; los cobros de este mes quedan como no disponibles.
-              Revisa tu conexión e inténtalo de nuevo.
-            </p>
-            <Button onClick={() => setRetry((attempt) => attempt + 1)}>Reintentar fuentes</Button>
-          </Card>
-        )}
-        {adjustmentsFailed && (
-          <Card className="bg-terracotta-soft/60! ring-terracotta/20">
-            <p className="text-sm font-semibold text-terracotta">No se pudieron verificar los ajustes pendientes.</p>
-            <p className="text-xs text-on-surface-soft">Vuelve a entrar antes de confirmar el cierre de este periodo.</p>
-          </Card>
-        )}
 
         {/* #630: the transition bases this period adopted — a visible note,
             never a pending nor a blocked close. */}
@@ -1819,6 +1843,9 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         evidenceHint={!isOwner ? "Solo la dueña puede confirmar la fecha con evidencia. Pídele que la registre desde esta cola; la membresía permite preparar la conciliación, no alterar evidencia de cobro." : undefined}
       />
       <QueueSheet open={queue === "costo"} onClose={() => setQueue(null)} title="Productos sin costo" queue={queues.sinCosto} periodKey={periodKey} />
+      {/* #633 B3: every impediment button opens a sheet WITH its own rows. */}
+      <QueueSheet open={queue === "evidencia"} onClose={() => setQueue(null)} title="Evidencia pendiente de verificar" queue={queues.evidenciaPendiente} periodKey={periodKey} />
+      <QueueSheet open={queue === "cortes"} onClose={() => setQueue(null)} title="Cortes de puntos sin costo" queue={queues.cortesSinCosto} periodKey={periodKey} />
 
       <Dialog
         open={!!dateConfirmationRow}
