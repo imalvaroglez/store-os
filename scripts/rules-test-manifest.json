@@ -272,6 +272,11 @@
       "required": true
     },
     {
+      "file": "functions/src/pointStock.capacity.emulator.test.mjs",
+      "runner": "functions-node",
+      "required": true
+    },
+    {
       "file": "src/app/firebase/ownerLedgerRules.emulator.test.ts",
       "runner": "firestore",
       "required": true

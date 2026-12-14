@@ -15,6 +15,18 @@ test("checked-in manifest covers every rules emulator suite in the composed chec
   assert.ok(result.suites.every((suite) => suite.required === true));
 });
 
+test("manifest accepts the Admin SDK capacity-rejection suite only on Firestore emulator runner", () => {
+  const suite = { file: "functions/src/pointStock.capacity.emulator.test.mjs", runner: "functions-node", required: true };
+  const accepted = validateRulesTestManifest({ version: 1, suites: [suite] }, [suite.file]);
+  assert.deepEqual(accepted.errors, []);
+
+  const rejected = validateRulesTestManifest(
+    { version: 1, suites: [{ ...suite, file: "functions/src/../pointStock.capacity.emulator.test.mjs" }] },
+    [],
+  );
+  assert.match(rejected.errors.join("\n"), /invalid suite file path/);
+});
+
 test("callable-backed incident suites require the Functions emulator", async () => {
   const manifest = JSON.parse(await readFile(manifestUrl, "utf8"));
   const runners = new Map(manifest.suites.map((suite) => [suite.file, suite.runner]));

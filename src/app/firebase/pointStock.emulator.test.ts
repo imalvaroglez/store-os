@@ -4,12 +4,14 @@
 // Retirar returns sellable pieces to their exact variant (FIFO over entries).
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
-import { connectFirestoreEmulator, doc, getDoc, setDoc, type Firestore } from "firebase/firestore";
+import { connectFirestoreEmulator, doc, getDoc, setDoc, writeBatch, type Firestore } from "firebase/firestore";
 import { initializeFirestore } from "firebase/firestore";
-import { initializeApp, type FirebaseApp } from "firebase/app";
+import { deleteApp, initializeApp, type FirebaseApp } from "firebase/app";
 import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from "firebase/auth";
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
 import { readFileSync } from "node:fs";
+import type { Product, Store } from "../../types";
+import { republishStockSignals } from "./firestoreData";
 
 const holder = vi.hoisted(() => ({ db: null as any }));
 vi.mock("./config", () => ({
@@ -51,7 +53,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
   beforeAll(async () => {
     env = await initializeTestEnvironment({
       projectId: "store-os-dev",
-      firestore: { rules: readFileSync("firestore.rules", "utf8") },
+      firestore: { rules: readFileSync("firestore.rules", "utf8"), ...(process.env.FIRESTORE_EMULATOR_HOST ? { host: process.env.FIRESTORE_EMULATOR_HOST.split(":")[0], port: Number(process.env.FIRESTORE_EMULATOR_HOST.split(":")[1]) } : {}) },
     });
     operator = await emulatedClientApp(`stk-op-${Date.now()}`);
     outsider = await emulatedClientApp(`stk-out-${Date.now()}`);
@@ -111,17 +113,20 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
     expect(op).toMatchObject({ kind: "surtido", units: 3, physicalDate: "2026-11-22" });
   });
 
-  it("#670 cada operación estampa la revisión del punto EXACTAMENTE una vez (surtido y retiro)", async () => {
-    // Own point + product: the shared chain of state above stays untouched.
+  it("#670 cada operación estampa la revisión del punto EXACTAMENTE una vez (surtido, retiro y corrección)", async () => {
+    // Own store/point + product: the shared chain of state above (and the #671
+    // suite's "nothing was written" expectations on pt-store) stay untouched.
+    const RSTORE = "pt-store-rev";
     const RPT = "pt-store__revision";
     await env.withSecurityRulesDisabled(async (ctx) => {
       const fs = ctx.firestore();
+      await setDoc(doc(fs, "adminStores/pt-store-rev"), { ownerUid: "tx-user", memberUids: [operator.uid] });
       await setDoc(doc(fs, `points/${RPT}`), {
-        id: RPT, storeId: "pt-store", name: "Punto revisión", active: true,
+        id: RPT, storeId: RSTORE, name: "Punto revisión", active: true,
         priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
       });
       await setDoc(doc(fs, "products/p9"), {
-        storeId: "pt-store", name: "Llavero", sku: "P9", category: "other", isPublic: true,
+        storeId: RSTORE, name: "Llavero", sku: "P9", category: "other", isPublic: true,
         cost: 50, prices: { t_retail: 120 }, quantityOnHand: 5, createdAt: NOW, updatedAt: NOW,
       });
     });
@@ -135,16 +140,29 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
     };
     expect(await revisionOf()).toBe(0);
     await callStock(operator.app, "stockPointFromWarehouse", {
-      storeId: "pt-store", pointId: RPT, intentId: "sur-rev", physicalDate: "2026-11-22",
+      storeId: RSTORE, pointId: RPT, intentId: "sur-rev", physicalDate: "2026-11-22",
       lines: [{ productId: "p9", qty: 2, markedPriceCents: 12000 }],
     });
     expect(await revisionOf()).toBe(1); // un surtido crea evidencia: UNA estampa
     await callStock(operator.app, "withdrawFromPoint", {
-      storeId: "pt-store", pointId: RPT, intentId: "wdr-rev", physicalDate: "2026-11-22",
+      storeId: RSTORE, pointId: RPT, intentId: "wdr-rev", physicalDate: "2026-11-22",
       lines: [{ productId: "p9", qty: 2 }],
       expectedAllocations: [{ entryId: "pe_sur-rev_0", quantity: 2 }],
     });
     expect(await revisionOf()).toBe(2); // dos piezas, UNA estampa (no una por pieza/producto)
+    await callStock(operator.app, "stockPointFromWarehouse", {
+      storeId: RSTORE, pointId: RPT, intentId: "sur-rev2", physicalDate: "2026-11-22",
+      lines: [{ productId: "p9", qty: 1, markedPriceCents: 12000 }],
+    });
+    expect(await revisionOf()).toBe(3);
+    await callStock(operator.app, "correctPointStocking", {
+      storeId: RSTORE, pointId: RPT, originalOperationId: "surt_sur-rev2",
+      intentId: "671-corr-rev", motive: "Corregir el precio de etiqueta.",
+      changes: [{ entryId: "pe_sur-rev2_0",
+        expected: { quantity: 1, variantId: null, variantSizeId: null, markedPriceCents: 12000 },
+        after: { quantity: 1, variantId: null, variantSizeId: null, markedPriceCents: 12500 } }],
+    });
+    expect(await revisionOf()).toBe(4); // la corrección también estampa UNA vez (#670/#671)
   });
 
   it("reintentar el MISMO intento y la MISMA carga no duplica nada; otra carga con ese intento se rechaza (#617)", async () => {
@@ -505,7 +523,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#598 revalidación del re
   beforeAll(async () => {
     env2 = await initializeTestEnvironment({
       projectId: "store-os-dev",
-      firestore: { rules: readFileSync("firestore.rules", "utf8") },
+      firestore: { rules: readFileSync("firestore.rules", "utf8"), ...(process.env.FIRESTORE_EMULATOR_HOST ? { host: process.env.FIRESTORE_EMULATOR_HOST.split(":")[0], port: Number(process.env.FIRESTORE_EMULATOR_HOST.split(":")[1]) } : {}) },
     });
     operator = await emulatedClientApp(`rw-op-${Date.now()}`);
     concurrentOperator = await emulatedClientApp(`rw-op-concurrent-${Date.now()}`);
@@ -910,7 +928,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#617 la repetición de un
   beforeAll(async () => {
     env3 = await initializeTestEnvironment({
       projectId: "store-os-dev",
-      firestore: { rules: readFileSync("firestore.rules", "utf8") },
+      firestore: { rules: readFileSync("firestore.rules", "utf8"), ...(process.env.FIRESTORE_EMULATOR_HOST ? { host: process.env.FIRESTORE_EMULATOR_HOST.split(":")[0], port: Number(process.env.FIRESTORE_EMULATOR_HOST.split(":")[1]) } : {}) },
     });
     operator = await emulatedClientApp(`sur-op-${Date.now()}`);
     await env3.withSecurityRulesDisabled(async (ctx) => {
