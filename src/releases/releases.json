@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.36.0",
+    "date": "2026.12.14",
+    "title": "Surtidos del punto corregibles y catálogo público más seguro",
+    "notes": [
+      "En el punto de venta, un surtido confirmado se puede corregir sin borrar el original: cada corrección queda trazada con su costo histórico y las existencias antes y después.",
+      "Una corrección rechaza lo que no es elegible (surtido ya consumido, periodo sellado, costo desconocido) y reintentar no duplica resultados.",
+      "Mantenimiento de seguridad del catálogo público; sin cambios en tu operación diaria."
+    ]
+  },
+  {
     "version": "1.35.0",
     "date": "2026.12.13",
     "title": "El cierre prepara el mes; pedidos con folio, fecha comercial y extractos de punto",

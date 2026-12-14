@@ -35,6 +35,10 @@ run_suite() {
       STORE_OS_DIAGNOSTICS_ENABLED=true firebase emulators:exec --project store-os-dev --config "$repo_root/firebase.emulator.json" --only auth,firestore,functions \
         "scripts/run-emulator-test.sh auth,firestore,functions npx vitest run --no-file-parallelism $file"
       ;;
+    functions-node)
+      firebase emulators:exec --project store-os-dev --config "$repo_root/firebase.emulator.json" --only firestore \
+        "scripts/run-emulator-test.sh firestore node --test $file"
+      ;;
     storage)
       firebase emulators:exec --project store-os-dev --config "$repo_root/firebase.emulator.json" --only storage \
         "scripts/run-emulator-test.sh storage npx vitest run --no-file-parallelism $file"
