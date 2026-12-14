@@ -156,6 +156,11 @@ export function ProfitDistributionScreen() {
   }, [activeStore?.id, liquidityAttempt]);
   const close = useMemo(() => closes.find((c) => c.period === period) ?? null, [closes, period]);
   const isOwner = !!activeStore?.ownerUid && activeStore.ownerUid === draftOwnerId;
+  // #653 BLQ-3: never expose raw Firebase UIDs where the app already has a
+  // readable convention — «Tú» for the current user, «Miembro …» for other
+  // UIDs; treasury counterparty ids are short and stay as-is (DESIGN.md:50).
+  const holderLabel = (id: string) =>
+    id === draftOwnerId ? "Tú" : id.length >= 20 ? `Miembro ${id.slice(0, 8)}` : id;
 
   const lossBefore = useMemo(() => accumulatedLossBefore(closes, period || "~"), [closes, period]);
   const missingResultPeriods = useMemo(() => closes
@@ -348,7 +353,17 @@ export function ProfitDistributionScreen() {
         uid: draftOwnerId, now: new Date().toISOString(),
         intentId: intentIdRef.current ?? uid("dist"),
       });
-      await authorizeProfitDistribution({ ...doc, compensations: elections });
+      // #653 BLQ-2 (devolución Testing 13-dic): a callable REJECTION (wrong
+      // holder, insufficient balance, used intent…) is the server's own
+      // verdict — surfacing it as a generic "availability" error hides the
+      // real cause. It gets its own surface with the faithful message; the
+      // review stays so the operator can correct and retry.
+      try {
+        await authorizeProfitDistribution({ ...doc, compensations: elections });
+      } catch (error) {
+        setError(error instanceof Error ? error.message : "No se pudo autorizar el reparto. Inténtalo de nuevo.");
+        return;
+      }
       const updatedPeriodDistributions = await loadProfitDistributions(activeStore.id, close.period);
       setDistributions(updatedPeriodDistributions);
       setAmountText("");
@@ -634,10 +649,10 @@ export function ProfitDistributionScreen() {
                               <div className="w-56 max-w-full">
                                 {!holder ? (
                                   <p className="text-xs text-on-surface-soft">
-                                    Titular no registrado: registra quién recibe esta participación en Configuración → Reparto para poder compensarla.
+                                    Titular no registrado: registra quién recibe esta participación en Tienda → Administrar tienda → «Reparto — titulares de participación» para poder compensarla.
                                   </p>
                                 ) : !holderParty || holderParty.balanceCents <= 0 ? (
-                                  <p className="text-xs text-on-surface-soft">Sin deuda por cobrar confirmada del titular {holder}.</p>
+                                  <p className="text-xs text-on-surface-soft">Sin deuda por cobrar confirmada del titular {holderLabel(holder)}.</p>
                                 ) : (
                                   <SelectField
                                     label="Compensar deuda de"
@@ -645,7 +660,7 @@ export function ProfitDistributionScreen() {
                                     onChange={(value) => setCompensationParty((current) => ({ ...current, [shareKey]: value }))}
                                     options={[
                                       { value: "", label: "Sin compensación" },
-                                      { value: holderParty.counterpartyId, label: `${holderParty.counterpartyId} · debe ${money(holderParty.balanceCents)}` },
+                                      { value: holderParty.counterpartyId, label: `${holderLabel(holderParty.counterpartyId)} · debe ${money(holderParty.balanceCents)}` },
                                     ]}
                                   />
                                 )}

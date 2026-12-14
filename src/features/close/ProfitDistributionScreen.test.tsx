@@ -483,7 +483,7 @@ describe("#653 — compensación contra saldos por cobrar confirmados", () => {
     expect(optionValues).toEqual(["", "olivia-op"]);
     expect(optionValues).not.toContain("otra");
     // Las participaciones sin titular registrado explican y no ofrecen selección.
-    expect(screen.getAllByText(/Titular no registrado: registra quién recibe esta participación en Configuración → Reparto/i)).toHaveLength(2);
+    expect(screen.getAllByText(/Titular no registrado: registra quién recibe esta participación en Tienda → Administrar tienda → «Reparto — titulares de participación»/i)).toHaveLength(2);
     expect(screen.getAllByLabelText(/Compensar deuda de/i)).toHaveLength(1);
     delete (mocks.activeStore as { distributionHolders?: unknown }).distributionHolders;
   });
@@ -517,6 +517,38 @@ describe("#653 — compensación contra saldos por cobrar confirmados", () => {
     await waitFor(() => expect(screen.getByText(/Capacidad:/i)).toBeTruthy());
     expect(screen.getByText(/— bloqueado/i)).toBeTruthy();
     expect(screen.getByRole("button", { name: /^Autorizar$/i })).toBeDisabled();
+    delete (mocks.activeStore as { distributionHolders?: unknown }).distributionHolders;
+  });
+
+  // #653 BLQ-2 (devolución Testing 13-dic): a callable rejection must surface
+  // its OWN message — never the generic availability error that hides it.
+  it("BLQ-2 — el rechazo del callable muestra su mensaje fiel, no un error falso de disponibilidad", async () => {
+    mocks.loadOwnerLedgerEvents.mockResolvedValue(ledgerWithDebt as never[]);
+    (mocks.activeStore as { distributionHolders?: unknown }).distributionHolders = { ferCents: "olivia-op" };
+    mocks.state.pointOperations = [{
+      id: "cobro-1", storeId: "s1", kind: "cobro", date: "2026-11-20", amountCents: 100000,
+    }] as never[];
+    mocks.authorizeProfitDistribution.mockRejectedValueOnce(new Error("Solo el mismo titular de la participación puede compensar su deuda."));
+    await openReview();
+    fireEvent.change(screen.getAllByLabelText(/Compensar deuda de/i)[0], { target: { value: "olivia-op" } });
+    await waitFor(() => expect(screen.getByText(/Total compensado/i)).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /^Autorizar$/i }));
+    expect((await screen.findAllByText(/Solo el mismo titular de la participación puede compensar su deuda\.?/i)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/No se pudo verificar la disponibilidad/i)).toBeNull();
+    delete (mocks.activeStore as { distributionHolders?: unknown }).distributionHolders;
+  });
+
+  // #653 BLQ-3: raw Firebase UIDs are never shown where a readable
+  // convention exists (DESIGN.md:50).
+  it("BLQ-3 — el titular se muestra legible («Miembro …»), no como UID crudo", async () => {
+    const longUid = "u3Xb9QwErTyUiOpAsDfGh1";
+    mocks.loadOwnerLedgerEvents.mockResolvedValue(ledgerWithDebt as never[]);
+    (mocks.activeStore as { distributionHolders?: unknown }).distributionHolders = { ferCents: longUid };
+    await openReview();
+    // El titular registrado no tiene deuda confirmada → fila explicativa con
+    // la etiqueta legible, nunca el UID crudo.
+    expect(await screen.findByText(new RegExp(`Sin deuda por cobrar confirmada del titular Miembro ${longUid.slice(0, 8)}\\.`))).toBeTruthy();
+    expect(screen.queryByText(new RegExp(longUid))).toBeNull();
     delete (mocks.activeStore as { distributionHolders?: unknown }).distributionHolders;
   });
 });

@@ -260,3 +260,30 @@ describe("Republicar catálogo: progreso y errores por causa (#547)", () => {
     expect(await screen.findByText(/La verificación de la publicación falló/i)).toBeTruthy();
   });
 });
+
+describe("#653 BLQ-1/BLQ-3 — titulares de participación", () => {
+  it("limpiar un titular envía el mapa SIN la subclave y confirma el guardado", async () => {
+    const state = fixtureState();
+    (state.stores[0] as { distributionHolders?: unknown }).distributionHolders = { ferCents: "uid_a", oliviaCents: "uid_b" };
+    mocks.state = state;
+    render(<ToastProvider><StoreSettingsScreen storeId="store_olivia" /></ToastProvider>);
+    const select = screen.getByLabelText(/Titular de Fer 50%/i) as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "" } });
+    await waitFor(() => expect(mocks.updateStore).toHaveBeenCalled());
+    const patch = mocks.updateStore.mock.calls[0][0] as { distributionHolders?: Record<string, string> };
+    expect(patch.distributionHolders).toEqual({ oliviaCents: "uid_b" });
+    expect(patch.distributionHolders).not.toHaveProperty("ferCents");
+    expect(await screen.findByText(/Titular guardado\./i)).toBeTruthy();
+  });
+
+  it("las opciones muestran etiquetas legibles, no UIDs crudos", async () => {
+    const state = fixtureState();
+    (state.stores[0] as { ownerUid?: string }).ownerUid = "u3Xb9QwErTyUiOpAsDfGh1";
+    mocks.state = state;
+    render(<ToastProvider><StoreSettingsScreen storeId="store_olivia" /></ToastProvider>);
+    const select = screen.getByLabelText(/Titular de Fer 50%/i) as HTMLSelectElement;
+    const labels = [...select.options].map((option) => option.label);
+    expect(labels).toContain("Miembro u3Xb9QwE");
+    expect(labels.join(" ")).not.toContain("u3Xb9QwErTyUiOpAsDfGh1");
+  });
+});

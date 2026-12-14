@@ -492,13 +492,21 @@ export function StoreSettingsScreen({
                 else delete next[shareKey];
                 try {
                   await updateStore({ id: store!.id, distributionHolders: next });
-                } catch {
-                  toast.error("No se pudo guardar el titular. Intenta de nuevo.");
+                  toast.success("Titular guardado.");
+                } catch (error) {
+                  // #653 BLQ-3: the private doc may already be saved when only
+                  // the public projection fails — the message must not claim
+                  // the holder itself failed to save.
+                  if (error instanceof PublicCatalogProjectionError) {
+                    toast.error("El titular se guardó, pero falló la publicación del catálogo. Usa «Republicar catálogo» para repararla.");
+                  } else {
+                    toast.error("No se pudo guardar el titular. Intenta de nuevo.");
+                  }
                 }
               }}
               options={[
                 { value: "", label: "Sin titular registrado" },
-                ...holderOptions.map((id) => ({ value: id, label: id })),
+                ...holderOptions.map((id) => ({ value: id, label: id === user?.uid ? "Tú" : id.length >= 20 ? `Miembro ${id.slice(0, 8)}` : id })),
               ]}
             />
           ))}
