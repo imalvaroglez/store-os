@@ -1,5 +1,17 @@
 [
   {
+    "version": "1.37.0",
+    "date": "2026.12.15",
+    "title": "Cierre con causas, preparación con costos y repartos compensados",
+    "notes": [
+      "El cierre mensual conserva las diferencias con su causa: cuando una diferencia corresponde exactamente a una transferencia ya resuelta, queda marcada con ese origen; lo que no tiene causa exacta sigue pendiente y no permite sellar.",
+      "La preparación de un pedido registra los empaques que consume con su costo confirmado: nunca se guarda un costo vacío y lo que falta verificar se ve con esa etiqueta, sin cifras inventadas.",
+      "En el reparto, la deuda de un titular se puede compensar con la tienda y el saldo queda trazado por operación; quitar un titular persiste de verdad.",
+      "La tarjeta de un pedido cancelado muestra el total recibido bruto y una insignia clara cuando hay devolución en curso, siempre conforme al servidor.",
+      "Mantenimiento de seguridad del catálogo público (validación de rutas e imágenes); sin cambios en tu operación diaria."
+    ]
+  },
+  {
     "version": "1.36.0",
     "date": "2026.12.14",
     "title": "Surtidos del punto corregibles y catálogo público más seguro",
