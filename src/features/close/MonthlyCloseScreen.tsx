@@ -16,7 +16,9 @@ import {
   loadOrderPaymentsDocs,
   confirmUndatedPaymentDate,
   saveCloseReconciliation,
+  saveStatementImport,
 } from "../../app/firebase/firestoreData";
+import { StatementImportDialog } from "./StatementImportDialog";
 import {
   closeReconciliationDocId,
   reconcileCollections,
@@ -515,6 +517,8 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   const [dueDateChangeReason, setDueDateChangeReason] = useState("");
   const [statementRetirementOpen, setStatementRetirementOpen] = useState(false);
   const [statementRetirementReason, setStatementRetirementReason] = useState("");
+  // #654: optional statement import (private temporary area per store).
+  const [statementImportOpen, setStatementImportOpen] = useState(false);
   // Track the request object whose source read completed; this prevents stale
   // reconciliation drafts from crossing store or period changes.
   const [reconLoadedId, setReconLoadedId] = useState<typeof request | null>(null);
@@ -1216,7 +1220,14 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             medium. A difference STAYS a difference; personal card charges and
             prior-distribution transfers annotate without inventing moves. */}
         <Card>
-            <h3 className="text-sm font-semibold text-ink">Conciliación de cobros</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-ink">Conciliación de cobros</h3>
+              {canPrepareReconciliation && (
+                <Button size="sm" variant="secondary" disabled={savingRecon} onClick={() => setStatementImportOpen(true)}>
+                  Importar estado de cuenta
+                </Button>
+              )}
+            </div>
             <p className="text-xs text-on-surface-soft mt-0.5">
               Contrasta lo registrado con lo que observaste en tu estado de cuenta o arqueo, por medio. Una diferencia queda pendiente: no se clasifica sola.
             </p>
@@ -1395,6 +1406,15 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           <p className="text-sm text-on-surface">La fecha se quitará al guardar la conciliación. La obligación y el importe reservado no cambian.</p>
           <TextField label="Motivo del retiro" value={dueDateRemovalReason} onChange={(event) => setDueDateRemovalReason(event.target.value)} />
         </Dialog>
+
+        <StatementImportDialog
+          open={statementImportOpen}
+          period={periodKey}
+          storeId={activeStoreId ?? ""}
+          uidValue={draftOwnerId ?? ""}
+          onClose={() => setStatementImportOpen(false)}
+          onConfirmed={async (confirmedDoc) => { await saveStatementImport(confirmedDoc); }}
+        />
 
         <Dialog
           open={statementRetirementOpen}

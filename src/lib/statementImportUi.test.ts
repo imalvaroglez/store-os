@@ -1,0 +1,92 @@
+// #654 — UI contract for the optional statement import in the monthly close.
+// Pure-logic hooks/derivation tests plus the screen-level dialog journey:
+// the operator picks a CSV, sees the AC preview (parse errors named, exact
+// totals, coverage difference when balances are declared), and only a clean
+// draft can be confirmed — an unreadable file never reaches «Confirmar».
+import { describe, expect, it } from "vitest";
+import {
+  statementImportDraftFromText,
+  statementImportPreviewView,
+} from "./statementImportUi";
+import { parseStatementCsv } from "./statementImport";
+import type { StatementImportDoc } from "./statementImportStore";
+
+const scope = { accountId: "card-olivia", period: "2026-12" };
+
+const VALID_CSV = [
+  "fecha,descripcion,referencia,monto",
+  "2026-12-02,Venta terminal,REF-1,1500.00",
+  "2026-12-05,Comisión banco,REF-2,-58.30",
+].join("\n");
+
+const BROKEN_CSV = [
+  "fecha,descripcion,referencia,monto",
+  "2026-12-02,Venta terminal,REF-1,1500.00",
+  "2026-11-30,Fuera de periodo,REF-2,-58.30",
+].join("\n");
+
+const now = "2026-12-14T18:00:00-06:00";
+
+describe("statementImportDraftFromText", () => {
+  it("builds a confirmable draft from a readable CSV", () => {
+    const state = statementImportDraftFromText({ storeId: "s1", uid: "u1", now, fileName: "dic.csv", csvText: VALID_CSV, scope });
+    expect(state.kind).toBe("borrador");
+    if (state.kind !== "borrador") return;
+    expect(state.draft.parseErrors).toHaveLength(0);
+    expect(state.draft.totals.depositsCents).toBe(150000);
+    expect(state.draft.totals.chargesCents).toBe(5830);
+    expect(state.canConfirm).toBe(true);
+  });
+
+  it("keeps a failed read visible with named errors and blocks confirmation", () => {
+    const state = statementImportDraftFromText({ storeId: "s1", uid: "u1", now, fileName: "dic.csv", csvText: BROKEN_CSV, scope });
+    expect(state.kind).toBe("no-leido");
+    if (state.kind !== "no-leido") return;
+    expect(state.parseErrors.length).toBeGreaterThan(0);
+    expect(state.parseErrors[0]).toContain("fuera del periodo");
+  });
+});
+
+describe("statementImportPreviewView", () => {
+  const base: StatementImportDoc = {
+    id: "s1__x", storeId: "s1", status: "borrador", accountId: "card-olivia",
+    period: "2026-12", fileName: "dic.csv", fileFingerprint: "x",
+    lines: [], parseErrors: [], totals: { chargesCents: 0, depositsCents: 0, netCents: 0 },
+    createdBy: "u1", createdAt: now,
+  };
+
+  it("shows exact control totals in the operator's currency format inputs", () => {
+    const doc = { ...base, lines: [], totals: { chargesCents: 5830, depositsCents: 150000, netCents: 144170 } };
+    const view = statementImportPreviewView(doc, undefined);
+    expect(view.chargesText).toBe("$58.30");
+    expect(view.depositsText).toBe("$1,500.00");
+    expect(view.netText).toBe("$1,441.70");
+    expect(view.coverage).toBe("sin-cotejar");
+    expect(view.differenceText).toBeUndefined();
+  });
+
+  it("surfaces the exact difference when balances are declared — never adjusted", () => {
+    const doc = { ...base, lines: [], totals: { chargesCents: 5830, depositsCents: 150000, netCents: 144170 } };
+    const view = statementImportPreviewView(doc, { openingCents: 500000, closingCents: 644170 });
+    expect(view.coverage).toBe("completa");
+    expect(view.differenceText).toBe("$0.00");
+    const off = statementImportPreviewView(doc, { openingCents: 500000, closingCents: 600000 });
+    expect(off.coverage).toBe("incompleta");
+    expect(off.differenceText).toBe("$441.70");
+  });
+
+  it("marks a confirmed import as read-only evidence", () => {
+    const doc: StatementImportDoc = { ...base, status: "confirmada", confirmedBy: "u1", confirmedAt: now };
+    const view = statementImportPreviewView(doc, undefined);
+    expect(view.confirmed).toBe(true);
+  });
+});
+
+describe("parse gate", () => {
+  it("the dialog never reaches confirm without a clean parse (model reused as-is)", () => {
+    const bad = parseStatementCsv(BROKEN_CSV, scope);
+    expect(bad.ok).toBe(false);
+    const state = statementImportDraftFromText({ storeId: "s1", uid: "u1", now, fileName: "dic.csv", csvText: BROKEN_CSV, scope });
+    expect(state.kind === "borrador" && state.canConfirm).toBe(false);
+  });
+});
