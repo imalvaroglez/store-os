@@ -303,7 +303,7 @@ export function stripUndefined(value: unknown): unknown {
 
 export function projectAdminStore(store: { id: string } & Record<string, unknown>) {
   const out: Record<string, unknown> = { storeId: store.id };
-  for (const key of ["name", "slug", "type", "ownerUid", "memberUids", "createdAt", "updatedAt", "ownerLedgerCounterpartyIds"] as const) {
+  for (const key of ["name", "slug", "type", "ownerUid", "memberUids", "createdAt", "updatedAt", "ownerLedgerCounterpartyIds", "distributionHolders"] as const) {
     if (store[key] !== undefined) out[key] = store[key];
   }
   // Defaults only when the caller passed membership (a full store object):
@@ -374,6 +374,27 @@ export async function saveEntity(
   // This single chokepoint covers every store write (create, update, invite,
   // remove, transfer) since they all flow through saveEntity("stores", ...).
   if (name === "stores") {
+    // #653 BLQ-1 (devolución Testing 13-dic): the holders map is written as a
+    // PATCH, and Firestore merge does NOT delete absent nested keys — a
+    // cleared holder would survive in stores AND adminStores (the doc the
+    // distribution callable reads) and stay authorized in the server. The UI
+    // sends the FULL desired map, so every stored key absent from the patch
+    // becomes an explicit deleteField() tombstone in both projections.
+    if (Object.prototype.hasOwnProperty.call(clean, "distributionHolders")
+      && clean.distributionHolders && typeof clean.distributionHolders === "object") {
+      const nextHolders = clean.distributionHolders as Record<string, unknown>;
+      const storedDoc = await getDoc(doc(db, "stores", id));
+      if (storedDoc.exists()) {
+        const storedHolders = (storedDoc.data() as Record<string, unknown>).distributionHolders;
+        if (storedHolders && typeof storedHolders === "object") {
+          const merged = { ...(storedHolders as Record<string, unknown>), ...nextHolders };
+          for (const key of Object.keys(merged)) {
+            if (!(key in nextHolders)) merged[key] = deleteField();
+          }
+          clean.distributionHolders = merged;
+        }
+      }
+    }
     const batch = writeBatch(db);
     batch.set(doc(db, "stores", id), clean, { merge: true });
     batch.set(doc(db, "adminStores", id), projectAdminStore({ ...clean, id }), { merge: true });
@@ -669,8 +690,8 @@ export async function loadProfitDistributions(
 export async function authorizeProfitDistribution(
   doc_: AuthorizeProfitDistributionInput
 ): Promise<{ id: string }> {
-  const { storeId, period, closeId, intentId, authorizedAmountCents, split } = doc_;
-  return authorizeProfitDistributionTrusted({ storeId, period, closeId, intentId, authorizedAmountCents, split });
+  const { storeId, period, closeId, intentId, authorizedAmountCents, split, compensations } = doc_;
+  return authorizeProfitDistributionTrusted({ storeId, period, closeId, intentId, authorizedAmountCents, split, compensations });
 }
 
 /** #773: the commercial date cannot move into (or out of) a period with an

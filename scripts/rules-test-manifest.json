@@ -285,6 +285,11 @@
       "file": "src/app/firebase/incidentDiagnostics.emulator.test.ts",
       "runner": "functions",
       "required": true
+    },
+    {
+      "file": "src/app/firebase/distributionHolders.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
     }
   ]
 }
