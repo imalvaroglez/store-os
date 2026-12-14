@@ -1,4 +1,4 @@
-import type { LooseExpense, Order, OrderPayment, OrderPaymentMethod, PointOperation } from "../types";
+import type { LooseExpense, Order, OrderPayment, OrderPaymentMethod, PointOperation, PurchasePaymentMethod } from "../types";
 import { orderAmountCents } from "./orderMoney";
 import { moneyToCents } from "./money";
 import { effectiveOrderStatus, orderFolioLabel, orderItems } from "./orders";
@@ -45,6 +45,10 @@ export type MonthlyCloseCoverage = {
    * no capture is ever coming. Informational (visible procedence), never a
    * pending: the PO-approved exception to #457 rule 4. */
   linesWithInheritedCost: Array<{ orderId: string; reference: string; productName: string; quantity: number; unitCost: number; productId?: string; variantId?: string }>;
+  /** #655: purchase tickets without a payment method — an outlay whose
+   * classification is still pending; informational for the close (the debt is
+   * real regardless of method), never a figure invented as cash or zero. */
+  purchaseTicketsWithoutMethod: Array<{ purchaseId: string; ticketId: string; label: string; amount: number }>;
   /** false = hay vacíos a la vista; NO habilita un cierre oficial. */
   complete: boolean;
 };
@@ -209,6 +213,10 @@ export type CloseInputs = {
    * dimension it GOVERNS: editing the catalog afterwards never rewrites the
    * utility of an already-recognized sale. */
   adoptedCostBases?: Array<{ productId: string; variantId?: string; unitCost: number }>;
+  /** #655: supplier purchases — ONLY to surface tickets still lacking a
+   * payment method (pending state, informational). Never a price or cost
+   * source for the close itself. */
+  purchases?: Array<{ id?: string; storeId: string; date: string; name?: string; tickets?: Array<{ id: string; supplierName?: string; folio?: string; totalConfirmed: number; paymentMethod?: PurchasePaymentMethod }>; ticketPaymentMethods?: Record<string, PurchasePaymentMethod> }>;
 };
 
 /** What #630 needs from a product to adopt a transition cost base. */
@@ -321,6 +329,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     pointCortesWithoutCost: [],
     pendingPointAdjustments: [],
     linesWithInheritedCost: [],
+    purchaseTicketsWithoutMethod: [],
     complete: true,
   };
 
@@ -786,6 +795,24 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
         concept: LOOSE_EXPENSE_CATEGORY_LABEL[expense.category] ?? "Gasto",
         amountCents: -amount,
         evidence: "verified",
+      });
+    }
+  }
+
+  // ── #655: purchase tickets without a payment method — a PENDING state, not
+  // a value. Informational for the close: the outlay is real regardless of
+  // method, but its classification (card debt / own money / third party)
+  // stays pending until the operator classifies the ticket.
+  for (const purchase of inputs.purchases ?? []) {
+    if (purchase.storeId !== storeId) continue;
+    for (const ticket of purchase.tickets ?? []) {
+      const effective = purchase.ticketPaymentMethods?.[ticket.id] ?? ticket.paymentMethod;
+      if (effective !== undefined) continue;
+      coverage.purchaseTicketsWithoutMethod.push({
+        purchaseId: purchase.id ?? "",
+        ticketId: ticket.id,
+        label: purchase.name ?? ticket.supplierName ?? ticket.folio ?? "Compra sin clasificar",
+        amount: ticket.totalConfirmed,
       });
     }
   }

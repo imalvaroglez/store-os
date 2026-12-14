@@ -874,9 +874,12 @@ export async function loadCloseCore(storeId: string) {
     if (snapshot.metadata.hasPendingWrites) throw new CloseSourcesConflict();
     return snapshot.docs.map((entry) => ({ ...(entry.data() as T), id: entry.id }));
   }
-  const [rawOrders, expenses, pointOperations, points] = await Promise.all([
+  const [rawOrders, expenses, pointOperations, points, purchases] = await Promise.all([
     read<Order>("orders"), read<LooseExpense>("expenses"),
     read<PointOperation>("pointOperations"), read<PointOfSale>("points"),
+    // #655: purchases feed ONLY the pending-payment-method surface of the
+    // close; no price/cost is ever derived from them here.
+    read<Purchase>("purchases"),
   ]);
   // Incomplete point evidence must not be silently omitted by the close.
   const dated = (value: string | undefined) => !!value && /^\d{4}-\d{2}-\d{2}/.test(value)
@@ -900,7 +903,7 @@ export async function loadCloseCore(storeId: string) {
     if (snapshot.exists() && snapshot.get("storeId") === storeId) return { ...snapshot.data(), id } as Product;
     return undefined;
   }))).filter((product) => product !== undefined);
-  return { orders, expenses, products, pointOperations, points };
+  return { orders, expenses, products, pointOperations, points, purchases };
 }
 
 /** Read only the immutable financial adjustments for the reviewed month. */

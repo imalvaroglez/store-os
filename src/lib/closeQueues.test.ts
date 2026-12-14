@@ -39,6 +39,7 @@ const inputs = (over: Partial<QueueInputs> = {}): QueueInputs => ({
     unreadableExpenses: [],
     pointCortesWithoutCost: [],
     pendingPointAdjustments: [],
+    purchaseTicketsWithoutMethod: [],
     complete: false,
   },
   orders: [
@@ -155,7 +156,7 @@ describe("#629 — referencia estimada en la cola de pedidos sin fecha", () => {
         deliveredWithoutDate: [{ orderId: "o1", reference: "#O1" }],
         linesWithoutCost: [], unconfirmedCollections: [], deliveredWithoutLine: [],
         unreadableData: [], unreadableExpenses: [], linesWithInheritedCost: [],
-        pointCortesWithoutCost: [], pendingPointAdjustments: [], complete: false,
+        pointCortesWithoutCost: [], pendingPointAdjustments: [], purchaseTicketsWithoutMethod: [], complete: false,
       },
       orders,
       customers: [],

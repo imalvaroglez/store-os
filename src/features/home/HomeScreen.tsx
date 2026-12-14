@@ -89,6 +89,7 @@ export function HomeScreen() {
       customers: state.customers ?? [],
       pointOperations: state.pointOperations,
       points: state.points,
+      purchases: state.purchases,
     });
     return pendingQueues({
       storeId: activeStore.id,

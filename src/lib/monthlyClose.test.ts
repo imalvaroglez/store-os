@@ -1375,3 +1375,57 @@ describe("monthlyClose #773 — la fecha comercial no alimenta el reconocimiento
     expect(a.details.sales).toHaveLength(1);
   });
 });
+
+// #655 — a purchase ticket without a payment method is a PENDING state the
+// close surfaces: never counted as cash, never zero, and the outlay's month
+// attribution does not depend on the classification.
+describe("#655 — tickets sin forma de pago en el cierre", () => {
+  const deliveredOrder = () => order({
+    id: "o1",
+    orderStatus: "delivered",
+    items: [{ lineId: "l1", productId: "p_legado", productName: "Aro plata", quantity: 1, unitPrice: 150, subtotal: 150, cost: 80 }],
+    deliveries: [{
+      id: "d1", orderId: "o1", storeId: "s1",
+      deliveredAt: "2026-12-10", recordedAt: "2026-12-10T12:00:00.000Z", by: "u1",
+      lines: [{ productId: "p_legado", quantity: 1 }],
+    }],
+  });
+
+  it("expone el ticket pendiente con su importe exacto y no altera los totales del mes", () => {
+    const base = monthlyClose(inputs({ orders: [deliveredOrder()], paymentsByOrder: { o1: [payment("pay1", 20000, "2026-12-10")] } }));
+    const withTicket = monthlyClose(inputs({
+      orders: [deliveredOrder()],
+      paymentsByOrder: { o1: [payment("pay1", 20000, "2026-12-10")] },
+      purchases: [
+        {
+          id: "p1",
+          storeId: "s1",
+          date: "2026-12-05",
+          name: "Compra de surtido",
+          tickets: [
+            { id: "t1", totalConfirmed: 300, paymentMethod: "cash" },
+            { id: "t2", totalConfirmed: 90 },
+          ],
+        },
+      ] as never,
+    }));
+    // The pending classification changes NO figure in the close.
+    expect(withTicket.salesCents).toBe(base.salesCents);
+    expect(withTicket.expensesCents).toBe(base.expensesCents);
+    expect(withTicket.coverage.purchaseTicketsWithoutMethod).toEqual([
+      { purchaseId: expect.any(String), ticketId: "t2", label: "Compra de surtido", amount: 90 },
+    ]);
+    // Informational: the close stays complete — the debt is real regardless
+    // of the method; only its classification is pending.
+    expect(withTicket.coverage.complete).toBe(true);
+  });
+
+  it("respeta el aislamiento por tienda", () => {
+    const close = monthlyClose(inputs({
+      purchases: [
+        { storeId: "store_otra", date: "2026-12-05", tickets: [{ id: "tX", totalConfirmed: 500 }] },
+      ] as never,
+    }));
+    expect(close.coverage.purchaseTicketsWithoutMethod).toEqual([]);
+  });
+});
