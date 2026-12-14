@@ -1,0 +1,16 @@
+{
+  "name": "olivia-catalog-mcp",
+  "private": true,
+  "type": "module",
+  "main": "index.mjs",
+  "engines": {
+    "node": "22"
+  },
+  "dependencies": {
+    "firebase-functions": "7.4.0",
+    "jose": "6.2.17"
+  },
+  "overrides": {
+    "@firebase/database-types": "1.0.22"
+  }
+}
