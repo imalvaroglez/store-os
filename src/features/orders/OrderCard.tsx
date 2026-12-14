@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useStore } from "../../app/StoreProvider";
 import {
   Badge,
@@ -13,9 +13,10 @@ import {
   TextArea,
   useToast,
 } from "../../design-system";
-import { creditFieldCents, effectiveOrderStatus, orderFolioLabel, orderFolioLabelById, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
+import { effectiveOrderStatus, orderFolioLabel, orderFolioLabelById, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
+import { cancelledRefundView } from "./payments";
 import { cdmxToday } from "../../lib/monthlyClose";
-import { incidentsRefundCommittedCents, incidentsSaleAdjustmentCents } from "../../lib/orderMoney";
+import { incidentsSaleAdjustmentCents } from "../../lib/orderMoney";
 import { shortageByDimension } from "../../lib/inventory";
 import { CONVERTED_ORDER_MESSAGE, ConvertedOrderError, StaleOrderError } from "../../app/firebase/firestoreData";
 import { orderLineLabel, orderTicketData, orderTicketText, receiptFileName } from "./orderTicket";
@@ -57,7 +58,7 @@ function appliedCreditOrigins(order: Order, orders?: readonly Order[]): string[]
 }
 
 export function OrderCard({ order, onEdit, showEditAction = true }: { order: Order; onEdit: () => void; showEditAction?: boolean }) {
-  const { upsertOrder, registerOrderPayment, state, activeStore } = useStore();
+  const { upsertOrder, registerOrderPayment, state, activeStore, payments, loadOrderPayments } = useStore();
   // #524: resolved point name for the converted-order badge.
   const pointName = (pointId: string) => state.points?.find((p) => p.id === pointId)?.name;
   const [ticketOpen, setTicketOpen] = useState(false);
@@ -122,6 +123,28 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
   // pieza. A cancelled order is a full return: its profit is not realized, so
   // no estimate is shown. Cash collected (Total/Pagado/Saldo) stays separate.
   const profitView = status === "cancelled" ? undefined : orderProfitBreakdown(order, state.purchases);
+  // #791: a cancelled card shows the SAME gross/devuelto/por-devolver figures
+  // as the Cobros sheet — both derive them from cancelledRefundView. The
+  // refunds are signed records, so the card fetches this order's records once
+  // per revision (scoped read: only cancelled orders that received money).
+  const isCancelledCard = status === "cancelled";
+  const [refundRecords, setRefundRecords] = useState<{ key: string; state: "fetching" | "ready" | "failed" } | null>(null);
+  const refundKey = `${order.id}#${order.paymentsRevision ?? 0}`;
+  useEffect(() => {
+    if (!isCancelledCard || isConverted) return;
+    if (refundRecords?.key === refundKey && refundRecords.state !== "failed") return;
+    let active = true;
+    setRefundRecords({ key: refundKey, state: "fetching" });
+    loadOrderPayments(order.id)
+      .then(() => { if (active) setRefundRecords({ key: refundKey, state: "ready" }); })
+      .catch(() => { if (active) setRefundRecords({ key: refundKey, state: "failed" }); });
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isCancelledCard, isConverted, refundKey]);
+  const refundView = isCancelledCard ? cancelledRefundView(order, payments) : null;
+  const refundBreakdownUnavailable = isCancelledCard
+    && (refundRecords?.key !== refundKey || refundRecords.state !== "ready");
+  const refundBreakdownPlaceholder = refundRecords?.state === "failed" ? "No disponible" : "Cargando…";
   // #309: the shared canonical derivation — negative stock on the exact
   // dimension each line moves (variant stock for variant lines), so the card
   // badge, the editor and the category review can never disagree.
@@ -248,7 +271,25 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
         </div>
         <div className="flex flex-col items-end gap-1 shrink-0">
           <Badge tone={ORDER_STATUS_TONE[status]}>{ORDER_STATUS_LABELS[status]}</Badge>
-          {planView ? (
+          {/* #791 B2 (devolución Testing 13-dic): a cancelled card describes
+             its refund state FIRST — plan/debt vocabulary never wins on a
+             cancelled order, whatever its installments or refund records. */}
+          {status === "cancelled" && !isConverted ? (
+            refundBreakdownUnavailable ? (
+              <Badge tone="neutral">{refundBreakdownPlaceholder}</Badge>
+            ) : (refundView?.pendingRefundCents ?? 0) > 0 ? (
+              <Badge tone="warning">Devolución parcial</Badge>
+            ) : (refundView?.refundedCents ?? 0) > 0 ? (
+              <Badge tone="neutral">Devuelto</Badge>
+            ) : (refundView?.grossReceivedCents ?? 0) > 0 ? (
+              /* Money came in and is fully earmarked (committed refunds /
+                 consumed credit) but nothing is handed back YET — in progress,
+                 never debt vocabulary. */
+              <Badge tone="neutral">Devolución en curso</Badge>
+            ) : (
+              <Badge tone="neutral">Sin cobros por devolver</Badge>
+            )
+          ) : planView ? (
             <>
               <Badge tone="info">Pagos por partes</Badge>
               {planView.reserved && <Badge tone="success">Apartado</Badge>}
@@ -269,7 +310,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
         <span>{orderDate}</span>
       </div>
 
-      <div className={`grid ${status === "cancelled" ? "grid-cols-2" : "grid-cols-3"} gap-3 mt-3 text-sm`}>
+      <div className={`grid ${status === "cancelled" ? "grid-cols-2 md:grid-cols-4" : "grid-cols-3"} gap-3 mt-3 text-sm`}>
         <div>
           <StatRow label="Total"><Money exact amount={totals.estimatedTotal} /></StatRow>
           {/* #455 r3 (UX): a confirmed posventa adjustment reconciles the card
@@ -296,14 +337,18 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
         </div>
         {status === "cancelled" ? (
           <>
+          {/* #791: same label, same figure as the Cobros sheet — the GROSS
+              received (refunds never erase money), then what was handed back
+              and what is still owed back, each with its own label. */}
           <StatRow label="Total recibido">
-            <Money exact amount={(planView?.receivedCents ?? Math.round(totals.paid * 100)) / 100} />
+            {refundBreakdownUnavailable ? refundBreakdownPlaceholder : <Money exact amount={(refundView?.grossReceivedCents ?? 0) / 100} />}
           </StatRow>
-          <StatRow label="Por devolver">
-            {/* #742 (Testing r6 B2): mirrors the server cap — committed
-                (pending refunds + unconfirmed credit reservations), not the
-                already-executed events. */}
-            <Money exact amount={Math.max(0, (planView?.receivedCents ?? Math.round(totals.paid * 100)) - incidentsRefundCommittedCents(order.incidents) - creditFieldCents(order, "creditConsumedCents")) / 100} />
+          <StatRow label="Devuelto">
+            {refundBreakdownUnavailable ? refundBreakdownPlaceholder : <Money exact amount={(refundView?.refundedCents ?? 0) / 100} />}
+          </StatRow>
+          <StatRow label="Por devolver" tone={!refundBreakdownUnavailable && (refundView?.pendingRefundCents ?? 0) > 0 ? "danger" : "default"}>
+            {refundBreakdownUnavailable ? refundBreakdownPlaceholder : <Money exact amount={(refundView?.pendingRefundCents ?? 0) / 100} />}
+
           </StatRow>
           </>
         ) : planView ? (
