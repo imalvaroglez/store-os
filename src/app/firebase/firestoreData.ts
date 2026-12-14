@@ -4781,8 +4781,17 @@ export async function consumeSupplyTx(params: {
     if (!expense.supply) throw new Error("Este gasto no es un suministro.");
     if ((expense.supply.consumptions ?? []).some((existing) => existing.id === consumption.id)) return; // idempotent
     const { supplyAvailableQuantity, supplyChargeCents } = await import("../../lib/expenses");
+    const { supplyEstimateCents } = await import("../../lib/packaging");
     if (consumption.quantity <= 0 || !Number.isSafeInteger(consumption.quantity)) {
       throw new Error("La cantidad a consumir debe ser mayor que cero.");
+    }
+    // #840 N1 (devolución Testing 13-dic): the lot's charge-relevant cost must
+    // be verifiable BEFORE any write — a negative/non-finite amount or an
+    // unreadable quantityInitial would otherwise charge Math.max(0, …) = $0.00
+    // for real merchandise («unknown is never zero», «nothing incomplete
+    // enables an authorization»). supplyEstimateCents is the shared guard.
+    if (supplyEstimateCents(expense) == null) {
+      throw new Error("El costo del lote no es verificable — revisa el gasto antes de consumir.");
     }
     if (supplyAvailableQuantity(expense) < consumption.quantity) {
       throw new Error(`Solo quedan ${supplyAvailableQuantity(expense)} disponibles de este suministro.`);
@@ -4798,6 +4807,14 @@ export async function consumeSupplyTx(params: {
       if ((orderData.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
       // #563: a converted order is history — this transaction is closed for it.
       assertOrderNotConverted(orderData);
+      // #840 B4/N2 (devolución Testing 13-dic): only a sale-committed order
+      // admits a physical consumption — the in-tx re-check covers races and
+      // the legacy `status` field (asked/quoted/delivered/cancelled inherit).
+      const { effectiveOrderStatus } = await import("../../lib/orders");
+      const orderStatus = effectiveOrderStatus(orderData);
+      if (orderStatus !== "confirmed" && orderStatus !== "preparing" && orderStatus !== "ready") {
+        throw new Error("Solo un pedido confirmado admite consumo de empaques.");
+      }
     }
     const updatedAt = consumption.at;
     const nextSupply = {

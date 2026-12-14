@@ -533,8 +533,30 @@ describe("bloque Preparación (#427)", () => {
     expect(screen.getByText(/Pendiente/)).toBeTruthy();
     expect(screen.getByText(/1 × Bolsa transparente/)).toBeTruthy();
     expect(screen.getByText(/Materiales estimados/i)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Preparar pedido" })).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: /^Preparar/ })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Preparar" }));
+    expect(screen.getByRole("button", { name: "Iniciar preparación" })).toBeTruthy();
+    expect(screen.getByText(/sin descontar materiales/i)).toBeTruthy();
     expect(screen.getByText(/No incluye empaques pendientes/)).toBeTruthy();
+  });
+
+  it("no reclama materiales actuales a pedidos entregados", () => {
+    render(<ToastProvider><OrderCard order={{ ...prepOrder, orderStatus: "delivered" }} onEdit={() => {}} /></ToastProvider>);
+    expect(screen.queryByText("Preparación")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Empaques" })).toBeNull();
+  });
+
+  it("resta el estimado solo con costo completo y muestra el cargo histórico", () => {
+    const packed = { ...prepOrder, orderStatus: "preparing" as const,
+      items: [{ ...prepOrder.items![0], cost: 40, quantity: 2, subtotal: 240 }],
+      saleExpenses: [{ id: "sup_c1", expenseId: "e_sup", supplyConsumptionId: "c1", at: "2026-11-08", by: "u", amountCents: 56, description: "Bolsa" }] };
+    (state as { expenses?: { supply?: { consumptions?: unknown[] } }[] }).expenses![0].supply!.consumptions = [
+      { id: "c1", at: "2026-11-08", by: "u", quantity: 1, orderId: "o1", materialId: "m_bolsa" },
+    ];
+    render(<ToastProvider><OrderCard order={packed} onEdit={() => {}} /></ToastProvider>);
+    expect(screen.getByText(/Ganancia estimada con empaques/).textContent).toContain("158.87");
+    fireEvent.click(screen.getByRole("button", {name: "Continuar preparación"}));
+    expect(screen.getByText(/Bolsa · 2026-11-08/).textContent).toContain("0.56");
   });
 
   it("con todo consumido queda Registrada sin advertencia ni botón de preparar", () => {
@@ -566,10 +588,11 @@ describe("bloque Preparación (#427)", () => {
     render(<ToastProvider><OrderCard order={prepOrder} onEdit={() => {}} /></ToastProvider>);
     const estimate = screen.getByText(/Materiales estimados/i).closest("p");
     expect(estimate).not.toBeNull();
-    // Muestra el subtotal conocido con la marca explícita de incompletitud.
-    expect(estimate).toHaveTextContent(/al menos/i);
-    expect(estimate).toHaveTextContent(/\$/);
-    expect(estimate).not.toHaveTextContent(/^\s*Materiales estimados:\s*\$[\d,.]+\s*$/);
+    // B2 (devolución 13-dic): a mixed known/unknown estimate never reads as
+    // money — the whole planning total is NOT AVAILABLE when any cost is
+    // unverifiable («unknown is never zero»).
+    expect(estimate).toHaveTextContent(/No disponible/i);
+    expect(estimate?.querySelector(".tnum")).toBeNull();
     expect(screen.getByText(/1 × Caja/)).toBeTruthy();
   });
 
