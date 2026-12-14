@@ -8,11 +8,12 @@
     overflow: visible !important;
   }
 
-  body.receipt-print-scope > *:not(#receipt-print-root) {
+  body.receipt-print-scope > *:not(#receipt-print-root):not(#statement-print-root) {
     display: none !important;
   }
 
-  body.receipt-print-scope > #receipt-print-root {
+  body.receipt-print-scope > #receipt-print-root,
+  body.receipt-print-scope > #statement-print-root {
     display: block !important;
     width: auto;
     max-width: none;
@@ -28,4 +29,9 @@
   #receipt-print-root .receipt-lines { break-inside: auto; }
   #receipt-print-root .receipt-lines > li { break-inside: avoid; page-break-inside: avoid; }
   #receipt-print-root .receipt-totals { break-inside: avoid; page-break-inside: avoid; }
+
+  /* #774: the point statement shares the same line/totals print rules. */
+  #statement-print-root .receipt-lines { break-inside: auto; }
+  #statement-print-root .receipt-lines > li { break-inside: avoid; page-break-inside: avoid; }
+  #statement-print-root .receipt-totals { break-inside: avoid; page-break-inside: avoid; }
 }

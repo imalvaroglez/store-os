@@ -111,6 +111,42 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
     expect(op).toMatchObject({ kind: "surtido", units: 3, physicalDate: "2026-11-22" });
   });
 
+  it("#670 cada operación estampa la revisión del punto EXACTAMENTE una vez (surtido y retiro)", async () => {
+    // Own point + product: the shared chain of state above stays untouched.
+    const RPT = "pt-store__revision";
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, `points/${RPT}`), {
+        id: RPT, storeId: "pt-store", name: "Punto revisión", active: true,
+        priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "products/p9"), {
+        storeId: "pt-store", name: "Llavero", sku: "P9", category: "other", isPublic: true,
+        cost: 50, prices: { t_retail: 120 }, quantityOnHand: 5, createdAt: NOW, updatedAt: NOW,
+      });
+    });
+    const revisionOf = async (): Promise<number> => {
+      let value = 0; // withSecurityRulesDisabled resolves void — capture inside
+      await env.withSecurityRulesDisabled(async (ctx) => {
+        const snap = await ctx.firestore().doc(`points/${RPT}`).get();
+        value = snap.exists ? (snap.get("operationRevision") as number | undefined) ?? 0 : -1;
+      });
+      return value;
+    };
+    expect(await revisionOf()).toBe(0);
+    await callStock(operator.app, "stockPointFromWarehouse", {
+      storeId: "pt-store", pointId: RPT, intentId: "sur-rev", physicalDate: "2026-11-22",
+      lines: [{ productId: "p9", qty: 2, markedPriceCents: 12000 }],
+    });
+    expect(await revisionOf()).toBe(1); // un surtido crea evidencia: UNA estampa
+    await callStock(operator.app, "withdrawFromPoint", {
+      storeId: "pt-store", pointId: RPT, intentId: "wdr-rev", physicalDate: "2026-11-22",
+      lines: [{ productId: "p9", qty: 2 }],
+      expectedAllocations: [{ entryId: "pe_sur-rev_0", quantity: 2 }],
+    });
+    expect(await revisionOf()).toBe(2); // dos piezas, UNA estampa (no una por pieza/producto)
+  });
+
   it("reintentar el MISMO intento y la MISMA carga no duplica nada; otra carga con ese intento se rechaza (#617)", async () => {
     const res = await callStock(operator.app, "stockPointFromWarehouse", {
       storeId: "pt-store", pointId: PT, intentId: "sur-1", physicalDate: "2026-11-22",

@@ -1,4 +1,4 @@
-import { test as base, expect, type Page } from "@playwright/test";
+import { test as base, expect, type Page } from "./guarded-test";
 import { loginAsFirstAdmin, gotoSantiHome, openSettings } from "./helpers";
 
 // Theme switching via the Settings picker, at both mobile + desktop viewports.

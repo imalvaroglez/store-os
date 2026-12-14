@@ -13,9 +13,9 @@ import {
   TextArea,
   useToast,
 } from "../../design-system";
-import { orderItems, orderReference, orderTotals, paymentStatusForOrder, effectiveOrderStatus } from "../../lib/orders";
+import { creditFieldCents, effectiveOrderStatus, orderFolioLabel, orderFolioLabelById, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
 import { cdmxToday } from "../../lib/monthlyClose";
-import { incidentsSaleAdjustmentCents } from "../../lib/orderMoney";
+import { incidentsRefundCommittedCents, incidentsSaleAdjustmentCents } from "../../lib/orderMoney";
 import { shortageByDimension } from "../../lib/inventory";
 import { CONVERTED_ORDER_MESSAGE, ConvertedOrderError, StaleOrderError } from "../../app/firebase/firestoreData";
 import { orderLineLabel, orderTicketData, orderTicketText, receiptFileName } from "./orderTicket";
@@ -44,7 +44,7 @@ function orderMutationErrorMessage(error: unknown): string {
   return error instanceof StaleOrderError ? error.message : "No se pudo actualizar el pedido.";
 }
 
-function appliedCreditOrigins(order: Order): string[] {
+function appliedCreditOrigins(order: Order, orders?: readonly Order[]): string[] {
   const amountByOrigin = new Map<string, number>();
   for (const entry of order.creditLedger ?? []) {
     if (!entry.fromOrderId || !Number.isSafeInteger(entry.amountCents) || entry.amountCents <= 0) continue;
@@ -53,7 +53,7 @@ function appliedCreditOrigins(order: Order): string[] {
   }
   return [...amountByOrigin]
     .filter(([, amount]) => amount > 0)
-    .map(([originId]) => `#${orderReference(originId)}`);
+    .map(([originId]) => `#${orderFolioLabelById(orders, originId)}`);
 }
 
 export function OrderCard({ order, onEdit, showEditAction = true }: { order: Order; onEdit: () => void; showEditAction?: boolean }) {
@@ -93,7 +93,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
   });
   const items = orderItems(order);
   const totals = orderTotals(order);
-  const creditOrigins = appliedCreditOrigins(order);
+  const creditOrigins = appliedCreditOrigins(order, state.orders);
   const paymentStatus = paymentStatusForOrder(order);
   const status = effectiveOrderStatus(order);
   const prepPending = !isConverted && status !== "cancelled"
@@ -133,7 +133,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
     if (printingRef.current) return;
     printingRef.current = true;
     const previous = document.title;
-    document.title = receiptFileName(order.id, order.customerName || customer?.name);
+    document.title = receiptFileName(orderFolioLabel(order), order.customerName || customer?.name);
     let timer = 0;
     const restore = () => {
       window.clearTimeout(timer);
@@ -231,7 +231,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
     <Card className="p-4 sm:p-5">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <h3 className="font-semibold text-ink truncate">#{orderReference(order.id)} · {order.customerName || customer?.name || "Sin cliente"}</h3>
+          <h3 className="font-semibold text-ink truncate">#{orderFolioLabel(order)} · {order.customerName || customer?.name || "Sin cliente"}</h3>
           <p className="text-xs text-ink-soft truncate">{preview || "Sin productos"}{items.length > 3 && " …"}</p>
         </div>
         <div className="flex flex-col items-end gap-1 shrink-0">
@@ -257,7 +257,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
         <span>{orderDate}</span>
       </div>
 
-      <div className="grid grid-cols-3 gap-3 mt-3 text-sm">
+      <div className={`grid ${status === "cancelled" ? "grid-cols-2" : "grid-cols-3"} gap-3 mt-3 text-sm`}>
         <div>
           <StatRow label="Total"><Money exact amount={totals.estimatedTotal} /></StatRow>
           {/* #455 r3 (UX): a confirmed posventa adjustment reconciles the card
@@ -283,7 +283,17 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
           })()}
         </div>
         {status === "cancelled" ? (
-          <StatRow label="Recibido"><Money exact amount={totals.paid} /></StatRow>
+          <>
+          <StatRow label="Total recibido">
+            <Money exact amount={(planView?.receivedCents ?? Math.round(totals.paid * 100)) / 100} />
+          </StatRow>
+          <StatRow label="Por devolver">
+            {/* #742 (Testing r6 B2): mirrors the server cap — committed
+                (pending refunds + unconfirmed credit reservations), not the
+                already-executed events. */}
+            <Money exact amount={Math.max(0, (planView?.receivedCents ?? Math.round(totals.paid * 100)) - incidentsRefundCommittedCents(order.incidents) - creditFieldCents(order, "creditConsumedCents")) / 100} />
+          </StatRow>
+          </>
         ) : planView ? (
           <>
             <StatRow label="Recibido"><Money exact amount={planView.receivedCents / 100} /></StatRow>

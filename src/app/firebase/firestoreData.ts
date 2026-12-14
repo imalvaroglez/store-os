@@ -27,7 +27,10 @@ import {
   where,
   writeBatch,
 } from "firebase/firestore";
+import { httpsCallable } from "firebase/functions";
 import { getFirebase } from "./config";
+import { functionsInstance } from "./functions";
+import { refundCancelledOrderTrusted } from "./cancelledRefund";
 import {
   colorLevelLineMoves,
   combinationReservationDeltasForOrderChange,
@@ -45,18 +48,34 @@ import {
   type VariantStockDelta,
 } from "../../lib/variants";
 import { mergeProductOperational } from "../../lib/productMerge";
+// #547: re-exported so UI consumers read one module.
+export { PublicCatalogConflictError, PublicCatalogPieceTooLargeError, PublicCatalogVerifyError } from "../../lib/publicCatalogSegments";
+import {
+  DEFAULT_SEGMENT_LIMITS,
+  PublicCatalogConflictError,
+  PublicCatalogVerifyError,
+  buildCatalogManifest,
+  originFingerprint,
+  packCatalogSegments,
+  segmentDocId,
+  verifySegmentReadback,
+  type CatalogManifest,
+  type CatalogVersionSnapshot,
+  type SegmentLimits,
+} from "../../lib/publicCatalogSegments";
 import { purchaseExpenseAdjustment, purchaseInventoryUpdates } from "../../lib/purchases";
 import { applyConversion, buildConversionPreview, routeReservationsForConversion, type ConversionMapping, type ConversionResult } from "../../lib/variantConversion";
 import { linkDocId, normalizeSupplierCode, type SupplierProductLink } from "../../lib/supplierLinks";
 import { variantEffectivePrice } from "../../lib/variantPrice";
 import { effectivePurchaseStatus, recalcPurchaseStatus, type PurchaseExpense } from "../../types";
 import { todayIso } from "../../lib/dates";
-import { creditFieldCents, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
+import { uid } from "../../lib/ids";
+import { applyCommercialDateEdit, creditFieldCents, DEFAULT_ORDER_FOLIO_PREFIX, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, normalizeOrderFolioPrefix, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
 import { rulesSignature } from "../../lib/pricingRules";
 import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../features/orders/installments";
 import { DeliveryEvidenceError, deliveryEvidenceError, deliveryValidationError, orderFullyDelivered } from "../../lib/deliveries";
 import { buildManualPriceEvents, priceChangeEvent, type PriceChangeEvent, type RuleChangeEvent } from "../../lib/priceDiagnostics";
-import { buildCloseSnapshot, CloseSourcesConflict, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
+import { buildCloseSnapshot, CloseSourcesConflict, closeDocId, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
 import { cdmxToday, paymentDateConfirmationDocId, type HistoricalFinancialAdjustment, type UndatedPaymentDateConfirmation } from "../../lib/monthlyClose";
 import { validPeriod, type SettlementCloseEvidence } from "../../lib/orderSettlement";
 import type { ProfitDistributionDoc } from "../../lib/profitDistribution";
@@ -70,13 +89,13 @@ import {
 } from "../../features/orders/payments";
 import { incidentsRefundCommittedCents, incidentsSaleAdjustmentCents, orderAmountCents } from "../../lib/orderMoney";
 import { normalizeEmail, type AppUser } from "./auth";
-import type { AppState, Store, Storefront, Product, ProductVariant, VariantSize, Order, Category, Purchase, OrderPayment, OrderCreditLedgerEntry, LooseExpense, ExpenseAssignment, OrderSaleExpense, SupplyConsumption, StorePackaging, PricingRulesConfig, PricingRule, OrderDelivery, CardPayment, StoreFinancials, PointOfSale } from "../../types";
+import type { AppState, Store, Storefront, Product, ProductVariant, VariantSize, Order, Category, Purchase, OrderPayment, OrderCreditLedgerEntry, LooseExpense, ExpenseAssignment, OrderSaleExpense, SupplyConsumption, StorePackaging, PricingRulesConfig, PricingRule, OrderDelivery, CardPayment, OwnerLedgerEvent, StoreFinancials, PointOfSale } from "../../types";
 import { applyCreditTrusted, releaseCreditTrusted } from "./creditFunctions";
 import { convertOrderTrusted, type ConvertOrderResult } from "./pointFunctions";
 import { authorizeProfitDistributionTrusted, type AuthorizeProfitDistributionInput } from "./profitDistributionFunctions";
 import { IncidentEvidenceError, agreedSolutionStuckReason, incidentEvidenceError, incidentState } from "../../features/orders/incidents";
 import { reconcileIncidentMoney, restitutionReleasedCents } from "../../features/orders/incidentMoney";
-import type { OrderIncident, OrderIncidentEvent, RankingConfirmation, PointEntry, PointOperation } from "../../types";
+import type { OrderIncident, OrderIncidentEvent, OrderIncidentEventRecord, RankingConfirmation, PointEntry, PointOperation } from "../../types";
 import { formatMoneyExact, publicPrice } from "../../lib/money";
 import { tiersForStore, defaultTier } from "../../lib/pricing";
 import { sameCommissionRate, storedCommissionRate, type CommissionFraction } from "../../lib/pointCutCommission";
@@ -92,6 +111,15 @@ export class PublicCatalogProjectionError extends Error {
     this.name = "PublicCatalogProjectionError";
     this.originalError = cause;
   }
+}
+
+function incidentEventRows(order: Record<string, unknown>, incidents: OrderIncident[]): OrderIncidentEventRecord[] {
+  if (Array.isArray(order.incidentEvents)) return order.incidentEvents as OrderIncidentEventRecord[];
+  return incidents.flatMap((incident) => (incident.events ?? []).map((event) => ({ incidentId: incident.id, event })));
+}
+
+function incidentTermsOnly(incidents: OrderIncident[]): Array<Omit<OrderIncident, "events">> {
+  return incidents.map(({ events: _events, ...terms }) => terms);
 }
 
 // Cloud data adapter. The cloud analog of lib/storage.ts: the StoreProvider talks
@@ -271,7 +299,7 @@ export function stripUndefined(value: unknown): unknown {
 
 export function projectAdminStore(store: { id: string } & Record<string, unknown>) {
   const out: Record<string, unknown> = { storeId: store.id };
-  for (const key of ["name", "slug", "type", "ownerUid", "memberUids", "createdAt", "updatedAt"] as const) {
+  for (const key of ["name", "slug", "type", "ownerUid", "memberUids", "createdAt", "updatedAt", "ownerLedgerCounterpartyIds"] as const) {
     if (store[key] !== undefined) out[key] = store[key];
   }
   // Defaults only when the caller passed membership (a full store object):
@@ -641,6 +669,89 @@ export async function authorizeProfitDistribution(
   return authorizeProfitDistributionTrusted({ storeId, period, closeId, intentId, authorizedAmountCents, split });
 }
 
+/** #773: the commercial date cannot move into (or out of) a period with an
+ * authorized close. Spanish + actionable by PO design: the barrier is the
+ * close, never an arbitrary time window; corrections after a close go through
+ * the versioned adjustment path (#202). */
+export function commercialDatePeriodClosedError(period: string): Error {
+  const error = new Error(
+    `El periodo ${period} ya tiene un cierre autorizado: la fecha comercial no puede editarse ahí. Usa un ajuste posterior al cierre.`,
+  );
+  error.name = "CommercialDatePeriodClosed";
+  return error;
+}
+
+/**
+ * #773 (fin:F3): edit an order's COMMERCIAL date with its mandatory audit
+ * entry. The technical createdAt, deliveries and payments are untouched, and
+ * the monthly close never reads the commercial date (sales recognition keeps
+ * the approved effective-date rule). Fail-closed: if either the old or the
+ * new date's period has an authorized close, the edit refuses before any
+ * write; inside the transaction the rules enforce the signed, consistent
+ * ledger append (a concurrent edit that landed in between is rejected by the
+ * from-mismatch, never silently overwritten). */
+export async function editOrderCommercialDate(
+  user: AppUser,
+  orderId: string,
+  to: string,
+  reason: string,
+): Promise<Order> {
+  const { db } = getFirebase();
+  const orderRef = doc(db, "orders", orderId);
+  const at = new Date().toISOString();
+  const mutationId = uid("commercial-date-");
+  // B1 (devolución Testing): the open-period barrier is verified INSIDE the
+  // transaction against the fresh snapshot — an authorized close landing
+  // between the read and the commit aborts the edit, and a concurrent
+  // commercial-date change is caught by the from-mismatch, never by stale
+  // pre-tx periods.
+  return runTransaction(db, async (tx) => {
+    const fresh = await tx.get(orderRef);
+    if (!fresh.exists()) throw new Error("El pedido no existe.");
+    const order = migrateOrder({ ...fresh.data(), id: orderId });
+    const periods = Array.from(new Set(
+      [order.commercialDate?.slice(0, 7), to.slice(0, 7)].filter((p): p is string => !!p)
+    ));
+    for (const period of periods) {
+      // B1: the barrier reads INSIDE the transaction. The web SDK's
+      // Transaction.get only accepts DocumentReferences (no queries), so the
+      // deterministic close-doc id makes the exact doc readable: any version
+      // is an authorized close (state: "closed" by construction — same
+      // semantics as loadLatestClose). Versions start at 1 and retrying the
+      // same intent keeps the same id; a doc that appears between read and
+      // commit aborts the transaction and the edit lands nowhere.
+      // period is "YYYY-MM"; closeDocId expects {year, month}. Retry of
+      // the same intent keeps the same id and versions are contiguous from
+      // 1, so scanning a FIXED 12-version horizon covers every snapshot the
+      // store can have — a large scan trips the emulator's 1000-expression
+      // CEL cap.
+      const [year, month] = period.split("-").map(Number);
+      const ids = Array.from({ length: 12 }, (_, i) => closeDocId(order.storeId, { year, month }, 12 - i));
+      for (const id of ids) {
+        const closeSnap = await tx.get(doc(db, "closes", id));
+        if (closeSnap.exists()) throw commercialDatePeriodClosedError(period);
+      }
+    }
+    const edited = applyCommercialDateEdit(order, { to, reason, by: user.uid, at });
+    // B4 (devolución Testing): bump the business revision so the canonical
+    // doc wins reconcileOrderPayments — without this the screen keeps the
+    // previous date/history until a reload and a retry looks like "equal".
+    const withRevision: Order = {
+      ...edited,
+      revision: (order.revision ?? 0) + 1,
+      lastMutationId: mutationId,
+    };
+    await tx.update(orderRef, {
+      commercialDate: edited.commercialDate,
+      commercialDateEdits: edited.commercialDateEdits,
+      revision: withRevision.revision,
+      lastMutationId: mutationId,
+      updatedAt: at,
+    });
+    return withRevision;
+  });
+}
+
 /** #458: read the latest AUTHORIZED close snapshot for a period (if any). */
 export async function loadLatestClose(
   storeId: string,
@@ -718,6 +829,36 @@ export async function updatePointCommission(
       updatedAt,
     });
     return { ...(current.data() as Omit<PointOfSale, "id">), id: point.id, commissionRate: commission.rate, commissionRateDecimal: commission.decimal, updatedAt };
+  });
+}
+
+/** #670: edit the point's price level — PROSPECTIVE ONLY, the same contract
+ * as the commission edit (#599). Only future surtido proposals read it; the
+ * write touches this one `points` doc and nothing else (no entry, corte or
+ * movement is rewritten, and each existing entry keeps its marked price).
+ * Optimistic on the level the operator saw when the dialog opened. */
+export class PointTierRefusal extends Error {}
+
+export async function updatePointPriceTier(
+  point: Pick<PointOfSale, "id" | "storeId" | "priceTierId">,
+  priceTierId: string,
+): Promise<PointOfSale> {
+  const { db } = getFirebase();
+  const ref = doc(db, "points", point.id);
+  return runTransaction(db, async (tx) => {
+    const current = await tx.get(ref);
+    if (!current.exists() || current.get("storeId") !== point.storeId) {
+      throw new PointTierRefusal("No se encontró este punto. Vuelve a abrirlo para revisar su nivel de precio.");
+    }
+    if (current.get("active") === false) {
+      throw new PointTierRefusal("El punto está desactivado; su configuración se conserva como quedó.");
+    }
+    if ((current.get("priceTierId") ?? null) !== (point.priceTierId ?? null)) {
+      throw new PointTierRefusal("El nivel de precio del punto cambió. Vuelve a abrir la configuración para revisarlo.");
+    }
+    const updatedAt = new Date().toISOString();
+    tx.update(ref, { priceTierId, updatedAt });
+    return { ...(current.data() as Omit<PointOfSale, "id">), id: point.id, priceTierId, updatedAt };
   });
 }
 
@@ -1012,6 +1153,30 @@ export async function loadCardPayments(storeId: string): Promise<CardPayment[]> 
 export async function saveCardPayment(payment: CardPayment): Promise<void> {
   const { db } = getFirebase();
   await setDoc(doc(db, "cardPayments", payment.id), payment);
+}
+
+// ── #652: owner/counterparty receivables and third-party advances ──────────
+
+/** Bounded, on-demand load (no listener): the store's owner ledger events,
+ * oldest economic date first (the receivable reads like its history). */
+export async function loadOwnerLedgerEvents(storeId: string): Promise<OwnerLedgerEvent[]> {
+  const { db } = getFirebase();
+  const snap = await getDocs(query(collection(db, "ownerLedgerEvents"), where("storeId", "==", storeId)));
+  return snap.docs
+    .map((d) => ({ ...(d.data() as OwnerLedgerEvent), id: d.id }))
+    .sort((a, b) => (a.economicDate < b.economicDate ? -1 : a.economicDate > b.economicDate ? 1 : a.id < b.id ? -1 : 1));
+}
+
+/** One confirmed owner/counterparty event — append-only money evidence. The
+ * client-side id is the idempotency key: a retry with the SAME id and content
+ * is a no-op overwrite (the doc never existed differently — rules reject
+ * update/delete, so a replay can only recreate the identical doc); a
+ * different content under the same id must fail closed, which the rules
+ * cannot express — the UI derives from the same pure model, so a collision
+ * surfaces in ownerReceivables() as a rejectedEventId. */
+export async function saveOwnerLedgerEvent(event: OwnerLedgerEvent): Promise<void> {
+  const { db } = getFirebase();
+  await setDoc(doc(db, "ownerLedgerEvents", event.id), event as unknown as Record<string, unknown>);
 }
 
 export async function loadPriceEvents(
@@ -1423,6 +1588,11 @@ export async function saveOrderWithStockTx(
     const next: Order = {
       ...order,
       deposit: depositPinned,
+      // #772: the folio identity is stamped once by the creating transaction
+      // — an ordinary save carries it VERBATIM (a full-document write can
+      // never change or drop it; Firestore rules deny any folio edit too).
+      folioPrefix: typeof docData?.folioPrefix === "string" && docData.folioPrefix ? docData.folioPrefix : undefined,
+      folioSeq: typeof docData?.folioSeq === "number" && Number.isSafeInteger(docData.folioSeq) && (docData.folioSeq as number) > 0 ? docData.folioSeq as number : undefined,
       // A caller can neither erase existing evidence nor invent it on create.
       // Only the canonical doc (or the payment transaction) owns these fields.
       installmentsReservedAt: previous?.installmentsReservedAt,
@@ -1439,9 +1609,17 @@ export async function saveOrderWithStockTx(
       creditAppliedCents: typeof docData?.creditAppliedCents === "number" ? docData.creditAppliedCents : undefined,
       creditConsumedCents: typeof docData?.creditConsumedCents === "number" ? docData.creditConsumedCents : undefined,
       creditLedger: Array.isArray(docData?.creditLedger) ? (docData.creditLedger as Order["creditLedger"]) : undefined,
+      incidentRefundCommittedCents: typeof docData?.incidentRefundCommittedCents === "number"
+        ? docData.incidentRefundCommittedCents : undefined,
+      incidentRefundCommitments: docData?.incidentRefundCommitments
+        && typeof docData.incidentRefundCommitments === "object"
+        && !Array.isArray(docData.incidentRefundCommitments)
+        ? docData.incidentRefundCommitments as Order["incidentRefundCommitments"] : undefined,
       // #203: same verbatim discipline — incidents (append-only evidence on
       // this order) belong to the incident transactions, never to a form save.
       incidents: Array.isArray(docData?.incidents) ? (docData.incidents as Order["incidents"]) : undefined,
+      incidentEvents: Array.isArray(docData?.incidentEvents)
+        ? docData.incidentEvents as Order["incidentEvents"] : undefined,
       // #333: deliveries are append-only evidence owned by registerDeliveryTx;
       // an ordinary save carries them verbatim and can never edit or drop them.
       deliveries: Array.isArray(docData?.deliveries) ? (docData.deliveries as Order["deliveries"]) : undefined,
@@ -1670,6 +1848,25 @@ export async function saveOrderWithStockTx(
       if (!nextSizes) throw new Error("La talla elegida ya no existe en este diseño.");
       variantWrites.set(cDelta.productId, nextSizes);
     }
+    // #772: the folio series is per store and consumed atomically with the
+    // create — the store doc is read inside THIS transaction, the new order
+    // is stamped PREFIX-seq, and the counter advances by exactly one (rules
+    // pin the bump to +1). Edits, replays and legacy docs never re-enter.
+    let folioBump: { storeId: string; seq: number } | null = null;
+    if (!previous) {
+      const storeSnap = await tx.get(doc(db, "stores", order.storeId));
+      if (storeSnap.exists()) {
+        const storeData = storeSnap.data() as Record<string, unknown>;
+        const currentSeq = typeof storeData.orderFolioSeq === "number"
+          && Number.isSafeInteger(storeData.orderFolioSeq) && (storeData.orderFolioSeq as number) > 0
+          ? storeData.orderFolioSeq as number
+          : 1;
+        next.folioPrefix = normalizeOrderFolioPrefix(typeof storeData.skuPrefix === "string" ? storeData.skuPrefix : undefined)
+          || DEFAULT_ORDER_FOLIO_PREFIX;
+        next.folioSeq = currentSeq;
+        folioBump = { storeId: order.storeId, seq: currentSeq + 1 };
+      }
+    }
     const saved = { ...next, revision: (previous?.revision ?? 0) + 1, lastMutationId: mutationId, updatedAt: at };
     // Merge vanished-color releases into the same product-level updates (or
     // add them from the canonically-read value).
@@ -1687,6 +1884,10 @@ export async function saveOrderWithStockTx(
     }
     for (const update of finalUpdates) tx.update(doc(db, "products", update.productId), { quantityOnHand: update.quantityOnHand, updatedAt: at });
     for (const [productId, variants] of variantWrites) tx.update(doc(db, "products", productId), { variants, updatedAt: at });
+    // #772: the folio counter moves in the SAME transaction as the order
+    // create — a retry re-reads the store doc, so the series never skips or
+    // double-issues.
+    if (folioBump) tx.update(doc(db, "stores", folioBump.storeId), { orderFolioSeq: folioBump.seq, updatedAt: at });
     const { id, ...data } = saved;
     tx.set(orderRef, stripUndefined(data) as Record<string, unknown>, { merge: false });
     // #124/H1-twin: the caller reconciles in-memory state and republishes the
@@ -1700,6 +1901,13 @@ export async function saveOrderWithStockTx(
 }
 
 export type OrderPaymentsResult = { payments: OrderPayment[]; order: Order };
+
+export class CancelledRefundRequiresTrustedPathError extends Error {
+  constructor() {
+    super("Esta devolución requiere validación segura antes de registrarse.");
+    this.name = "CancelledRefundRequiresTrustedPathError";
+  }
+}
 
 /** Bracket server receipt details with a stable parent version, never cached success. */
 export async function fetchOrderPayments(orderId: string): Promise<OrderPaymentsResult> {
@@ -1766,7 +1974,7 @@ export async function registerOrderPaymentTx(
     if (existing.exists()) {
       const receipt = existing.data() as OrderPayment;
       if (receipt.amount !== payment.amount || receipt.kind !== payment.kind || receipt.method !== payment.method
-          || (payment.kind === "payment" && receipt.date !== payment.date)
+          || ((payment.kind === "payment" || (payment.kind === "adjustment" && payment.amount < 0)) && receipt.date !== payment.date)
           || (receipt.note ?? "") !== (payment.note ?? "") || receipt.createdBy !== payment.createdBy) {
         throw new Error("Este intento ya tiene otros datos guardados. Revisa los cobros antes de continuar.");
       }
@@ -1782,9 +1990,9 @@ export async function registerOrderPaymentTx(
     if (payment.kind === "payment" && effectiveOrderStatus(order) === "cancelled") {
       throw new Error("Este pedido está cancelado: no se pueden registrar cobros.");
     }
-    // #474 (QA 18-nov): on a CANCELLED order, a refund (negative adjustment) is
-    // the OWNER's call alone. The UI hides the form for members; this is the
-    // authoritative guard for any other client (rules repeat it server-side).
+    // #474 (QA 18-nov): on a CANCELLED order, only the owner or a platform
+    // admin may start a refund. The app boundary then uses the trusted callable
+    // because Firestore rules cannot calculate incident/credit commitments.
     if (payment.kind === "adjustment" && payment.amount < 0 && effectiveOrderStatus(order) === "cancelled") {
       const adminStoreSnap = await tx.get(doc(db, "adminStores", order.storeId));
       const ownerUid = adminStoreSnap.get("ownerUid") as string | undefined;
@@ -1796,6 +2004,10 @@ export async function registerOrderPaymentTx(
       if (ownerUid !== payment.createdBy && !superAdmin) {
         throw new Error("Solo la dueña de la tienda puede registrar la devolución de un pedido cancelado.");
       }
+      // Firestore rules cannot aggregate incident refunds and consumed credit.
+      // Abort this client transaction; the callable repeats authorization and
+      // checks the full ceiling against fresh documents before writing.
+      throw new CancelledRefundRequiresTrustedPathError();
     }
     // Inherited deposit materialization (#123, PO 2026-11-03): only a real
     // payment carries it, and the operator-supplied date/method is required.
@@ -1920,6 +2132,7 @@ export async function registerOrderPaymentTx(
     try {
       return await register();
     } catch (error) {
+      if (error instanceof CancelledRefundRequiresTrustedPathError) throw error;
       // A concurrent first abono can make the immutable reservation/deposit
       // proof stale before the emulator reports ABORTED. Retry PERMISSION_DENIED
       // only when a SERVER read proves that this transaction's parent changed.
@@ -1936,15 +2149,39 @@ export async function registerOrderPaymentTx(
   throw new Error("No se pudo registrar el cobro. Revisa los cobros guardados antes de reintentarlo.");
 }
 
+/** App entry point: cancelled refunds leave the client transaction and use
+ * the trusted callable that can enforce the complete fresh money ceiling. */
+export async function registerOrderPayment(
+  payment: OrderPayment,
+  inherited?: { method: "cash" | "transfer"; date: string },
+): Promise<OrderPaymentsResult> {
+  try {
+    return await registerOrderPaymentTx(payment, inherited);
+  } catch (error) {
+    if (!(error instanceof CancelledRefundRequiresTrustedPathError)) throw error;
+    await refundCancelledOrderTrusted({
+      storeId: payment.storeId,
+      orderId: payment.orderId,
+      paymentId: payment.id,
+      amountCents: -signedAmountCents(payment.amount),
+      method: payment.method as "cash" | "transfer",
+      date: payment.date ?? "",
+      note: payment.note ?? "",
+    });
+    return fetchOrderPayments(payment.orderId);
+  }
+}
+
 /**
  * #455 r5: register the legacy deposit's DATE and METHOD without a new cobro.
  * The "anticipo total al crear" order has nothing left to collect, so no
  * future payment would ever date that money — and the monthly close needs the
  * date to answer "¿cuánto entró de verdad?". Creates the inherited_deposit
  * receipt (operator-supplied date/method, estimated when she does not
- * remember — PO 2026-11-03) and births the accumulator from it, exactly once.
- * The rules accept this shape ONLY here: no accumulator yet, deposit and
- * lastPaymentId untouched, revision +1.
+ * remember — PO 2026-11-03) and adds it to the payment accumulator exactly
+ * once. Existing cobros stay in the accumulator; this receipt adds only the
+ * previously unmaterialized deposit. The rules constrain the transaction to
+ * preserve the deposit and lastPaymentId and bump the revision once.
  */
 export async function materializeInheritedDepositTx(params: {
   orderId: string;
@@ -1962,9 +2199,15 @@ export async function materializeInheritedDepositTx(params: {
     if ((data.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
     // #563: a converted order is history — this transaction is closed for it.
     assertOrderNotConverted(data);
+    const order = migrateOrder({ ...data, id: orderId });
     if (data.inheritedDepositMaterialized === true) throw new Error("El anticipo ya está registrado.");
-    if ("paymentsReceivedCents" in data) {
-      throw new Error("El pedido ya tiene cobros: la fecha del anticipo se registra junto con el siguiente cobro.");
+    const hasAccumulator = Object.prototype.hasOwnProperty.call(data, "paymentsReceivedCents");
+    const previousReceivedCents = hasAccumulator ? data.paymentsReceivedCents : 0;
+    if (typeof previousReceivedCents !== "number" || !Number.isSafeInteger(previousReceivedCents) || previousReceivedCents < 0) {
+      throw new Error("Los cobros del pedido no tienen una precisión válida. Revisa el pedido antes de continuar.");
+    }
+    if (previousReceivedCents > 0 && effectiveOrderStatus(order) !== "cancelled") {
+      throw new Error("El anticipo pendiente debe registrarse junto con el siguiente cobro.");
     }
     const inheritedRef = doc(db, "orders", orderId, "payments", INHERITED_DEPOSIT_PAYMENT_ID);
     const inheritedSnap = await tx.get(inheritedRef);
@@ -1974,9 +2217,14 @@ export async function materializeInheritedDepositTx(params: {
     // returns null when there is nothing to register.
     const record = inheritedDepositRecord(orderId, storeId, deposit, by, input);
     if (!record) throw new Error("Este pedido no tiene un anticipo pendiente de registrar.");
-    tx.set(inheritedRef, stripUndefined({ ...record, amountCents: signedAmountCents(record.amount) }) as Record<string, unknown>);
+    const depositCents = signedAmountCents(record.amount);
+    const receivedCents = previousReceivedCents + depositCents;
+    if (!Number.isSafeInteger(receivedCents)) {
+      throw new Error("El total de cobros excede la precisión admitida.");
+    }
+    tx.set(inheritedRef, stripUndefined({ ...record, amountCents: depositCents }) as Record<string, unknown>);
     tx.update(orderRef, {
-      paymentsReceivedCents: increment(signedAmountCents(record.amount)),
+      paymentsReceivedCents: increment(depositCents),
       inheritedDepositMaterialized: true,
       paymentsRevision: increment(1),
       updatedAt: new Date().toISOString(),
@@ -2084,7 +2332,7 @@ export async function deleteOrderWithStockTx(
     // #203: an order with a confirmed incident still holding quarantined
     // pieces cannot be deleted — the quarantine release lives on this ficha
     // (deleting it would orphan quantityQuarantined forever; review #212 F5).
-    const orderIncidents = Array.isArray(snap.data().incidents) ? (snap.data().incidents as OrderIncident[]) : [];
+    const orderIncidents = migrateOrder({ ...snap.data(), id: orderId }).incidents ?? [];
     if (orderIncidents.some((incident) => {
       // repaired keeps the piece held (not released): it must still block.
       const quarantined = (incident.events ?? []).some((event) => event.kind === "confirmed")
@@ -2474,6 +2722,11 @@ export function publicProductId(storeId: string, productSlug: string): string {
   return `${storeId}__${productSlug}`;
 }
 
+/** Versioned detail id used by full publications until their manifest activates. */
+export function publicProductVersionId(storeId: string, productSlug: string, version: string): string {
+  return `${publicProductId(storeId, productSlug)}__${version}`;
+}
+
 /** Primary gallery image URL (first isPrimary, else first image), for the grid. */
 function primaryImage(product: Product): string | null {
   const imgs = product.images;
@@ -2630,11 +2883,11 @@ export function projectPublicProductSummary(
     name: product.name,
     sku: product.sku ?? null, // public (Clave); the cart line needs it for the WhatsApp order
     publicDescription: product.publicDescription ?? null,
+    // #547 (PO opción C, 1-dic): the summary carries ONLY the principal image
+    // — the gallery lives in the detail doc, which the storefront already
+    // fetches when a piece opens. Cards and the hero read imageUrl (with the
+    // summary-images path kept as a legacy fallback for older projections).
     imageUrl: primaryImage(product),
-    images: [...(product.images ?? [])]
-      .sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary) || a.order - b.order)
-      .slice(0, 5)
-      .map(({ url, alt, width, height }) => ({ url, alt: alt ?? null, width: width ?? null, height: height ?? null })),
     availability: publicAvailabilityValue({ availability: product.availability, stockSignal: publicStockSignal(product) }, pricing?.type),
     finish: product.finish ?? null,
     isFeatured: product.isFeatured ?? false,
@@ -2894,13 +3147,24 @@ export async function republishStockSignals(
       trace(`detail-product-read product=${previous.id} exists=${Boolean(current)}`);
       if (!current?.slug) return;
 
-      const detailRef = doc(db, "publicProducts", publicProductId(store.id, current.slug));
+      trace(`detail-version-read-start store=${store.slug}`);
+      const publicStore = await tx.get(doc(db, "publicStores", store.slug));
+      const activeVersion = publicStore.get("catalogVersion");
+      trace(`detail-version-read-done version=${typeof activeVersion === "string" ? activeVersion : "legacy"}`);
+      const detailId = typeof activeVersion === "string"
+        ? publicProductVersionId(store.id, current.slug, activeVersion)
+        : publicProductId(store.id, current.slug);
+      const detailRef = doc(db, "publicProducts", detailId);
+      trace(`detail-document-read-start id=${detailId}`);
       const detail = await tx.get(detailRef);
       trace(`detail-public-read product=${previous.id} exists=${detail.exists()}`);
       if (!detail.exists()) {
         const activeStore = await currentStore(tx);
         trace(`detail-store-read product=${previous.id} exists=${Boolean(activeStore)}`);
-        if (activeStore) tx.set(detailRef, projectPublicProductDetail(current, activeStore.slug, categories, activeStore));
+        if (activeStore) tx.set(detailRef, {
+          ...projectPublicProductDetail(current, activeStore.slug, categories, activeStore),
+          ...(typeof activeVersion === "string" ? { catalogVersion: activeVersion } : {}),
+        });
       } else {
         const patch = publicStockPatch(current, detail.data(), store.type);
         if (Object.keys(patch).length) tx.update(detailRef, patch);
@@ -2918,6 +3182,36 @@ export async function republishStockSignals(
     trace(`catalog-base-read store=${Boolean(activeStore)} catalog=${catalog.exists()}`);
     if (!activeStore) return;
     const summaries = catalog.data()?.products as Array<Record<string, unknown>> | undefined;
+    const segmentMetas = catalog.data()?.segments as Array<{ id: string; index: number }> | undefined;
+
+    if (Array.isArray(segmentMetas)) {
+      // #547 r2 (revisión): a SEGMENTED manifest keeps its summaries in
+      // publicCatalogSegments — rebuilding a legacy inline doc here would
+      // REPLACE the manifest (losing version/segments) and a large catalog
+      // would run into the document-size limit again on the next update.
+      // Availability refresh rewrites the ACTIVE version's segments in place;
+      // a summary missing from the manifest waits for the next full
+      // publication (repacking mid-transaction is not size-safe).
+      const current = await Promise.all(targets.map((previous) => currentProduct(tx, previous)));
+      const currentBySlug = new Map(current.flatMap((product) => (product?.slug ? [[product.slug, product] as const] : [])));
+      for (const meta of segmentMetas) {
+        const segmentRef = doc(db, "publicCatalogSegments", meta.id);
+        const segmentSnap = await tx.get(segmentRef);
+        const segmentProducts = segmentSnap.get("products") as Array<Record<string, unknown>> | undefined;
+        if (!Array.isArray(segmentProducts)) continue;
+        let touched = false;
+        const next = segmentProducts.map((summary) => {
+          const product = typeof summary.productSlug === "string" ? currentBySlug.get(summary.productSlug) : undefined;
+          if (!product) return summary;
+          const patch = publicStockPatch(product, summary, store.type);
+          if (!Object.keys(patch).length) return summary;
+          touched = true;
+          return { ...summary, ...patch };
+        });
+        if (touched) tx.update(segmentRef, { products: next });
+      }
+      return;
+    }
 
     if (!Array.isArray(summaries)) {
       // candidates ⊆ published; orphans extend the rebuild set beyond memory.
@@ -2965,12 +3259,42 @@ export async function republishStockSignals(
   if (failed) throw failed.reason;
 }
 
+/** #547: stage labels for the publication progress the UI narrates. */
+export type PublicationStage = "origen" | "detalles" | "segmentos" | "verificación" | "activación" | "limpieza";
+export type PublicationProgress = (stage: PublicationStage, processed: number, total: number) => void;
+
+export type PublicationOptions = {
+  onProgress?: PublicationProgress;
+  /** Tighter budgets for tests — the emulator does NOT enforce Firestore's
+   * real limits, so the guards here are the ones that must fail closed. */
+  limits?: SegmentLimits;
+  /** #547 AC: inject a mid-publication failure to prove the previous version
+   * keeps serving and a retry of the same execution converges. */
+  injectFaults?: { failAt?: "details" | "segments" | "activation"; afterVerify?: () => Promise<void> };
+  /** Retry of a lost-response run: the SAME version id rewrites the same
+   * deterministic doc ids (idempotent batches). */
+  versionId?: string;
+};
+
+/** #547 — segmented, versioned publication with ATOMIC activation.
+ *
+ * Phases (each bounded by the injected limits): read the canonical origin →
+ * pack summaries into byte-budgeted segments (an oversized piece fails BEFORE
+ * any write) → write details and candidate segments in batched sets → verify
+ * the readback (counts, tenant, sizes) → flip the manifest pointer in ONE
+ * transaction → clean the previous version and stale details afterwards. A
+ * failure at ANY point before activation leaves the active version serving;
+ * the candidates stay inert (rules deny anonymous reads of non-active
+ * versions) until the next successful run reuses or replaces them. */
 export async function projectPublicForStore(
   store: Store,
   products: Product[],
-  categories: Category[]
+  categories: Category[],
+  options: PublicationOptions = {}
 ): Promise<void> {
   const { db } = getFirebase();
+  const limits = options.limits ?? DEFAULT_SEGMENT_LIMITS;
+  const onProgress = options.onProgress ?? (() => {});
 
   // 0. #374 r2: the projection create rules demand the store's OWN slug
   // reservation. Claiming is idempotent (one extra read when it exists) and
@@ -2978,56 +3302,279 @@ export async function projectPublicForStore(
   // store fails closed here instead of half-publishing.
   await claimSlug(store.slug, store.id);
 
-  // 1. Storefront (identity + content + contact). Write this first: contact
-  // links depend on publicStores, and a later projection read must not leave
-  // the phone stale if it fails or is denied.
-  await setDoc(doc(db, "publicStores", store.slug), projectPublicStore(store));
-
-  // 2-4. Catalog, per-product details and pruning in ONE transaction, all
-  // projected from the CANONICAL product docs re-read inside it (#353): a full
-  // republish from a stale in-memory snapshot must never regress availability
-  // that a reception on another device already published. The in-memory list
-  // only nominates candidates; canonical decides existence, route and stock.
+  // 1. ORIGIN: canonical product docs decide existence, route and stock (#353)
+  // — the in-memory list only nominates candidates.
   const published = products.filter((p) => p.storeId === store.id && isPublished(p));
-  // Prune candidates are read BEFORE the transaction; inside it we only delete
-  // docs we actually saw, so a concurrent publish created after the read
-  // survives untouched.
-  const staleSnap = await getDocs(
-    query(collection(db, "publicProducts"), where("storeSlug", "==", store.slug))
-  );
-  const seenDetailIds = staleSnap.docs.map((d) => d.id);
-  await runTransaction(db, async (tx) => {
-    const snaps = await Promise.all(published.map((p) => tx.get(doc(db, "products", p.id))));
-    const current = published
-      .map((p, index) => {
-        const snap = snaps[index];
-        if (!snap.exists()) return null;
-        const candidate = { ...snap.data(), id: p.id } as Product;
-        // A canonical rename/unpublish since the snapshot must not resurrect
-        // the remembered route; that product's own save republishes it.
-        return candidate.storeId === store.id && candidate.slug === p.slug && isPublished(candidate)
-          ? candidate
-          : null;
-      })
-      .filter((p): p is Product => p !== null);
+  onProgress("origen", 0, published.length);
+  const snaps = await Promise.all(published.map((p) => getDoc(doc(db, "products", p.id))));
+  const current = published
+    .map((p, index) => {
+      const snap = snaps[index];
+      if (!snap.exists()) return null;
+      const candidate = { ...snap.data(), id: p.id } as Product;
+      // A canonical rename/unpublish since the snapshot must not resurrect
+      // the remembered route; that product's own save republishes it.
+      return candidate.storeId === store.id && candidate.slug === p.slug && isPublished(candidate)
+        ? candidate
+        : null;
+    })
+    .filter((p): p is Product => p !== null);
+  const storeCategories = categories.filter((category) => category.storeId === store.id);
+  const fingerprint = originFingerprint(current, storeCategories);
+  const version = options.versionId ?? `v${Date.now().toString(36)}${Math.floor(Math.random() * 1e4).toString(36)}`;
 
-    tx.set(doc(db, "publicCatalogs", store.slug), buildPublicCatalogDoc(store, current, categories));
+  // 3. PACK: byte-budgeted segments; an oversized piece aborts BEFORE writing.
+  const summaries = current.map((p) => projectPublicProductSummary(p, store.slug, store) as Record<string, unknown>);
+  const segments = packCatalogSegments(summaries, limits);
+  let manifest = buildCatalogManifest({
+    storeSlug: store.slug,
+    storeId: store.id,
+    version,
+    categories: storeCategories
+      .filter((c) => c.active)
+      .sort((a, b) => a.sortOrder - b.sortOrder)
+      .map((c) => ({ id: c.id, name: c.name, slug: c.slug, description: c.description ?? null, imageUrl: c.imageUrl ?? null, sortOrder: c.sortOrder })),
+    segments,
+    fingerprint,
+    publishedAt: new Date().toISOString(),
+  });
 
-    const keepIds = new Set<string>();
-    for (const p of current) {
-      const id = publicProductId(store.id, p.slug!); // isPublished already guarantees a slug
+  // The pointer's expected predecessor: captured BEFORE writing candidates so
+  // a concurrent publication that activates in between loses nobody silently.
+  const priorSnap = await getDoc(doc(db, "publicCatalogs", store.slug));
+  const priorData = priorSnap.data() as (CatalogManifest & { products?: Array<Record<string, unknown>> }) | undefined;
+  const priorVersion = typeof priorSnap.get("version") === "string" ? (priorSnap.get("version") as string) : null;
+  const priorSegmentIds = Array.isArray(priorSnap.get("segments"))
+    ? (priorSnap.get("segments") as Array<{ id: string }>).map((meta) => meta.id)
+    : [];
+  let rollbackDetailIds = new Set<string>();
+  if (priorData) {
+    const { rollback: _previousRollback, ...snapshot } = priorData;
+    manifest = { ...manifest, rollback: snapshot as CatalogVersionSnapshot };
+    const priorSlugs = Object.keys(priorData.segmentOf ?? {});
+    const legacySlugs = Array.isArray(priorData.products)
+      ? priorData.products.map((item) => item.productSlug).filter((slug): slug is string => typeof slug === "string")
+      : [];
+    rollbackDetailIds = new Set((priorSlugs.length ? priorSlugs : legacySlugs).map((slug) =>
+      priorVersion ? publicProductVersionId(store.id, slug, priorVersion) : publicProductId(store.id, slug)
+    ));
+  }
+
+  // 4. DETAILS in bounded batches (idempotent sets: retrying the same version
+  // rewrites the same docs).
+  const keepIds = new Set<string>();
+  const candidateDetailIds = new Set<string>();
+  const candidateSegmentIds = new Set<string>();
+  try {
+  for (let start = 0; start < current.length; start += limits.maxBatchWrites) {
+    const batch = writeBatch(db);
+    for (const p of current.slice(start, start + limits.maxBatchWrites)) {
+      const id = publicProductVersionId(store.id, p.slug!, version); // staged detail stays invisible until activation
       keepIds.add(id);
-      tx.set(doc(db, "publicProducts", id), projectPublicProductDetail(p, store.slug, categories, store));
+      candidateDetailIds.add(id);
+      batch.set(doc(db, "publicProducts", id), {
+        ...projectPublicProductDetail(p, store.slug, categories, store),
+        catalogVersion: version,
+      });
     }
+    await batch.commit();
+    onProgress("detalles", Math.min(start + limits.maxBatchWrites, current.length), current.length);
+    if (options.injectFaults?.failAt === "details" && start === 0 && current.length > limits.maxBatchWrites) {
+      throw new Error("FALLO INYECTADO (#547): detalles a mitad de publicación.");
+    }
+  }
 
-    // Prune stale detail docs: any publicProducts/{storeId}__* not in keepIds.
-    for (const id of seenDetailIds) {
-      if (!keepIds.has(id)) tx.delete(doc(db, "publicProducts", id));
+  // 5. CANDIDATE SEGMENTS (versioned ids, inert until activation).
+  for (let start = 0; start < segments.length; start += limits.maxBatchWrites) {
+    const batch = writeBatch(db);
+    for (const segment of segments.slice(start, start + limits.maxBatchWrites)) {
+      const id = segmentDocId(store.slug, version, segment.index);
+      candidateSegmentIds.add(id);
+      batch.set(doc(db, "publicCatalogSegments", id), {
+        index: segment.index,
+        storeId: store.id,
+        storeSlug: store.slug,
+        version,
+        products: segment.products,
+      });
     }
+    await batch.commit();
+    onProgress("segmentos", Math.min(start + limits.maxBatchWrites, segments.length), segments.length);
+    if (options.injectFaults?.failAt === "segments" && start === 0 && segments.length > 1) {
+      throw new Error("FALLO INYECTADO (#547): segmentos a mitad de publicación.");
+    }
+  }
+
+  // 6. VERIFY the readback before touching the pointer.
+  onProgress("verificación", 0, segments.length);
+  const readSegments = await Promise.all(
+    manifest.segments.map(async (meta) => {
+      const snap = await getDoc(doc(db, "publicCatalogSegments", meta.id));
+      return { id: meta.id, data: (snap.data() ?? {}) as Record<string, unknown> };
+    })
+  );
+  verifySegmentReadback(manifest, readSegments, limits);
+  await options.injectFaults?.afterVerify?.();
+
+  // 7. ACTIVATE in ONE transaction: the pointer flips only if the prior
+  // version is still the one this publication started from.
+  if (options.injectFaults?.failAt === "activation") {
+    throw new Error("FALLO INYECTADO (#547): justo antes de activar.");
+  }
+  onProgress("activación", 0, 1);
+  await runTransaction(db, async (tx) => {
+    const [live, productSnaps, categorySnaps] = await Promise.all([
+      tx.get(doc(db, "publicCatalogs", store.slug)),
+      Promise.all(current.map((product) => tx.get(doc(db, "products", product.id)))),
+      Promise.all(categories.filter((category) => category.storeId === store.id).map((category) => tx.get(doc(db, "categories", category.id)))),
+    ]);
+    const liveVersion = typeof live.get("version") === "string" ? (live.get("version") as string) : null;
+    if (liveVersion !== priorVersion) {
+      throw new PublicCatalogConflictError([]);
+    }
+    const latestProducts = productSnaps
+      .filter((snapshot) => snapshot.exists())
+      .map((snapshot) => ({ ...snapshot.data(), id: snapshot.id } as Product))
+      .filter((product) => product.storeId === store.id && isPublished(product));
+    const latestCategories = categorySnaps
+      .filter((snapshot) => snapshot.exists())
+      .map((snapshot) => ({ ...snapshot.data(), id: snapshot.id } as Category))
+      .filter((category) => category.storeId === store.id);
+    if (originFingerprint(latestProducts, latestCategories) !== fingerprint) {
+      const initialIds = new Set(current.map((product) => product.id));
+      const changedSlugs = latestProducts
+        .filter((product) => !initialIds.has(product.id) || current.find((initial) => initial.id === product.id)?.updatedAt !== product.updatedAt)
+        .map((product) => product.slug ?? product.id);
+      throw new PublicCatalogConflictError(changedSlugs);
+    }
+    // #547 (Code review r8): a concurrent publication's sweep can delete this
+    // attempt's staged segments between the readback verification and this
+    // transaction. The pointer must never flip to a manifest whose segments
+    // are gone — re-verify each staged segment here, inside the transaction
+    // (the rules allow a signed-in get of a missing segment to answer
+    // exists()==false cleanly). On failure the catch below cleans this
+    // attempt up and the operator republishes (fail closed, the previous
+    // version keeps serving).
+    const segmentSnaps = await Promise.all(
+      manifest.segments.map((meta) => tx.get(doc(db, "publicCatalogSegments", meta.id)))
+    );
+    if (segmentSnaps.some((snap) => !snap.exists())) {
+      throw new PublicCatalogConflictError([]);
+    }
+    tx.set(doc(db, "publicStores", store.slug), {
+      ...projectPublicStore(store),
+      catalogVersion: version,
+    });
+    tx.set(doc(db, "publicCatalogs", store.slug), manifest as unknown as Record<string, unknown>);
+  });
+  } catch (publicationError) {
+    // Remove only this attempt's deterministic IDs. Check the live pointer
+    // first so a lost activation response cannot delete a now-active version.
+    try {
+      const live = await getDoc(doc(db, "publicCatalogs", store.slug));
+      const liveData = live.data() as CatalogManifest | undefined;
+      const retained = new Set([
+        ...(liveData?.segments ?? []).map((meta) => meta.id),
+        ...(liveData?.rollback?.segments ?? []).map((meta) => meta.id),
+      ]);
+      if (liveData?.version !== version && liveData?.rollback?.version !== version) {
+        const [storedDetails, storedSegments] = await Promise.all([
+          getDocs(query(collection(db, "publicProducts"), where("storeSlug", "==", store.slug))),
+          getDocs(query(collection(db, "publicCatalogSegments"), where("storeId", "==", store.id))),
+        ]);
+        for (const snapshot of storedDetails.docs) {
+          if (snapshot.get("catalogVersion") === version) candidateDetailIds.add(snapshot.id);
+        }
+        for (const snapshot of storedSegments.docs) {
+          if (snapshot.get("version") === version) candidateSegmentIds.add(snapshot.id);
+        }
+        const cleanup = writeBatch(db);
+        let count = 0;
+        // #547 (Code review r8): only delete docs that still exist — a
+        // concurrent sweep may have already removed some candidates, and
+        // deleting a missing doc trips the rules' null resource.
+        const existing = new Set([...storedDetails.docs, ...storedSegments.docs].map((snapshot) => snapshot.id));
+        for (const id of [...candidateDetailIds, ...candidateSegmentIds]) {
+          if (retained.has(id) || !existing.has(id)) continue;
+          cleanup.delete(doc(db, candidateSegmentIds.has(id) ? "publicCatalogSegments" : "publicProducts", id));
+          count++;
+          if (count >= limits.maxBatchWrites) { await cleanup.commit(); count = 0; }
+        }
+        if (count) await cleanup.commit();
+      }
+    } catch (cleanupError) {
+      throw new Error(`La publicación falló y la limpieza de candidatos también: ${String(cleanupError)}; causa: ${String(publicationError)}`);
+    }
+    throw publicationError;
+  }
+
+  // 8. Keep only the active and immediately previous versions. This is the
+  // rollback window; the next successful publication retires the older one.
+  // #547 (Code review r8): a concurrent publication's candidates caught by
+  // this sweep are NOT lost corruption — the activation transaction
+  // re-verifies every staged segment, so the losing publication fails closed
+  // (previous version keeps serving) and its same-version retry converges.
+  onProgress("limpieza", 0, priorSegmentIds.length);
+  const deletes = new Map<string, { collectionName: string; id: string }>();
+  const retainedSegmentIds = new Set([...manifest.segments.map((meta) => meta.id), ...priorSegmentIds]);
+  const retiredSegmentIds = (priorData?.rollback?.segments ?? []).map((meta) => meta.id);
+  for (const id of retiredSegmentIds) if (!retainedSegmentIds.has(id)) {
+    deletes.set(`publicCatalogSegments/${id}`, { collectionName: "publicCatalogSegments", id });
+  }
+  const [staleSnap, segmentSnap] = await Promise.all([
+    getDocs(query(collection(db, "publicProducts"), where("storeSlug", "==", store.slug))),
+    getDocs(query(collection(db, "publicCatalogSegments"), where("storeId", "==", store.id))),
+  ]);
+  for (const d of staleSnap.docs) {
+    if (!keepIds.has(d.id) && !rollbackDetailIds.has(d.id)) {
+      deletes.set(d.ref.path, { collectionName: "publicProducts", id: d.id });
+    }
+  }
+  for (const d of segmentSnap.docs) {
+    if (!retainedSegmentIds.has(d.id)) {
+      deletes.set(d.ref.path, { collectionName: "publicCatalogSegments", id: d.id });
+    }
+  }
+  const deleteEntries = [...deletes.values()];
+  for (let start = 0; start < deleteEntries.length; start += limits.maxBatchWrites) {
+    const batch = writeBatch(db);
+    for (const entry of deleteEntries.slice(start, start + limits.maxBatchWrites)) {
+      batch.delete(doc(db, entry.collectionName, entry.id));
+    }
+    await batch.commit();
+  }
+  onProgress("limpieza", priorSegmentIds.length, priorSegmentIds.length);
+}
+
+/** #547: read the active manifest (null when the store never published or the
+ * doc is legacy — callers fall back to the legacy in-doc products array). */
+export async function readActiveCatalogManifest(storeSlug: string): Promise<CatalogManifest | null> {
+  const { db } = getFirebase();
+  const snap = await getDoc(doc(db, "publicCatalogs", storeSlug));
+  if (!snap.exists() || !Array.isArray(snap.get("segments"))) return null;
+  return { ...(snap.data() as CatalogManifest), storeSlug };
+}
+
+/** Atomically switch the public readers back to the last retained catalog. */
+export async function rollbackPublicCatalog(storeSlug: string): Promise<void> {
+  const { db } = getFirebase();
+  const manifestRef = doc(db, "publicCatalogs", storeSlug);
+  const storeRef = doc(db, "publicStores", storeSlug);
+  await runTransaction(db, async (tx) => {
+    const [manifestSnap, storeSnap] = await Promise.all([tx.get(manifestRef), tx.get(storeRef)]);
+    if (!manifestSnap.exists() || !storeSnap.exists()) throw new PublicCatalogVerifyError("no existe una publicación activa que pueda revertirse");
+    const active = manifestSnap.data() as CatalogManifest;
+    if (!active.rollback) throw new PublicCatalogVerifyError("no hay una versión anterior disponible para revertir");
+    const { rollback: previous, ...activeSnapshot } = active;
+    const restoredStore = { ...storeSnap.data() };
+    if (typeof previous.version === "string") restoredStore.catalogVersion = previous.version;
+    else delete restoredStore.catalogVersion;
+    tx.set(storeRef, restoredStore);
+    tx.set(manifestRef, { ...previous, rollback: activeSnapshot });
   });
 }
 
-/** Remove a store's entire public projection (storefront + catalog + products + slug). */
+/** Remove a store's entire public projection (storefront + manifest + segments + details + slug). */
 export async function unprojectPublicForStore(store: Store): Promise<void> {
   const { db } = getFirebase();
   const writes: Promise<unknown>[] = [];
@@ -3036,18 +3583,17 @@ export async function unprojectPublicForStore(store: Store): Promise<void> {
   writes.push(deleteDoc(doc(db, "publicStores", store.slug)).catch(() => {}));
   writes.push(deleteDoc(doc(db, "publicCatalogs", store.slug)).catch(() => {}));
   writes.push(releaseSlug(store.slug));
-  const snap = await getDocs(query(collection(db, "publicProducts"), where("storeSlug", "==", store.slug)));
-  for (const d of snap.docs) writes.push(deleteDoc(d.ref).catch(() => {}));
+  const [details, segments] = await Promise.all([
+    getDocs(query(collection(db, "publicProducts"), where("storeSlug", "==", store.slug))),
+    getDocs(query(collection(db, "publicCatalogSegments"), where("storeId", "==", store.id))),
+  ]);
+  for (const d of details.docs) writes.push(deleteDoc(d.ref).catch(() => {}));
+  for (const segment of segments.docs) writes.push(deleteDoc(segment.ref).catch(() => {}));
   await Promise.all(writes);
 }
 
-/**
- * Upsert one product's public projection (detail doc + catalog summary). If the
- * product is not published, remove its detail doc and rebuild the catalog summary
- * so the grid drops it. Rebuilds the whole publicCatalogs doc because summaries
- * are a single array field — cheaper than arrayUnion/arrayRemove gymnastics at
- * this scale, and only runs on product save.
- */
+/** Upsert one product's detail and summary. Versioned catalogs update both in
+ * the same transaction; legacy catalogs retain their compatibility path. */
 export async function upsertPublicProduct(
   product: Product,
   storeSlug: string,
@@ -3057,9 +3603,16 @@ export async function upsertPublicProduct(
 ): Promise<void> {
   const { db } = getFirebase();
   const id = product.slug ? publicProductId(product.storeId, product.slug) : null;
+  let versionedDetailDeferred = false;
 
   if (!isPublished(product)) {
-    if (id) await deleteDoc(doc(db, "publicProducts", id)).catch(() => {});
+    if (id) {
+      const publicStore = await getDoc(doc(db, "publicStores", storeSlug));
+      const version = publicStore.get("catalogVersion");
+      const detailIds = [id];
+      if (typeof version === "string") detailIds.push(publicProductVersionId(product.storeId, product.slug!, version));
+      await Promise.all(detailIds.map((detailId) => deleteDoc(doc(db, "publicProducts", detailId)).catch(() => {})));
+    }
   } else if (id) {
     // #353: project the detail from the CANONICAL product doc, re-read inside
     // a transaction. The caller's copy may be stale; canonical already holds
@@ -3070,35 +3623,210 @@ export async function upsertPublicProduct(
       if (!snap.exists()) return;
       const current = { ...snap.data(), id: snap.id } as Product;
       if (current.storeId !== product.storeId || current.slug !== product.slug || !isPublished(current)) return;
-      tx.set(doc(db, "publicProducts", id), projectPublicProductDetail(current, storeSlug, categories, pricing));
+      const [publicStore, manifest] = await Promise.all([
+        tx.get(doc(db, "publicStores", storeSlug)),
+        tx.get(doc(db, "publicCatalogs", storeSlug)),
+      ]);
+      const version = publicStore.get("catalogVersion");
+      if (typeof version === "string" && manifest.get("version") === version
+        && Array.isArray(manifest.get("segments"))
+        && typeof (manifest.get("segmentOf") as Record<string, unknown> | undefined)?.[current.slug!] === "number") {
+        versionedDetailDeferred = true;
+        return;
+      }
+      const detailId = typeof version === "string"
+        ? publicProductVersionId(product.storeId, product.slug!, version)
+        : id;
+      tx.set(doc(db, "publicProducts", detailId), {
+        ...projectPublicProductDetail(current, storeSlug, categories, pricing),
+        ...(typeof version === "string" ? { catalogVersion: version } : {}),
+      });
     });
   }
 
   // Refresh the catalog summaries for this store.
-  await rebuildPublicCatalog(storeSlug, product.storeId, allStoreProducts, pricing, [product.id]);
+  await rebuildPublicCatalog(
+    storeSlug,
+    product.storeId,
+    allStoreProducts,
+    pricing,
+    [product.id],
+    versionedDetailDeferred ? categories : undefined
+  );
 }
 
 /** Remove one product's public detail doc by store + slug. Best-effort. */
 export async function removePublicProductDoc(storeId: string, productSlug: string): Promise<void> {
   const { db } = getFirebase();
-  await deleteDoc(doc(db, "publicProducts", publicProductId(storeId, productSlug))).catch(() => {});
+  const canonicalStore = await getDoc(doc(db, "stores", storeId));
+  const slug = canonicalStore.exists() ? canonicalStore.get("slug") : undefined;
+  const publicStore = typeof slug === "string" ? await getDoc(doc(db, "publicStores", slug)) : null;
+  const version = publicStore?.get("catalogVersion");
+  const ids = [publicProductId(storeId, productSlug)];
+  if (typeof version === "string") ids.push(publicProductVersionId(storeId, productSlug, version));
+  await Promise.all(ids.map((id) => deleteDoc(doc(db, "publicProducts", id)).catch(() => {})));
 }
 
-/**
- * Rebuild ONLY the catalog summaries (no per-product detail writes), used after a
- * delete so the grid drops the removed piece without re-writing its detail doc.
+/** Update catalog summaries after a product change. Stable product edits and
+ * removals touch only their existing segments; structural changes use the
+ * compatibility rebuild path.
  */
 export async function rebuildPublicCatalog(
   storeSlug: string,
   storeId: string,
   products: Product[],
   pricing?: PublicPricingSource,
-  touchedProductIds: string[] = []
+  touchedProductIds: string[] = [],
+  detailCategories?: Category[]
 ): Promise<void> {
   const { db } = getFirebase();
   const published = products.filter((p) => p.storeId === storeId && isPublished(p));
   const touched = new Set(touchedProductIds);
   const catalogRef = doc(db, "publicCatalogs", storeSlug);
+  const existingManifest = await getDoc(catalogRef);
+  if (existingManifest.exists() && Array.isArray(existingManifest.data().segments)) {
+    const initial = existingManifest.data() as CatalogManifest;
+    const publishedSlugs = new Set(published.map((product) => product.slug).filter((slug): slug is string => !!slug));
+    const removedSlugs = Object.keys(initial.segmentOf ?? {}).filter((slug) => !publishedSlugs.has(slug));
+    const incrementalProducts = published.filter((product) => touched.has(product.id));
+    const canUpdateInPlace = incrementalProducts.every((product) =>
+      !!product.slug && typeof initial.segmentOf?.[product.slug] === "number"
+    );
+    const affectedIndexes = new Set<number>([
+      ...incrementalProducts.map((product) => initial.segmentOf[product.slug!]),
+      ...removedSlugs.map((slug) => initial.segmentOf[slug]),
+    ]);
+    if (canUpdateInPlace && affectedIndexes.size > 0) {
+      await runTransaction(db, async (tx) => {
+        const manifestSnap = await tx.get(catalogRef);
+        if (!manifestSnap.exists() || manifestSnap.data().version !== initial.version) {
+          throw new PublicCatalogConflictError([]);
+        }
+        const currentManifest = manifestSnap.data() as CatalogManifest;
+        const affectedMeta = currentManifest.segments.filter((segment) => affectedIndexes.has(segment.index));
+        const segmentSnaps = await Promise.all(affectedMeta.map((segment) => tx.get(doc(db, "publicCatalogSegments", segment.id))));
+        const productSnaps = await Promise.all(incrementalProducts.map((product) => tx.get(doc(db, "products", product.id))));
+        const canonicalBySlug = new Map<string, Product>();
+        incrementalProducts.forEach((candidate, index) => {
+          const snapshot = productSnaps[index];
+          if (!snapshot.exists()) return;
+          const canonical = { ...snapshot.data(), id: snapshot.id } as Product;
+          if (canonical.storeId === storeId && canonical.slug === candidate.slug && isPublished(canonical)) {
+            canonicalBySlug.set(candidate.slug!, canonical);
+          }
+        });
+        if (detailCategories) {
+          for (const [slug, canonical] of canonicalBySlug) {
+            tx.set(doc(db, "publicProducts", publicProductVersionId(storeId, slug, currentManifest.version)), {
+              ...projectPublicProductDetail(canonical, storeSlug, detailCategories, pricing),
+              catalogVersion: currentManifest.version,
+            });
+          }
+        }
+        const nextSegmentOf = { ...(currentManifest.segmentOf ?? {}) };
+        const nextMetas = [...currentManifest.segments];
+        for (const slug of removedSlugs) delete nextSegmentOf[slug];
+        for (const [index, segmentSnap] of segmentSnaps.entries()) {
+          const meta = affectedMeta[index];
+          if (!segmentSnap.exists()) throw new PublicCatalogVerifyError(`falta el segmento activo ${meta.id}`);
+          const currentSegment = segmentSnap.data();
+          if (!Array.isArray(currentSegment.products)) throw new PublicCatalogVerifyError(`el segmento activo ${meta.id} no contiene fichas`);
+          const nextProducts = currentSegment.products
+            .filter((item: Record<string, unknown>) => !removedSlugs.includes(String(item.productSlug)))
+            .map((item: Record<string, unknown>) => {
+              const slug = typeof item.productSlug === "string" ? item.productSlug : "";
+              const canonical = canonicalBySlug.get(slug);
+              return canonical ? projectPublicProductSummary(canonical, storeSlug, pricing) as Record<string, unknown> : item;
+            });
+          if (nextProducts.length === 0) {
+            tx.delete(segmentSnap.ref);
+            nextMetas.splice(nextMetas.findIndex((candidate) => candidate.id === meta.id), 1);
+            continue;
+          }
+          const [packed] = packCatalogSegments(nextProducts, {
+            ...DEFAULT_SEGMENT_LIMITS,
+            targetBytes: DEFAULT_SEGMENT_LIMITS.maxBytes,
+          });
+          if (!packed || packed.products.length !== nextProducts.length) {
+            throw new PublicCatalogVerifyError(`no se pudo actualizar el segmento ${meta.id} sin mover otras fichas`);
+          }
+          tx.set(segmentSnap.ref, { ...currentSegment, products: nextProducts });
+          nextMetas[nextMetas.findIndex((candidate) => candidate.id === meta.id)] = {
+            ...meta, count: nextProducts.length, bytes: packed.bytes,
+          };
+        }
+        tx.set(catalogRef, {
+          ...currentManifest,
+          publishedAt: new Date().toISOString(),
+          segmentOf: nextSegmentOf,
+          segments: nextMetas,
+        });
+      });
+      return;
+    }
+    await runTransaction(db, async (tx) => {
+      const manifestSnap = await tx.get(catalogRef);
+      if (!manifestSnap.exists() || manifestSnap.data().version !== initial.version) {
+        throw new PublicCatalogConflictError([]);
+      }
+      const currentManifest = manifestSnap.data() as CatalogManifest;
+      const [segmentSnaps, productSnaps] = await Promise.all([
+        Promise.all(currentManifest.segments.map((meta) => tx.get(doc(db, "publicCatalogSegments", meta.id)))),
+        Promise.all(published.filter((p) => touched.has(p.id)).map((p) => tx.get(doc(db, "products", p.id)))),
+      ]);
+      const prior = new Map<string, Record<string, unknown>>();
+      for (const snap of segmentSnaps) {
+        if (!snap.exists()) throw new PublicCatalogVerifyError(`falta el segmento activo ${snap.id}`);
+        const summaries = snap.data().products;
+        if (!Array.isArray(summaries)) throw new PublicCatalogVerifyError(`el segmento activo ${snap.id} no contiene fichas`);
+        for (const summary of summaries) {
+          if (summary && typeof summary.productSlug === "string") prior.set(summary.productSlug, summary);
+        }
+      }
+      const canonical = new Map<string, Product>();
+      published.filter((p) => touched.has(p.id)).forEach((candidate, index) => {
+        const snapshot = productSnaps[index];
+        if (!snapshot.exists()) return;
+        const current = { ...snapshot.data(), id: snapshot.id } as Product;
+        if (current.storeId === storeId && current.slug === candidate.slug && isPublished(current)) canonical.set(candidate.id, current);
+      });
+      const next = published
+        .filter((p) => !touched.has(p.id) || canonical.has(p.id))
+        .map((p) => {
+          const source = touched.has(p.id) ? canonical.get(p.id)! : p;
+          const summary = projectPublicProductSummary(source, storeSlug, pricing) as Record<string, unknown>;
+          const existing = prior.get(source.slug!);
+          return !touched.has(p.id) && existing ? preservePublicAvailability(summary, existing, pricing?.type) : summary;
+        })
+        .sort((a, b) => Number(a.sortOrder ?? 0) - Number(b.sortOrder ?? 0));
+      const packed = packCatalogSegments(next);
+      const updatedManifest = buildCatalogManifest({
+        storeSlug,
+        storeId,
+        version: currentManifest.version,
+        categories: currentManifest.categories,
+        segments: packed,
+        fingerprint: currentManifest.fingerprint,
+        publishedAt: new Date().toISOString(),
+      });
+      const nextIds = new Set(updatedManifest.segments.map((meta) => meta.id));
+      for (const segment of packed) {
+        const id = segmentDocId(storeSlug, currentManifest.version, segment.index);
+        tx.set(doc(db, "publicCatalogSegments", id), {
+          index: segment.index,
+          storeId,
+          storeSlug,
+          version: currentManifest.version,
+          products: segment.products,
+        });
+      }
+      for (const meta of currentManifest.segments) {
+        if (!nextIds.has(meta.id)) tx.delete(doc(db, "publicCatalogSegments", meta.id));
+      }
+      tx.set(catalogRef, updatedManifest);
+    });
+    return;
+  }
   // #353: availability (stockSignal, per-variant signals) must never regress to
   // a stale in-memory snapshot. Content comes from the caller's list; untouched
   // products carry their availability over from the live public catalog, and
@@ -3347,6 +4075,20 @@ export async function convertProductVariants(params: {
  * `opened` event) atomically. No inventory effect yet: the piece is still
  * with the clienta. Idempotent by incident id.
  */
+async function ensureIncidentCommitmentSnapshot(orderRef: ReturnType<typeof doc>, storeId: string): Promise<void> {
+  const snapshot = await getDocFromServer(orderRef);
+  if (!snapshot.exists()) throw new Error("No se encontró el pedido.");
+  const saved = snapshot.data();
+  if ((saved.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
+  // Check before the Admin callable: it may write the legacy commitment snapshot.
+  assertOrderNotConverted(saved);
+  if (Object.prototype.hasOwnProperty.call(saved, "incidentRefundCommittedCents")) return;
+  await httpsCallable(functionsInstance(), "ensureOrderIncidentCommitmentSnapshot")({
+    orderId: snapshot.id,
+    storeId,
+  });
+}
+
 export async function openIncidentTx(params: {
   orderId: string;
   storeId: string;
@@ -3355,6 +4097,7 @@ export async function openIncidentTx(params: {
   const { db } = getFirebase();
   const { orderId, storeId, incident } = params;
   const orderRef = doc(db, "orders", orderId);
+  await ensureIncidentCommitmentSnapshot(orderRef, storeId);
   return runTransaction(db, async (tx) => {
     const snap = await tx.get(orderRef);
     if (!snap.exists()) throw new Error("No se encontró el pedido.");
@@ -3363,15 +4106,23 @@ export async function openIncidentTx(params: {
     if (data.orderStatus === "cancelled") throw new Error("Un pedido cancelado no admite incidencias.");
     // #563: a converted order's merchandise moves live in the point's cut.
     assertOrderNotConverted(data);
-    const incidents = Array.isArray(data.incidents) ? [...(data.incidents as OrderIncident[])] : [];
+    const migrated = migrateOrder({ ...data, id: orderId });
+    const incidents = incidentTermsOnly(migrated.incidents ?? []);
     if (incidents.some((existing) => existing.id === incident.id)) return migrateOrder({ ...data, id: orderId });
     if (!incident.events?.some((event) => event.kind === "opened")) {
       throw new Error("La incidencia debe abrirse con su evento de registro.");
     }
-    incidents.push(incident);
+    const openingEvent = incident.events.find((event) => event.kind === "opened");
+    if (!openingEvent) throw new Error("La incidencia debe incluir su evento de registro.");
+    const storedIncident = incidentTermsOnly([incident])[0];
+    incidents.push(storedIncident);
+    const incidentEvents = [
+      ...incidentEventRows(data, migrated.incidents ?? []),
+      { incidentId: incident.id, event: openingEvent },
+    ];
     const updatedAt = new Date().toISOString();
-    tx.update(orderRef, { incidents: stripUndefined(incidents), updatedAt });
-    return migrateOrder({ ...data, id: orderId, incidents, updatedAt });
+    tx.update(orderRef, { incidents: stripUndefined(incidents), incidentEvents: stripUndefined(incidentEvents), updatedAt });
+    return migrateOrder({ ...data, id: orderId, incidents, incidentEvents, updatedAt });
   });
 }
 
@@ -3401,6 +4152,22 @@ export async function applyIncidentEventTx(params: {
   const { db } = getFirebase();
   const { orderId, storeId, incidentId, event, resolution, replacement } = params;
   const orderRef = doc(db, "orders", orderId);
+  if (event.kind === "resolution_agreed" || event.kind === "closed_no_change") {
+    // The callable writes financial state, so reject converted history before
+    // invoking it. The callable repeats this check transactionally for races.
+    const preflight = await getDocFromServer(orderRef);
+    if (!preflight.exists()) throw new Error("No se encontró el pedido.");
+    const orderData = preflight.data() as Record<string, unknown>;
+    if ((orderData.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
+    assertOrderNotConverted(orderData);
+    await httpsCallable(functionsInstance(), "applyOrderIncidentFinancialEvent")({
+      orderId, storeId, incidentId, event, resolution, replacement,
+    });
+    const saved = await getDocFromServer(orderRef);
+    if (!saved.exists()) throw new Error("No se encontró el pedido.");
+    return { order: migrateOrder({ ...saved.data(), id: orderId }), changedProductIds: [] };
+  }
+  await ensureIncidentCommitmentSnapshot(orderRef, storeId);
   const result = await runTransaction(db, async (tx) => {
     const snap = await tx.get(orderRef);
     if (!snap.exists()) throw new Error("No se encontró el pedido.");
@@ -3408,10 +4175,12 @@ export async function applyIncidentEventTx(params: {
     if ((data.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
     // #563: a converted order is history — this transaction is closed for it.
     assertOrderNotConverted(data);
-    const incidents = Array.isArray(data.incidents) ? (data.incidents as OrderIncident[]) : [];
+    const migrated = migrateOrder({ ...data, id: orderId });
+    const incidents = [...(migrated.incidents ?? [])];
     const index = incidents.findIndex((existing) => existing.id === incidentId);
     if (index < 0) throw new Error("No se encontró la incidencia.");
-    if (incidents.some((existing) => existing.events?.some((saved) => saved.id === event.id))) {
+    const existingEventRows = incidentEventRows(data, incidents);
+    if (existingEventRows.some((saved) => saved.event.id === event.id)) {
       return { order: migrateOrder({ ...data, id: orderId }), changedProductIds: [] }; // idempotent retry
     }
     const incident = incidents[index];
@@ -3505,7 +4274,18 @@ export async function applyIncidentEventTx(params: {
       // Both operations carry the HISTORICAL unit price; how it enters the
       // sale adjustment depends on the kind (orderMoney decides).
       resolution.saleAdjustmentUnitCents = incident.originalUnitPriceCents;
-      resolution.refundOwedCents = money.refundOwedCents(destination);
+      // #742: the residual is destination-independent — refund_pending books
+      // it as cash-to-hand, credit_accepted reserves it as pending credit
+      // (refundOwedCents stays 0, #189 intact) until the confirmation
+      // releases it.
+      const residual = money.refundOwedCents("refund_pending");
+      if (destination === "credit_accepted") {
+        resolution.refundOwedCents = 0;
+        resolution.creditPendingCents = residual;
+      } else {
+        resolution.refundOwedCents = residual;
+        resolution.creditPendingCents = undefined;
+      }
       resolution.destination = destination;
     }
     // #212 F2 defense in depth: a replacement resolution MUST name the real
@@ -3727,9 +4507,10 @@ export async function applyIncidentEventTx(params: {
       events: [...(incident.events ?? []), event],
     };
     const nextIncidents = incidents.map((existing, i) => (i === index ? updated : existing));
+    const incidentEvents = [...existingEventRows, { incidentId, event }];
     const updatedAt = event.at;
-    tx.update(orderRef, { incidents: stripUndefined(nextIncidents), updatedAt });
-    return { order: migrateOrder({ ...data, id: orderId, incidents: nextIncidents, updatedAt }), changedProductIds };
+    tx.update(orderRef, { incidentEvents: stripUndefined(incidentEvents), updatedAt });
+    return { order: migrateOrder({ ...data, id: orderId, incidents: nextIncidents, incidentEvents, updatedAt }), changedProductIds };
   });
   // #380: the confirm's credit restitution runs post-commit. When it cannot
   // complete, the incident IS confirmed and this throws loudly — the retry
@@ -3737,6 +4518,15 @@ export async function applyIncidentEventTx(params: {
   // clienta's saldo a favor is whole again.
   if (event.kind === "confirmed") {
     await restituteIncidentCredit({ orderId, storeId, incidentId, event });
+    // #742: an accepted-credit incident's reservation releases with the
+    // confirmation — the saldo a favor is now real. The commitment fields are
+    // money (rules deny client writes), so the release rides the trusted,
+    // idempotent callable; a failure here is loud and the retry only frees
+    // the missing remainder (same discipline as the restitution above).
+    const confirmedIncident = (result.order.incidents ?? []).find((saved) => saved.id === incidentId);
+    if (typeof confirmedIncident?.resolution?.creditPendingCents === "number" && confirmedIncident.resolution.creditPendingCents > 0) {
+      await httpsCallable(functionsInstance(), "releaseIncidentCreditReservation")({ storeId, orderId, incidentId });
+    }
   }
   return result;
 }
@@ -3766,7 +4556,7 @@ async function restituteIncidentCredit(params: {
   if (!snap.exists()) return;
   const data = snap.data() as Record<string, unknown>;
   if ((data.storeId ?? "") !== storeId) return;
-  const incidents = Array.isArray(data.incidents) ? (data.incidents as OrderIncident[]) : [];
+  const incidents = migrateOrder({ ...data, id: orderId }).incidents ?? [];
   const stored = incidents.find((existing) => existing.id === incidentId);
   if (!stored) return;
   const ledger = Array.isArray(data.creditLedger) ? (data.creditLedger as OrderCreditLedgerEntry[]) : [];

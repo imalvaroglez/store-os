@@ -1,4 +1,4 @@
-import { test as base, expect, type Page } from "@playwright/test";
+import { test as base, expect, type Page } from "./guarded-test";
 import { ADMIN_EMAIL, adminToken, ensureStoreActive, gotoClean, loginAsFirstAdmin, writeEmulatorDoc, writeEmulatorDocAsOwner } from "./helpers";
 
 // #620 — real browser mission over a representative synthetic cut history.

@@ -17,6 +17,7 @@ import {
   orderAmountCents,
 } from "../../lib/orderMoney";
 import type { Order, OrderIncident } from "../../types";
+import { migrateOrder } from "../../lib/orders";
 
 // #380 prototype: the trusted callables run the app's credit math from a
 // plain-JS port (functions are .mjs; importing TS app code is not viable
@@ -65,6 +66,22 @@ describe("#380 prototype — el puerto de matemáticas de crédito coincide con 
     });
   }
 
+  it("hydrates an append-only event ledger before deriving incident-backed credit", () => {
+    const raw = {
+      id: "ledger-order",
+      items: [{ productName: "A", quantity: 1, unitPrice: 100, subtotal: 100 }],
+      paymentsReceivedCents: 20000,
+      inheritedDepositMaterialized: true,
+      incidents: [incident({ kind: "refund", refundOwedCents: 5000 }, undefined, [])],
+      incidentEvents: [{
+        incidentId: "i1",
+        event: { id: "e1", kind: "closed_no_change" as const, at: "2026-11-21T10:00:00Z", by: "u" },
+      }],
+    };
+    expect(portAvailable(raw)).toBe(creditAvailableCents(migrateOrder(raw)));
+    expect(portPending(raw)).toBe(pendingCents(migrateOrder(raw)));
+  });
+
   it("incident money helpers coincide en toda la matriz", () => {
     const incidentSets = [
       undefined,
@@ -77,6 +94,9 @@ describe("#380 prototype — el puerto de matemáticas de crédito coincide con 
       // #560: a closed-without-change incident annuls its agreed resolution.
       [incident({ kind: "replacement_with_difference", saleAdjustmentUnitCents: 12000 }, { productId: "p2", productName: "B", unitPriceCents: 18000, unitCostCents: 0, chargeDifference: true }, [{ id: "e1", kind: "closed_no_change", at: "2026-11-21T10:00:00Z", by: "u" }])],
       [incident({ kind: "refund", refundOwedCents: 5000 }, undefined, [{ id: "e1", kind: "closed_no_change", at: "2026-11-21T10:00:00Z", by: "u" }])],
+      // #742: agreed-as-credit reserves agree→confirm; the confirm releases.
+      [incident({ kind: "refund", destination: "credit_accepted", refundOwedCents: 0, creditPendingCents: 8000 }, undefined, [{ id: "e1", kind: "resolution_agreed", at: "2026-12-07T10:00:00Z", by: "u" }])],
+      [incident({ kind: "refund", destination: "credit_accepted", refundOwedCents: 0, creditPendingCents: 8000 }, undefined, [{ id: "e1", kind: "resolution_agreed", at: "2026-12-07T10:00:00Z", by: "u" }, { id: "e2", kind: "confirmed", at: "2026-12-07T11:00:00Z", by: "u" }])],
     ] as OrderIncident[][];
     for (const set of incidentSets) {
       expect(portSaleAdjust(set)).toBe(incidentsSaleAdjustmentCents(set));

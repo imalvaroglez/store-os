@@ -12,7 +12,7 @@ import { useStore } from "../../app/StoreProvider";
 import { Button, Sheet, TextField, useToast } from "../../design-system";
 import { supplyAvailableQuantity, supplyAverageUnitCostCents } from "../../lib/expenses";
 import { formatMoneyExact } from "../../lib/money";
-import { orderReference } from "../../lib/orders";
+import { orderFolioLabel } from "../../lib/orders";
 import {
   packagingPrepView,
   prepConsumptionId,
@@ -171,7 +171,7 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
   });
 
   return (
-    <Sheet open onClose={onClose} title={`Empaques del pedido #${orderReference(order.id)} · ${customerName}`}>
+    <Sheet open onClose={onClose} title={`Empaques del pedido #${orderFolioLabel(order)} · ${customerName}`}>
       <div className="space-y-4">
         {/* #563: a converted order's packaging records are history — the
             sheet consults what was consumed; new consumptions would charge

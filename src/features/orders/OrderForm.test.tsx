@@ -1,11 +1,33 @@
 // @vitest-environment jsdom
 
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../design-system";
 import { InsufficientStockError } from "../../app/firebase/firestoreData";
 import { OrderForm } from "./OrderForm";
+import * as incidentDiagnostics from "../../app/firebase/incidentDiagnostics";
 import type { Order, Purchase } from "../../types";
+
+describe("OrderForm geometría segura (#667)", () => {
+  it("mantiene el resumen en el flujo y explica junto a las acciones por qué no se puede guardar", () => {
+    const order = {
+      id: "layout-order", storeId: "store_olivia", customerId: "", items: [], deposit: 0,
+      orderStatus: "asked" as const, paymentStatus: "unpaid" as const, schemaVersion: 2,
+      createdAt: "", updatedAt: "",
+    };
+    const { container } = render(<ToastProvider><OrderForm order={order} isNew onDone={() => {}} /></ToastProvider>);
+    expect(container.querySelector(".sticky.bottom-3")).toBeNull();
+    const actions = container.querySelector('[aria-label="Acciones del pedido"]');
+    expect(actions?.textContent).toContain("Elige o crea una clienta para poder guardar.");
+    const saveReason = screen.getByText("Elige o crea una clienta para poder guardar.");
+    expect(saveReason.closest("[aria-label='Acciones del pedido']")).toBe(actions);
+    expect(saveReason.className).not.toContain("sr-only");
+    expect(screen.getByRole("button", { name: "Guardar pedido" }).getAttribute("aria-describedby")).toBe("order-save-reason");
+    expect(screen.getByRole("button", { name: "Guardar pedido" }).className).toContain("w-full");
+    expect(screen.getByLabelText("Estado del pedido").closest("div.max-w-4xl")?.className).toContain("lg:grid-cols-3");
+    expect(screen.getByRole("button", { name: "+ Nuevo cliente" }).parentElement?.className).toContain("grid-cols-[minmax(0,1fr)_auto]");
+  });
+});
 
 const { mockUpsertOrder, activeStore, state } = vi.hoisted(() => ({
   mockUpsertOrder: vi.fn().mockResolvedValue(undefined),
@@ -78,6 +100,53 @@ describe("foto del producto en la línea", () => {
     fireEvent.change(screen.getByLabelText("Producto"), { target: { value: "Pieza personalizada" } });
     expect(screen.queryByRole("img", { name: /Collar azul/ })).not.toBeInTheDocument();
     state.products.pop();
+  });
+});
+
+describe("el diagnóstico conserva el rechazo comercial de productos archivados", () => {
+  it("rechaza la selección sin registrar diagnóstico fuera de desarrollo", async () => {
+    vi.stubEnv("DEV", false);
+    vi.stubEnv("VITE_FIREBASE_PROJECT_ID", "store-os-dev");
+    vi.stubEnv("VITE_STORE_OS_DIAGNOSTICS_ENABLED", "true");
+    const report = vi.spyOn(incidentDiagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
+    state.products.push({ ...state.products[0], id: "prod_archived_diagnostics_off", name: "Producto archivado diagnóstico apagado", status: "archived" } as unknown as typeof state.products[number]);
+    const order = { id: "archived-order", storeId: "store_olivia", customerId: "customer_1", items: [], deposit: 0, orderStatus: "asked" as const, paymentStatus: "unpaid" as const, schemaVersion: 2, createdAt: "", updatedAt: "" };
+    const rendered = render(<ToastProvider><OrderForm order={order} isNew onDone={() => {}} /></ToastProvider>);
+    fireEvent.change(screen.getByLabelText("Producto"), { target: { value: "Producto archivado diagnóstico apagado" } });
+    expect(await screen.findByText("No se puede agregar un producto archivado a un pedido.")).toBeInTheDocument();
+    expect(mockUpsertOrder).not.toHaveBeenCalled();
+    expect(report).not.toHaveBeenCalled();
+    rendered.unmount();
+    state.products.pop();
+    report.mockRestore();
+    vi.unstubAllEnvs();
+  });
+
+  it("registra el rechazo como diagnóstico cuando la captura de desarrollo está habilitada", async () => {
+    vi.stubEnv("DEV", true);
+    vi.stubEnv("VITE_FIREBASE_PROJECT_ID", "store-os-dev");
+    vi.stubEnv("VITE_STORE_OS_DIAGNOSTICS_ENABLED", "true");
+    const report = vi.spyOn(incidentDiagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
+    state.products.push({ ...state.products[0], id: "prod_archived_diagnostics_on", name: "Producto archivado diagnóstico encendido", status: "archived" } as unknown as typeof state.products[number]);
+    const order = { id: "archived-order", storeId: "store_olivia", customerId: "customer_1", items: [], deposit: 0, orderStatus: "asked" as const, paymentStatus: "unpaid" as const, schemaVersion: 2, createdAt: "", updatedAt: "" };
+    const rendered = render(<ToastProvider><OrderForm order={order} isNew onDone={() => {}} /></ToastProvider>);
+    fireEvent.change(screen.getByLabelText("Producto"), { target: { value: "Producto archivado diagnóstico encendido" } });
+    expect(await screen.findByText("No se puede agregar un producto archivado a un pedido.")).toBeInTheDocument();
+    expect(screen.getByLabelText("Producto")).toHaveValue("");
+    expect(mockUpsertOrder).not.toHaveBeenCalled();
+    rendered.unmount();
+    await waitFor(() => expect(report).toHaveBeenCalled());
+    const events = report.mock.calls.flatMap(([, , batch]) => batch);
+    expect(events).toContainEqual(expect.objectContaining({
+      type: "order_validation_rejected",
+      stage: "validation",
+      reason: "archived_product",
+      errorCode: "validation.order.archived_product",
+      productStatus: "archived",
+    }));
+    state.products.pop();
+    report.mockRestore();
+    vi.unstubAllEnvs();
   });
 });
 
@@ -1818,5 +1887,119 @@ describe("#714 — el total estimado nunca cobra líneas inválidas como 1 pieza
     assertAligned();
     expect(screen.getByRole("button", { name: "Guardar pedido" })).toBeDisabled();
     expect(screen.getByText(/Corrige la cantidad a un entero positivo o elimina esta línea/i)).toBeInTheDocument();
+  });
+});
+
+describe("#701 recomendación de nivel comercial", () => {
+  let orderNumber = 0;
+  const order = (items: Order["items"]): Order => ({
+    id: `tier-rec-${++orderNumber}`,
+    storeId: "store_olivia",
+    customerId: "customer_1",
+    items,
+    deposit: 0,
+    orderStatus: "asked",
+    paymentStatus: "unpaid",
+    schemaVersion: 2,
+    createdAt: "",
+    updatedAt: "",
+  });
+  const productItem = (quantity: number, unitPrice = 100): Order["items"][number] => ({
+    productId: "prod_olivia_1",
+    productName: "Arete dorado",
+    quantity,
+    unitPrice,
+    subtotal: quantity * unitPrice,
+    priceTier: "t_retail",
+    priceSource: "automatic",
+  });
+
+  let pushedProduct = false;
+  // Earlier describes replace the shared products array wholesale; this
+  // describe must be self-sufficient (and restore what it pushed).
+  function ensureProduct() {
+    if (state.products.some((item) => item.id === "prod_olivia_1")) return;
+    state.products.push({
+      id: "prod_olivia_1",
+      storeId: "store_olivia",
+      name: "Arete dorado",
+      imageUrl: "https://example.test/arete.jpg",
+      category: "jewelry",
+      categoryIds: ["cat_rings"],
+      isPublic: true,
+      status: "published",
+      prices: { t_retail: 100, t_girly: 70 },
+      createdAt: "",
+      updatedAt: "",
+    } as typeof state.products[number]);
+    pushedProduct = true;
+  }
+  function restoreProduct() {
+    if (pushedProduct) state.products.pop();
+    pushedProduct = false;
+  }
+  beforeEach(() => { ensureProduct(); });
+  afterEach(() => { restoreProduct(); });
+
+  function quantityInput(value: string) {
+    const input = screen.getAllByLabelText("Cantidad").find((el) => (el as HTMLInputElement).value === value);
+    expect(input).toBeDefined();
+    return input!;
+  }
+
+  function banner() {
+    return screen.getByRole("status");
+  }
+
+  it("4 piezas a precio base: sin aviso; la 5ª pieza propone Girly", () => {
+    render(<ToastProvider><OrderForm order={order([productItem(4)])} onDone={() => {}} /></ToastProvider>);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    fireEvent.change(quantityInput("4"), { target: { value: "5" } });
+    expect(banner().textContent).toMatch(/Este pedido ya califica para precio Girly\. ¿Deseas aplicarlo a todas las piezas\?/);
+    expect(screen.getByRole("button", { name: "Aplicar precio Girly" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Conservar precios actuales" })).toBeEnabled();
+  });
+
+  it("aplicar reprices las líneas automáticas y persiste el nivel al guardar", async () => {
+    render(<ToastProvider><OrderForm order={order([productItem(5)])} onDone={() => {}} /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Aplicar precio Girly" }));
+    const priceInput = screen.getAllByLabelText(/Precio unitario/).find((el) => (el as HTMLInputElement).value === "70");
+    expect(priceInput).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
+    await waitFor(() => expect(mockUpsertOrder).toHaveBeenCalledTimes(1));
+    expect(mockUpsertOrder.mock.calls[0][0].items[0]).toMatchObject({ priceTier: "t_girly", unitPrice: 70, subtotal: 350 });
+    mockUpsertOrder.mockClear();
+  });
+
+  it("conservar deja los precios intactos y no repite el aviso dentro de la misma banda", () => {
+    render(<ToastProvider><OrderForm order={order([productItem(5)])} onDone={() => {}} /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Conservar precios actuales" }));
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    // 6 piezas: misma condición comercial, sin repetir el aviso.
+    fireEvent.change(quantityInput("5"), { target: { value: "6" } });
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    // Cruzar otro umbral (volver a 4) y regresar a 5 reevalúa.
+    fireEvent.change(quantityInput("6"), { target: { value: "4" } });
+    fireEvent.change(quantityInput("4"), { target: { value: "5" } });
+    expect(banner().textContent).toMatch(/Este pedido ya califica para precio Girly/);
+  });
+
+  it("al aplicar conserva las líneas con precio manual", () => {
+    render(<ToastProvider><OrderForm order={order([
+      productItem(5),
+      { productName: "Pieza personalizada", quantity: 2, unitPrice: 50, subtotal: 100 },
+    ])} onDone={() => {}} /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Aplicar precio Girly" }));
+    const manualInput = screen.getAllByLabelText(/Precio unitario/).find((el) => (el as HTMLInputElement).value === "50");
+    expect(manualInput).toBeDefined();
+  });
+
+  it("pierde el mínimo tras aplicar Girly: sugiere volver al nivel base", () => {
+    render(<ToastProvider><OrderForm order={order([productItem(5)])} onDone={() => {}} /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Aplicar precio Girly" }));
+    fireEvent.change(quantityInput("5"), { target: { value: "4" } });
+    expect(banner().textContent).toMatch(/Este pedido ya no cumple el mínimo para precio Girly\. ¿Deseas cambiar a Iconic\?/);
+    fireEvent.click(screen.getByRole("button", { name: "Cambiar a Iconic" }));
+    expect(screen.getAllByLabelText(/Precio unitario/).some((el) => (el as HTMLInputElement).value === "100")).toBe(true);
   });
 });

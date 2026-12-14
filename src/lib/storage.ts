@@ -56,6 +56,8 @@ export type OrderDraftSnapshot = {
   cuotasText?: string;
   frequency?: string;
   firstDueDate?: string;
+  /** #773 commercial date declared at creation (optional). */
+  commercialDate?: string;
 };
 
 export function orderDraftKey(storeId: string, orderId: string, isNew: boolean, userId: string): string {

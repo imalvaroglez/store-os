@@ -27,6 +27,17 @@ describe("savePointIdentityTrusted", () => {
     await expect(savePointIdentityTrusted(input)).rejects.toBeInstanceOf(PointNameTakenError);
   });
 
+  // #670 (r4): the refusal names the holder so the operator can resolve it.
+  it("conserva el nombre del punto que ocupa el nombre, sin sufijo técnico", async () => {
+    mocks.call.mockRejectedValueOnce(Object.assign(
+      new Error("Ya existe un punto activo con ese nombre: «Vitrina sur». [409]"),
+      { code: "functions/already-exists" },
+    ));
+    const refusal = await savePointIdentityTrusted(input).catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(PointNameTakenError);
+    expect((refusal as PointNameTakenError).message).toBe("Ya existe un punto activo con ese nombre: «Vitrina sur».");
+  });
+
   it("devuelve nulo cuando el callable no guardó porque otra sesión cambió el nombre", async () => {
     mocks.call.mockResolvedValueOnce({ data: null });
     expect(await savePointIdentityTrusted({
