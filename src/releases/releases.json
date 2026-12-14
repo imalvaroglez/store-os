@@ -5,6 +5,7 @@
     "title": "Cierre con causas, preparación con costos y repartos compensados",
     "notes": [
       "El cierre mensual conserva las diferencias con su causa: cuando una diferencia corresponde exactamente a una transferencia ya resuelta, queda marcada con ese origen; lo que no tiene causa exacta sigue pendiente y no permite sellar.",
+      "El cierre mensual ya no permite sellar el mes en curso ni un mes futuro: sólo meses concluidos y con cobertura completa; los periodos inconsistentes se rechazan con un mensaje claro.",
       "La preparación de un pedido registra los empaques que consume con su costo confirmado: nunca se guarda un costo vacío y lo que falta verificar se ve con esa etiqueta, sin cifras inventadas.",
       "En el reparto, la deuda de un titular se puede compensar con la tienda y el saldo queda trazado por operación; quitar un titular persiste de verdad.",
       "La tarjeta de un pedido cancelado muestra el total recibido bruto y una insignia clara cuando hay devolución en curso, siempre conforme al servidor.",
