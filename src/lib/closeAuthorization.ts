@@ -234,7 +234,12 @@ function assertReconciliationInvariants(close: MonthlyClose, media: MediumReconc
       if (row.differenceCents !== row.observedCents - row.registeredCents) {
         throw new ReconciliationInvariantError(`la diferencia de ${medium} no es observado − registrado.`);
       }
-      if (row.status === "cuadra" && row.differenceCents !== 0) {
+      // #633 MY-1 (devolución Testing 13-dic): #631 accepts «cuadra por
+      // atribución exacta» — the whole transfer difference is attributed to
+      // resolved prior distributions. Difference 0 or exact coverage, never
+      // anything in between.
+      const coveredByAttribution = medium === "transfer" && row.attributedCents > 0 && row.differenceCents === row.attributedCents;
+      if (row.status === "cuadra" && row.differenceCents !== 0 && !coveredByAttribution) {
         throw new ReconciliationInvariantError(`${medium} cuadra con diferencia ${row.differenceCents}.`);
       }
       if (row.status === "diferencia_pendiente" && row.differenceCents === 0) {

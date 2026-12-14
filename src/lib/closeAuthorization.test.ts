@@ -297,6 +297,36 @@ describe("#633 B2 — invariantes de conciliación en buildCloseSnapshot", () =>
     expect(build(close, rows2)).toThrow(/diferencia cero no está cuadrado/);
   });
 
+  // #633 MY-1 (devolución Testing 13-dic): #631 defines «cuadra por
+  // atribución exacta» — the whole transfer difference is attributed to
+  // resolved prior distributions. Sealing that legitimate state must not
+  // throw; the invariant accepts difference 0 OR exact coverage.
+  it("sella la cuadra por atribución exacta de la diferencia de transferencia (#631)", () => {
+    const close = baseClose({ settlement: {
+      advanceCents: 0, receivablesCents: 0, refundExposureCents: 0,
+      equipmentCents: 0, packagingPurchasesCents: 0, pendingExpensesCents: 0,
+    } });
+    const rows = coherentRows(close);
+    rows[1] = { ...rows[1], observedCents: rows[1].registeredCents + 5000, differenceCents: 5000, attributedCents: 5000, status: "cuadra" as never };
+    const snapshot = buildCloseSnapshot({ storeId: "s", close, uid: "owner", now: "2026-12-01", version: 1, reconciliation: { current: true, media: rows } });
+    expect(snapshot.reconciliationPending).toBe(false);
+  });
+
+  it("rechaza cuadra con atribución que no cubre exactamente la diferencia", () => {
+    const close = baseClose({ settlement: {
+      advanceCents: 0, receivablesCents: 0, refundExposureCents: 0,
+      equipmentCents: 0, packagingPurchasesCents: 0, pendingExpensesCents: 0,
+    } });
+    const rows = coherentRows(close);
+    rows[1] = { ...rows[1], observedCents: rows[1].registeredCents + 5000, differenceCents: 5000, attributedCents: 4000, status: "cuadra" as never };
+    expect(build(close, rows)).toThrow(/cuadra con diferencia/);
+    // la cobertura exacta declarada como pendiente sigue siendo coherente
+    const rows2 = coherentRows(close);
+    rows2[1] = { ...rows2[1], observedCents: rows2[1].registeredCents + 5000, differenceCents: 5000, attributedCents: 5000, status: "diferencia_pendiente" as never };
+    const snapshot2 = buildCloseSnapshot({ storeId: "s", close, uid: "owner", now: "2026-12-01", version: 1, reconciliation: { current: true, media: rows2 } });
+    expect(snapshot2.reconciliationPending).toBe(true);
+  });
+
   it("rechaza atribución en efectivo y atribución que excede la diferencia en transferencia", () => {
     const close = baseClose();
     const rows = coherentRows(close);
