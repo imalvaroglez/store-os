@@ -146,6 +146,81 @@ export class PublicCatalogUnpublishedError extends Error {
   }
 }
 
+/** #387: the only identifiers that can exist in publicStores/publicCatalogs/
+ *  publicProducts are slugify outputs (src/lib/catalog.ts). Anything else on
+ *  the route is hostile input: it reads as absent BEFORE any network read, so
+ *  it can never alter the REST document path. */
+const PUBLIC_SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,58}[a-z0-9])?$/;
+
+export function isPublicSlug(value: string): boolean {
+  return PUBLIC_SLUG_PATTERN.test(value);
+}
+
+/** #387: public projection docs are world-readable and written by store
+ *  members; a URL that is not absolute https (or loopback under the emulator)
+ *  never reaches an <img src>/og:image — it reads as absent, not rendered. */
+export function sanitizePublicImageUrl(url: unknown): string | null {
+  if (typeof url !== "string") return null;
+  if (/^https:\/\/\S+$/i.test(url)) return url;
+  // Emulator-only loopback: local Storage/Hosting previews served over http.
+  if (EMULATOR && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/\S+$/i.test(url)) return url;
+  return null;
+}
+
+function sanitizeStorefrontSection(
+  section: import("../../types").StorefrontSection | null | undefined,
+): import("../../types").StorefrontSection | undefined {
+  if (!section) return undefined;
+  return {
+    ...section,
+    imageUrl: sanitizePublicImageUrl(section.imageUrl) ?? undefined,
+    mobileImageUrl: sanitizePublicImageUrl(section.mobileImageUrl) ?? undefined,
+  };
+}
+
+function sanitizeStorefront(storefront: import("../../types").Storefront | null | undefined):
+  import("../../types").Storefront | null | undefined {
+  // Sections may arrive as null from stale docs; normalized to undefined.
+  if (!storefront) return storefront;
+  return {
+    ...storefront,
+    logoUrl: sanitizePublicImageUrl(storefront.logoUrl) ?? undefined,
+    hero: sanitizeStorefrontSection(storefront.hero),
+    story: sanitizeStorefrontSection(storefront.story),
+    resale: sanitizeStorefrontSection(storefront.resale),
+    seo: storefront.seo
+      ? { ...storefront.seo, ogImageUrl: sanitizePublicImageUrl(storefront.seo.ogImageUrl) ?? undefined }
+      : storefront.seo,
+  };
+}
+
+function sanitizePublicStore(store: PublicStore): PublicStore {
+  return {
+    ...store,
+    storefront: sanitizeStorefront(store.storefront),
+  };
+}
+
+function sanitizePublicVariant(variant: PublicProductVariant): PublicProductVariant {
+  return { ...variant, imageUrl: sanitizePublicImageUrl(variant.imageUrl) };
+}
+
+function sanitizePublicCategory(category: PublicCategory): PublicCategory {
+  return {
+    ...category,
+    imageUrl: sanitizePublicImageUrl(category.imageUrl) ?? null,
+  };
+}
+
+function sanitizePublicSummary(product: PublicProductSummary): PublicProductSummary {
+  return {
+    ...product,
+    imageUrl: sanitizePublicImageUrl(product.imageUrl) ?? undefined,
+    images: product.images?.filter((image) => sanitizePublicImageUrl(image.url) !== null) ?? undefined,
+    variants: product.variants?.map(sanitizePublicVariant),
+  };
+}
+
 /** Thrown when a product slug has no public detail doc. */
 export class PublicProductNotFoundError extends Error {
   constructor(public productSlug: string) {
@@ -249,9 +324,10 @@ function decodeFields(fields: Record<string, RestValue>): Record<string, unknown
  * flight — progressive rendering for the public critical path.
  */
 export async function loadPublicStore(slug: string): Promise<PublicStore> {
+  if (!isPublicSlug(slug)) throw new PublicCatalogNotFoundError(slug);
   const storeSnap = await getDocRest(`publicStores/${slug}`);
   if (!storeSnap.exists) throw new PublicCatalogNotFoundError(slug);
-  return { slug, ...(storeSnap.data as Omit<PublicStore, "slug">) };
+  return sanitizePublicStore({ slug, ...(storeSnap.data as Omit<PublicStore, "slug">) });
 }
 
 /** Load the catalog projection alone (categories + product summaries). 1 read.
@@ -261,6 +337,7 @@ export async function loadPublicCatalogSummary(slug: string): Promise<PublicCata
 }
 
 async function loadPublicCatalogDoc(slug: string): Promise<{ catalog: PublicCatalog; storeId?: string }> {
+  if (!isPublicSlug(slug)) throw new PublicCatalogNotFoundError(slug);
   const catalogSnap = await getDocRest(`publicCatalogs/${slug}`);
   if (!catalogSnap.exists) throw new PublicCatalogUnpublishedError(slug);
   const data = catalogSnap.data as {
@@ -282,12 +359,18 @@ async function loadPublicCatalogDoc(slug: string): Promise<{ catalog: PublicCata
       if (segment.storeId !== data.storeId || segment.storeSlug !== slug || segment.version !== (catalogSnap.data as { version?: string }).version || segment.index !== ref.index || !Array.isArray(segment.products) || segment.products.length !== ref.count) {
         throw new PublicCatalogNotFoundError(slug);
       }
-      products.push(...segment.products);
+      products.push(...segment.products.map(sanitizePublicSummary));
     });
-    return { catalog: { categories: data.categories ?? [], products }, storeId: data.storeId };
+    return {
+      catalog: { categories: (data.categories ?? []).map(sanitizePublicCategory), products },
+      storeId: data.storeId,
+    };
   }
   return {
-    catalog: { categories: data.categories ?? [], products: data.products ?? [] },
+    catalog: {
+      categories: (data.categories ?? []).map(sanitizePublicCategory),
+      products: (data.products ?? []).map(sanitizePublicSummary),
+    },
     storeId: data.storeId,
   };
 }
@@ -340,10 +423,12 @@ export async function loadPublicProduct(
   knownStore?: PublicStore
 ): Promise<{ product: PublicProductDetail; store: PublicStore }> {
   let store = knownStore;
+  if (!isPublicSlug(storeSlug)) throw new PublicCatalogNotFoundError(storeSlug);
+  if (!isPublicSlug(productSlug)) throw new PublicProductNotFoundError(productSlug);
   if (!store) {
     const storeSnap = await getDocRest(`publicStores/${storeSlug}`);
     if (!storeSnap.exists) throw new PublicCatalogNotFoundError(storeSlug);
-    store = { slug: storeSlug, ...(storeSnap.data as Omit<PublicStore, "slug">) };
+    store = sanitizePublicStore({ slug: storeSlug, ...(storeSnap.data as Omit<PublicStore, "slug">) });
   }
   if (!store.storeId) {
     // publicStores anterior a 390e76a no trae storeId; publicCatalogs siempre
@@ -361,10 +446,15 @@ export async function loadPublicProduct(
   const productSnap = await getDocRest(`publicProducts/${encodeURIComponent(detailId)}`);
 
   if (!productSnap.exists) throw new PublicProductNotFoundError(productSlug);
-  const product = productSnap.data as PublicProductDetail;
+  const raw = productSnap.data as PublicProductDetail;
   // #374 defense in depth: only serve details that belong to the store being
   // browsed. A doc planted under this route by another tenant reads as absent.
-  if (product.storeId !== store.storeId) throw new PublicProductNotFoundError(productSlug);
+  if (raw.storeId !== store.storeId) throw new PublicProductNotFoundError(productSlug);
+  const product: PublicProductDetail = {
+    ...raw,
+    images: raw.images.filter((image) => sanitizePublicImageUrl(image.url) !== null),
+    variants: raw.variants?.map(sanitizePublicVariant),
+  };
 
   return { product, store };
 }
