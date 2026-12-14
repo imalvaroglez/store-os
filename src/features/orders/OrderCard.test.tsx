@@ -556,15 +556,57 @@ describe("#791 cancelled card: gross Total recibido, Devuelto and refund badge",
     expect(screen.queryByText("Sin anticipo")).toBeNull();
   });
 
-  it("sin devoluciones conserva la insignia de pago y el bruto coincide con el neto", async () => {
+  it("sin devoluciones la insignia describe la devolución pendiente, nunca vocabulario de pago", async () => {
     holder.payments = [];
     render(<ToastProvider><OrderCard order={cancelledWith(90000)} onEdit={() => {}} /></ToastProvider>);
 
     await waitFor(() => expect(screen.getByText("Total recibido").parentElement).toHaveTextContent("$900.00"));
     expect(screen.getByText("Devuelto").parentElement).toHaveTextContent("$0.00");
     expect(screen.getByText("Por devolver").parentElement).toHaveTextContent("$900.00");
-    expect(screen.getByText("Pagado")).toBeInTheDocument();
-    expect(screen.queryByText("Devolución parcial")).toBeNull();
+    // #791 B2: un cancelado nunca muestra «Pagado»/«Anticipo…»: queda dinero
+    // por devolver y la insignia lo dice.
+    expect(screen.getByText("Devolución parcial")).toBeInTheDocument();
+    expect(screen.queryByText("Pagado")).toBeNull();
+  });
+
+  // #791 B2 (devolución Testing 13-dic): la insignia de devolución tiene
+  // PRECEDENCIA sobre el plan de pagos — un cancelado con abonos por partes
+  // nunca se etiqueta «Pagos por partes»/«Apartado».
+  it("cancelado con plan de pagos muestra la insignia de devolución, no la del plan", async () => {
+    holder.payments = [];
+    const withPlan = {
+      ...cancelledWith(70000),
+      installments: { count: 2, firstDueDate: "2026-11-15", frequency: "monthly" as const },
+    };
+    render(<ToastProvider><OrderCard order={withPlan} onEdit={() => {}} /></ToastProvider>);
+
+    await waitFor(() => expect(screen.getByText("Devolución parcial")).toBeInTheDocument());
+    expect(screen.queryByText("Pagos por partes")).toBeNull();
+    expect(screen.queryByText("Apartado")).toBeNull();
+  });
+
+  // #791 B1 (devolución Testing 13-dic): una incidencia acordada-no-ejecutada
+  // compromete el tope del servidor — «Por devolver» muestra ese tope ($50),
+  // no el neto completo ($100) que el propio formulario rechazaría.
+  it("incidencia acordada sin ejecutar reduce «Por devolver» al tope comprometido", async () => {
+    holder.payments = [];
+    const withCommitted = {
+      ...cancelledWith(10000),
+      incidents: [{
+        id: "inc-1",
+        productName: "Anillo",
+        quantity: 1,
+        reason: "Pieza fallada",
+        originalUnitPriceCents: 9000,
+        events: [],
+        resolution: { kind: "refund" as const, refundOwedCents: 5000 },
+      }],
+    };
+    render(<ToastProvider><OrderCard order={withCommitted} onEdit={() => {}} /></ToastProvider>);
+
+    await waitFor(() => expect(screen.getByText("Por devolver").parentElement).toHaveTextContent("$50.00"));
+    expect(screen.getByText("Devuelto").parentElement).toHaveTextContent("$0.00");
+    expect(screen.getByText("Devolución parcial")).toBeInTheDocument();
   });
 
   // #791 r3 (devolución de Testing): mientras el historial de devoluciones está

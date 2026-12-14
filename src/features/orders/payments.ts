@@ -331,12 +331,19 @@ export function cancelledRefundView(
   );
   const incidentExecutedCents = incidentsRefundExecutedCents((order as Partial<Order>).incidents);
   const netReceivedCents = docReceivedCents(order);
+  // #791 B1 (devolución Testing 13-dic): «Por devolver» uses the SAME tope
+  // the server and the refund form enforce (`refundCancelledOrder`:
+  // received − COMMITTED − consumed). Subtracting only executed refunds made
+  // an agreed-but-not-executed incident (or an unconfirmed #742 credit
+  // reserve) inflate the figure past what the form would reject — a single
+  // number the UI itself contradicts.
+  const incidentCommittedCents = incidentsRefundCommittedCents((order as Partial<Order>).incidents);
   return {
     grossReceivedCents: netReceivedCents + refundRecordedCents,
     refundedCents: refundRecordedCents + incidentExecutedCents,
     pendingRefundCents: Math.max(
       0,
-      netReceivedCents - incidentExecutedCents - creditFieldCents(order, "creditConsumedCents")
+      netReceivedCents - incidentCommittedCents - creditFieldCents(order, "creditConsumedCents")
     ),
   };
 }

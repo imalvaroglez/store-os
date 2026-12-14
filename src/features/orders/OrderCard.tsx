@@ -259,26 +259,31 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
         </div>
         <div className="flex flex-col items-end gap-1 shrink-0">
           <Badge tone={ORDER_STATUS_TONE[status]}>{ORDER_STATUS_LABELS[status]}</Badge>
-          {planView ? (
+          {/* #791 B2 (devolución Testing 13-dic): a cancelled card describes
+             its refund state FIRST — plan/debt vocabulary never wins on a
+             cancelled order, whatever its installments or refund records. */}
+          {status === "cancelled" && !isConverted ? (
+            refundBreakdownUnavailable ? (
+              <Badge tone="neutral">{refundBreakdownPlaceholder}</Badge>
+            ) : (refundView?.pendingRefundCents ?? 0) > 0 ? (
+              <Badge tone="warning">Devolución parcial</Badge>
+            ) : (refundView?.refundedCents ?? 0) > 0 ? (
+              <Badge tone="neutral">Devuelto</Badge>
+            ) : (refundView?.grossReceivedCents ?? 0) > 0 ? (
+              /* Money came in and is fully earmarked (committed refunds /
+                 consumed credit) but nothing is handed back YET — in progress,
+                 never debt vocabulary. */
+              <Badge tone="neutral">Devolución en curso</Badge>
+            ) : (
+              <Badge tone="neutral">Sin cobros por devolver</Badge>
+            )
+          ) : planView ? (
             <>
               <Badge tone="info">Pagos por partes</Badge>
               {planView.reserved && <Badge tone="success">Apartado</Badge>}
             </>
           ) : !isConverted ? (
-            /* #791: a cancelled card describes its refund state — debt
-               vocabulary («Sin anticipo», «Anticipo parcial») erased the
-               history of money that did come in and went back out. While the
-               refund history is pending or failed the badge stays neutral:
-               unknown is never presented as known payment state. */
-            status === "cancelled" && refundBreakdownUnavailable ? (
-              <Badge tone="neutral">{refundBreakdownPlaceholder}</Badge>
-            ) : status === "cancelled" && (refundView?.refundedCents ?? 0) > 0 ? (
-              <Badge tone={refundView && refundView.pendingRefundCents > 0 ? "warning" : "neutral"}>
-                {refundView && refundView.pendingRefundCents > 0 ? "Devolución parcial" : "Devuelto"}
-              </Badge>
-            ) : (
-              <Badge tone={PAYMENT_STATUS_TONE[paymentStatus]}>{PAYMENT_STATUS_LABELS[paymentStatus]}</Badge>
-            )
+            <Badge tone={PAYMENT_STATUS_TONE[paymentStatus]}>{PAYMENT_STATUS_LABELS[paymentStatus]}</Badge>
           ) : null}
           {/* #563: «Sin anticipo» beside «Mercancía en …» reads as pending
               collection — its cobro lives in the corte del punto. */}
