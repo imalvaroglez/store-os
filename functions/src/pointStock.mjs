@@ -731,7 +731,24 @@ export const withdrawFromPoint = onCall(
         // consumedQty >= allocation alone proves nothing: a later withdrawal
         // of the same pieces keeps the aggregate high while the original's
         // traced balance is gone. A non-integer balance is unknown, not zero.
-        const otherOps = await tx.get(db.collection("pointOperations").where("pointId", "==", pointId).limit(2000));
+        // #672 B-A: the limit would silently drop the point's OLDEST
+        // operations from an arbitrary, unordered subset — movements outside
+        // the window would read as nonexistent and overstate the traced
+        // balance (ghost availability, authorizing a revert of pieces a
+        // later movement already consumed). Unknown is never zero: refuse
+        // the correction explicitly instead of deciding on a partial
+        // history, mirroring the sealed-periods and price-correction
+        // overflow guards.
+        const TRACEABLE_OPERATION_LIMIT = 2000;
+        const otherOps = await tx.get(
+          db.collection("pointOperations").where("pointId", "==", pointId).limit(TRACEABLE_OPERATION_LIMIT + 1)
+        );
+        if (otherOps.size > TRACEABLE_OPERATION_LIMIT) {
+          throw new HttpsError(
+            "resource-exhausted",
+            "El historial de operaciones del punto excede el límite de revisión segura; contacta a soporte antes de corregir este retiro."
+          );
+        }
         const heldByOthers = new Map();
         for (const op of otherOps.docs) {
           if (op.id === operationId) continue;

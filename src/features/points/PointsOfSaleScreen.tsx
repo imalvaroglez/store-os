@@ -1330,6 +1330,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setSelection(withdrawAttempt.selection ?? null);
     setConfirmEntries(withdrawAttempt.snapshot ?? pointEntries);
     setWithdrawError(null);
+    // #672 (J1/B-C): a persistent mount (the point's tablet) must never
+    // preload a stale date from a previous day — reset it on every open.
+    setWithdrawDate(todayIso());
     setWithdrawing(true);
   }
 
@@ -1345,6 +1348,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setWithdrawAttempt({ intentId: uid(), snapshot: null, previousOperation: withdrawAttempt.previousOperation });
     setConfirmEntries(pointEntries);
     setWithdrawError(null);
+    // #672 (J1/B-C): same reset as every other opening of the withdraw dialog.
+    setWithdrawDate(todayIso());
   }
 
   /** #598: the attempts without an answer, once their dialogs are closed. */
@@ -1703,6 +1708,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       clearParkedAttempt(openPoint.id, "withdraw");
       setWithdrawAttempt(null);
       setWithdrawError(null);
+      // #672 (J1/B-C): success also resets the captured date so the next
+      // withdrawal never inherits this one's date on a persistent mount.
+      setWithdrawDate(todayIso());
     } catch (error) {
       const snapshot = outcomeIsUnknown(error) ? confirmEntries : null;
       setWithdrawAttempt((attempt) => (attempt ? { ...attempt, snapshot } : attempt));
@@ -2203,6 +2211,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                           setWithdrawAttempt((attempt) => attempt ? { ...attempt, selection: selected } : { intentId: uid(), snapshot: null, selection: selected });
                         }
                         setWithdrawError(null);
+                        // #672 (J1/B-C): every opening starts from today's
+                        // date — the surtido already does; a stale preloaded
+                        // date would become the withdrawal's permanent
+                        // effective date.
+                        setWithdrawDate(todayIso());
                         setWithdrawing(true);
                       }}
                       onViewCut={(target) => {

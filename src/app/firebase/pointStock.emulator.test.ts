@@ -1224,6 +1224,51 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#672 corrección de retir
     expect(after!.consumedQty).toBe(before!.consumedQty);
   });
 
+  it("#672 B-A: el historial de operaciones al límite de revisión segura rechaza la corrección con cero escrituras", async () => {
+    // A dedicated point whose operation history reaches the traceable limit:
+    // the limit-1 read returns 2001 docs, so the subset is arbitrary and the
+    // traced balance would be decided on a PARTIAL history (unknown is never
+    // zero). The forbidden outcome — reverting pieces on an overstated
+    // balance — must be unreachable: explicit resource-exhausted refusal.
+    const PT_BA = "cw-store__mostrador-ba";
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, `points/${PT_BA}`), {
+        id: PT_BA, storeId: STORE4, name: "Mostrador BA", active: true,
+        priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "pointEntries/pe-cw-ba"), {
+        id: "pe-cw-ba", storeId: STORE4, pointId: PT_BA, productId: "cw-p1", productName: "Perfume",
+        entryDate: "2026-12-01", quantity: 4, consumedQty: 2, markedPriceCents: 9500, unitCostCents: 40000,
+        createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "pointOperations/reti_cw-ba"), {
+        id: "reti_cw-ba", storeId: STORE4, pointId: PT_BA, kind: "retiro", physicalDate: "2026-12-05",
+        entryAllocations: [{ entryId: "pe-cw-ba", quantity: 2 }], units: 2,
+      });
+      // Fill the point's history up to the traceable limit (2000 + the
+      // original itself = 2001 operations in the window).
+      const filler = [];
+      for (let i = 0; i < 2000; i++) {
+        filler.push(setDoc(doc(fs, `pointOperations/filler-cw-ba-${i}`), {
+          id: `filler-cw-ba-${i}`, storeId: STORE4, pointId: PT_BA, kind: "retiro",
+          physicalDate: "2026-12-05", entryAllocations: [], units: 0,
+        }));
+        if (filler.length === 250) { await Promise.all(filler); filler.length = 0; }
+      }
+      await Promise.all(filler);
+    });
+    const shelfBefore = (await dataOf("products/cw-p1"))!.quantityOnHand as number;
+    await expect(callStock(operator.app, "correctWithdrawFromPoint", {
+      storeId: STORE4, pointId: PT_BA, intentId: "cw-ba-fix", operationId: "reti_cw-ba", motive: "Historial al límite",
+    })).rejects.toMatchObject({ code: "functions/resource-exhausted" });
+    // The forbidden outcome is unreachable: no correction document, no
+    // balance change on the entry, no warehouse delta.
+    expect(await dataOf("pointOperations/corr_cw-ba-fix")).toBeUndefined();
+    expect((await dataOf("pointEntries/pe-cw-ba"))!.consumedQty).toBe(2);
+    expect((await dataOf("products/cw-p1"))!.quantityOnHand).toBe(shelfBefore);
+  });
+
   it("#672 AC3: saldo agregado positivo sin saldo trazable bloquea con cero escrituras", async () => {
     // Dedicated entry: the original takes 2 of its 4 pieces; a LATER
     // withdrawal then consumes 2 more of the same entry. The product's
@@ -1287,5 +1332,63 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#672 corrección de retir
       .rejects.toMatchObject({ code: "functions/failed-precondition" });
     expect(await dataOf("pointOperations/corr_cw-ac3b-fix")).toBeUndefined();
     expect((await dataOf("pointEntries/pe-cw-tr"))!.consumedQty).toBe(4);
+  });
+
+  it("#672 B-B/E7: retiro → corrección → corte → anulación: el ciclo completo cierra", async () => {
+    // A dedicated entry: the ORIGINAL withdrawal takes 2 of 4 pieces; a cut
+    // then sells the SAME 2 pieces. Correcting the withdrawal releases its
+    // hold (reversions count negatively), and the cut's annulation must
+    // stay possible — without B-B the corrected withdrawal's hold would
+    // block the annulation forever ("requiere revisión de soporte").
+    const PT_E7 = "cw-store__mostrador-e7";
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, `points/${PT_E7}`), {
+        id: PT_E7, storeId: STORE4, name: "Mostrador E7", active: true,
+        priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "pointEntries/pe-cw-e7"), {
+        id: "pe-cw-e7", storeId: STORE4, pointId: PT_E7, productId: "cw-p1", productName: "Perfume",
+        entryDate: "2026-12-01", quantity: 4, consumedQty: 0, markedPriceCents: 9500, unitCostCents: 40000,
+        createdAt: NOW, updatedAt: NOW,
+      });
+    });
+    const withdrawE7 = (data: Record<string, unknown>) =>
+      callStock(operator.app, "withdrawFromPoint", { storeId: STORE4, pointId: PT_E7, ...data });
+    const correctE7 = (data: Record<string, unknown>) =>
+      callStock(operator.app, "correctWithdrawFromPoint", { storeId: STORE4, pointId: PT_E7, ...data });
+    const cutE7 = (data: Record<string, unknown>) =>
+      callStock(operator.app, "registerPointCut", { storeId: STORE4, pointId: PT_E7, ...data });
+    const annulE7 = (data: Record<string, unknown>) =>
+      callStock(operator.app, "annulPointCut", { storeId: STORE4, pointId: PT_E7, ...data });
+
+    // 1. Withdraw 2 pieces (FIFO: the point's only entry answers).
+    const w = await withdrawE7({
+      intentId: "cw-e7-w", physicalDate: "2026-12-05",
+      lines: [{ productId: "cw-p1", qty: 2 }],
+      expectedAllocations: [{ entryId: "pe-cw-e7", quantity: 2 }],
+    });
+    expect(w.data).toMatchObject({ withdrawn: true, units: 2 });
+    // 2. A cut sells the SAME 2 pieces from the entry.
+    const c = await cutE7({
+      intentId: "cw-e7-cut", effectiveDate: "2026-12-06", commissionRate: 0.2,
+      lines: [{ productId: "cw-p1", markedPriceCents: 9500, soldQty: 2 }],
+      expectedSaleAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe-cw-e7", quantity: 2 }] }],
+      expectedWriteOffAllocations: [],
+    });
+    expect(c.data).toMatchObject({ registered: true });
+    expect((await dataOf("pointEntries/pe-cw-e7"))!.consumedQty).toBe(4);
+    // 3. Correct the withdrawal: its 2 pieces come back to the entry.
+    const fix = await correctE7({ intentId: "cw-e7-fix", operationId: "reti_cw-e7-w", motive: "Retiro equivocado" });
+    expect(fix.data).toMatchObject({ corrected: true, units: 2 });
+    // 4. THE lifecycle close: the cut's annulation must NOT be blocked by
+    // the corrected withdrawal's stale hold. The cut keeps its own 2-piece
+    // allocation live, so the entry (consumedQty 2 after the correction)
+    // covers exactly the cut's hold.
+    const annul = await annulE7({ intentId: "cw-e7-annul", corteId: "corte_cw-e7-cut", motive: "Corte capturado dos veces" });
+    expect(annul.data).toMatchObject({ registered: true });
+    expect((await dataOf("pointEntries/pe-cw-e7"))!.consumedQty).toBe(0);
+    const corte = await dataOf("pointOperations/corte_cw-e7-cut");
+    expect(corte!.status).toBe("anulado");
   });
 });

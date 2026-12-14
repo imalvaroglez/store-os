@@ -6042,3 +6042,49 @@ describe("#670 configuración y ciclo de vida del punto", () => {
     expect(mocks.reactivatePoint).toHaveBeenCalledWith("store_olivia", "store_olivia__mostrador");
   });
 });
+
+describe("#672 B-C: la fecha física del retiro nunca se precarga obsoleta", () => {
+  function pointFixture() {
+    state.points = [{
+      id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro",
+      active: true, priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+    } as typeof state.points[number]];
+    state.pointEntries = [
+      { id: "pe1", storeId: "store_olivia", pointId: "store_olivia__mostrador", productId: "p1", productName: "Perfume", entryDate: "2026-11-01", quantity: 2, consumedQty: 0, markedPriceCents: 95000, unitCostCents: 40000, createdAt: NOW, updatedAt: NOW } as PointEntry,
+    ];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("en un montaje persistente, el retiro del día siguiente abre con la fecha de hoy", async () => {
+    vi.setSystemTime(new Date("2026-12-13T12:00:00"));
+    pointFixture();
+    // Retiro del día 13: el diálogo se abre con la fecha de hoy por defecto.
+    fireEvent.click(screen.getByLabelText("Seleccionar Perfume"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Perfume")[0], { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+    expect(screen.getByLabelText("Fecha física del retiro")).toHaveValue("2026-12-13");
+    // El mismo montaje sigue abierto al día siguiente (tablet del punto).
+    vi.setSystemTime(new Date("2026-12-14T09:00:00"));
+    fireEvent.click(screen.getByRole("button", { name: "Volver a selección" }));
+    // «Volver a selección» conserva la fila marcada; no se vuelve a marcar
+    // (marcarla de nuevo la deseleccionaría).
+    fireEvent.change(screen.getAllByLabelText("Piezas de Perfume")[0], { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+    // La fecha precargada es la de HOY, no la del retiro del día anterior.
+    expect(screen.getByLabelText("Fecha física del retiro")).toHaveValue("2026-12-14");
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar retiro" }));
+    await screen.findByText(/Retiro: 1 piezas/i);
+    expect(mocks.withdrawFromPoint).toHaveBeenCalledWith(
+      expect.objectContaining({ physicalDate: "2026-12-14" })
+    );
+  });
+});
