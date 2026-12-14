@@ -983,3 +983,80 @@ describe("#333 delivery ledger append-only", () => {
     await assertFails(deleteDoc(doc(db, "orders/" + ORDER)));
   });
 });
+
+// #654: statementImports temporary area — owner-only imports, immutable
+// evidence, drafts deletable, confirmed imports never edited nor deleted.
+describe("#654 statementImports temporary area", () => {
+  const STORE = "s654";
+  const OWNER = "u654-owner";
+  const MEMBER = "u654-member";
+  const IMPORT_ID = "s654__fp1";
+  const baseDoc = {
+    id: IMPORT_ID,
+    storeId: STORE,
+    status: "borrador",
+    accountId: "card-olivia",
+    period: "2026-12",
+    fileName: "dic.csv",
+    fileFingerprint: "fp1",
+    lines: [{ date: "2026-12-02", amountCents: 150000, description: "Venta terminal", reference: "REF-1", fingerprint: "lf1" }],
+    parseErrors: [],
+    totals: { chargesCents: 0, depositsCents: 150000, netCents: 150000 },
+    createdBy: OWNER,
+    createdAt: "2026-12-14T12:00:00-06:00",
+  };
+
+  beforeEach(async () => {
+    await env.clearFirestore();
+    await env.withSecurityRulesDisabled(async (c) => {
+      await setDoc(doc(c.firestore(), "adminStores/" + STORE), { ownerUid: OWNER, memberUids: [OWNER, MEMBER] });
+    });
+  });
+
+  it("owner creates a draft; member or outsider cannot import", async () => {
+    const db = await asUser(OWNER);
+    await assertSucceeds(setDoc(doc(db, "statementImports/" + IMPORT_ID), baseDoc));
+    const member = await asUser(MEMBER);
+    await assertFails(setDoc(doc(member, "statementImports/s654__other"), { ...baseDoc, id: "s654__other", fileFingerprint: "other", createdBy: MEMBER }));
+    const outsider = await asUser("u-outsider");
+    await assertFails(setDoc(doc(outsider, "statementImports/s654__out"), { ...baseDoc, id: "s654__out", createdBy: "u-outsider" }));
+  });
+
+  it("operators of the store can read; other signed-in users cannot", async () => {
+    await env.withSecurityRulesDisabled(async (c) => {
+      await setDoc(doc(c.firestore(), "statementImports/" + IMPORT_ID), baseDoc);
+    });
+    const member = await asUser(MEMBER);
+    await assertSucceeds(getDoc(doc(member, "statementImports/" + IMPORT_ID)));
+    await assertSucceeds(getDocs(query(collection(member, "statementImports"), where("storeId", "==", STORE))));
+    const outsider = await asUser("u-outsider");
+    await assertFails(getDoc(doc(outsider, "statementImports/" + IMPORT_ID)));
+    await assertFails(getDocs(query(collection(outsider, "statementImports"), where("storeId", "==", STORE))));
+  });
+
+  it("confirmation only stamps who/when; rewriting evidence fails", async () => {
+    await env.withSecurityRulesDisabled(async (c) => {
+      await setDoc(doc(c.firestore(), "statementImports/" + IMPORT_ID), baseDoc);
+    });
+    const db = await asUser(OWNER);
+    await assertSucceeds(
+      updateDoc(doc(db, "statementImports/" + IMPORT_ID), { status: "confirmada", confirmedBy: OWNER, confirmedAt: "2026-12-14T13:00:00-06:00" })
+    );
+    // Reconfirming (already confirmada) and tampering with money fields fail.
+    await assertFails(updateDoc(doc(db, "statementImports/" + IMPORT_ID), { confirmedAt: "2026-12-14T14:00:00-06:00" }));
+    await assertFails(updateDoc(doc(db, "statementImports/" + IMPORT_ID), { totals: { chargesCents: 0, depositsCents: 999, netCents: 999 } }));
+  });
+
+  it("a confirmed import cannot be deleted; a draft can (retention)", async () => {
+    await env.withSecurityRulesDisabled(async (c) => {
+      await setDoc(doc(c.firestore(), "statementImports/" + IMPORT_ID), { ...baseDoc, status: "confirmada", confirmedBy: OWNER, confirmedAt: "2026-12-14T13:00:00-06:00" });
+      await setDoc(doc(c.firestore(), "statementImports/s654__draft2"), { ...baseDoc, id: "s654__draft2", fileFingerprint: "draft2" });
+    });
+    const db = await asUser(OWNER);
+    await assertFails(deleteDoc(doc(db, "statementImports/" + IMPORT_ID)));
+    await assertSucceeds(deleteDoc(doc(db, "statementImports/s654__draft2")));
+    // Members never delete import material.
+    const member = await asUser(MEMBER);
+    await assertFails(deleteDoc(doc(member, "statementImports/s654__draft3")) );
+  });
+});

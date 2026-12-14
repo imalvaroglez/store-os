@@ -431,6 +431,35 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // #654: temporary statement-import working area. Private commercial
+    // material scoped to its store; only the OWNER imports bank statements.
+    // Parsed lines and totals are immutable evidence — confirmation may only
+    // stamp who/when. A DRAFT is temporary and owner-deletable; a CONFIRMED
+    // import is money evidence and is never edited or deleted here.
+    match /statementImports/{id} {
+      allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
+      allow list: if canOperateStore(resource.data.storeId);
+      allow create: if isOwner(request.resource.data.storeId)
+        && request.resource.data.id == id
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.status == "borrador";
+      allow update: if isOwner(resource.data.storeId)
+        && resource.data.storeId == request.resource.data.storeId
+        // Evidence is immutable: file identity, lines, errors, totals, audit.
+        && resource.data.fileFingerprint == request.resource.data.fileFingerprint
+        && resource.data.lines == request.resource.data.lines
+        && resource.data.parseErrors == request.resource.data.parseErrors
+        && resource.data.totals == request.resource.data.totals
+        && resource.data.createdAt == request.resource.data.createdAt
+        && resource.data.createdBy == request.resource.data.createdBy
+        // Only transition borrador → confirmada, stamped by the owner.
+        && resource.data.status == "borrador"
+        && request.resource.data.status == "confirmada"
+        && request.resource.data.confirmedBy == request.auth.uid;
+      allow delete: if isOwner(resource.data.storeId)
+        && resource.data.status == "borrador";
+    }
+
     // #211: confirmed supplier-code → product associations. Store-scoped
     // like every business entity; id encodes store+supplier+code so a member
     // can only ever read/write links inside their own store.
