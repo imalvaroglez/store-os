@@ -339,6 +339,10 @@ export interface WithdrawFromPointParams {
   storeId: string;
   pointId: string;
   intentId: string;
+  /** #672: the withdrawal's own physical date (YYYY-MM-DD), same convention
+   * as the surtido — a confirmed withdrawal needs its effective date to stay
+   * correctable later. */
+  physicalDate: string;
   lines: WithdrawLine[];
   expectedAllocations: ExpectedPointAllocation[];
 }

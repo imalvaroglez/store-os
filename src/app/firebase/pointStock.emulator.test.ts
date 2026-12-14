@@ -4,14 +4,12 @@
 // Retirar returns sellable pieces to their exact variant (FIFO over entries).
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
-import { connectFirestoreEmulator, doc, getDoc, setDoc, writeBatch, type Firestore } from "firebase/firestore";
+import { connectFirestoreEmulator, doc, getDoc, setDoc, type Firestore } from "firebase/firestore";
 import { initializeFirestore } from "firebase/firestore";
-import { deleteApp, initializeApp, type FirebaseApp } from "firebase/app";
+import { initializeApp, type FirebaseApp } from "firebase/app";
 import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from "firebase/auth";
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
 import { readFileSync } from "node:fs";
-import type { Product, Store } from "../../types";
-import { republishStockSignals } from "./firestoreData";
 
 const holder = vi.hoisted(() => ({ db: null as any }));
 vi.mock("./config", () => ({
@@ -1114,13 +1112,19 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#672 corrección de retir
 
   it("piezas del retiro original consumidas por un movimiento posterior bloquean la corrección", async () => {
     // Withdraw 2 more from A: A's consumedQty goes 0→2 after the revert above.
-    await withdraw({
+    // (FIFO answers from pe-cw-a: after the first correction its 4 pieces are
+    // the freshest untouched ones — entryDate 2026-11-01 sorts before
+    // pe-cw-b's, and pe-cw-b still carries its own available pieces.)
+    const later = await withdraw({
       intentId: "cw-later", physicalDate: "2026-11-12",
       lines: [{ productId: "cw-p1", qty: 2 }],
       expectedAllocations: [{ entryId: "pe-cw-a", quantity: 2 }],
     });
+    expect(later.data).toMatchObject({ withdrawn: true, units: 2 });
+    // B1 also protects this original: it was already corrected once, so the
+    // per-original guard refuses the retry even before eligibility is read.
     await expect(correct({ intentId: "cw-fix-2", operationId: "reti_cw-base", motive: "Ya no elegible" }))
-      .rejects.toMatchObject({ code: "functions/failed-precondition" });
+      .rejects.toMatchObject({ code: "functions/already-exists" });
     expect(await dataOf("pointOperations/corr_cw-fix-2")).toBeUndefined();
     // Nothing moved: the later withdrawal stands (2 from A → +2 to the shelf).
     expect((await dataOf("pointEntries/pe-cw-a"))!.consumedQty).toBe(2);
@@ -1153,5 +1157,135 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#672 corrección de retir
     })).rejects.toMatchObject({ code: "functions/not-found" });
     expect(await dataOf("pointOperations/corr_cw-x1")).toBeUndefined();
     expect(await dataOf("pointOperations/corr_cw-x3")).toBeUndefined();
+  });
+
+  it("#672 B1: una segunda corrección del mismo retiro (otro intento) se rechaza con cero escrituras", async () => {
+    // The month guard above sealed 2026-11 for cw-base; build a fresh
+    // eligible withdrawal in the open month to prove the per-original guard.
+    // FIFO at this point: pe-cw-a (2026-11-01) has 2 available pieces left
+    // and is the oldest entry, so it answers this withdrawal first.
+    const b1 = await withdraw({
+      intentId: "cw-b1", physicalDate: "2026-12-02",
+      lines: [{ productId: "cw-p1", qty: 1 }],
+      expectedAllocations: [{ entryId: "pe-cw-a", quantity: 1 }],
+    });
+    expect(b1.data).toMatchObject({ withdrawn: true, units: 1 });
+    await expect(correct({ intentId: "cw-b1-fix", operationId: "reti_cw-b1", motive: "Primera corrección" }))
+      .resolves.toMatchObject({ data: { corrected: true, units: 1 } });
+    const shelfAfterFirst = (await dataOf("products/cw-p1"))!.quantityOnHand as number;
+    const consumedAfterFirst = (await dataOf("pointEntries/pe-cw-a"))!.consumedQty as number;
+    // B1 negative: a SECOND correction of the same original — fresh intentId,
+    // eligible-looking consumedQty — must be refused with zero writes.
+    await expect(correct({ intentId: "cw-b1-fix-2", operationId: "reti_cw-b1", motive: "Doble corrección" }))
+      .rejects.toMatchObject({ code: "functions/already-exists" });
+    expect(await dataOf("pointOperations/corr_cw-b1-fix-2")).toBeUndefined();
+    // The forbidden outcome is unreachable: no duplicated pieces, no double
+    // revert, the shelf and the entry are byte-identical to the first fix.
+    expect((await dataOf("products/cw-p1"))!.quantityOnHand).toBe(shelfAfterFirst);
+    expect((await dataOf("pointEntries/pe-cw-a"))!.consumedQty).toBe(consumedAfterFirst);
+  });
+
+  it("#672 B2: borrar la talla de la ficha entre retiro y corrección falla cerrado con causa visible", async () => {
+    // A variant product whose size the original withdrawal returned to.
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "products/cw-pv"), {
+        storeId: STORE4, name: "Vestido", sku: "CWV", category: "vestido", isPublic: true,
+        cost: 500, prices: { t_retail: 1200 }, createdAt: NOW, updatedAt: NOW,
+        variants: [{ id: "v-rojo", color: "Rojo", cost: 500, quantityOnHand: 1,
+          sizes: [{ id: "t-med", label: "M", quantityOnHand: 2, cost: 500 }] }],
+      });
+      await setDoc(doc(fs, "pointEntries/pe-cw-v"), {
+        id: "pe-cw-v", storeId: STORE4, pointId: PT4, productId: "cw-pv", productName: "Vestido",
+        entryDate: "2026-12-01", quantity: 3, consumedQty: 0, markedPriceCents: 12000, unitCostCents: 50000,
+        variantId: "v-rojo", variantSizeId: "t-med", createdAt: NOW, updatedAt: NOW,
+      });
+    });
+    await withdraw({
+      intentId: "cw-b2", physicalDate: "2026-12-03",
+      lines: [{ productId: "cw-pv", variantId: "v-rojo", variantSizeId: "t-med", qty: 2 }],
+      expectedAllocations: [{ entryId: "pe-cw-v", quantity: 2 }],
+    });
+    // The ficha loses the talla AFTER the withdrawal was confirmed.
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "products/cw-pv"), {
+        storeId: STORE4, name: "Vestido", sku: "CWV", category: "vestido", isPublic: true,
+        cost: 500, prices: { t_retail: 1200 }, createdAt: NOW, updatedAt: NOW,
+        variants: [{ id: "v-rojo", color: "Rojo", cost: 500, quantityOnHand: 1, sizes: [] }],
+      }, { merge: true });
+    });
+    const before = await dataOf("pointEntries/pe-cw-v");
+    await expect(correct({ intentId: "cw-b2-fix", operationId: "reti_cw-b2", motive: "Talla borrada" }))
+      .rejects.toMatchObject({ code: "functions/failed-precondition" });
+    expect(await dataOf("pointOperations/corr_cw-b2-fix")).toBeUndefined();
+    // Fail-closed: consumedQty did NOT revert while the dimension vanished
+    // (no ghost pieces) — the entry is untouched.
+    const after = await dataOf("pointEntries/pe-cw-v");
+    expect(after!.consumedQty).toBe(before!.consumedQty);
+  });
+
+  it("#672 AC3: saldo agregado positivo sin saldo trazable bloquea con cero escrituras", async () => {
+    // Dedicated entry: the original takes 2 of its 4 pieces; a LATER
+    // withdrawal then consumes 2 more of the same entry. The product's
+    // aggregate availability stays positive (other entries hold pieces),
+    // but the original's traced balance is fully gone — consumedQty of the
+    // entry is attributed to the later movement, not to the original.
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "pointEntries/pe-cw-tr"), {
+        id: "pe-cw-tr", storeId: STORE4, pointId: PT4, productId: "cw-p1", productName: "Perfume",
+        entryDate: "2026-11-08", quantity: 4, consumedQty: 0, markedPriceCents: 9500, unitCostCents: 40000,
+        createdAt: NOW, updatedAt: NOW,
+      });
+    });
+    // FIFO: pe-cw-tr (2026-11-08) is the OLDEST cw-p1 entry, so a 2-piece
+    // withdrawal answers from it before pe-cw-a (2026-11-01)? No — 11-01 is
+    // older. Order: pe-cw-a(11-01), pe-cw-tr(11-08), pe-cw-b(11-05)→ actually
+    // sorted: 11-01, 11-05, 11-08. pe-cw-a has avail 2 after the earlier
+    // tests, so a 4-piece withdrawal takes 2 from pe-cw-a and 2 from
+    // pe-cw-b. Use a qty-2 withdrawal... pe-cw-a answers first again.
+    // Simplest deterministic scenario: withdraw exactly what pe-cw-a still
+    // has (2) with the ORIGINAL, then a later 1-piece withdrawal falls to
+    // pe-cw-b — the original's traced balance INTACT: eligible. The blocked
+    // variant needs the later movement to consume the ORIGINAL's entry:
+    const ac3 = await withdraw({
+      intentId: "cw-ac3", physicalDate: "2026-12-04",
+      lines: [{ productId: "cw-p1", qty: 2 }],
+      expectedAllocations: [{ entryId: "pe-cw-a", quantity: 2 }],
+    });
+    expect(ac3.data).toMatchObject({ withdrawn: true, units: 2 });
+    // pe-cw-a is now full (consumed 4/4). A later withdrawal consumes the
+    // next FIFO entry — pe-cw-tr, the SAME entry another pending original
+    // uses below... To consume the ORIGINAL's pieces, the later movement
+    // takes from pe-cw-a itself, which is impossible once full.
+    // The true AC3 negative: an original whose entry was fully consumed BY
+    // LATER movements has consumedQty ≥ others + allocation only when the
+    // attribution leaves it nothing. Constructed directly:
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      // Simulate the forbidden state: entry consumed by others (corte
+      // allocations) beyond the original's own pieces — consumedQty 4 with
+      // a live corte holding all 4. The original's traced balance is 0
+      // while the product aggregate (pe-cw-b) stays positive.
+      await setDoc(doc(ctx.firestore(), "pointEntries/pe-cw-tr"), {
+        consumedQty: 4, updatedAt: NOW, ...{ merge: true },
+      }, { merge: true });
+      await setDoc(doc(ctx.firestore(), "pointOperations/corte-cw-tr"), {
+        id: "corte-cw-tr", storeId: STORE4, pointId: PT4, kind: "corte", status: "pendiente_de_cobro",
+        saleAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe-cw-tr", quantity: 4 }] }],
+      });
+      // An original withdrawal claiming 2 of those pieces: its allocation
+      // says it took 2, but the corte's live allocation consumes the
+      // entry's entire traced balance.
+      await setDoc(doc(ctx.firestore(), "pointOperations/reti_cw-ac3b"), {
+        id: "reti_cw-ac3b", storeId: STORE4, pointId: PT4, kind: "retiro", physicalDate: "2026-12-06",
+        entryAllocations: [{ entryId: "pe-cw-tr", quantity: 2 }], units: 2,
+      });
+    });
+    // Aggregate positive (pe-cw-b holds 3 untouched), traced balance zero:
+    // the correction must refuse with zero writes.
+    await expect(correct({ intentId: "cw-ac3b-fix", operationId: "reti_cw-ac3b", motive: "Sin trazabilidad" }))
+      .rejects.toMatchObject({ code: "functions/failed-precondition" });
+    expect(await dataOf("pointOperations/corr_cw-ac3b-fix")).toBeUndefined();
+    expect((await dataOf("pointEntries/pe-cw-tr"))!.consumedQty).toBe(4);
   });
 });

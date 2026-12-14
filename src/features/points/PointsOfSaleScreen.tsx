@@ -1216,6 +1216,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [cutError, setCutError] = useState<string | null>(null);
   const [cutReviewNote, setCutReviewNote] = useState<string | null>(null);
   const [withdrawError, setWithdrawError] = useState<string | null>(null);
+  // #672 (J1): the retiro's own physical date — required by the server and
+  // captured with the same convention the surtido uses.
+  const [withdrawDate, setWithdrawDate] = useState(todayIso());
   const cutErrorRef = useRef<HTMLParagraphElement>(null);
   const withdrawErrorRef = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
@@ -1656,6 +1659,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   async function confirmWithdraw() {
     if (!openPoint) return;
     if (!withdrawal.length || withdrawal.some((item) => item.shortUnits > 0)) return;
+    // #672 (J1): the server validates this date; block the attempt here so
+    // the operator sees the same rule before anything is staged.
+    if (!isRealDate(withdrawDate)) {
+      setWithdrawError("La fecha física del retiro no es una fecha real.");
+      return;
+    }
     // #605 (H2): the resguardo behind the disabled button — never stage a
     // retiro the Firestore transaction limit cannot commit.
     if (withdrawTooLargeToCommit) return;
@@ -1664,6 +1673,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     try {
       const payload: WithdrawFromPointParams = {
         storeId, pointId: openPoint.id, intentId: withdrawAttempt?.intentId ?? "", lines,
+        physicalDate: withdrawDate,
         expectedAllocations: withdrawal.flatMap(({ allocations }) => allocations),
       };
       await managePointOperationIntent({ action: "save", storeId, pointId: openPoint.id, kind: "withdraw", payload });
@@ -3219,7 +3229,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               </Button>
             )}
             <Button
-              disabled={busy || withdrawAttempt?.reconciliationRequired === true || withdrawTooLargeToCommit || !withdrawal.length || withdrawal.some((row) => row.shortUnits > 0)}
+              disabled={busy || withdrawAttempt?.reconciliationRequired === true || withdrawTooLargeToCommit || !isRealDate(withdrawDate) || !withdrawal.length || withdrawal.some((row) => row.shortUnits > 0)}
               onClick={() => void confirmWithdraw()}
             >
               Confirmar retiro
@@ -3248,6 +3258,13 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               Cambió la disponibilidad. Se conservó la cantidad capturada; vuelve a la selección y ajústala antes de confirmar el retiro.
             </p>
           )}
+          <TextField
+            label="Fecha física del retiro"
+            inputMode="numeric"
+            placeholder="AAAA-MM-DD"
+            value={withdrawDate}
+            onChange={(e) => setWithdrawDate(e.target.value)}
+          />
           <ul className="space-y-2">
             {withdrawal.map(({ dimension, entries, allocations, available, warehouse }) => (
               <li key={JSON.stringify(dimension)} className="border-b border-rule pb-2">

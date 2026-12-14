@@ -8,7 +8,7 @@ export { managePointOperationIntent } from "./pointOperationIntents.mjs";
 export { savePointIdentity } from "./pointIdentity.mjs";
 export { configurePoint } from "./pointConfiguration.mjs";
 export { authorizeProfitDistribution } from "./profitDistribution.mjs";
-export { stockPointFromWarehouse, withdrawFromPoint, correctWithdrawFromPoint } from "./pointStock.mjs";
+export { stockPointFromWarehouse, withdrawFromPoint, correctWithdrawFromPoint, correctPointStocking } from "./pointStock.mjs";
 export { deliverPointExhibitors, confirmPointExhibitorCost, withdrawPointExhibitors } from "./pointExhibitors.mjs";
 export { recordDevelopmentIncident } from "./incidentDiagnostics.mjs";
 export { recordDevelopmentOperationalEvents } from "./incidentDiagnostics.mjs";
