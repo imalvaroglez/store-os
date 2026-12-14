@@ -201,6 +201,17 @@ export function packagingPrepView(input: {
   }
   const materialHasMultiLotConsumption = (materialId: string) =>
     (consumedByMaterial.get(materialId)?.lots.size ?? 0) > 1;
+  // N4 (devolución Testing 13-dic): LEGACY consumptions carry no materialId —
+  // index them per LOT so a lot with legacy history keeps its attribution:
+  // the order's legacy units on a material's OTHER lots count as cross-lot
+  // evidence, so a rotated link with legacy history is never re-offered.
+  const legacyByLot = new Map<string, number>();
+  for (const [expenseId, list] of byExpense) {
+    for (const consumption of list) {
+      if (consumption.materialId) continue;
+      legacyByLot.set(expenseId, (legacyByLot.get(expenseId) ?? 0) + qty(consumption));
+    }
+  }
   // B3: the order consumed this material on a lot OTHER than the one the
   // material is currently linked to — i.e. the link rotated after (or while)
   // consumption started. Historical evidence must not vanish, and the pending
@@ -211,16 +222,32 @@ export function packagingPrepView(input: {
     return ![...entry.lots].every((lot) => lot === linkedLot);
   };
   for (const line of suggestion.lines) {
+    // Mayor (devolución 13-dic): a material whose supply link was REMOVED but
+    // that keeps this order's consumption history must not fall back to
+    // already = 0 (which would re-offer and double-charge the same units) —
+    // the historical evidence still counts.
     let already = (byExpense.get(line.supplyExpenseId ?? "") ?? [])
       .filter((c) => c.materialId === line.materialId)
       .reduce((sum, c) => sum + qty(c), 0);
+    if (line.supplyExpenseId == null) {
+      already = Math.max(already, consumedByMaterial.get(line.materialId)?.units ?? 0);
+    }
+    // N4: this order's LEGACY units consumed on lots OTHER than the currently
+    // linked one — cross-lot evidence even when no consumption carries the
+    // materialId, so rotation with legacy history behaves exactly like the
+    // materialId case (B3): units preserved, cost unverifiable, no capture.
+    const legacyOffLot = [...legacyByLot.entries()]
+      .filter(([lot]) => lot !== (line.supplyExpenseId ?? ""))
+      .reduce((sum, [, units]) => sum + units, 0);
+    const legacyOnLinkedLot = legacyByLot.get(line.supplyExpenseId ?? "") ?? 0;
     const rotatedLot = line.supplyExpenseId != null
-      && materialConsumedOffLinkedLot(line.materialId, line.supplyExpenseId);
+      && (materialConsumedOffLinkedLot(line.materialId, line.supplyExpenseId)
+        || (legacyOffLot > 0 && legacyOnLinkedLot === 0));
     if (rotatedLot || materialHasMultiLotConsumption(line.materialId)) {
       // The suggestion line carries one lot, but the order consumed this
       // material elsewhere: count the cross-lot total so the view never
       // re-offers units the order already consumed (B3 double-count).
-      const crossLot = consumedByMaterial.get(line.materialId)?.units ?? 0;
+      const crossLot = (consumedByMaterial.get(line.materialId)?.units ?? 0) + (legacyOffLot > 0 ? legacyOffLot : 0);
       already = Math.max(already, crossLot);
     }
     // Legacy units of this lot feed the first suggestion line that references it.
@@ -244,9 +271,16 @@ export function packagingPrepView(input: {
     // B3: the pending units would be charged on the NEW lot — its unit cost
     // says nothing about the cost already charged on the previous one, so the
     // line-level estimate is unverifiable when the link rotated.
+    // Mayor (devolución 13-dic): a non-finite/negative plan estimate is an
+    // UNREADABLE figure (never charged as $0) — moneyToCents throws on it.
+    const planEstimateCents = () => {
+      if (line.estimatedCost === undefined) return null;
+      if (typeof line.estimatedCost !== "number" || !Number.isFinite(line.estimatedCost) || line.estimatedCost < 0) return null;
+      return moneyToCents(line.estimatedCost);
+    };
     const unitEstimateCents = rotatedLot ? null : expense
       ? supplyEstimateCents(expense)
-      : planningOnly && line.estimatedCost !== undefined ? moneyToCents(line.estimatedCost) : null;
+      : planningOnly ? planEstimateCents() : null;
     // B2 (devolución 13-dic): the WHOLE preparation's charge-relevant cost is
     // unverifiable once any line rotated lots or lost its cost — the total
     // stops being presented as complete money («unknown is never zero»).

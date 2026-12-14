@@ -347,3 +347,84 @@ describe("packagingPrepView (#427)", () => {
     expect(rotoView.estimatedPendingTotalKnown).toBe(false);
   });
 });
+
+// N1–N7 (devolución Testing 13-dic): fail-closed lot cost, transactional
+// status gate, broken-link copy, legacy rotation and integer-cents totals.
+describe("packagingPrepView — devolución N1–N7 (13-dic)", () => {
+  const iconicOrder = { id: "o1", storeId: "s1", items: [{ productName: "Anillo", quantity: 2, unitPrice: 60, subtotal: 120, priceTier: "t_iconic" }] };
+
+  it("N1 — lote con costo negativo o no finito: unitEstimateCents null, nunca $0.00", () => {
+    const negativo = supply("exp_bolsas", 600, []);
+    negativo.amount = -15;
+    const negView = packagingPrepView({ order: iconicOrder as Order, packaging, expenses: [negativo] });
+    expect(negView.lines.find((l) => l.materialId === "m_bolsa")?.unitEstimateCents).toBeNull();
+    expect(negView.estimatedPendingTotalKnown).toBe(false);
+    const nan = supply("exp_bolsas", 600, []);
+    nan.amount = NaN;
+    const nanView = packagingPrepView({ order: iconicOrder as Order, packaging, expenses: [nan] });
+    expect(nanView.lines.find((l) => l.materialId === "m_bolsa")?.unitEstimateCents).toBeNull();
+  });
+
+  it("N3 — enlace roto (suministro configurado pero inexistente): costo desconocido, nunca el estimado", () => {
+    const view = packagingPrepView({ order: iconicOrder as Order, packaging, expenses: [] });
+    const bolsa = view.lines.find((l) => l.materialId === "m_bolsa");
+    // exp_bolsas configurado pero ausente de expenses ⇒ linked false con link
+    // configurado: unitEstimateCents NUNCA cae al estimado del material.
+    expect(bolsa?.linked).toBe(false);
+    expect(bolsa?.unitEstimateCents).toBeNull();
+    expect(view.estimatedPendingTotalKnown).toBe(false);
+  });
+
+  it("N4 — consumos LEGACY en el lote viejo: rotación detectada, unidades conservadas, captura imposible", () => {
+    const viejo = supply("exp_bolsas_vieja", 600, [
+      { id: "c1", at: "2026-11-08T00:00:00.000Z", by: "u", quantity: 2, orderId: "o1" }, // legacy: sin materialId
+    ]);
+    const nuevo = supply("exp_bolsas_nueva", 600, []);
+    const rotado = JSON.parse(JSON.stringify(packaging)) as StorePackaging;
+    rotado.materials = rotado.materials.map((m) =>
+      m.id === "m_bolsa" ? { ...m, supplyExpenseId: "exp_bolsas_nueva" } : m
+    );
+    const view = packagingPrepView({ order: iconicOrder as Order, packaging: rotado, expenses: [viejo, nuevo] });
+    const bolsa = view.lines.find((l) => l.materialId === "m_bolsa");
+    expect(bolsa?.rotatedLot).toBe(true);
+    expect(bolsa?.alreadyUnits).toBe(2);
+    expect(bolsa?.pendingUnits).toBe(0);
+    expect(bolsa?.unitEstimateCents).toBeNull();
+    expect(view.estimatedPendingTotalKnown).toBe(false);
+  });
+
+  it("Mayor — material con historial que perdió su enlace: el historial no se pierde (already ≠ 0)", () => {
+    const lote = supply("exp_bolsas", 600, [
+      { id: "c1", at: "2026-11-08T00:00:00.000Z", by: "u", quantity: 2, orderId: "o1", materialId: "m_bolsa" },
+    ]);
+    const sinEnlace = JSON.parse(JSON.stringify(packaging)) as StorePackaging;
+    sinEnlace.materials = sinEnlace.materials.map((m) =>
+      m.id === "m_bolsa" ? { ...m, supplyExpenseId: undefined } : m
+    );
+    const view = packagingPrepView({ order: iconicOrder as Order, packaging: sinEnlace, expenses: [lote] });
+    expect(view.lines.find((l) => l.materialId === "m_bolsa")?.alreadyUnits).toBe(2);
+  });
+
+  it("Mayor — estimatedCost no finito/negativo: costo desconocido, sin RangeError", () => {
+    const raro = JSON.parse(JSON.stringify(packaging)) as StorePackaging;
+    raro.materials = raro.materials.map((m) => (m.supplyExpenseId ? m : { ...m, estimatedCost: Number.NaN }));
+    const view = packagingPrepView({ order: iconicOrder as Order, packaging: raro, expenses: [] });
+    expect(view.lines.find((l) => l.materialId === "m_rosa")?.unitEstimateCents).toBeNull();
+    expect(view.estimatedPendingTotalKnown).toBe(false);
+  });
+
+  it("B2 — estimatedPendingTotalCents en centavos enteros exactos (oráculo)", () => {
+    const view = packagingPrepView({
+      order: iconicOrder as Order,
+      packaging,
+      expenses: [supply("exp_bolsas", 600, []), supply("exp_monos", 96, [])],
+    });
+    // Oracle (approved rules): bolsa unit = round(34100/600) = 57 c;
+    // moño unit = round(34100/96) = 355 c; rosa/paleta are planning-only
+    // materials: 300 c and 200 c from their estimatedCost. Integer Σ = 969.
+    const esperado = 2 * 57 + 355 + 300 + 200;
+    expect(view.estimatedPendingTotalCents).toBe(esperado);
+    expect(Number.isSafeInteger(view.estimatedPendingTotalCents)).toBe(true);
+    expect(view.estimatedPendingTotal).toBe(esperado / 100);
+  });
+});

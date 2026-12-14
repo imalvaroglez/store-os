@@ -35,6 +35,12 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
 
   const customerTier = state.customers.find((c) => c.id === order.customerId && c.storeId === order.storeId)
     ?.assignedPriceTierId;
+  // N6 (devolución 13-dic): outside confirmed|preparing|ready (and on a
+  // cancelled/converted order) the sheet is CONSULT-ONLY — no capture, no
+  // confirm button promising a write the transaction rejects.
+  const consultOnly =
+    effectiveOrderStatus(order) === "cancelled"
+    || ![ "confirmed", "preparing", "ready" ].includes(effectiveOrderStatus(order));
   const suggestion = useMemo(
     () =>
       suggestOrderPackaging({
@@ -110,8 +116,11 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
       // B3: a rotated lot is never chargeable from this sheet — the cost of
       // the already-consumed units is not reconcilable here.
       const prepLine = prepView.lines.find((l) => l.materialId === line.materialId);
+      // N7 (devolución 13-dic): a rotated lot only blocks ITS line — empty
+      // lines pass through so the remaining materials can still confirm.
       if (prepLine?.rotatedLot) {
-        newProblems[line.materialId] = "lote cambiado con consumos previos — revisa la conciliación";
+        const rotatedUnits = Math.round(Number(unitsByMaterial[line.materialId] ?? "0"));
+        if (rotatedUnits > 0) newProblems[line.materialId] = "lote cambiado con consumos previos — revisa la conciliación";
         continue;
       }
       const units = Math.round(Number(unitsByMaterial[line.materialId] ?? "0"));
@@ -124,7 +133,19 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
       if (line.units > 0 && alreadyConsumed(line) >= line.units) continue;
       const expense = expenseFor(line);
       if (!expense) {
-        newProblems[line.materialId] = "sin suministro vinculado (solo estimado)";
+        // N3/N6: a BROKEN link (configured but missing/foreign) is unknown —
+        // a planning-only material with captured units is a promise the flow
+        // rejects, so both surface as problems instead of silently passing.
+        newProblems[line.materialId] = line.supplyExpenseId
+          ? "suministro no disponible — costo por verificar"
+          : "sin suministro vinculado: este material es solo planeación y no genera cargo";
+        continue;
+      }
+      // N1 (devolución 13-dic): a captured line whose lot cost cannot be
+      // verified never reaches the transaction — «nothing incomplete enables
+      // an authorization». The transaction re-checks the same guard.
+      if (supplyEstimateCents(expense) == null) {
+        newProblems[line.materialId] = "costo del lote por verificar — revisa el gasto antes de consumir";
         continue;
       }
       const available = supplyAvailableQuantity(expense);
@@ -167,6 +188,8 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
   // operator must see the cost of what they actually captured. Devolución r3
   // (F3): a captured line without a verifiable unit cost makes the whole
   // estimate unknown — never «≈ $0.00».
+  // Mayor (devolución 13-dic): accumulate in INTEGER CENTS — no pesos float
+  // round-trip; divide once at display time.
   const pendingEstimate = suggestion.lines.reduce(
     (acc, line) => {
       const units = Math.round(Number(unitsByMaterial[line.materialId] ?? "0"));
@@ -175,27 +198,46 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
       // B3: a rotated lot makes the pending cost unverifiable from this
       // sheet — the new lot's unit cost does not describe the order's real
       // packaging cost.
-      if (prepLine?.rotatedLot) return { total: acc.total, known: false };
+      if (prepLine?.rotatedLot) return { cents: acc.cents, known: false };
       // B2: a PLANNING-ONLY material (no supply link by design) never charges
       // — it does not make the real-cost estimate unknown. A material whose
       // link is broken or whose lot cost cannot be verified does.
-      if (prepLine?.planningOnly) return { total: acc.total, known: acc.known };
+      if (prepLine?.planningOnly) return { cents: acc.cents, known: acc.known };
       const unitEstimateCents = prepLine?.unitEstimateCents ?? null;
-      if (unitEstimateCents === null) return { total: acc.total, known: false };
-      return { total: acc.total + (units * unitEstimateCents) / 100, known: acc.known };
+      if (unitEstimateCents === null) return { cents: acc.cents, known: false };
+      return { cents: acc.cents + units * unitEstimateCents, known: acc.known };
     },
-    { total: 0, known: true }
+    { cents: 0, known: true }
   );
+  const pendingEstimatePesos = pendingEstimate.cents / 100;
 
   // Devolución Testing r4 (F3/UX): a captured material without a linked
   // supply is planning-only — the panel must say it never charges, instead
   // of promising a supply charge the flow does not execute.
   // B5: consumption EVENTS attributed to this order whose matching order
   // charge is missing — surfaced for reconciliation, never passed silently.
+  // N5 (devolución 13-dic): a charge amount must be a safe non-negative
+  // integer before it may be presented as money — an unreadable figure is
+  // «por verificar», never −$1.00 or $NaN.
+  const supplyChargeText = (charge: { amountCents?: unknown; description?: unknown; at?: unknown }) => {
+    const amount = charge.amountCents;
+    const readable = typeof amount === "number" && Number.isSafeInteger(amount) && amount >= 0;
+    return `${String(charge.description ?? "Cargo de suministro")} · ${cdmxSafeDate(charge.at)} · ${
+      readable ? formatMoneyExact((amount as number) / 100) : "costo por verificar"
+    }`;
+  };
+  const cdmxSafeDate = (iso: unknown) => {
+    if (typeof iso !== "string" || !iso) return "fecha por verificar";
+    try {
+      return cdmxDateOf(iso);
+    } catch {
+      return "fecha por verificar";
+    }
+  };
+  const chargeEvents = (order.saleExpenses ?? []).filter((charge) => charge.supplyConsumptionId).length;
   const consumptionEvents = state.expenses
     .filter((e) => e.storeId === order.storeId && e.supply)
     .reduce((sum, e) => sum + (e.supply?.consumptions ?? []).filter((c) => c.orderId === order.id).length, 0);
-  const chargeEvents = (order.saleExpenses ?? []).filter((charge) => charge.supplyConsumptionId).length;
   const orphanConsumptions = Math.max(0, consumptionEvents - chargeEvents);
   const unlinkedCaptured = suggestion.lines.some((line) => {
     const units = Math.round(Number(unitsByMaterial[line.materialId] ?? "0"));
@@ -214,6 +256,7 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
     if (charges.length !== consumptionCount) return false;
     return charges.every((charge) =>
       Number.isSafeInteger(charge.amountCents) && charge.amountCents >= 0 &&
+      typeof charge.expenseId === "string" && !!charge.expenseId &&
       state.expenses.some((e) =>
         e.storeId === order.storeId &&
         (e.supply?.consumptions ?? []).some((c) => c.id === charge.supplyConsumptionId)
@@ -233,10 +276,29 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
           </p>
         )}
         {(order.saleExpenses ?? []).filter((charge) => charge.supplyConsumptionId).map((charge) => (
-          <p key={charge.id} className="text-sm tnum">{charge.description} · {cdmxDateOf(charge.at)} · {formatMoneyExact(charge.amountCents / 100)}</p>
+          <p key={charge.id} className="text-sm tnum">{supplyChargeText(charge)}</p>
         ))}
+        {/* N5 (devolución 13-dic): a DELIVERED order with orphan consumptions
+            still lists them for reconciliation — the consult view is never an
+            empty silent sheet. The same warning applies to PARTIAL states. */}
+        {orphanConsumptions > 0 && effectiveOrderStatus(order) !== "cancelled" && (
+          <p className="text-xs text-warning">
+            {orphanConsumptions} {orphanConsumptions === 1 ? "consumo sin cargo correspondiente" : "consumos sin cargo correspondiente"} —
+            revisa la conciliación antes de cerrar el periodo; el costo queda por verificar.
+          </p>
+        )}
         {effectiveOrderStatus(order) === "delivered" ? (
-          <p className="text-sm">Pedido entregado. Solo se muestran cargos registrados.</p>
+          <div className="space-y-2">
+            <p className="text-sm">Pedido entregado. Solo se muestran cargos registrados.</p>
+            {/* N5: consumption evidence without its matching charge — or with
+                an unreadable charge — stays visible on the delivered consult
+                sheet; never an empty, silent (or corrupt) view. */}
+            {(orphanConsumptions > 0 || (consumptionCount > 0 && !chargesCompleteForConsult())) && (
+              <p className="text-xs text-warning">
+                Hay consumos cuyo cargo no se puede verificar. Revisa la conciliación antes de cerrar el periodo; el costo queda por verificar.
+              </p>
+            )}
+          </div>
         ) : effectiveOrderStatus(order) === "cancelled" ? (
           <div className="space-y-2">
             <p className="text-sm">Pedido cancelado. La hoja es de consulta: no se registran consumos nuevos.</p>
@@ -263,8 +325,10 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
             </p>
             {/* UX (devolución 13-dic): a registered-but-unverifiable cost
                 stays visible for reconciliation — an empty/invisible consult
-                sheet hides the exact exception the operator must act on. */}
-            {prepView.status === "registered" && !chargesCompleteForConsult() && (
+                sheet hides the exact exception the operator must act on.
+                N5: the exception warning applies to partial states too, not
+                only to a fully registered preparation. */}
+            {(prepView.status === "registered" || prepView.status === "partial") && !chargesCompleteForConsult() && (
               <p className="text-xs text-warning">
                 Hay consumos cuyo cargo no se puede verificar. Revisa la conciliación antes de cerrar el periodo; el costo queda por verificar.
               </p>
@@ -296,7 +360,11 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                       ) : null}
                     </div>
                     <div className="flex flex-wrap items-end gap-2">
-                      {!order.convertedToPointId && prepView.status !== "registered" && effectiveOrderStatus(order) !== "cancelled" && !prepLine?.rotatedLot && (
+                      {/* N6 (devolución 13-dic): capture exists ONLY while the
+                          sale is committed (confirmed/preparing/ready) — on
+                          asked/quoted/delivered the sheet is read-only consult,
+                          never a capture promising a write the tx rejects. */}
+                      {!order.convertedToPointId && prepView.status !== "registered" && consultOnly === false && !prepLine?.rotatedLot && (
                         <div className="w-28">
                           <TextField
                             label="Unidades"
@@ -318,20 +386,25 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                           ? "lote cambiado con consumos previos — costo por verificar"
                           : expense
                           ? `${available} disponibles × ${unitCost == null ? "costo por verificar" : formatMoneyExact(unitCost / 100)}`
-                          : line.estimatedCost !== undefined
-                            ? `estimado ${formatMoneyExact(line.estimatedCost)} c/u (sin suministro)`
-                            : "sin suministro vinculado"}
+                          : // N3 (devolución 13-dic): a material WITH a configured link
+                            // whose expense is missing/foreign is a BROKEN link — its
+                            // charge-relevant cost is unknown, never the plan estimate.
+                            line.supplyExpenseId
+                            ? "suministro no disponible — costo por verificar"
+                            : line.estimatedCost !== undefined
+                              ? `estimado ${formatMoneyExact(line.estimatedCost)} c/u (solo planeación, no genera cargo)`
+                              : "sin suministro vinculado"}
                       </p>
                     </div>
                   </li>
                 );
               })}
             </ul>
-            {!order.convertedToPointId && prepView.status !== "registered" && effectiveOrderStatus(order) !== "cancelled" && (
+            {!order.convertedToPointId && prepView.status !== "registered" && consultOnly === false && (
               <div className="space-y-2">
                 <p className="text-sm text-on-surface-soft">
                   {pendingEstimate.known
-                    ? <>Costo real al confirmar ≈ {formatMoneyExact(pendingEstimate.total)} — puede variar un centavo por el
+                    ? <>Costo real al confirmar ≈ {formatMoneyExact(pendingEstimatePesos)} — puede variar un centavo por el
                       reparto del lote.</>
                     : <>Costo real al confirmar: No disponible — al menos un material capturado no tiene costo
                       verificable.</>}{" "}
@@ -342,9 +415,17 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                   venta: reduce la ganancia del pedido, nunca su total ni el saldo de la clienta.
                 </p>
                 {/* #427: ONE confirmation — the button itself is the confirm;
-                    no redundant second dialog for an ordinary preparation. */}
-                <Button full disabled={busy} onClick={() => void run()}>
-                  {busy ? "Consumiendo…" : "Confirmar preparación"}
+                    no redundant second dialog for an ordinary preparation.
+                    N1/N7 (devolución 13-dic): a preparation whose captured
+                    lines include an unverifiable lot cost or a rotated lot is
+                    NOT confirmable — the operator must resolve or clear those
+                    lines first (fail-closed, never a $0.00 charge). */}
+                <Button
+                  full
+                  disabled={busy || !pendingEstimate.known}
+                  onClick={() => void run()}
+                >
+                  {busy ? "Consumiendo…" : pendingEstimate.known ? "Confirmar preparación" : "Confirma solo materiales con costo verificable"}
                 </Button>
               </div>
             )}

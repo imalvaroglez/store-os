@@ -413,9 +413,12 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
         {/* #563: on a converted order «Empaques» and «Incidencia» exist only
             to CONSULT records already there — the write flows live in the
             point's cut, and a button with nothing behind it would promise an
-            action the transaction rejects. */}
-        {status !== "cancelled" && (isConverted || verb !== "Preparar") &&
-          (orderHasPackagingRecords || supplyCharges.length > 0 || (!isConverted && status !== "delivered" && prepPending)) && (
+            action the transaction rejects.
+            N6 (devolución 13-dic): existing records keep the button visible
+            on EVERY status (cancelled/delivered/asked/quoted included) so
+            the consult sheet stays reachable; the sheet itself is read-only
+            outside confirmed|preparing|ready. */}
+        {(orderHasPackagingRecords || supplyCharges.length > 0 || prepPending) && (
           <Button variant={prepPending ? "secondary" : "ghost"} onClick={() => setPackagingOpen(true)}>
             {prepPending ? (prepView.status === "partial" ? "Continuar preparación" : "Registrar empaques") : "Empaques"}
           </Button>
