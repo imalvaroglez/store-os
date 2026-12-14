@@ -141,7 +141,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
 
   it("retirar devuelve piezas a su variante exacta y consume las entradas FIFO", async () => {
     const res = await callStock(operator.app, "withdrawFromPoint", {
-      storeId: "pt-store", pointId: PT, intentId: "ret-1",
+      storeId: "pt-store", pointId: PT, intentId: "ret-1", physicalDate: "2026-11-22",
       lines: [{ productId: "p1", qty: 2 }],
       expectedAllocations: [{ entryId: "pe-prev", quantity: 2 }],
     });
@@ -160,7 +160,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
 
   it("retirar más de lo que hay en el punto se rechaza sin cambios", async () => {
     await expect(callStock(operator.app, "withdrawFromPoint", {
-      storeId: "pt-store", pointId: PT, intentId: "ret-2",
+      storeId: "pt-store", pointId: PT, intentId: "ret-2", physicalDate: "2026-11-22",
       lines: [{ productId: "p2", variantId: "v-cafe", qty: 5 }],
       expectedAllocations: [{ entryId: "pe_sur-1_1", quantity: 1 }],
     })).rejects.toThrow(/retirar/i);
@@ -336,7 +336,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
       lines: [{ productId: "p1", qty: 1, markedPriceCents: 95000 }],
     })).rejects.toMatchObject({ code: "functions/permission-denied" });
     await expect(callStock(outsider.app, "withdrawFromPoint", {
-      storeId: "pt-store", pointId: PT, intentId: "ret-x",
+      storeId: "pt-store", pointId: PT, intentId: "ret-x", physicalDate: "2026-11-22",
       lines: [{ productId: "p1", qty: 1 }],
       expectedAllocations: [{ entryId: "pe-prev", quantity: 1 }],
     })).rejects.toMatchObject({ code: "functions/permission-denied" });
@@ -372,7 +372,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
       }
     });
     await expect(callStock(operator.app, "withdrawFromPoint", {
-      storeId: "pt-store", pointId: MEGA, intentId: "wd-mega-1", lines, expectedAllocations,
+      storeId: "pt-store", pointId: MEGA, intentId: "wd-mega-1", physicalDate: "2026-11-22", lines, expectedAllocations,
     })).rejects.toMatchObject({ code: "functions/invalid-argument" });
     await env.withSecurityRulesDisabled(async (ctx) => {
       const fs = ctx.firestore();
@@ -432,7 +432,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#598 revalidación del re
   const onHand = async () => (await getDoc(doc(reader, "products/rw-p1"))).data()!.quantityOnHand;
   const retiroDoc = async (id: string) => getDoc(doc(reader, `pointOperations/${id}`)).then((snap) => snap.data());
   const withdraw = (data: Record<string, unknown>) =>
-    callStock(operator.app, "withdrawFromPoint", { storeId: STORE, pointId: RW, ...data });
+    callStock(operator.app, "withdrawFromPoint", { storeId: STORE, pointId: RW, physicalDate: "2026-11-20", ...data });
   const withdrawAtSizePoint = async (data: { intentId: string; lines: Array<{ productId: string; variantId?: string; variantSizeId?: string; qty: number }> }) => {
     const prior = (await getDoc(doc(reader, `pointOperations/reti_${data.intentId}`))).data();
     let expectedAllocations = prior?.entryAllocations;
@@ -461,7 +461,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#598 revalidación del re
       }
     }
     return callStock(operator.app, "withdrawFromPoint", {
-      storeId: "pt-store", pointId: PT, ...data, expectedAllocations,
+      storeId: "pt-store", pointId: PT, physicalDate: "2026-11-20", ...data, expectedAllocations,
     });
   };
   const resData = (res: { data: unknown }) => res.data as Record<string, unknown>;
@@ -581,7 +581,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#598 revalidación del re
       }
     });
     await callStock(concurrentOperator.app, "withdrawFromPoint", {
-      storeId: STORE, pointId: RW, intentId: "rw-concurrent-a", lines: [{ productId: "rw-p2", qty: 2 }],
+      storeId: STORE, pointId: RW, intentId: "rw-concurrent-a", physicalDate: "2026-11-20", lines: [{ productId: "rw-p2", qty: 2 }],
       expectedAllocations: [{ entryId: "pe-rw-c", quantity: 2 }],
     });
 
@@ -930,7 +930,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#617 la repetición de un
 
   it("#617 r2 — la repetición de un RETIRO comprueba tienda, punto y carga (repro Testing: qty distinta bendecida)", async () => {
     const withdraw = (qty: number, storeId = "pt-store", pointId = PT3) => callStock(operator.app, "withdrawFromPoint", {
-      storeId, pointId, intentId: "ret-617",
+      storeId, pointId, intentId: "ret-617", physicalDate: "2026-11-22",
       lines: [{ productId: "p1", qty }],
       expectedAllocations: [{ entryId: "pe_sur-617_0", quantity: qty }],
     });
@@ -957,5 +957,147 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#617 la repetición de un
       expect(consumed).toBe(1);
       expect(product.get("quantityOnHand")).toBe(5); // 6 − 2 surtidas + 1 devuelta
     });
+  });
+});
+
+// #672 — correct confirmed withdrawals through a linked adjustment that
+// reverts the ORIGINAL withdrawal's own allocations. The original evidence
+// is immutable; the correction records motive, responsible operator, server
+// registration date and the original it links to. Eligibility = every piece
+// of each original allocation is still traceable at the point (the entries
+// the original consumed must not have been consumed further by later
+// movements: consumedQty after revert must stay ≥ 0). A closed month blocks
+// the correction, and the original's physical date travels on every new
+// withdrawal (#672: withdrawFromPoint now requires physicalDate).
+describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#672 corrección de retiros confirmados (withdrawFromPoint + correctWithdrawFromPoint)", () => {
+  let env4: RulesTestEnvironment;
+  let reader4: Firestore;
+  let operator: { app: FirebaseApp; uid: string };
+  const STORE4 = "cw-store";
+  const PT4 = "cw-store__mostrador";
+  const OTHER_STORE4 = "cw-other-store";
+  const dataOf = (path: string) => getDoc(doc(reader4, path)).then((snap) => snap.data());
+  const withdraw = (data: Record<string, unknown>) =>
+    callStock(operator.app, "withdrawFromPoint", { storeId: STORE4, pointId: PT4, ...data });
+  const correct = (data: Record<string, unknown>) =>
+    callStock(operator.app, "correctWithdrawFromPoint", { storeId: STORE4, pointId: PT4, ...data });
+
+  beforeAll(async () => {
+    env4 = await initializeTestEnvironment({
+      projectId: "store-os-dev",
+      firestore: { rules: readFileSync("firestore.rules", "utf8") },
+    });
+    operator = await emulatedClientApp(`cw-op-${Date.now()}`);
+    reader4 = env4.authenticatedContext("cw-user").firestore() as unknown as Firestore;
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "users/cw-user"), { role: "member" });
+      await setDoc(doc(fs, `adminStores/${STORE4}`), { ownerUid: "cw-user", memberUids: ["cw-user", operator.uid] });
+      await setDoc(doc(fs, `adminStores/${OTHER_STORE4}`), { ownerUid: "cw-user", memberUids: ["cw-user", operator.uid] });
+      await setDoc(doc(fs, "points/" + PT4), {
+        id: PT4, storeId: STORE4, name: "Mostrador", active: true,
+        priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "products/cw-p1"), {
+        storeId: STORE4, name: "Perfume", sku: "CW1", category: "perfume", isPublic: true,
+        cost: 400, prices: { t_retail: 950 }, quantityOnHand: 10, createdAt: NOW, updatedAt: NOW,
+      });
+      // Two point entries: the withdrawal under correction takes 2 from A and 1 from B.
+      for (const [id, entryDate, qty] of [["pe-cw-a", "2026-11-01", 4], ["pe-cw-b", "2026-11-05", 4]] as const) {
+        await setDoc(doc(fs, `pointEntries/${id}`), {
+          id, storeId: STORE4, pointId: PT4, productId: "cw-p1", productName: "Perfume", entryDate,
+          quantity: qty, consumedQty: 0, markedPriceCents: 9500, unitCostCents: 40000, createdAt: NOW, updatedAt: NOW,
+        });
+      }
+    });
+  });
+  afterAll(async () => { await env4?.cleanup(); });
+
+  it("retirar sin fecha física se rechaza: nada cambia (#672 requiere physicalDate)", async () => {
+    await expect(withdraw({
+      intentId: "cw-nodate", lines: [{ productId: "cw-p1", qty: 1 }],
+      expectedAllocations: [{ entryId: "pe-cw-a", quantity: 1 }],
+    })).rejects.toMatchObject({ code: "functions/invalid-argument" });
+    expect(await dataOf("pointOperations/reti_cw-nodate")).toBeUndefined();
+  });
+
+  it("corrección elegible revierte exactamente las asignaciones del retiro original", async () => {
+    const res = await withdraw({
+      intentId: "cw-base", physicalDate: "2026-11-10",
+      lines: [{ productId: "cw-p1", qty: 3 }],
+      expectedAllocations: [{ entryId: "pe-cw-a", quantity: 3 }],
+    });
+    expect(res.data).toMatchObject({ withdrawn: true, units: 3 });
+    expect((await dataOf("products/cw-p1"))!.quantityOnHand).toBe(13);
+
+    const corrected = await correct({ intentId: "cw-fix-1", operationId: "reti_cw-base", motive: "Surtido equivocado" });
+    expect(corrected.data).toMatchObject({ corrected: true, units: 3 });
+    // The original allocation entries recover their availability...
+    expect((await dataOf("pointEntries/pe-cw-a"))!.consumedQty).toBe(0);
+    expect((await dataOf("pointEntries/pe-cw-b"))!.consumedQty).toBe(0);
+    // ...and the warehouse loses exactly those pieces again (13 − 3).
+    expect((await dataOf("products/cw-p1"))!.quantityOnHand).toBe(10);
+    // The original stays immutable; the correction links to it with evidence.
+    const original = await dataOf("pointOperations/reti_cw-base");
+    expect(original!.entryAllocations).toEqual([{ entryId: "pe-cw-a", quantity: 3 }]);
+    const corr = await dataOf("pointOperations/corr_cw-fix-1");
+    expect(corr).toMatchObject({
+      id: "corr_cw-fix-1", storeId: STORE4, pointId: PT4, kind: "correccion-retiro",
+      operationId: "reti_cw-base", motive: "Surtido equivocado", units: 3,
+      reversions: [{ entryId: "pe-cw-a", quantity: 3 }],
+      confirmedBy: operator.uid,
+    });
+    expect(typeof corr!.confirmedAt).toBe("string");
+    expect(corr!.confirmedAt >= "2026-").toBe(true);
+  });
+
+  it("la repetición del mismo intento es idempotente; otra carga con ese intento se rechaza", async () => {
+    const repeat = await correct({ intentId: "cw-fix-1", operationId: "reti_cw-base", motive: "Surtido equivocado" });
+    expect(repeat.data).toMatchObject({ corrected: false, alreadyCorrected: true, units: 3 });
+    await expect(correct({ intentId: "cw-fix-1", operationId: "reti_cw-base", motive: "Otro motivo" }))
+      .rejects.toMatchObject({ code: "functions/already-exists" });
+  });
+
+  it("piezas del retiro original consumidas por un movimiento posterior bloquean la corrección", async () => {
+    // Withdraw 2 more from A: A's consumedQty goes 0→2 after the revert above.
+    await withdraw({
+      intentId: "cw-later", physicalDate: "2026-11-12",
+      lines: [{ productId: "cw-p1", qty: 2 }],
+      expectedAllocations: [{ entryId: "pe-cw-a", quantity: 2 }],
+    });
+    await expect(correct({ intentId: "cw-fix-2", operationId: "reti_cw-base", motive: "Ya no elegible" }))
+      .rejects.toMatchObject({ code: "functions/failed-precondition" });
+    expect(await dataOf("pointOperations/corr_cw-fix-2")).toBeUndefined();
+    // Nothing moved: the later withdrawal stands (2 from A → +2 to the shelf).
+    expect((await dataOf("pointEntries/pe-cw-a"))!.consumedQty).toBe(2);
+    expect((await dataOf("products/cw-p1"))!.quantityOnHand).toBe(12);
+  });
+
+  it("un mes cerrado bloquea la corrección del retiro original", async () => {
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "closes/cw-nov"), { storeId: STORE4, period: "2026-11" });
+    });
+    // Re-eligible state for the original would exist (consumedQty 2 ≤ 4-2),
+    // but the month of the original's physical date is now authorized-closed.
+    await expect(correct({ intentId: "cw-fix-3", operationId: "reti_cw-base", motive: "Mes cerrado" }))
+      .rejects.toMatchObject({ code: "functions/failed-precondition" });
+    expect(await dataOf("pointOperations/corr_cw-fix-3")).toBeUndefined();
+  });
+
+  it("la corrección exige tienda, punto, retiro válido y motivo; una operadora ajena no puede corregir", async () => {
+    await expect(correct({ intentId: "cw-x1", operationId: "reti_unknown", motive: "x" }))
+      .rejects.toMatchObject({ code: "functions/not-found" });
+    await expect(correct({ intentId: "cw-x2", operationId: "reti_cw-base", motive: "  " }))
+      .rejects.toMatchObject({ code: "functions/invalid-argument" });
+    const foreign = await emulatedClientApp(`cw-out-${Date.now()}`);
+    await expect(callStock(foreign.app, "correctWithdrawFromPoint", {
+      storeId: STORE4, pointId: PT4, intentId: "cw-x3", operationId: "reti_cw-base", motive: "ajena",
+    })).rejects.toMatchObject({ code: "functions/permission-denied" });
+    // Another store's id never leaks: the operation must belong to the caller's store/point.
+    await expect(callStock(operator.app, "correctWithdrawFromPoint", {
+      storeId: OTHER_STORE4, pointId: PT4, intentId: "cw-x4", operationId: "reti_cw-base", motive: "ajena",
+    })).rejects.toMatchObject({ code: "functions/not-found" });
+    expect(await dataOf("pointOperations/corr_cw-x1")).toBeUndefined();
+    expect(await dataOf("pointOperations/corr_cw-x3")).toBeUndefined();
   });
 });

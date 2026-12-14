@@ -52,7 +52,7 @@ const FAMILIES: Array<{ label: string; call: string; data: Record<string, unknow
   {
     label: "withdrawFromPoint",
     call: "withdrawFromPoint",
-    data: { storeId: STORE, pointId: POINT, intentId: "i-610-d", lines: [{ productId: "p1", qty: 1 }], expectedAllocations: [] },
+    data: { storeId: STORE, pointId: POINT, intentId: "i-610-d", physicalDate: "2026-11-01", lines: [{ productId: "p1", qty: 1 }], expectedAllocations: [] },
   },
   {
     label: "deliverPointExhibitors",

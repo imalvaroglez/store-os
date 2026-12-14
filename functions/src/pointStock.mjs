@@ -350,17 +350,22 @@ export const stockPointFromWarehouse = onCall(
  * stays in the operation). #461: entries with a talla return to THAT talla;
  * a talla deleted from the ficha fails closed — the pieces stay at the point
  * until Fer restores the talla or handles the shelf by hand.
- * data: { storeId, pointId, intentId,
+ * #672: every withdrawal now carries its own physical date (YYYY-MM-DD,
+ * server-validated) with the same convention the surtidos use — a confirmed
+ * withdrawal needs its effective physical date to stay correctable later.
+ * data: { storeId, pointId, intentId, physicalDate,
  *         lines: [{productId, variantId?, variantSizeId?, qty}] }
  */
 export const withdrawFromPoint = onCall(
   { region: "us-east1", maxInstances: 3, retry: false, memory: "256MiB", timeoutSeconds: 30, minInstances: 0 },
   async (req) => {
-    const { storeId, pointId, intentId, expectedAllocations } = req.data ?? {};
+    const { storeId, pointId, intentId, physicalDate, expectedAllocations } = req.data ?? {};
     const lines = Array.isArray(req.data?.lines) ? req.data.lines : [];
     if (typeof storeId !== "string" || !storeId) throw new HttpsError("invalid-argument", "Falta la tienda.");
     if (typeof pointId !== "string" || !pointId) throw new HttpsError("invalid-argument", "Falta el punto de venta.");
     if (typeof intentId !== "string" || !intentId) throw new HttpsError("invalid-argument", "Falta el identificador de intento.");
+    // #672: the withdrawal's own physical date — same rule as the surtido.
+    if (!isRealDate(physicalDate)) throw new HttpsError("invalid-argument", "La fecha física no es una fecha real.");
     if (lines.length === 0) throw new HttpsError("invalid-argument", "El retiro no tiene piezas.");
     for (const line of lines) {
       if (typeof line?.productId !== "string" || !line.productId) {
@@ -577,6 +582,7 @@ export const withdrawFromPoint = onCall(
         pointId,
         kind: "retiro",
         intentionId: intentId,
+        physicalDate,
         lines,
         intentPayload,
         entryAllocations: [...consumption.entries()].map(([entryId, quantity]) => ({ entryId, quantity })),
@@ -592,5 +598,206 @@ export const withdrawFromPoint = onCall(
       }
       throw error;
     }
+  }
+);
+
+/**
+ * #672 — correct a confirmed withdrawal through a linked adjustment. The
+ * original withdrawal keeps every allocation, responsible operator and
+ * confirmation date untouched; the correction reverts the ORIGINAL's own
+ * allocations: each entry it consumed recovers exactly that availability and
+ * the warehouse shelf loses those pieces from the exact combination they
+ * returned to (at the entry's historical cost as evidence — the shelf's
+ * running average is never recomputed, mirroring the original withdrawal).
+ * Eligibility is per allocation, not per aggregate: every piece of each
+ * entry allocation must still be traceable at the point — an entry consumed
+ * FURTHER by a later movement (another withdrawal, a cut) is no longer the
+ * same pieces and blocks the whole correction with zero writes. The month of
+ * the original's physical date must still be open (an authorized close is
+ * never recomputed). Idempotent per intentId: a retry of the SAME load
+ * answers already-applied; the same intentId with a different load is
+ * refused. Fail-closed: any rejection leaves every document untouched.
+ * data: { storeId, pointId, intentId, operationId, motive, observations? }
+ */
+export const correctWithdrawFromPoint = onCall(
+  { region: "us-east1", maxInstances: 3, retry: false, memory: "256MiB", timeoutSeconds: 30, minInstances: 0 },
+  async (req) => {
+    const { storeId, pointId, intentId, operationId, motive, observations } = req.data ?? {};
+    if (typeof storeId !== "string" || !storeId) throw new HttpsError("invalid-argument", "Falta la tienda.");
+    if (typeof pointId !== "string" || !pointId) throw new HttpsError("invalid-argument", "Falta el punto de venta.");
+    if (typeof intentId !== "string" || !intentId) throw new HttpsError("invalid-argument", "Falta el identificador de intento.");
+    if (typeof operationId !== "string" || !operationId) throw new HttpsError("invalid-argument", "Falta el retiro a corregir.");
+    if (typeof motive !== "string" || !motive.trim()) throw new HttpsError("invalid-argument", "La corrección necesita su motivo.");
+    if (observations !== undefined && (typeof observations !== "string" || observations.length > 500)) {
+      throw new HttpsError("invalid-argument", "Las observaciones admiten hasta 500 caracteres.");
+    }
+
+    const db = getFirestore();
+    const corrOpId = `corr_${intentId}`;
+    const corrPayload = JSON.stringify({ operationId, motive, observations: observations ?? null });
+
+    return db.runTransaction(async (tx) => {
+      await requireOperator(tx, db, storeId, req.auth);
+      await readPoint(tx, db, storeId, pointId);
+
+      // Idempotent retry: same store, point AND load answers already-applied.
+      const corrRef = db.collection("pointOperations").doc(corrOpId);
+      const savedCorrection = await tx.get(corrRef);
+      if (savedCorrection.exists) {
+        if (savedCorrection.get("storeId") !== storeId || savedCorrection.get("pointId") !== pointId) {
+          throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
+        }
+        const storedPayload = savedCorrection.get("intentPayload");
+        if (storedPayload !== undefined && storedPayload !== corrPayload) {
+          throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
+        }
+        return { corrected: false, alreadyCorrected: true, units: savedCorrection.get("units") };
+      }
+
+      // The original must be THIS store/point's confirmed retiro.
+      const originalRef = db.collection("pointOperations").doc(operationId);
+      const original = await tx.get(originalRef);
+      if (
+        !original.exists || original.get("kind") !== "retiro" ||
+        original.get("storeId") !== storeId || original.get("pointId") !== pointId
+      ) {
+        throw new HttpsError("not-found", "No se encontró el retiro confirmado de esta tienda y punto.");
+      }
+      // An authorized close is never recomputed: the month of the original's
+      // physical date must still be open for the correction to book.
+      const physicalDate = original.get("physicalDate");
+      if (!isRealDate(physicalDate)) {
+        throw new HttpsError("failed-precondition", "El retiro original no conserva su fecha física; requiere revisión antes de corregirlo.");
+      }
+      const closesSnap = await tx.get(db.collection("closes").where("storeId", "==", storeId));
+      const closedPeriods = new Set(
+        closesSnap.docs.map((close) => close.get("period") ?? close.get("month")).filter((period) => typeof period === "string")
+      );
+      if (closedPeriods.has(physicalDate.slice(0, 7))) {
+        throw new HttpsError("failed-precondition", "Ese mes ya está cerrado y autorizado; no se puede corregir el retiro.");
+      }
+
+      const allocations = original.get("entryAllocations") ?? [];
+      if (!Array.isArray(allocations) || allocations.length === 0) {
+        throw new HttpsError("failed-precondition", "El retiro original no conserva sus asignaciones; requiere revisión antes de corregirlo.");
+      }
+      // READ PHASE — every consumed entry before any write.
+      const entries = new Map();
+      for (const allocation of allocations) {
+        if (typeof allocation?.entryId !== "string" || !Number.isSafeInteger(allocation.quantity) || allocation.quantity <= 0) {
+          throw new HttpsError("failed-precondition", "Las asignaciones del retiro original requieren revisión antes de corregirlo.");
+        }
+        const entryRef = db.collection("pointEntries").doc(allocation.entryId);
+        const snap = await tx.get(entryRef);
+        if (!snap.exists || snap.get("storeId") !== storeId || snap.get("pointId") !== pointId) {
+          throw new HttpsError("failed-precondition", "Una entrega del retiro original ya no está disponible; no se puede corregir.");
+        }
+        entries.set(allocation.entryId, snap);
+      }
+      // Eligibility: each entry must still hold the pieces the original
+      // consumed — consumed FURTHER means later movements own those pieces
+      // and the correction cannot trace them back.
+      for (const allocation of allocations) {
+        const snap = entries.get(allocation.entryId);
+        const consumedQty = snap.get("consumedQty") ?? 0;
+        if (consumedQty < allocation.quantity) {
+          throw new HttpsError(
+            "failed-precondition",
+            "Las piezas retiradas ya fueron usadas en movimientos posteriores; no se puede corregir este retiro."
+          );
+        }
+      }
+
+      // Reversions return to the EXACT combination each entry carries (#461);
+      // aggregate per product doc — one write per entry and per product doc.
+      const reversions = allocations.map(({ entryId, quantity }) => ({ entryId, quantity }));
+      const restores = new Map(); // `${productId}:${variantId ?? ""}:${sizeId ?? ""}` → qty
+      const productSnaps = new Map();
+      for (const { entryId } of reversions) {
+        const snap = entries.get(entryId);
+        const productId = snap.get("productId");
+        if (!productSnaps.has(productId)) {
+          const productSnap = await tx.get(db.collection("products").doc(productId));
+          if (!productSnap.exists || (productSnap.get("storeId") ?? "") !== storeId) {
+            throw new HttpsError("failed-precondition", "El producto de una entrega ya no existe en el catálogo.");
+          }
+          productSnaps.set(productId, productSnap);
+        }
+        const key = `${productId}:${snap.get("variantId") ?? ""}:${snap.get("variantSizeId") ?? ""}`;
+        const revertQty = reversions.find((r) => r.entryId === entryId)?.quantity ?? 0;
+        restores.set(key, (restores.get(key) ?? 0) + revertQty);
+      }
+      if (withdrawTooLarge(new Set([...restores.keys()].map((key) => key.split(":")[0])).size, reversions.length)) {
+        throw new HttpsError(
+          "invalid-argument",
+          "Esta corrección toca demasiadas entregas y productos distintos para una sola operación. Corrígela en partes más pequeñas."
+        );
+      }
+
+      const at = isoNow();
+      const by = req.auth.uid;
+      let units = 0;
+      // WRITE PHASE — one product-doc write per distinct product, mirroring
+      // the original withdrawal's restore shape but with NEGATIVE deltas.
+      const restoredDocs = new Set();
+      for (const [restoreKey] of restores) {
+        const [productId] = restoreKey.split(":");
+        if (restoredDocs.has(productId)) continue;
+        restoredDocs.add(productId);
+        const snap = productSnaps.get(productId);
+        const variants = Array.isArray(snap.get("variants")) ? snap.get("variants") : [];
+        const patch = { updatedAt: at };
+        if (variants.length > 0) {
+          patch.variants = variants.map((v) => {
+            const sizeRestores = new Map();
+            let loose = 0;
+            for (const [key, qty] of restores) {
+              const [pid, variantId, sizeId] = key.split(":");
+              if (pid !== productId || variantId !== v.id) continue;
+              if (sizeId) sizeRestores.set(sizeId, (sizeRestores.get(sizeId) ?? 0) + qty);
+              else loose += qty;
+            }
+            if (sizeRestores.size === 0 && loose === 0) return v;
+            const next = { ...v, updatedAt: at };
+            if (sizeRestores.size > 0) {
+              next.sizes = (Array.isArray(v.sizes) ? v.sizes : []).map((s) =>
+                sizeRestores.has(s.id)
+                  ? { ...s, quantityOnHand: (typeof s.quantityOnHand === "number" ? s.quantityOnHand : 0) - sizeRestores.get(s.id), updatedAt: at }
+                  : s
+              );
+            }
+            if (loose !== 0) {
+              next.quantityOnHand = (typeof v.quantityOnHand === "number" ? v.quantityOnHand : 0) - loose;
+            }
+            return next;
+          });
+        } else {
+          const plain = restores.get(`${productId}::`) ?? 0;
+          patch.quantityOnHand = FieldValue.increment(-plain);
+        }
+        tx.update(snap.ref, patch);
+      }
+      for (const { entryId, quantity } of reversions) {
+        const snap = entries.get(entryId);
+        tx.update(snap.ref, { consumedQty: FieldValue.increment(-quantity), updatedAt: at });
+        units += quantity;
+      }
+      tx.set(corrRef, {
+        id: corrOpId,
+        storeId,
+        pointId,
+        kind: "correccion-retiro",
+        intentionId: intentId,
+        operationId,
+        motive,
+        ...(observations !== undefined ? { observations } : {}),
+        intentPayload: corrPayload,
+        reversions,
+        units,
+        confirmedBy: by,
+        confirmedAt: at,
+      });
+      return { corrected: true, units };
+    });
   }
 );
