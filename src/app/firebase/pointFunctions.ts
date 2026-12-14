@@ -445,3 +445,28 @@ export async function configurePointCall(action: "status" | "deactivate", storeI
 export async function reactivatePointTrusted(storeId: string, pointId: string): Promise<PointOfSale | null> {
   return savePointIdentityTrusted({ action: "reactivate", storeId, pointId });
 }
+
+// #672 — correction of a confirmed withdrawal: a linked adjustment that
+// reverts the ORIGINAL's own allocations back to the point. The client
+// wrapper only transports the operator's request; eligibility stays a
+// server-side transaction decision.
+export interface CorrectWithdrawFromPointParams {
+  storeId: string;
+  pointId: string;
+  intentId: string;
+  /** The confirmed retiro being corrected. */
+  operationId: string;
+  motive: string;
+  observations?: string;
+}
+
+export interface CorrectWithdrawFromPointResult {
+  corrected: boolean;
+  alreadyCorrected?: boolean;
+  units?: number;
+}
+
+export async function correctWithdrawFromPointTrusted(params: CorrectWithdrawFromPointParams): Promise<CorrectWithdrawFromPointResult> {
+  const call = httpsCallable<CorrectWithdrawFromPointParams, CorrectWithdrawFromPointResult>(functionsInstance(), "correctWithdrawFromPoint");
+  return (await call(params)).data;
+}

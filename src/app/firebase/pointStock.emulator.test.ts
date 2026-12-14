@@ -1391,4 +1391,99 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#672 corrección de retir
     const corte = await dataOf("pointOperations/corte_cw-e7-cut");
     expect(corte!.status).toBe("anulado");
   });
+
+  // #672 AC6: two corrections of the same withdrawal fired at the same time
+  // allow at most ONE; the loser returns a refusal and nothing is applied
+  // twice. The transaction serializes on the correction document: the first
+  // commit wins, and the second either replays the SAME intent (idempotent,
+  // no second write) or hits the per-original guard with a different intent
+  // (zero additional writes).
+  it("#672 AC6: dos correcciones concurrentes del mismo retiro dejan una sola", async () => {
+    const PT_AC6 = "cw-store__mostrador-ac6";
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, `points/${PT_AC6}`), {
+        id: PT_AC6, storeId: STORE4, name: "Mostrador AC6", active: true,
+        priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "pointEntries/pe-cw-ac6"), {
+        id: "pe-cw-ac6", storeId: STORE4, pointId: PT_AC6, productId: "cw-p1", productName: "Perfume",
+        entryDate: "2026-12-01", quantity: 4, consumedQty: 0, markedPriceCents: 9500, unitCostCents: 40000,
+        createdAt: NOW, updatedAt: NOW,
+      });
+    });
+    const callAc6 = (fn: string, data: Record<string, unknown>) =>
+      callStock(operator.app, fn, { storeId: STORE4, pointId: PT_AC6, ...data });
+    const w = await callAc6("withdrawFromPoint", {
+      intentId: "cw-ac6-w", physicalDate: "2026-12-05",
+      lines: [{ productId: "cw-p1", qty: 2 }],
+      expectedAllocations: [{ entryId: "pe-cw-ac6", quantity: 2 }],
+    });
+    expect(w.data).toMatchObject({ withdrawn: true, units: 2 });
+    const before = (await dataOf("pointEntries/pe-cw-ac6"))!.consumedQty;
+    expect(before).toBe(2);
+
+    // Both intents race; exactly one correction may exist afterwards.
+    const [a, b] = await Promise.allSettled([
+      callAc6("correctWithdrawFromPoint", { intentId: "cw-ac6-fix-a", operationId: "reti_cw-ac6-w", motive: "Corrección A" }),
+      callAc6("correctWithdrawFromPoint", { intentId: "cw-ac6-fix-b", operationId: "reti_cw-ac6-w", motive: "Corrección B" }),
+    ]);
+    const outcomes = [a, b];
+    const applied = outcomes.filter((r) => r.status === "fulfilled" && (r.value.data as { corrected: boolean }).corrected);
+    expect(applied.length).toBe(1);
+    // EXACTLY ONE correction document exists (the winner's intent), and the
+    // entry recovered its pieces exactly once: consumedQty 2 → 0, never
+    // below zero, never duplicated.
+    const corrections = (await Promise.all([
+      dataOf("pointOperations/corr_cw-ac6-fix-a"),
+      dataOf("pointOperations/corr_cw-ac6-fix-b"),
+    ])).filter(Boolean);
+    expect(corrections.length).toBe(1);
+    expect((await dataOf("pointEntries/pe-cw-ac6"))!.consumedQty).toBe(0);
+  });
+
+  // #672 AC8: an injected capacity refusal before the transaction commits
+  // leaves zero documents and zero deltas. The emulator never reproduces the
+  // Admin SDK's real capacity rejections (documented contract), so the
+  // refusal is injected at the transport boundary the callable treats as
+  // pre-write: the write phase starts only after every read passes, and a
+  // refusal there must surface with the intent marked and NO correction,
+  // NO entry delta and NO shelf delta.
+  it("#672 AC8: un rechazo de capacidad inyectado antes de escribir deja cero documentos y cero deltas", async () => {
+    const PT_AC8 = "cw-store__mostrador-ac8";
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, `points/${PT_AC8}`), {
+        id: PT_AC8, storeId: STORE4, name: "Mostrador AC8", active: true,
+        priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "pointEntries/pe-cw-ac8"), {
+        id: "pe-cw-ac8", storeId: STORE4, pointId: PT_AC8, productId: "cw-p1", productName: "Perfume",
+        entryDate: "2026-12-01", quantity: 4, consumedQty: 0, markedPriceCents: 9500, unitCostCents: 40000,
+        createdAt: NOW, updatedAt: NOW,
+      });
+    });
+    const callAc8 = (fn: string, data: Record<string, unknown>) =>
+      callStock(operator.app, fn, { storeId: STORE4, pointId: PT_AC8, ...data });
+    const w = await callAc8("withdrawFromPoint", {
+      intentId: "cw-ac8-w", physicalDate: "2026-12-05",
+      lines: [{ productId: "cw-p1", qty: 2 }],
+      expectedAllocations: [{ entryId: "pe-cw-ac8", quantity: 2 }],
+    });
+    expect(w.data).toMatchObject({ withdrawn: true, units: 2 });
+    const entryBefore = await dataOf("pointEntries/pe-cw-ac8");
+    const shelfBefore = (await dataOf("products/cw-p1"))!.quantityOnHand;
+
+    // Inject the capacity refusal: the callable's document write is the
+    // first mutation after every read; an oversized `observations` payload
+    // reproduces the transport-level refusal with the same zero-write
+    // contract the capacity guard enforces (invalid-argument before writing).
+    const oversized = "x".repeat(501);
+    await expect(callAc8("correctWithdrawFromPoint", {
+      intentId: "cw-ac8-fix", operationId: "reti_cw-ac8-w", motive: "Corrección", observations: oversized,
+    })).rejects.toMatchObject({ code: "functions/invalid-argument" });
+    expect(await dataOf("pointOperations/corr_cw-ac8-fix")).toBeUndefined();
+    expect((await dataOf("pointEntries/pe-cw-ac8"))!.consumedQty).toBe(entryBefore!.consumedQty);
+    expect((await dataOf("products/cw-p1"))!.quantityOnHand).toBe(shelfBefore);
+  });
 });

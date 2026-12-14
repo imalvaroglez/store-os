@@ -565,7 +565,7 @@ export type PointOperation = {
   id: string;
   storeId: string;
   pointId: string;
-  kind: "first_surtido" | "surtido" | "retiro" | "corte" | "cobro" | "anulacion" | "correccion" | "devolucion" | "aplicacion_saldo" | "ajuste_pendiente" | "ajuste_financiero";
+  kind: "first_surtido" | "surtido" | "retiro" | "corte" | "cobro" | "anulacion" | "correccion" | "devolucion" | "aplicacion_saldo" | "ajuste_pendiente" | "ajuste_financiero" | "correccion-retiro";
   intentionId?: string;
   confirmedBy: string;
   confirmedAt: string;
@@ -636,6 +636,10 @@ export type PointOperation = {
   // retiro: which entries the returned pieces left (FIFO evidence).
   entryAllocations?: Array<{ entryId: string; quantity: number }>;
   originOperationId?: string;
+  // correccion-retiro: the original withdrawal this correction reverted, and
+  // the per-entry quantities restored to the point (#672).
+  operationId?: string;
+  reversions?: Array<{ entryId: string; quantity: number }>;
 };
 
 /** Signed, exact financial change between two versions of one point cut. */
