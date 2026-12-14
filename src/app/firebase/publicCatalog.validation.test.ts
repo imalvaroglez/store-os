@@ -4,6 +4,7 @@ import {
   loadPublicProduct,
   PublicCatalogNotFoundError,
   PublicProductNotFoundError,
+  sanitizePublicImageUrl,
 } from "./publicCatalog";
 
 // #387: the public catalog loaders consume route inputs and world-readable
@@ -174,6 +175,14 @@ describe("#387 public document URLs are scheme-allowlisted at the loader boundar
     expect(product.images).toHaveLength(1);
     expect(product.images?.[0].url).toBe("https://example.test/a.jpg");
     expect(product.variants?.[0].imageUrl).toBeNull();
+  });
+
+  it("inline data:image URLs are preserved (e2e gallery contract); other data: schemes are not", () => {
+    const svg = `data:image/svg+xml,${encodeURIComponent("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>")}`;
+    expect(sanitizePublicImageUrl(svg)).toBe(svg);
+    expect(sanitizePublicImageUrl("data:image/png;base64,iVBORw0KGgo=")).toBe("data:image/png;base64,iVBORw0KGgo=");
+    expect(sanitizePublicImageUrl("data:text/html;base64,SGk=")).toBeNull();
+    expect(sanitizePublicImageUrl("javascript:alert(1)")).toBeNull();
   });
 
   it("product detail images and variant URLs are allowlisted too", async () => {

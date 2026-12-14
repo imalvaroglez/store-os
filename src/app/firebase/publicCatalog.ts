@@ -158,10 +158,13 @@ export function isPublicSlug(value: string): boolean {
 
 /** #387: public projection docs are world-readable and written by store
  *  members; a URL that is not absolute https (or loopback under the emulator)
- *  never reaches an <img src>/og:image — it reads as absent, not rendered. */
+ *  never reaches an <img src>/og:image — it reads as absent, not rendered.
+ *  Inline data:image URLs are allowed: an <img> context never executes
+ *  scripts, and data:text/html or any non-image scheme stays rejected. */
 export function sanitizePublicImageUrl(url: unknown): string | null {
   if (typeof url !== "string") return null;
   if (/^https:\/\/\S+$/i.test(url)) return url;
+  if (/^data:image\/[a-z0-9.+-]+[;,]/i.test(url)) return url;
   // Emulator-only loopback: local Storage/Hosting previews served over http.
   if (EMULATOR && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/\S+$/i.test(url)) return url;
   return null;
