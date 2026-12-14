@@ -4,6 +4,7 @@ import {
   arrayRemove,
   arrayUnion,
   collection,
+  documentId,
   deleteDoc,
   deleteField,
   doc,
@@ -19,8 +20,10 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  startAfter,
   Timestamp,
   type DocumentData,
+  type QueryDocumentSnapshot,
   type Transaction,
   type Unsubscribe,
   updateDoc,
@@ -48,6 +51,7 @@ import {
   type VariantStockDelta,
 } from "../../lib/variants";
 import { mergeProductOperational } from "../../lib/productMerge";
+import { readAllPages } from "../../lib/paginatedRead";
 // #547: re-exported so UI consumers read one module.
 export { PublicCatalogConflictError, PublicCatalogPieceTooLargeError, PublicCatalogVerifyError } from "../../lib/publicCatalogSegments";
 import {
@@ -3172,10 +3176,25 @@ export async function republishStockSignals(
     })
   ));
   trace(`detail-settled statuses=${details.map((detail) => detail.status).join(",")}`);
+  const detailFailure = details.find((detail) => detail.status === "rejected");
+  if (detailFailure) throw detailFailure.reason;
 
   // Read the current catalog and changed stock in one transaction. A retry
   // must not rewind pricing, categories, or products from a newer publication.
   const catalogRef = doc(db, "publicCatalogs", store.slug);
+  const recoveryCatalog = await getDoc(catalogRef);
+  const recoveryData = recoveryCatalog.data();
+  if (!Array.isArray(recoveryData?.segments) && !Array.isArray(recoveryData?.products)) {
+    // A missing legacy array cannot be recovered as one growing catalog
+    // document. Reuse the versioned segmented publisher so every summary
+    // stays within its segment budget and the complete projection activates
+    // atomically. Total reads still scale with the published candidate set.
+    const canonicalStore = await getDoc(doc(db, "stores", store.id));
+    if (!canonicalStore.exists() || canonicalStore.get("slug") !== store.slug) return;
+    await projectPublicForStore({ ...canonicalStore.data(), id: canonicalStore.id } as Store, products, categories);
+    trace("catalog-recovered-segmented");
+    return;
+  }
   trace("catalog-start");
   await runTransaction(db, async (tx) => {
     const [activeStore, catalog] = await Promise.all([currentStore(tx), tx.get(catalogRef)]);
@@ -3194,9 +3213,17 @@ export async function republishStockSignals(
       // publication (repacking mid-transaction is not size-safe).
       const current = await Promise.all(targets.map((previous) => currentProduct(tx, previous)));
       const currentBySlug = new Map(current.flatMap((product) => (product?.slug ? [[product.slug, product] as const] : [])));
-      for (const meta of segmentMetas) {
-        const segmentRef = doc(db, "publicCatalogSegments", meta.id);
-        const segmentSnap = await tx.get(segmentRef);
+      const segmentOf = catalog.data()?.segmentOf as Record<string, number> | undefined;
+      const affectedIndexes = new Set([...currentBySlug.keys()]
+        .map((slug) => segmentOf?.[slug])
+        .filter((index): index is number => Number.isInteger(index)));
+      const affectedMetas = segmentMetas.filter((meta) => affectedIndexes.has(meta.index));
+      const segmentSnaps = await Promise.all(affectedMetas.map((meta) =>
+        tx.get(doc(db, "publicCatalogSegments", meta.id))
+      ));
+      const segmentUpdates: Array<{ ref: ReturnType<typeof doc>; products: Array<Record<string, unknown>> }> = [];
+      for (const segmentSnap of segmentSnaps) {
+        const segmentRef = segmentSnap.ref;
         const segmentProducts = segmentSnap.get("products") as Array<Record<string, unknown>> | undefined;
         if (!Array.isArray(segmentProducts)) continue;
         let touched = false;
@@ -3208,8 +3235,9 @@ export async function republishStockSignals(
           touched = true;
           return { ...summary, ...patch };
         });
-        if (touched) tx.update(segmentRef, { products: next });
+        if (touched) segmentUpdates.push({ ref: segmentRef, products: next });
       }
+      for (const update of segmentUpdates) tx.update(update.ref, { products: update.products });
       return;
     }
 
@@ -3263,6 +3291,27 @@ export async function republishStockSignals(
 export type PublicationStage = "origen" | "detalles" | "segmentos" | "verificación" | "activación" | "limpieza";
 export type PublicationProgress = (stage: PublicationStage, processed: number, total: number) => void;
 
+/** Process an unbounded catalog in finite request groups without truncating it.
+ * The caller supplies the existing publication batch budget; this bounds
+ * concurrent reads while preserving complete recovery/convergence. */
+async function mapInBatches<T, R>(
+  items: readonly T[],
+  batchSize: number,
+  read: (item: T, index: number) => Promise<R>,
+  onBatch?: (processed: number, total: number) => void
+): Promise<R[]> {
+  if (!Number.isInteger(batchSize) || batchSize < 1) {
+    throw new Error("El tamaño de lote de publicación debe ser un entero positivo.");
+  }
+  const results: R[] = [];
+  for (let start = 0; start < items.length; start += batchSize) {
+    const end = Math.min(start + batchSize, items.length);
+    results.push(...await Promise.all(items.slice(start, end).map((item, offset) => read(item, start + offset))));
+    onBatch?.(end, items.length);
+  }
+  return results;
+}
+
 export type PublicationOptions = {
   onProgress?: PublicationProgress;
   /** Tighter budgets for tests — the emulator does NOT enforce Firestore's
@@ -3295,6 +3344,19 @@ export async function projectPublicForStore(
   const { db } = getFirebase();
   const limits = options.limits ?? DEFAULT_SEGMENT_LIMITS;
   const onProgress = options.onProgress ?? (() => {});
+  const readOwnedDocuments = (
+    collectionName: "publicProducts" | "publicCatalogSegments",
+    ownerField: "storeSlug" | "storeId",
+    ownerId: string,
+  ) => readAllPages<QueryDocumentSnapshot<DocumentData>>(limits.maxBatchWrites, async (cursor, pageSize) => {
+    const source = collection(db, collectionName);
+    const owner = where(ownerField, "==", ownerId);
+    const order = orderBy(documentId());
+    const page = cursor
+      ? await getDocs(query(source, owner, order, startAfter(cursor), limit(pageSize)))
+      : await getDocs(query(source, owner, order, limit(pageSize)));
+    return page.docs;
+  });
 
   // 0. #374 r2: the projection create rules demand the store's OWN slug
   // reservation. Claiming is idempotent (one extra read when it exists) and
@@ -3306,7 +3368,12 @@ export async function projectPublicForStore(
   // — the in-memory list only nominates candidates.
   const published = products.filter((p) => p.storeId === store.id && isPublished(p));
   onProgress("origen", 0, published.length);
-  const snaps = await Promise.all(published.map((p) => getDoc(doc(db, "products", p.id))));
+  const snaps = await mapInBatches(
+    published,
+    limits.maxBatchWrites,
+    (p) => getDoc(doc(db, "products", p.id)),
+    (processed, total) => onProgress("origen", processed, total)
+  );
   const current = published
     .map((p, index) => {
       const snap = snaps[index];
@@ -3407,11 +3474,14 @@ export async function projectPublicForStore(
 
   // 6. VERIFY the readback before touching the pointer.
   onProgress("verificación", 0, segments.length);
-  const readSegments = await Promise.all(
-    manifest.segments.map(async (meta) => {
+  const readSegments = await mapInBatches(
+    manifest.segments,
+    limits.maxBatchWrites,
+    async (meta) => {
       const snap = await getDoc(doc(db, "publicCatalogSegments", meta.id));
       return { id: meta.id, data: (snap.data() ?? {}) as Record<string, unknown> };
-    })
+    },
+    (processed, total) => onProgress("verificación", processed, total)
   );
   verifySegmentReadback(manifest, readSegments, limits);
   await options.injectFaults?.afterVerify?.();
@@ -3423,11 +3493,16 @@ export async function projectPublicForStore(
   }
   onProgress("activación", 0, 1);
   await runTransaction(db, async (tx) => {
-    const [live, productSnaps, categorySnaps] = await Promise.all([
-      tx.get(doc(db, "publicCatalogs", store.slug)),
-      Promise.all(current.map((product) => tx.get(doc(db, "products", product.id)))),
-      Promise.all(categories.filter((category) => category.storeId === store.id).map((category) => tx.get(doc(db, "categories", category.id)))),
-    ]);
+    const live = await tx.get(doc(db, "publicCatalogs", store.slug));
+    // Keep every canonical read in this same transaction before any writes,
+    // but avoid an unbounded fan-out when validating a large recovery.
+    const productSnaps = await mapInBatches(current, limits.maxBatchWrites, (product) =>
+      tx.get(doc(db, "products", product.id))
+    );
+    const storeCategories = categories.filter((category) => category.storeId === store.id);
+    const categorySnaps = await mapInBatches(storeCategories, limits.maxBatchWrites, (category) =>
+      tx.get(doc(db, "categories", category.id))
+    );
     const liveVersion = typeof live.get("version") === "string" ? (live.get("version") as string) : null;
     if (liveVersion !== priorVersion) {
       throw new PublicCatalogConflictError([]);
@@ -3479,13 +3554,13 @@ export async function projectPublicForStore(
       ]);
       if (liveData?.version !== version && liveData?.rollback?.version !== version) {
         const [storedDetails, storedSegments] = await Promise.all([
-          getDocs(query(collection(db, "publicProducts"), where("storeSlug", "==", store.slug))),
-          getDocs(query(collection(db, "publicCatalogSegments"), where("storeId", "==", store.id))),
+          readOwnedDocuments("publicProducts", "storeSlug", store.slug),
+          readOwnedDocuments("publicCatalogSegments", "storeId", store.id),
         ]);
-        for (const snapshot of storedDetails.docs) {
+        for (const snapshot of storedDetails) {
           if (snapshot.get("catalogVersion") === version) candidateDetailIds.add(snapshot.id);
         }
-        for (const snapshot of storedSegments.docs) {
+        for (const snapshot of storedSegments) {
           if (snapshot.get("version") === version) candidateSegmentIds.add(snapshot.id);
         }
         const cleanup = writeBatch(db);
@@ -3493,7 +3568,7 @@ export async function projectPublicForStore(
         // #547 (Code review r8): only delete docs that still exist — a
         // concurrent sweep may have already removed some candidates, and
         // deleting a missing doc trips the rules' null resource.
-        const existing = new Set([...storedDetails.docs, ...storedSegments.docs].map((snapshot) => snapshot.id));
+        const existing = new Set([...storedDetails, ...storedSegments].map((snapshot) => snapshot.id));
         for (const id of [...candidateDetailIds, ...candidateSegmentIds]) {
           if (retained.has(id) || !existing.has(id)) continue;
           cleanup.delete(doc(db, candidateSegmentIds.has(id) ? "publicCatalogSegments" : "publicProducts", id));
@@ -3522,15 +3597,15 @@ export async function projectPublicForStore(
     deletes.set(`publicCatalogSegments/${id}`, { collectionName: "publicCatalogSegments", id });
   }
   const [staleSnap, segmentSnap] = await Promise.all([
-    getDocs(query(collection(db, "publicProducts"), where("storeSlug", "==", store.slug))),
-    getDocs(query(collection(db, "publicCatalogSegments"), where("storeId", "==", store.id))),
+    readOwnedDocuments("publicProducts", "storeSlug", store.slug),
+    readOwnedDocuments("publicCatalogSegments", "storeId", store.id),
   ]);
-  for (const d of staleSnap.docs) {
+  for (const d of staleSnap) {
     if (!keepIds.has(d.id) && !rollbackDetailIds.has(d.id)) {
       deletes.set(d.ref.path, { collectionName: "publicProducts", id: d.id });
     }
   }
-  for (const d of segmentSnap.docs) {
+  for (const d of segmentSnap) {
     if (!retainedSegmentIds.has(d.id)) {
       deletes.set(d.ref.path, { collectionName: "publicCatalogSegments", id: d.id });
     }

@@ -7,6 +7,7 @@ import {
   buildInventoryRows,
   compactDateRange,
   costSummaryText,
+  stockCorrectionPreview,
   moneyRangeText,
   resolveSelection,
   soldInCorte,
@@ -48,6 +49,37 @@ function corte(id: string, lines: Array<{ productId: string; variantId?: string;
     ...over,
   } as PointOperation;
 }
+
+describe("#671 vista previa de corrección de surtido", () => {
+  it("muestra el cambio exacto al costo histórico en centavos y no recalcula el costo", () => {
+    expect(stockCorrectionPreview(entry("lot-1", {
+      quantity: 3, unitCostCents: 40001, markedPriceCents: 95000,
+    }), { quantity: 2, variantId: "v-cafe", variantSizeId: "size-6", markedPriceCents: 96000 })).toEqual({
+      unitsBefore: 3,
+      unitsAfter: 2,
+      unitDelta: -1,
+      markedPriceBeforeCents: 95000,
+      markedPriceAfterCents: 96000,
+      historicalUnitCostCents: 40001,
+      valuationBeforeCents: 120003,
+      valuationAfterCents: 80002,
+      valuationDeltaCents: -40001,
+      variantBefore: "Sin variante",
+      variantAfter: "v-cafe · size-6",
+    });
+  });
+
+  it("mantiene desconocida la valuación cuando falta el costo histórico", () => {
+    expect(stockCorrectionPreview(entry("lot-pending", { quantity: 2 }), {
+      quantity: 3, markedPriceCents: 21500,
+    })).toMatchObject({
+      historicalUnitCostCents: null,
+      valuationBeforeCents: null,
+      valuationAfterCents: null,
+      valuationDeltaCents: null,
+    });
+  });
+});
 
 describe("buildInventoryRows · #597 consolidación por variante", () => {
   it("consolida dos entregas del mismo producto y variante en una fila con 5 disponibles", () => {
