@@ -1638,3 +1638,41 @@ describe("#630 r2 — la base adoptada se sella y congela", () => {
     expect(mocks.adoptCostBase).not.toHaveBeenCalled();
   });
 });
+
+describe("#866 — caché segura entre periodos", () => {
+  it("volver a un periodo ya cargado muestra su resultado sin repetir las consultas", async () => {
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await screen.findByText("Ventas de productos entregados");
+    expect(mocks.loadCloseCore).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Mes anterior" }));
+    await screen.findByText(/Vista preliminar|Cierre registrado|Cerrado/);
+    expect(mocks.loadCloseCore).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole("button", { name: "Mes siguiente" }));
+    // The revisit renders the SAME figures from the period cache — no third query round.
+    await screen.findByText("$500.00");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(mocks.loadCloseCore).toHaveBeenCalledTimes(2);
+    expect(mocks.loadOrderPaymentsDocs).toHaveBeenCalledTimes(2);
+  });
+
+  it("un cambio en las fuentes invalida la clave y revalida el periodo", async () => {
+    const view = render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await screen.findByText("$500.00");
+    expect(mocks.loadCloseCore).toHaveBeenCalledTimes(1);
+    // A write to this store's data changes the request identity → refetch.
+    mocks.state.orders = [...mocks.state.orders, { ...contractOrder, id: "o2", items: [{ lineId: "l2", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 100, subtotal: 100, cost: 40 }], deliveries: [{ ...contractOrder.deliveries![0], id: "d2", orderId: "o2" }] }];
+    view.rerender(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await waitFor(() => expect(mocks.loadCloseCore).toHaveBeenCalledTimes(2));
+    await screen.findByText("$600.00");
+  });
+
+  it("el cambio de tienda nunca reutiliza lecturas de otra tienda", async () => {
+    const view = render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await screen.findByText("$500.00");
+    mocks.activeStore = { ...mocks.activeStore, id: "s2" };
+    view.rerender(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    // The other store is a fresh, store-scoped query round.
+    await waitFor(() => expect(mocks.loadCloseCore).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mocks.loadCloseCore).toHaveBeenLastCalledWith("s2"));
+  });
+});

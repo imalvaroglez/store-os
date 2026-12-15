@@ -384,15 +384,41 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     activeStoreId, periodKey, stateStatus, retry, liveSources,
   ]);
   const [loaded, setLoaded] = useState<{ request: typeof request; sources: CloseSourceReads }>();
-  const sources = loaded?.request === request ? loaded.sources : undefined;
+  // #866: revisit an already-loaded, still-valid period without a redundant
+  // second query round. Session-scoped, in-component cache (nothing persists,
+  // nothing crosses stores) keyed by the SAME request identity that already
+  // invalidates on any source change (storeId · period · live sources · retry).
+  // In-flight promises are deduplicated, so A→B→A races resolve per key.
+  const closeCache = useRef(new Map<string, { reads?: CloseSourceReads; promise?: Promise<CloseSourceReads> }>());
+  const requestKey = JSON.stringify(request);
+  const sources = loaded?.request === request
+    ? loaded.sources
+    : closeCache.current.get(requestKey)?.reads;
   useEffect(() => {
     if (!request.activeStoreId || request.stateStatus !== "ready") return;
     let alive = true;
-    void loadCloseSources(request.activeStoreId, request.periodKey).then((reads) => {
+    let entry = closeCache.current.get(requestKey);
+    if (!entry) {
+      entry = {};
+      // loadCloseSources settles (allSettled) — failures stay per-key states.
+      const pending = entry;
+      pending.promise = loadCloseSources(request.activeStoreId, request.periodKey).then((reads) => {
+        pending.reads = reads;
+        return reads;
+      });
+      closeCache.current.set(requestKey, pending);
+      // Bound the cache to the most recent periods; insertion order evicts.
+      while (closeCache.current.size > 6) closeCache.current.delete(closeCache.current.keys().next().value as string);
+    }
+    if (entry.reads) {
+      setLoaded({ request, sources: entry.reads });
+      return () => { alive = false; };
+    }
+    void entry.promise!.then((reads) => {
       if (alive) setLoaded({ request, sources: reads });
     });
     return () => { alive = false; };
-  }, [request]);
+  }, [request, requestKey]);
   const financial = resultOf(sources?.financial);
   const storeOrders = financial?.orders ?? [];
   const existingClose = resultOf(sources?.existing);
