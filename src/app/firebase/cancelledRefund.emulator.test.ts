@@ -14,7 +14,9 @@ vi.mock("./config", () => ({
   isFirebaseConfigured: () => true,
   FIREBASE_EMULATOR_ENABLED: true,
 }));
-import { applyIncidentEventTx, materializeInheritedDepositTx, openIncidentTx, registerOrderPayment } from "./firestoreData";
+import type { Order } from "../../types";
+import { committedForProduct } from "../../lib/inventory";
+import { registerOrderPaymentTx, saveOrderWithStockTx, applyIncidentEventTx, materializeInheritedDepositTx, openIncidentTx, registerOrderPayment } from "./firestoreData";
 import { functionsInstance } from "./functions";
 
 let env: RulesTestEnvironment;
@@ -122,6 +124,92 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("devoluciones de pedidos c
     await env?.cleanup();
   });
 
+  it("#859 reconciles a historical size by ID, excluding deliveries and rejecting ambiguous evidence", async () => {
+    const storeId = "refund-store", orderId = baseOrderId + "-legacy", productId = orderId + "-ring";
+    const dimension = { productId, variantId: "silver", variantSizeId: "s" };
+    const ref = doc(owner.db, "orders", orderId);
+    const product = doc(owner.db, "products", productId);
+    const at = new Date().toISOString();
+    const seed = async (delivered: number, overrides = {}) => env.withSecurityRulesDisabled(async ctx => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, "products", productId), { storeId, variants: [{ id: "silver", sizes: [
+        { id: "s", quantityOnHand: 7, cost: 32 }, { id: "m", quantityOnHand: 4 },
+      ] }] });
+      await setDoc(doc(db, "orders", orderId), {
+        storeId, revision: 3, orderStatus: "cancelled", installmentsReservedAt: at, deposit: 0,
+        items: [{ ...dimension, quantity: 2 }], paymentsReceivedCents: 0, lastPaymentId: "refund",
+        deliveries: [{ storeId, orderId, lines: [{ ...dimension, quantity: delivered }] }], ...overrides,
+      });
+      await setDoc(doc(db, "orders", orderId, "payments", "refund"), {
+        orderId, storeId, kind: "adjustment", amountCents: -10000,
+      });
+    });
+    const release = (before = 7) => callRefund({ action: "releaseReservation", storeId, orderId, revision: 3,
+      confirmed: [{ ...dimension, before, quantity: 1 }] });
+    for (const extra of [{ creditConsumedCents: 1 }, { creditAppliedCents: 1 }, { incidents: [{ id: "return" }] }]) {
+      await seed(1, extra);
+      await expect(release()).rejects.toMatchObject({ code: "functions/failed-precondition" });
+    }
+    await seed(2);
+    await expect(release()).rejects.toMatchObject({ code: "functions/failed-precondition" });
+    await seed(1);
+    await expect(release(6)).rejects.toMatchObject({ code: "functions/failed-precondition" });
+    await release();
+    await release();
+    expect((await getDoc(product)).get("variants")[0].sizes).toMatchObject([
+      { id: "s", quantityOnHand: 8, cost: 32 }, { id: "m", quantityOnHand: 4 },
+    ]);
+    expect((await getDoc(ref)).get("reservationRelease")).toMatchObject({
+      by: owner.uid, lines: [{ ...dimension, quantity: 1, before: 7, after: 8 }],
+    });
+  }, 30000);
+
+  it("#859 releases only after physical confirmation, once across concurrent retries", async () => {
+    const storeId = "refund-store", orderId = baseOrderId + "-hold", productId = orderId + "-ring";
+    const product = doc(owner.db, "products", productId);
+    const ref = doc(owner.db, "orders", orderId);
+    await env.withSecurityRulesDisabled(async ctx => {
+      await setDoc(doc(ctx.firestore(), "products", productId), { storeId, quantityOnHand: 9 });
+    });
+    const check = async (available: number, held: number) => {
+      const order = { ...(await getDoc(ref)).data(), id: orderId } as Order;
+      expect([(await getDoc(product)).get("quantityOnHand"), committedForProduct([order], storeId, productId)]).toEqual([available, held]);
+      return order;
+    };
+    const at = new Date().toISOString();
+    const user = { uid: owner.uid, role: "member" } as const;
+    const created = await saveOrderWithStockTx(user as any, {
+      id: orderId, storeId, customerId: "c", deposit: 0, orderStatus: "asked", paymentStatus: "unpaid", schemaVersion: 2,
+      createdAt: at, updatedAt: at,
+      installments: { count: 2, frequency: "monthly", firstDueDate: todayInMexico(), agreedAt: at, agreedBy: owner.uid },
+      items: [{ lineId: "ring", productId, productName: "Anillo", quantity: 1, unitPrice: 200, subtotal: 200 }],
+    }, null, "create");
+    await check(8, 1);
+    await registerOrderPaymentTx({ ...refund("abono", 100), orderId, kind: "payment", amount: 100 });
+    const paid = await check(8, 1);
+    expect(paid.installmentsReservedAt).toBeTruthy();
+    await saveOrderWithStockTx(user as any, { ...created.order, orderStatus: "cancelled" }, paid.revision!, "cancel");
+    const cancelled = await check(8, 1);
+    const release = () => httpsCallable(functionsInstance(), "refundCancelledOrder")({ action: "releaseReservation",
+      storeId, orderId, revision: cancelled.revision, confirmed: [{ productId, quantity: 1, before: 8 }],
+    });
+    await expect(release()).rejects.toMatchObject({ code: "functions/failed-precondition" });
+    await expect(updateDoc(ref, { reservationRelease: { by: owner.uid } })).rejects.toThrow();
+    await callRefund({ storeId, orderId, paymentId: "refund", amountCents: 10000, method: "cash", date: todayInMexico(), note: "Cancelación total" });
+    expect((await check(8, 1)).paymentsReceivedCents).toBe(0);
+    await signInWithEmailAndPassword(getAuth(owner.app), member.email, "password123");
+    try {
+      await expect(release()).rejects.toMatchObject({ code: "functions/permission-denied" });
+    } finally {
+      await signInWithEmailAndPassword(getAuth(owner.app), owner.email, "password123");
+    }
+    await check(8, 1);
+    await Promise.all([release(), release()]);
+    const done = await check(9, 0);
+    expect(done.installmentsReservedAt).toBe(paid.installmentsReservedAt);
+    expect(done.paymentsReceivedCents).toBe(0);
+    await expect(updateDoc(ref, { reservationRelease: null })).rejects.toThrow();
+  }, 30000);
   it("blocks an owner SDK batch that bypasses the incident and consumed-credit ceiling", async () => {
     const payment = refund("raw-owner-refund", 100);
     const orderRef = doc(owner.db, `orders/${baseOrderId}`);

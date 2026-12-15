@@ -23,6 +23,70 @@ import { CONVERTED_ORDER_MESSAGE, ConvertedOrderError, StaleOrderError } from ".
 import { PriorDebtsPanel } from "./PriorDebtsPanel";
 import { INSTALLMENT_FREQUENCY_LABELS, installmentPlanView } from "./installments";
 
+import { releaseCancelledReservation } from "../../app/firebase/cancelledRefund";
+import { committedBreakdownForProduct } from "../../lib/inventory";
+import { republishStockSignals } from "../../app/firebase/firestoreData";
+
+function ReservationRelease({ order, onClose }: { order: Order; onClose: () => void }) {
+  const { state, retryStateLoad } = useStore();
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const [review, setReview] = useState("");
+  const store = state.stores.find(s => s.id === order.storeId);
+  const ids = [...new Set(order.items.map(item => item.productId).filter((id): id is string => !!id))];
+  const lines = ids.flatMap(productId => {
+    const product = state.products.find(p => p.id === productId && p.storeId === order.storeId);
+    return committedBreakdownForProduct([order], order.storeId, productId).rows.flatMap(row => row.lines.map(line => {
+      const variant = product?.variants?.find(v => v.id === line.variantId);
+      const size = variant?.sizes?.find(s => s.id === line.variantSizeId);
+      const before = (line.variantSizeId ? size : line.variantId ? variant : product)?.quantityOnHand;
+      return { productId, ...line, before, name: product?.name };
+    }));
+  });
+  if (!lines.length) return null;
+  if (!store || !order.revision || lines.some(l => !Number.isSafeInteger(l.before) || !l.name) || order.incidents?.length
+    || order.creditAppliedCents || order.creditConsumedCents || order.incidentRefundCommittedCents) {
+    return <p>Reserva pendiente. Revisa existencias, créditos e incidencias antes de liberarla.</p>;
+  }
+  const revision = order.revision;
+  const snapshot = JSON.stringify([order.id, revision, lines]);
+  async function release() {
+    if (!store || busy) return;
+    setBusy(true);
+    try {
+      await releaseCancelledReservation({
+        storeId: order.storeId, orderId: order.id, revision,
+        confirmed: lines.map(({ productId, variantId, variantSizeId, quantity, before }) =>
+          ({ productId, ...(variantId && { variantId }), ...(variantSizeId && { variantSizeId }), quantity, before })),
+      });
+    } catch {
+      toast.error("No se confirmó la liberación. Actualiza el pedido y verifica las existencias antes de reintentar.");
+      setBusy(false);
+      return;
+    }
+    try {
+      await republishStockSignals(store, state.products, state.categories, ids);
+      toast.success("Reserva liberada");
+    } catch {
+      toast.error("Reserva liberada. Quedó pendiente actualizar el catálogo público.");
+    }
+    onClose();
+    retryStateLoad();
+  }
+  return <section className="grid gap-2">
+    <strong>Reserva pendiente</strong>
+    {lines.map((l, index) => <p key={index}>
+      {[l.name, l.variantColor, l.variantSize].filter(Boolean).join(" · ")} × {l.quantity}
+      {" · "}Disponibles {l.before} → {l.before! + l.quantity}
+    </p>)}
+    {review === snapshot ? <>
+      <p>Confirma que estas piezas no se entregaron, están en tienda y no se sumaron antes por ajuste. El dinero no cambia.</p>
+      <Button disabled={busy} onClick={release}>Confirmar y liberar</Button>
+      <Button disabled={busy} variant="ghost" onClick={() => setReview("")}>Volver</Button>
+    </> : <Button variant="secondary" onClick={() => setReview(snapshot)}>Revisar reserva</Button>}
+  </section>;
+}
+
 function paymentDateLabel(p: OrderPayment): string {
   if (!p.date) return "Fecha desconocida";
   return formatDateLabel(p.date);
@@ -337,6 +401,11 @@ export function OrderPaymentsSheet({
           </StatRow>
         </div>
 
+        {cancelled && order.reservationRelease && <p>Reserva liberada · {formatDateLabel(todayIsoMexicoCity(new Date(order.reservationRelease.at)))}</p>}
+        {cancelled && !converted && order.installmentsReservedAt && !order.reservationRelease
+          && isOwnerOrAdmin && !refundBreakdownUnavailable && !saving && order.paymentsReceivedCents === 0 && summary.receivedCents === 0
+          && <ReservationRelease key={order.id} order={order} onClose={onClose} />}
+
         {/* #559: how much of this saldo is TODAY's order and how much comes
             from her previous ones — the cobro registered below still targets
             THIS order only, under the standing per-order contract. */}
@@ -406,7 +475,7 @@ export function OrderPaymentsSheet({
           </div>
         )}
 
-        {plan && (
+        {plan && !order.reservationRelease && (
           <section className="space-y-2" aria-label="Calendario previsto">
             <div className="flex items-center justify-between gap-3">
               <h4 className="text-sm font-semibold text-on-surface">Calendario previsto</h4>

@@ -1621,6 +1621,7 @@ export async function saveOrderWithStockTx(
       // A caller can neither erase existing evidence nor invent it on create.
       // Only the canonical doc (or the payment transaction) owns these fields.
       installmentsReservedAt: previous?.installmentsReservedAt,
+      reservationRelease: previous?.reservationRelease,
       lastPaymentId: typeof docData?.lastPaymentId === "string" ? docData.lastPaymentId : undefined,
       paymentsRevision: typeof docData?.paymentsRevision === "number" ? docData.paymentsRevision : undefined,
       paymentsReceivedCents: typeof docData?.paymentsReceivedCents === "number" ? docData.paymentsReceivedCents : undefined,
