@@ -46,3 +46,19 @@ export function financialClassForPullData(
   pull: { labels?: Array<string | { name?: string }>; body?: string },
   issueMap: Map<number, { labels?: Array<string | { name?: string }> }>,
 ): string | null;
+
+export interface CiRunEvidence {
+  id: number;
+  name: string;
+  path: string;
+  status: string;
+  conclusion: string;
+  head_sha: string;
+  html_url?: string;
+}
+
+export function verifyExactShaCiEvidence(input: {
+  sha: string;
+  runs: CiRunEvidence[];
+  jobsByRunId: Record<string, Array<{ name: string; conclusion: string | null }>>;
+}): { ok: boolean; reasons: string[]; evidence?: string };
