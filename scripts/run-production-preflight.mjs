@@ -66,6 +66,27 @@ function readJson(command) { return JSON.parse(run(command)); }
  * cloudfunctions.functions.list. No gcloud, no extra permissions. v2 names are
  * projects/{p}/locations/{r}/functions/{n} with serviceConfig/buildConfig, the
  * shape collectPreflightEvidence already consumes. */
+/** #683 (PO, opción B): enabled services via serviceusage REST with the
+ * actor token — serviceusage.services.use covers listing ENABLED services for
+ * API consumers; no extra permission, no gcloud. */
+async function listEnabledServices(project, accessToken, fetchImpl = fetch) {
+  const enabled = [];
+  let pageToken = "";
+  do {
+    const url = `https://serviceusage.googleapis.com/v1/projects/${project}/services?pageSize=200&filter=state:ENABLED${pageToken}`;
+    const response = await fetchImpl(url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) throw new Error(`services-rest-${response.status}`);
+    const payload = await response.json();
+    if (!Array.isArray(payload.services)) throw new Error("services-response-invalid");
+    enabled.push(...payload.services.map((service) => service.config?.name ?? service.name).filter(Boolean));
+    pageToken = payload.nextPageToken ? `&pageToken=${encodeURIComponent(payload.nextPageToken)}` : "";
+  } while (pageToken);
+  return [...new Set(enabled)].sort();
+}
+
 async function listFunctionsV2(project, accessToken, fetchImpl = fetch) {
   const functions = [];
   let pageToken = "";
@@ -135,12 +156,13 @@ async function main() {
     serviceAccounts,
     getAccessToken: getFirebaseDeployAccessToken,
   });
+  const enabledServices = await listEnabledServices(PROJECT, actorAccessToken);
   const { evidence, result, runtimeCount } = collectPreflightEvidence({
     project: PROJECT, sha: SHA, contract: CONTRACT, sourceCallables: sourceCallableNames(),
     inventorySnapshot: inventory, deploymentPermissions,
     read: (args) => {
+      if (args[0] === "services") return enabledServices.join("\n");
       const command = ["gcloud", ...args];
-      if (args[0] === "services") return run(command);
       return readJson(command);
     },
   });
