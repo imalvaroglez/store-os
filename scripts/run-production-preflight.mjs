@@ -91,6 +91,24 @@ async function runIamPoliciesByService(project, accessToken, inventory, contract
   return policies;
 }
 
+/** The build identity the project actually uses — read from the most recent
+ * build record; never a guess, never a new permission. */
+async function latestBuildServiceAccount(project, accessToken, fetchImpl = fetch) {
+  try {
+    const response = await fetchImpl(
+      `https://cloudbuild.googleapis.com/v1/projects/${project}/locations/us-east1/builds?pageSize=5`,
+      { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(30_000) },
+    );
+    if (!response.ok) return null;
+    const payload = await response.json();
+    for (const build of payload.builds ?? []) {
+      const account = build?.serviceAccount;
+      if (typeof account === "string" && /@(?:[A-Za-z0-9.-]+\.iam|cloudbuild|developer)\.gserviceaccount\.com$/.test(account)) return account;
+    }
+  } catch { /* fall back to the convention below */ }
+  return null;
+}
+
 async function listEnabledServices(project, accessToken, fetchImpl = fetch) {
   const enabled = [];
   let pageToken = "";
@@ -164,11 +182,12 @@ async function main() {
   const actorAccessToken = await getFirebaseDeployAccessToken(process.env.FIREBASE_TOKEN);
   const inventory = await listFunctionsV2(PROJECT, actorAccessToken);
   const projectNumber = readJson(["gcloud", "projects", "describe", PROJECT, "--format=json"]).projectNumber;
-  // #683 (PO, opción B): `gcloud builds get-default-service-account` needs a
-  // permission the preflight identity does not carry; the default Cloud Build
-  // service account is deterministic — {projectNumber}@cloudbuild.
-  const buildServiceAccount = `${projectNumber}@cloudbuild.gserviceaccount.com`;
-  if (!/@cloudbuild\.gserviceaccount\.com$/.test(buildServiceAccount)) throw new Error("build-service-account-unavailable");
+  // #683 (PO, opción B): the CONVENTIONAL {projectNumber}@cloudbuild SA is not
+  // queryable by this actor — the REAL build identity comes from the latest
+  // Cloud Build record (cloudbuild.builds.list, already verified 18/18),
+  // falling back to the convention when no build is readable.
+  const buildServiceAccount = await latestBuildServiceAccount(PROJECT, actorAccessToken) ?? `${projectNumber}@cloudbuild.gserviceaccount.com`;
+  process.stdout.write(`Build SA: ${buildServiceAccount}\n`);
   const serviceAccounts = getDeploymentServiceAccounts({
     project: PROJECT, projectNumber, callables: CONTRACT.callables, inventory, buildServiceAccount,
   });
