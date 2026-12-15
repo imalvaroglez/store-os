@@ -534,6 +534,8 @@ jobs:
             P=store-os-f7cf8
           fi
           CALLABLES="$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync("scripts/functions-contract.json", "utf8")).callables.join(" "))')"
+          # qa-83: an empty list would silently skip the probe loop.
+          : "${CALLABLES:?}"
           for fn in $CALLABLES; do
             URL="https://us-east1-${P}.cloudfunctions.net/${fn}"
             CODE="$(curl -sS --max-time 20 -o /tmp/fn-body -w '%{http_code}' -X POST "$URL" \

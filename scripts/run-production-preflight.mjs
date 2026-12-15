@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { collectPreflightEvidence, getDeploymentServiceAccounts } from "./preflight-cloud-functions.mjs";
 import { collectDeploymentPermissionEvidence, collectProjectPermissionEvidence } from "./firebase-deploy-iam.mjs";
 import { assertNoCustomRuntimeServiceAccount, REQUIRED_DEPLOYER_PERMISSIONS } from "./preflight-cloud-functions-core.mjs";
@@ -21,7 +22,7 @@ const OUTPUT = process.env.GITHUB_STEP_SUMMARY || "/dev/stdout";
 const CONTRACT = JSON.parse(readFileSync(new URL("./functions-contract.json", import.meta.url), "utf8"));
 const ENTRY_SOURCE = readFileSync(new URL("../functions/src/index.mjs", import.meta.url), "utf8");
 
-function sourceCallableNames() {
+export function sourceCallableNames() {
   const declarations = [...ENTRY_SOURCE.matchAll(/^export\s*\{([^}]+)\}\s*from\s*["']([^"']+)["'];?\s*$/gm)];
   const names = [];
   for (const [, exportList, module] of declarations) {
@@ -36,8 +37,17 @@ function sourceCallableNames() {
       names.push(name);
     }
   }
+  const development = new Set(CONTRACT.developmentCallables ?? []);
+  const production = new Set(CONTRACT.callables);
   const sorted = [...names].sort();
-  if (JSON.stringify(sorted) !== JSON.stringify([...CONTRACT.callables].sort())) throw new Error("candidate-callable-contract-mismatch");
+  const unknown = sorted.filter((name) => !production.has(name) && !development.has(name));
+  if (unknown.length > 0) throw new Error(`candidate-callable-contract-mismatch:${unknown.join(",")}`);
+  // #683 qa-83: developmentCallables are exported on purpose and deploy to dev
+  // only; the PRODUCTION contract comparison covers the production set.
+  const productionSorted = sorted.filter((name) => production.has(name));
+  if (JSON.stringify(productionSorted) !== JSON.stringify([...CONTRACT.callables].sort())) {
+    throw new Error("candidate-callable-contract-mismatch");
+  }
   return sorted;
 }
 
@@ -50,6 +60,29 @@ function run(command) {
 }
 
 function readJson(command) { return JSON.parse(run(command)); }
+
+/** #683 (PO, opción B): inventory straight from Cloud Functions v2 REST with
+ * the publication actor's own token — covered exactly by the already-granted
+ * cloudfunctions.functions.list. No gcloud, no extra permissions. v2 names are
+ * projects/{p}/locations/{r}/functions/{n} with serviceConfig/buildConfig, the
+ * shape collectPreflightEvidence already consumes. */
+async function listFunctionsV2(project, accessToken, fetchImpl = fetch) {
+  const functions = [];
+  let pageToken = "";
+  do {
+    const url = `https://cloudfunctions.googleapis.com/v2/projects/${project}/locations/-/functions?pageSize=100${pageToken}`;
+    const response = await fetchImpl(url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) throw new Error(`functions-inventory-rest-${response.status}`);
+    const payload = await response.json();
+    if (!Array.isArray(payload.functions)) throw new Error("functions-inventory-response-invalid");
+    functions.push(...payload.functions);
+    pageToken = payload.nextPageToken ? `&pageToken=${encodeURIComponent(payload.nextPageToken)}` : "";
+  } while (pageToken);
+  return functions;
+}
 
 async function getFirebaseDeployAccessToken(refreshToken) {
   const globalRoot = run(["npm", "root", "-g"]).trim();
@@ -85,7 +118,8 @@ async function main() {
     actorSummary.push("- No se pudo acreditar el actor con los mecanismos existentes (inaccesible).");
   }
   writeActorEvidence(actorSummary);
-  const inventory = readJson(["gcloud", "functions", "list", "--regions=-", "--project", PROJECT, "--format=json"]);
+  const actorAccessToken = await getFirebaseDeployAccessToken(process.env.FIREBASE_TOKEN);
+  const inventory = await listFunctionsV2(PROJECT, actorAccessToken);
   const projectNumber = readJson(["gcloud", "projects", "describe", PROJECT, "--format=json"]).projectNumber;
   const defaultBuildIdentity = readJson(["gcloud", "builds", "get-default-service-account", "--project", PROJECT, "--format=json"]);
   const buildServiceAccount = defaultBuildIdentity?.serviceAccount?.split("/").at(-1);
@@ -124,8 +158,11 @@ async function main() {
   void evidence;
 }
 
+// CLI guard: importing this module (tests) must never run the preflight.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
 try { await main(); } catch (error) {
   const safeMessage = String(error?.message || error).replace(/[^A-Za-z0-9_.:-]/g, " ").slice(0, 180);
   process.stderr.write(`Preflight bloqueado: ${safeMessage}\n`);
   process.exitCode = 1;
+}
 }
