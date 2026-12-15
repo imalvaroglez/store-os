@@ -112,7 +112,7 @@ describe("#864 QA — el pie siempre visible dentro del sheet (móviles bajos)",
   }));
 
   it("la lista flexiona (flex-1/min-h-0) y el pie queda anclado (shrink-0) con lista larga", () => {
-    const { container } = render(
+    render(
       <BreakdownSheet open onClose={() => {}} title="Detalle" concept="Ventas" period="noviembre 2026" rows={manyRows} groupBy="customer" />,
     );
     const region = screen.getByRole("region", { name: "Movimientos" });
