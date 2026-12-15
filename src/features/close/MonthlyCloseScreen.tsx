@@ -36,7 +36,9 @@ import { useStore } from "../../app/StoreProvider";
 import { formatMoneyExact, moneyToCents } from "../../lib/money";
 import { setReturnOrigin } from "../../lib/returnOrigin";
 import { signedAmountCents } from "../orders/payments";
-import { readableReference, SalesBreakdown } from "./SalesBreakdown";
+import { SalesBreakdown } from "./SalesBreakdown";
+// #864: the ONE drilldown pattern for every figure of the close.
+import { BreakdownSheet } from "./BreakdownSheet";
 import { orderFolioLabel } from "../../lib/orders";
 
 const hasSubCentFraction = (text: string): boolean => {
@@ -123,107 +125,6 @@ function FormulaRow({
     >
       {body}
     </Button>
-  );
-}
-
-/** #456: one figure's drilldown — “¿De dónde salen estos $X?” with the
- * traceable rows, search, progressive load and exact reconciliation. */
-function FigureDetailSheet({
-  open, onClose, title, concept, rows, period, excluded, kindFilter = false,
-}: {
-  open: boolean;
-  onClose: () => void;
-  title: string;
-  concept: string;
-  rows: Array<{ date: string; reference: string; concept: string; amountCents: number; orderId?: string; customerName?: string; kind?: string }>;
-  period: string;
-  excluded?: Array<{ reference: string; amountCents: number; cause: string }>;
-  /** #456 r2: composite sheets (ganancia/resultado) offer a kind filter. */
-  kindFilter?: boolean;
-}) {
-  const [query, setQuery] = useState("");
-  const [visible, setVisible] = useState(50);
-  const [kind, setKind] = useState<string>("todos");
-  useEffect(() => { setQuery(""); setVisible(50); setKind("todos"); }, [open]);
-  const filtered = rows.filter((row) => {
-    if (kindFilter && kind !== "todos" && row.kind !== kind) return false;
-    if (!query.trim()) return true;
-    const needle = query.trim().toLowerCase();
-    return `${readableReference(row.reference, row.date)} ${row.concept} ${row.customerName ?? ""}`.toLowerCase().includes(needle);
-  });
-  const sum = rows.reduce((total, row) => total + row.amountCents, 0);
-  return (
-    <Sheet open={open} onClose={onClose} title={title} className="flex flex-col overflow-hidden!" contentClassName="flex min-h-0 flex-col w-full">
-      <p className="text-xs text-on-surface-soft">{concept} · {period} · hora Centro de México</p>
-      <div className="mt-3 grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2">
-        <TextField label="Buscar por folio, clienta o concepto" value={query} onChange={(event) => setQuery(event.target.value)} />
-        {kindFilter && (
-          <div className="flex flex-wrap items-end gap-1">
-            {["todos", "sale", "cost", "expense"].map((option) => (
-              <Button key={option} size="sm" variant={kind === option ? "secondary" : "ghost"} onClick={() => setKind(option)}>
-                {option === "todos" ? "Todo" : option === "sale" ? "Ventas" : option === "cost" ? "Costos" : "Gastos"}
-              </Button>
-            ))}
-          </div>
-        )}
-      </div>
-      <div role="region" aria-label="Movimientos" tabIndex={0} className="mt-3 min-h-0 space-y-2 overflow-y-auto overscroll-contain">
-        {filtered.length === 0 && <p className="text-sm">Sin movimientos para esta búsqueda.</p>}
-        {filtered.slice(0, visible).map((row, index) => (
-          <div key={`${row.reference}-${row.date}-${index}`} className="flex items-baseline justify-between gap-3 text-sm border-b border-rule/60 pb-1">
-            <div className="min-w-0 [overflow-wrap:anywhere]">
-              <span className="tnum text-xs text-on-surface-soft">{row.date}</span>{" "}
-              <span className="text-ink">{readableReference(row.reference, row.date)}</span>
-              {row.customerName && <span className="text-on-surface-soft"> · {row.customerName}</span>}
-              <span className="text-on-surface-soft"> · {row.concept}</span>
-            </div>
-            <div className="flex items-baseline gap-2 shrink-0">
-              <span className="tnum">{signedMoney(row.amountCents)}</span>
-              {row.orderId && (
-                <Button size="sm" variant="ghost" aria-label={`Ver pedido ${row.reference}`} onClick={() => {
-                  setReturnOrigin(row.orderId!, "/productos/cierre");
-                  navigate(`/pedidos/${encodeURIComponent(row.orderId!)}/ver`);
-                }}>
-                  Ver
-                </Button>
-              )}
-            </div>
-          </div>
-        ))}
-        {filtered.length > visible && (
-          <Button size="sm" variant="ghost" className="w-full" onClick={() => setVisible((v) => v + 100)}>
-            Mostrar más ({filtered.length - visible} restantes)
-          </Button>
-        )}
-        {excluded && excluded.length > 0 && (
-          <div className="mt-2">
-            <p className="text-xs font-semibold text-on-surface">Fuera del total</p>
-            {excluded.map((entry, index) => (
-              <p key={index} className="text-xs text-on-surface-soft">
-                {readableReference(entry.reference)} · {signedMoney(entry.amountCents)} — {entry.cause}
-              </p>
-            ))}
-          </div>
-        )}
-      </div>
-      <div className="mt-4 pt-3 border-t border-rule">
-        <div className="flex items-baseline justify-between text-sm font-semibold">
-          <span>Suma del detalle</span>
-          <span className="tnum">{signedMoney(sum)}</span>
-        </div>
-        {(query.trim() || kind !== "todos") && (
-          <div aria-live="polite" className="flex justify-between text-sm">
-            <span>Subtotal filtrado</span>
-            <span className="tnum">{signedMoney(filtered.reduce((total, row) => total + row.amountCents, 0))}</span>
-          </div>
-        )}
-        <p className="text-xs text-on-surface-soft mt-1">
-          {rows.length} {rows.length === 1 ? "movimiento incluido" : "movimientos incluidos"}
-          {excluded && excluded.length > 0 ? ` · ${excluded.length} por verificar` : ""} — cuadra con la cifra del panel.
-        </p>
-
-      </div>
-    </Sheet>
   );
 }
 
@@ -1799,29 +1700,32 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           subtitle={`${close.settlement ? "Ventas de pedidos liquidados y puntos" : "Ventas de productos entregados"} · ${monthName} · hora Centro de México`}
         />
       </Sheet>
-      <FigureDetailSheet
+      <BreakdownSheet
         open={detail === "costs"} onClose={() => setDetail(null)}
         title={`¿De dónde salen estos ${formatMoneyExact(close.costCents / 100)}?`}
         concept="Costo de los productos vendidos" period={monthName}
-        rows={close.details.costs}
+        rows={close.details.costs} groupBy="customer" rowNoun="costo" rowNounPlural="costos"
+        verText="Ver pedido"
       />
-      <FigureDetailSheet
+      <BreakdownSheet
         open={detail === "margin"} onClose={() => setDetail(null)}
         title={`¿De dónde salen estas ${formatMoneyExact(close.grossMarginCents / 100)}?`}
         concept="Ganancia antes de gastos (ventas − costo)" period={monthName}
-        rows={[...close.details.sales, ...close.details.costs]} kindFilter
+        rows={[...close.details.sales, ...close.details.costs]} kindFilter groupBy="kind"
+        rowNoun="movimiento" rowNounPlural="movimientos"
       />
-      <FigureDetailSheet
+      <BreakdownSheet
         open={detail === "expenses"} onClose={() => setDetail(null)}
         title={`¿De dónde salen estos ${formatMoneyExact(close.expensesCents / 100)}?`}
         concept="Gastos operativos del mes" period={monthName}
-        rows={close.details.expenses}
+        rows={close.details.expenses} rowNoun="gasto" rowNounPlural="gastos"
       />
-      <FigureDetailSheet
+      <BreakdownSheet
         open={detail === "result"} onClose={() => setDetail(null)}
         title={`¿De dónde salen estas ${formatMoneyExact(close.operatingResultCents / 100)}?`}
         concept="Resultado operativo (ventas − costo − gastos)" period={monthName}
-        rows={[...close.details.sales, ...close.details.costs, ...close.details.expenses]} kindFilter
+        rows={[...close.details.sales, ...close.details.costs, ...close.details.expenses]} kindFilter groupBy="kind"
+        rowNoun="movimiento" rowNounPlural="movimientos"
       />
       {/* #457 review queues — same task, filtered and searchable. */}
       <QueueSheet
@@ -1875,11 +1779,11 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         {dateConfirmationError && <p role="alert" className="text-sm text-danger mt-2">{dateConfirmationError}</p>}
       </Dialog>
 
-      <FigureDetailSheet
+      <BreakdownSheet
         open={detail === "collections" && !loading && !paymentsFailed} onClose={() => setDetail(null)}
         title={paymentsFailed ? "Cobros no disponibles" : `¿De dónde salen estos ${formatMoneyExact(close.collectionsCents / 100)}?`}
         concept="Dinero recibido durante el mes" period={monthName}
-        rows={close.details.collections}
+        rows={close.details.collections} rowNoun="cobro" rowNounPlural="cobros"
         excluded={close.details.excludedCollections}
       />
     </Screen>

@@ -1,0 +1,107 @@
+// @vitest-environment jsdom
+// #864: ONE drilldown pattern for every figure — header, search, filters,
+// rows, footer and coverage identical across ventas, costo, ganancia,
+// gastos y resultado. Exact-cents fixture from the issue:
+// 11,749.94 − 5,016.05 = 6,733.89 − 994.33 = 5,739.56, all to the cent.
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import { BreakdownSheet, type BreakdownRow } from "./BreakdownSheet";
+
+const SALE = 1174994;
+const COST = 501605;
+const EXPENSE = 99433;
+const MARGIN = SALE - COST; // 673389
+const RESULT = MARGIN - EXPENSE; // 573956
+
+// Synthetic November: two settled orders, one point cut, a $0 evidence row
+// and one negative posventa adjustment — every figure is the exact sum.
+const salesRows: BreakdownRow[] = [
+  { date: "2026-11-12", reference: "#A1", concept: "Pedido completamente liquidado", amountCents: 700000, orderId: "o1", customerName: "Ana", kind: "sale" },
+  { date: "2026-11-20", reference: "#A2", concept: "Pedido completamente liquidado", amountCents: 480000, orderId: "o2", customerName: "Beatriz", kind: "sale" },
+  { date: "2026-11-30", reference: "corte_x", concept: "Punto · Marisela Nails", amountCents: 400, kind: "sale" },
+  { date: "2026-11-26", reference: "#A3", concept: "Devolución confirmada", amountCents: -5406, orderId: "o3", customerName: "Ana", kind: "sale" }, // −$54.06 → net 1,174,994
+];
+const costRows: BreakdownRow[] = [
+  { date: "2026-11-12", reference: "#A1", concept: "Costo de Aro", amountCents: -300000, orderId: "o1", customerName: "Ana", kind: "cost" },
+  { date: "2026-11-20", reference: "#A2", concept: "Costo de Kit", amountCents: -201605, orderId: "o2", customerName: "Beatriz", kind: "cost" },
+];
+const expenseRows: BreakdownRow[] = [
+  { date: "2026-11-05", reference: "gasto_1", concept: "Envío paquetería", amountCents: -40000, kind: "expense" },
+  { date: "2026-11-18", reference: "gasto_2", concept: "Papel de empaque", amountCents: -59433, kind: "expense" },
+];
+
+afterEach(cleanup);
+
+describe("#864 — patrón único de desglose", () => {
+  it("todo el desglose reconcilia a centavo: ventas − costo = margen − gastos = resultado", () => {
+    expect(SALE).toBe(1174994);
+    expect(COST).toBe(501605);
+    expect(MARGIN).toBe(673389);
+    expect(EXPENSE).toBe(99433);
+    expect(RESULT).toBe(573956);
+    for (const rows of [salesRows, costRows, expenseRows]) {
+      expect(Number.isSafeInteger(rows.reduce((sum, row) => sum + row.amountCents, 0))).toBe(true);
+    }
+    expect(salesRows.reduce((s, r) => s + r.amountCents, 0)).toBe(SALE);
+    expect(costRows.reduce((s, r) => s + r.amountCents, 0)).toBe(-COST);
+    expect(expenseRows.reduce((s, r) => s + r.amountCents, 0)).toBe(-EXPENSE);
+    expect([...salesRows, ...costRows].reduce((s, r) => s + r.amountCents, 0)).toBe(MARGIN);
+    expect([...salesRows, ...costRows, ...expenseRows].reduce((s, r) => s + r.amountCents, 0)).toBe(RESULT);
+  });
+
+  it("un encabezado, buscador y pie idénticos en la hoja plana y en la compuesta por tipo", () => {
+    const { unmount } = render(
+      <BreakdownSheet open onClose={() => {}} title="¿De dónde salen estos $5,016.05?"
+        concept="Costo de los productos vendidos" period="noviembre 2026" rows={costRows} groupBy="customer" />,
+    );
+    expect(screen.getByText(/¿De dónde salen estos \$5,016\.05\?/)).toBeInTheDocument();
+    expect(screen.getByText("Costo de los productos vendidos · noviembre 2026 · hora Centro de México")).toBeInTheDocument();
+    expect(screen.getByLabelText("Buscar por folio, clienta o concepto")).toBeInTheDocument();
+    expect(screen.getByText("Suma del detalle").parentElement!.textContent).toContain("−$5,016.05");
+    const anSection = screen.getByRole("region", { name: "Ana" });
+    expect(within(anSection).getByRole("button", { name: "Ver pedido #A1" })).toBeInTheDocument();
+    unmount();
+
+    render(
+      <BreakdownSheet open onClose={() => {}} title="¿De dónde salen estas $5,739.56?"
+        concept="Resultado operativo (ventas − costo − gastos)" period="noviembre 2026"
+        rows={[...salesRows, ...costRows, ...expenseRows]} kindFilter groupBy="kind" />,
+    );
+    expect(screen.getByText(/¿De dónde salen estas \$5,739\.56\?/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Buscar por folio, clienta o concepto")).toBeInTheDocument();
+    expect(screen.getByText("Suma del detalle").parentElement!.textContent).toContain("$5,739.56");
+    // Composite groups by kind, each subtotal exact.
+    expect(within(screen.getByRole("region", { name: "Ventas" })).getByText("$11,749.94")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Costos" })).getByText("−$5,016.05")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Gastos" })).getByText("−$994.33")).toBeInTheDocument();
+  });
+
+  it("la búsqueda distingue el subtotal filtrado del total original y conserva el contexto", () => {
+    render(
+      <BreakdownSheet open onClose={() => {}} title="Detalle" concept="Gastos operativos del mes"
+        period="noviembre 2026" rows={expenseRows} rowNoun="gasto" rowNounPlural="gastos" />,
+    );
+    fireEvent.change(screen.getByLabelText(/Buscar por folio/), { target: { value: "envío" } });
+    expect(screen.getByText("Subtotal filtrado").parentElement!.textContent).toContain("−$400.00");
+    expect(screen.getByText("Suma del detalle").parentElement!.textContent).toContain("−$994.33");
+    expect(screen.getByText(/1 de 2 gastos mostrados/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Buscar por folio/), { target: { value: "zzz" } });
+    expect(screen.getByText("Sin gastos con esos criterios.")).toBeInTheDocument();
+    expect(screen.getByText("Subtotal filtrado").parentElement!.textContent).toContain("$0.00"); // empty ≠ unknown: 0 of THESE filters
+    expect(screen.getByText("Suma del detalle").parentElement!.textContent).toContain("−$994.33"); // the figure never became 0
+  });
+
+  it("conserva filas de $0 como evidencia y muestra los excluidos con su causa", () => {
+    render(
+      <BreakdownSheet open onClose={() => {}} title="Detalle" concept="Dinero recibido durante el mes"
+        period="noviembre 2026"
+        rows={[...salesRows, { date: "2026-11-02", reference: "#Z9", concept: "Cobro cancelado", amountCents: 0, kind: "collection" }]}
+        excluded={[{ reference: "cobro_sin_fecha", amountCents: 15000, cause: "sin periodo confirmado" }]} />,
+    );
+    expect(screen.getByText("#Z9")).toBeInTheDocument(); // a $0 row stays visible evidence
+    expect(screen.getByText("Fuera del total")).toBeInTheDocument();
+    expect(screen.getByText(/cobro_sin_fecha/).textContent).toContain("$150.00");
+    expect(screen.getByText(/cobro_sin_fecha/).textContent).toContain("sin periodo confirmado");
+    expect(screen.getByText(/5 movimientos incluidos · 1 por verificar — cuadra con la cifra del panel/)).toBeInTheDocument();
+  });
+});
