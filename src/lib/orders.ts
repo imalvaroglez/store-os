@@ -436,6 +436,7 @@ export function migrateOrder(rawOrder: unknown, now = new Date().toISOString()):
     ...(typeof raw.promisedDate === "string" && raw.promisedDate ? { promisedDate: raw.promisedDate } : {}),
     ...(typeof raw.notes === "string" && raw.notes ? { notes: raw.notes } : {}),
     ...(migratedInstallments(raw.installments) ? { installments: migratedInstallments(raw.installments) } : {}),
+    ...(raw.reservationRelease ? { reservationRelease: raw.reservationRelease as Order["reservationRelease"] } : {}),
     ...(typeof raw.installmentsReservedAt === "string" && raw.installmentsReservedAt
       ? { installmentsReservedAt: raw.installmentsReservedAt }
       : {}),

@@ -1025,7 +1025,7 @@ service cloud.firestore {
       allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
       allow list: if canOperateStore(resource.data.storeId);
       allow create: if canOperateStore(request.resource.data.storeId)
-        && !request.resource.data.keys().hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision', 'depositCorrections', 'deliveries', 'convertedToPointId', 'incidents', 'incidentEvents'])
+        && !request.resource.data.keys().hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision', 'depositCorrections', 'deliveries', 'convertedToPointId', 'incidents', 'incidentEvents', 'reservationRelease', 'installmentsReservedAt'])
         // #380 (revisión r2, CRÍTICO): a fabricated create must not arrive
         // with credit either — cancellation would launder it into real,
         // spendable saldo a favor. Same deny-list discipline as money.
@@ -1059,7 +1059,10 @@ service cloud.firestore {
         // denied. Verbatim carries (unchanged keys) keep ordinary saves
         // working.
         && !request.resource.data.diff(resource.data).affectedKeys()
-          .hasAny(['folioPrefix', 'folioSeq'])
+          .hasAny(['folioPrefix', 'folioSeq', 'reservationRelease'])
+        && (!('reservationRelease' in resource.data)
+            || !request.resource.data.diff(resource.data).affectedKeys()
+                .hasAny(['orderStatus', 'status', 'items', 'deliveries']))
         && validOrderClientUpdate(id, resource.data, request.resource.data);
       // Preserve the parent of immutable money evidence, including net-zero
       // corrections, any stock still held by an installment reservation, and
