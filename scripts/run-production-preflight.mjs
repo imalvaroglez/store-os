@@ -121,9 +121,11 @@ async function main() {
   const actorAccessToken = await getFirebaseDeployAccessToken(process.env.FIREBASE_TOKEN);
   const inventory = await listFunctionsV2(PROJECT, actorAccessToken);
   const projectNumber = readJson(["gcloud", "projects", "describe", PROJECT, "--format=json"]).projectNumber;
-  const defaultBuildIdentity = readJson(["gcloud", "builds", "get-default-service-account", "--project", PROJECT, "--format=json"]);
-  const buildServiceAccount = defaultBuildIdentity?.serviceAccount?.split("/").at(-1);
-  if (!buildServiceAccount) throw new Error("build-service-account-unavailable");
+  // #683 (PO, opción B): `gcloud builds get-default-service-account` needs a
+  // permission the preflight identity does not carry; the default Cloud Build
+  // service account is deterministic — {projectNumber}@cloudbuild.
+  const buildServiceAccount = `${projectNumber}@cloudbuild.gserviceaccount.com`;
+  if (!/@cloudbuild\.gserviceaccount\.com$/.test(buildServiceAccount)) throw new Error("build-service-account-unavailable");
   const serviceAccounts = getDeploymentServiceAccounts({
     project: PROJECT, projectNumber, callables: CONTRACT.callables, inventory, buildServiceAccount,
   });
