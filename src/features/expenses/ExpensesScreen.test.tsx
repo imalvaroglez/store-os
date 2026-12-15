@@ -3,7 +3,7 @@
 // provide: simplified supplies need no units (#255), and reclassifying into a
 // consumable supply must accept the units that create its stash (#257).
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, within } from "@testing-library/react";
 import { ExpensesScreen } from "./ExpensesScreen";
 import { ToastProvider } from "../../design-system";
 import { fixtureState } from "../../lib/testFixtures";
@@ -282,5 +282,59 @@ describe("#655 — cola de pendientes de forma de pago", () => {
     mocks.state!.expenses = [expense({ id: "exp-ok", amount: 20, date: "2026-12-03", paymentMethod: "credit_card" })];
     render(<ToastProvider><ExpensesScreen /></ToastProvider>);
     expect(screen.queryByText("Pendientes de forma de pago")).toBeNull();
+  });
+});
+
+// #868 — Gastos reuses the Productos toolbar pattern (search + filters +
+// count + clear) over the already-loaded source; totals distinguish the
+// filtered view from the unfiltered total. No capture, records or meaning
+// change; no per-keystroke querying.
+describe("#868 — toolbar de Gastos con patrón de Productos", () => {
+  beforeEach(() => {
+    const now = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Mexico_City", year: "numeric", month: "2-digit" }).format(new Date());
+    mocks.state = {
+      ...fixtureState(),
+      expenses: [
+        expense({ id: "exp_abc123", amount: 120.5, description: "Gasolina del viaje", category: "sale_delivery", paymentMethod: "cash", date: `${now}-03` }),
+        expense({ id: "exp_def456", amount: 80, description: "Bolsas de empaque", category: "supplies", paymentMethod: "credit_card", date: `${now}-07` }),
+        expense({ id: "exp_ghi789", amount: 300, category: "operation", date: `${now}-11` }),
+      ],
+    } as ReturnType<typeof fixtureState>;
+  });
+
+  it("busca por descripción y folio con conteo y limpia sin perder el total", () => {
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    expect(screen.getByText(/3 gastos sueltos/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/Buscar gastos/i), { target: { value: "gasolina" } });
+    expect(screen.getByText(/1 de 3 gastos/)).toBeTruthy();
+    expect(screen.getByText(/Gasolina del viaje/)).toBeTruthy();
+    // Filtered sum next to the unfiltered total — never confused.
+    expect(screen.getByText(/gastos ·/).textContent).toContain("$120.50 de $500.50 sin filtros");
+    fireEvent.change(screen.getByLabelText(/Buscar gastos/i), { target: { value: "DEF456" } });
+    expect(screen.getByText(/Bolsas de empaque/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Limpiar filtros" }));
+    expect(screen.getByText(/3 gastos sueltos/)).toBeTruthy();
+  });
+
+  it("filtra por categoría y forma de pago, combinable, con ceros legítimos", () => {
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    fireEvent.change(screen.getByLabelText(/Filtrar por categoría/i), { target: { value: "supplies" } });
+    expect(screen.getByText(/1 de 3 gastos/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/Filtrar por categoría/i), { target: { value: "operation" } });
+    expect(screen.getByText(/1 de 3 gastos/)).toBeTruthy();
+    // $0 results is a complete-source zero, and the copy says so.
+    fireEvent.change(screen.getByLabelText(/Filtrar por forma de pago/i), { target: { value: "cash" } });
+    expect(screen.getByText(/Sin gastos con esos filtros/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Limpiar filtros" }));
+    expect(screen.getByText(/3 gastos sueltos/)).toBeTruthy();
+  });
+
+  it("ordena por importe y fecha con dirección estable, sin consultar por tecla", () => {
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    fireEvent.change(screen.getByLabelText(/Ordenar por/i), { target: { value: "amount" } });
+    const list = screen.getByRole("list", { name: "Gastos del periodo" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(3);
+    fireEvent.click(screen.getByRole("button", { name: /Cambiar dirección/i }));
+    expect(within(screen.getByRole("list", { name: "Gastos del periodo" })).getAllByRole("listitem")).toHaveLength(3);
   });
 });

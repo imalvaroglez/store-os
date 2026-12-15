@@ -44,6 +44,7 @@ import {
   supplyAverageUnitCostCents,
 } from "../../lib/expenses";
 import { pendingMethodQueue, type PendingMethodRow } from "../../lib/financialMethodQueue";
+import { useListRestore } from "../../lib/listRestore";
 
 export function ExpensesScreen() {
   const { state, activeStore, saveExpense } = useStore();
@@ -66,6 +67,37 @@ export function ExpensesScreen() {
     () => state.expenses.filter((expense) => expense.storeId === activeStore?.id).sort((a, b) => b.date.localeCompare(a.date)),
     [state.expenses, activeStore?.id]
   );
+
+  // #868: the Productos toolbar pattern over the ALREADY-loaded source —
+  // search + filters + count + clear, session-scoped context via
+  // useListRestore. Nothing here re-queries per keystroke; totals distinguish
+  // the filtered view from the unfiltered total (never from the period's).
+  type ExpenseToolbarFilters = { search: string; category: string; method: string; sort: "date" | "amount"; desc: boolean };
+  const { filters, setFilters } = useListRestore<ExpenseToolbarFilters>(`expenses:${activeStore?.id ?? ""}`, {
+    search: "", category: "", method: "", sort: "date", desc: true,
+  });
+  const setFilter = <K extends keyof typeof filters>(key: K, value: (typeof filters)[K]) =>
+    setFilters((prev) => ({ ...prev, [key]: value }));
+  const filterActive = !!filters.search.trim() || !!filters.category || !!filters.method;
+  const filteredExpenses = useMemo(() => {
+    const needle = filters.search.trim().toLowerCase();
+    const rows = expenses.filter((expense) => {
+      if (filters.category && expense.category !== filters.category) return false;
+      if (filters.method && (expense.paymentMethod ?? "") !== filters.method) return false;
+      if (!needle) return true;
+      const folio = `#${expense.id.replace(/^exp(?:ense)?_/, "").slice(0, 6).toUpperCase()}`;
+      const haystack = `${expense.description ?? ""} ${LOOSE_EXPENSE_CATEGORY_LABEL[expense.category] ?? ""} ${expense.paymentMethod ? PURCHASE_PAYMENT_METHOD_LABEL[expense.paymentMethod] ?? "" : ""} ${folio} ${expense.date}`.toLowerCase();
+      return haystack.includes(needle);
+    });
+    const direction = filters.desc ? -1 : 1;
+    return rows.sort((a, b) => filters.sort === "amount"
+      ? direction * (a.amount - b.amount)
+      : direction * a.date.localeCompare(b.date) || direction * a.id.localeCompare(b.id));
+  }, [expenses, filters]);
+  const sumCents = (rows: typeof expenses) => Math.round(rows.reduce((total, expense) => total + expense.amount * 100, 0));
+  const filteredSumCents = sumCents(filteredExpenses);
+  const totalSumCents = sumCents(expenses);
+  const money = (cents: number) => `$${(cents / 100).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
   // #655: tickets/expenses captured without a payment method are a PENDING
   // state — derived from synced data, no extra reads. The queue shows the
@@ -214,18 +246,82 @@ export function ExpensesScreen() {
       {methodQueue.rows.length > 0 ? (
         <PendingMethodQueueCard rows={methodQueue.rows} totalCents={methodQueue.totalCents} onClassifyExpense={(expense) => openEdit(expense)} />
       ) : null}
+      {expenses.length > 0 && (
+        <div className="mb-5 space-y-2">
+          <TextField
+            label="Buscar gastos"
+            type="search"
+            value={filters.search}
+            onChange={(event) => setFilter("search", event.target.value)}
+            placeholder="Concepto, descripción o folio"
+            autoComplete="off"
+          />
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="w-[calc(50%-0.25rem)] min-w-36 sm:w-48 sm:min-w-0 sm:flex-1">
+              <SelectField
+                label="Filtrar por categoría"
+                value={filters.category}
+                onChange={(value) => setFilter("category", value)}
+                options={[{ value: "", label: "Todas" }, ...(Object.keys(LOOSE_EXPENSE_CATEGORY_LABEL) as LooseExpenseCategory[]).map((value) => ({ value, label: LOOSE_EXPENSE_CATEGORY_LABEL[value] }))]}
+              />
+            </div>
+            <div className="w-[calc(50%-0.25rem)] min-w-36 sm:w-48 sm:min-w-0 sm:flex-1">
+              <SelectField
+                label="Filtrar por forma de pago"
+                value={filters.method}
+                onChange={(value) => setFilter("method", value)}
+                options={[{ value: "", label: "Todas" }, { value: "__none", label: "Sin clasificar" }, ...PAYMENT_METHOD_OPTIONS.map((option) => ({ value: option.value, label: option.label }))]}
+              />
+            </div>
+            <div className="w-[calc(50%-0.25rem)] min-w-36 sm:w-48 sm:min-w-0 sm:flex-1">
+              <SelectField
+                label="Ordenar por"
+                value={filters.sort}
+                onChange={(value) => setFilter("sort", value)}
+                options={[{ value: "date", label: "Fecha" }, { value: "amount", label: "Importe" }]}
+              />
+            </div>
+            <Button
+              variant="secondary" size="sm"
+              aria-pressed={filters.desc}
+              aria-label={`Orden: ${filters.desc ? "descendente" : "ascendente"}. Cambiar dirección`}
+              onClick={() => setFilters((prev) => ({ ...prev, desc: !prev.desc }))}
+            >
+              {filters.desc ? "Descendente" : "Ascendente"}
+            </Button>
+            {filterActive && (
+              <Button variant="ghost" size="sm" aria-label="Limpiar filtros" onClick={() => setFilters({ ...filters, search: "", category: "", method: "" })}>
+                Limpiar
+              </Button>
+            )}
+          </div>
+          {filterActive && (
+            <p className="text-sm text-on-surface-soft" aria-live="polite">
+              {filteredExpenses.length} de {expenses.length} gastos · {money(filteredSumCents)} de {money(totalSumCents)} sin filtros
+            </p>
+          )}
+        </div>
+      )}
       {expenses.length === 0 ? (
         <EmptyState
           title="Sin gastos sueltos"
           subtitle="Registra un desembolso real aunque aún no sepas a qué compra o pedido corresponde: lo clasificas y lo asignas después."
           icon={<div className="text-6xl">💸</div>}
         />
+      ) : filterActive && filteredExpenses.length === 0 ? (
+        <EmptyState
+          title="Sin gastos con esos filtros"
+          subtitle="Prueba otra palabra o cambia los filtros."
+          icon={<div className="text-6xl">🔍</div>}
+        />
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3">
-          {expenses.map((expense) => (
-            <ExpenseCard key={expense.id} expense={expense} purchases={state.purchases} orders={state.orders} onEdit={openEdit} />
+        <ul aria-label="Gastos del periodo" className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3 list-none! m-0! p-0!">
+          {filteredExpenses.map((expense) => (
+            <li key={expense.id}>
+              <ExpenseCard expense={expense} purchases={state.purchases} orders={state.orders} onEdit={openEdit} />
+            </li>
           ))}
-        </div>
+        </ul>
       )}
 
       <Sheet open={open} onClose={() => setOpen(false)} title={editing ? "Editar gasto" : "Agregar gasto"}>
