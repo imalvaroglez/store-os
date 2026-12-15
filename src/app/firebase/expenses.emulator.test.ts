@@ -111,6 +111,101 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("loose expense transaction
     ).rejects.toThrow(/disponibles/i);
   });
 
+// #840 B6 (devolución Testing 13-dic): a cross-store consumption attempt is
+// rejected inside the transaction and writes NOTHING — store isolation is a
+// proven unreachable outcome, not an assumed one.
+it("#840 B6: consumeSupplyTx nunca cruza tiendas y no escribe nada al intentarlo", async () => {
+  await setDoc(doc(holder.db, "expenses/exp2-xstore"), {
+    ...expense("exp2-xstore", { amount: 15, category: "supplies", description: "Bolsas ajenas" }),
+    id: "exp2-xstore",
+    supply: { quantityInitial: 100, consumptions: [] },
+  });
+  await expect(consumeSupplyTx({
+    expenseId: "exp2-xstore", storeId: "foreign-store",
+    consumption: { id: "con-xstore", at: "2026-11-06T12:00:00Z", by: "exp2-user", quantity: 1 },
+  })).rejects.toThrow(/otra tienda/i);
+  const stash = (await getDoc(doc(holder.db, "expenses/exp2-xstore"))).data()!;
+  expect(stash.supply.consumptions).toHaveLength(0);
+});
+
+// #840 B4 (devolución Testing 13-dic): a cancelled order never admits a
+// physical consumption — rejected inside the transaction, nothing written.
+it("#840 B4: un pedido cancelado rechaza el consumo de empaques sin escribir nada", async () => {
+  await setDoc(doc(holder.db, "expenses/exp2-cancel"), {
+    ...expense("exp2-cancel", { amount: 15, category: "supplies", description: "Bolsas cancel" }),
+    id: "exp2-cancel",
+    supply: { quantityInitial: 100, consumptions: [] },
+  });
+  await setDoc(doc(holder.db, "orders/exp2-cancelled"), {
+    id: "exp2-cancelled", storeId: "exp2-store", orderStatus: "cancelled",
+    items: [], createdAt: "2026-11-01T00:00:00Z", updatedAt: "2026-11-01T00:00:00Z",
+  });
+  await expect(consumeSupplyTx({
+    expenseId: "exp2-cancel", storeId: "exp2-store",
+    consumption: { id: "con-cancel", at: "2026-11-06T12:00:00Z", by: "exp2-user", quantity: 1, orderId: "exp2-cancelled" },
+  })).rejects.toThrow(/cancelado|confirmado/i);
+  const stash = (await getDoc(doc(holder.db, "expenses/exp2-cancel"))).data()!;
+  expect(stash.supply.consumptions).toHaveLength(0);
+  const order = (await getDoc(doc(holder.db, "orders/exp2-cancelled"))).data()!;
+  expect(order.saleExpenses ?? []).toHaveLength(0);
+});
+
+// #840 N1 (devolución 13-dic): a lot whose charge-relevant cost cannot be
+// verified (negative amount / unreadable quantityInitial) is rejected INSIDE
+// the transaction — a $0.00 Math.max charge is unreachable, nothing written.
+it("#840 N1: un lote con costo ilegible rechaza el consumo sin escribir — cargo $0.00 inalcanzable", async () => {
+  for (const [id, amount, qty] of [["exp2-neg", -15, 100], ["exp2-nan", Number.NaN, 100], ["exp2-badqty", 15, 0]] as const) {
+    await setDoc(doc(holder.db, `expenses/${id}`), {
+      ...expense(id, { amount, category: "supplies", description: "Lote ilegible" }),
+      id,
+      supply: { quantityInitial: qty, consumptions: [] },
+    });
+    await expect(consumeSupplyTx({
+      expenseId: id, storeId: "exp2-store",
+      consumption: { id: `con-${id}`, at: "2026-11-06T12:00:00Z", by: "exp2-user", quantity: 1, orderId: "exp2-order" },
+    })).rejects.toThrow(/no es verificable/i);
+    const stash = (await getDoc(doc(holder.db, `expenses/${id}`))).data()!;
+    expect(stash.supply.consumptions).toHaveLength(0);
+  }
+  // The shared exp2-order keeps earlier tests' evidence; assert that NONE of
+  // THIS test's rejected consumptions produced a supply charge.
+  const order = (await getDoc(doc(holder.db, "orders/exp2-order"))).data()!;
+  const supCharges = (order.saleExpenses ?? []).filter((charge: { supplyConsumptionId?: string }) =>
+    charge.supplyConsumptionId);
+  expect(supCharges.every((charge: { supplyConsumptionId: string }) => !charge.supplyConsumptionId.startsWith("con-exp2-n"))).toBe(true);
+  expect(supCharges.every((charge: { id: string }) => !charge.id.startsWith("sup_con-exp2-n"))).toBe(true);
+});
+
+// #840 N2 (devolución 13-dic): only confirmed|preparing|ready admits a
+// physical consumption — asked/quoted/delivered reject in-transaction with
+// zero writes, including the legacy `status` field inheritance.
+it("#840 N2: pedidos asked/quoted/delivered y status heredado rechazan el consumo sin escribir nada", async () => {
+  await setDoc(doc(holder.db, "expenses/exp2-n2"), {
+    ...expense("exp2-n2", { amount: 15, category: "supplies", description: "Bolsas N2" }),
+    id: "exp2-n2",
+    supply: { quantityInitial: 100, consumptions: [] },
+  });
+  for (const [orderId, orderDoc] of [
+    ["exp2-asked", { orderStatus: "asked" }],
+    ["exp2-quoted", { orderStatus: "quoted" }],
+    ["exp2-delivered", { orderStatus: "delivered" }],
+    ["exp2-legacy", { status: "asked" }],
+  ] as const) {
+    await setDoc(doc(holder.db, `orders/${orderId}`), {
+      id: orderId, storeId: "exp2-store", items: [], createdAt: "2026-11-01T00:00:00Z", updatedAt: "2026-11-01T00:00:00Z",
+      ...orderDoc,
+    });
+    await expect(consumeSupplyTx({
+      expenseId: "exp2-n2", storeId: "exp2-store",
+      consumption: { id: `con-${orderId}`, at: "2026-11-06T12:00:00Z", by: "exp2-user", quantity: 1, orderId },
+    })).rejects.toThrow(/confirmado/i);
+    const order = (await getDoc(doc(holder.db, `orders/${orderId}`))).data()!;
+    expect(order.saleExpenses ?? []).toHaveLength(0);
+  }
+  const stash = (await getDoc(doc(holder.db, "expenses/exp2-n2"))).data()!;
+  expect(stash.supply.consumptions).toHaveLength(0);
+});
+
   it("#427: a preparation retry with the SAME stable id never double-charges and materialId persists", async () => {
     await setDoc(doc(holder.db, "expenses/exp2-prep"), {
       ...expense("exp2-prep", { amount: 15, category: "supplies", description: "Bolsas prep" }),
@@ -239,6 +334,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#279 — clasificación d
       updateDoc(doc(holder.db, "purchases/cls-received"), { totalConfirmed: 99, paymentMethod: "cash", updatedAt: "2026-11-07T10:01:00Z" })
     ).rejects.toThrow(/PERMISSION/i);
   });
+
+
 });
 
 describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("declassify payment method persists (#279 r2 M1)", () => {

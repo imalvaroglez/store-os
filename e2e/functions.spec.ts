@@ -1,4 +1,4 @@
-import { test, expect } from "@playwright/test";
+import { test, expect } from "./guarded-test";
 // All tests carry the @functions tag: the script runs them in a SEPARATE
 // emulator session (see scripts/e2e-firebase.sh) so the Functions emulator
 // never contends with the photo/preview e2e on CI runners.
@@ -401,11 +401,14 @@ test("@functions #601 corrige físicamente tras cierre y deja ajuste financiero 
   const cut = await registerCut3(auth.token, storeId, pointId, "i583sealed");
   // Cierre autorizado del mes efectivo (owner siembra el periodo).
   const revision = await readDoc(`adminStores/${storeId}/pointCloseRevisions/2026-11`, auth.token);
-  await writeEmulatorDoc("closes", "close583", {
-    id: "close583", storeId, period: "2026-11", createdBy: auth.uid, pointRevision: revision.revision,
+  // #841: the close seed follows the finishedClosePeriod contract — canonical
+  // id (storeId__period__vN), integer version, past period.
+  const closeId583 = `${storeId}__2026-11__v1`;
+  await writeEmulatorDoc("closes", closeId583, {
+    id: closeId583, storeId, period: "2026-11", version: 1, createdBy: auth.uid, pointRevision: revision.revision,
   });
 
-  const closeBefore = await readDoc("closes/close583", auth.token);
+  const closeBefore = await readDoc(`closes/${closeId583}`, auth.token);
   const res = await callCut("correctPointCut", {
     storeId,
     pointId,
@@ -418,7 +421,7 @@ test("@functions #601 corrige físicamente tras cierre y deja ajuste financiero 
   expect(res.ok, await res.clone().text()).toBe(true);
   const result = (await res.json()).result;
   expect(result).toMatchObject({ corrected: true, financialAdjustmentPending: true });
-  const closeAfter = await readDoc("closes/close583", auth.token);
+  const closeAfter = await readDoc(`closes/${closeId583}`, auth.token);
   expect(closeAfter).toEqual(closeBefore);
   const correction = await readDoc(`pointOperations/${result.adjustmentId}`, auth.token);
   expect(correction.financialAdjustment).toMatchObject({ sourcePeriod: "2026-11", status: "pending" });
@@ -433,8 +436,9 @@ test("@functions #601 carrera cierre/corrección conserva el cierre y registra l
   const cut = await registerCut3(auth.token, storeId, pointId, "s594_close_race_cut");
   const version = await readDoc(`adminStores/${storeId}/pointCloseRevisions/2026-11`, auth.token);
   const [close, corrected] = await Promise.allSettled([
-    writeEmulatorDoc("closes", "close594race", {
-      id: "close594race", storeId, period: "2026-11", createdBy: auth.uid, pointRevision: version.revision,
+    // #841: canonical id + integer version, same finishedClosePeriod contract.
+    writeEmulatorDoc("closes", `${storeId}__2026-11__v1`, {
+      id: `${storeId}__2026-11__v1`, storeId, period: "2026-11", version: 1, createdBy: auth.uid, pointRevision: version.revision,
     }),
     callCut("correctPointCut", {
       storeId, pointId, corteId: cut.corteId, intentId: "s594_close_race_correction",
@@ -448,7 +452,7 @@ test("@functions #601 carrera cierre/corrección conserva el cierre y registra l
   expect(result).toMatchObject({ corrected: true, financialAdjustmentPending: true });
   expect(close.status).toBe("fulfilled");
   expect(await consumedQtyOf(result.corteId, auth.token)).toBe(2);
-  const closeDoc = await readDoc("closes/close594race", auth.token);
+  const closeDoc = await readDoc(`closes/${storeId}__2026-11__v1`, auth.token);
   expect(closeDoc.pointRevision).toBe(version.revision);
   const correction = await readDoc(`pointOperations/${result.adjustmentId}`, auth.token);
   expect(correction.financialAdjustment).toMatchObject({ status: "pending", sourcePeriod: "2026-11" });

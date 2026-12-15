@@ -191,7 +191,11 @@ jobs:
           sudo apt-get update && sudo apt-get install -y age trash-cli
           npm run test:backup:emulator
       - name: Firestore rules tests (emulator)
-        run: npm run test:rules
+        run: |
+          # Keep the diagnostic switch test-only and local to the Functions emulator.
+          printf 'STORE_OS_DIAGNOSTICS_ENABLED=true\n' > functions/.env.store-os-dev
+          trap 'rm -f functions/.env.store-os-dev' EXIT
+          npm run test:rules
       - name: E2E with Firebase Emulator
         env:
           # The dev server still needs a complete Firebase config to initialize
@@ -466,6 +470,11 @@ jobs:
             P=store-os-f7cf8
           fi
           echo "── deploying functions → $P"
+          # #786: the CLI demands an explicit value for new params even with a
+          # default (--non-interactive). Same pattern as the rules-tests step:
+          # dev keeps diagnostics ON, production stays OFF (fail-safe).
+          printf 'STORE_OS_DIAGNOSTICS_ENABLED=%s\n' "$([ "$P" = "store-os-f7cf8" ] && echo false || echo true)" > "functions/.env.$P"
+          trap 'rm -f "functions/.env.$P"' EXIT
           # The trailing flag auto-accepts the artifact cleanup policy setup:
           # without it the deploy SUCCEEDS but the step exits 1 on policy
           # (release window 2026-11-17: two failed production dispatches) —
@@ -479,7 +488,7 @@ jobs:
           # both lists. A bare deploy could delete it with --force.
           # Every callable the client trusts must be listed here AND in the
           # verification loop below: #583 shipped correctPointCut in neither.
-          firebase deploy --only functions:applyCredit,functions:releaseCredit,functions:convertOrderToFirstSurtido,functions:savePointIdentity,functions:authorizeProfitDistribution,functions:stockPointFromWarehouse,functions:withdrawFromPoint,functions:registerPointCut,functions:registerPointCutPayment,functions:annulPointCut,functions:correctPointCut,functions:deliverPointExhibitors,functions:confirmPointExhibitorCost,functions:withdrawPointExhibitors,functions:managePointOperationIntent,functions:refundPointCutCredit,functions:applyPointCutCredit,functions:applyPendingPointCutAdjustment \
+          firebase deploy --only functions:applyCredit,functions:releaseCredit,functions:refundCancelledOrder,functions:convertOrderToFirstSurtido,functions:savePointIdentity,functions:authorizeProfitDistribution,functions:stockPointFromWarehouse,functions:withdrawFromPoint,functions:correctPointStocking,functions:registerPointCut,functions:registerPointCutPayment,functions:annulPointCut,functions:correctPointCut,functions:deliverPointExhibitors,functions:confirmPointExhibitorCost,functions:withdrawPointExhibitors,functions:applyOrderIncidentFinancialEvent,functions:ensureOrderIncidentCommitmentSnapshot,functions:releaseIncidentCreditReservation,functions:managePointOperationIntent,functions:refundPointCutCredit,functions:applyPointCutCredit,functions:applyPendingPointCutAdjustment,functions:configurePoint \
             --token "$FIREBASE_TOKEN" --non-interactive --force --project "$P"
       - name: Verify the trusted callables answer before rules harden
         # An onCall endpoint that EXISTS rejects a session-less probe with a
@@ -492,7 +501,7 @@ jobs:
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.release_production }}" = "true" ]; then
             P=store-os-f7cf8
           fi
-          for fn in applyCredit releaseCredit convertOrderToFirstSurtido savePointIdentity authorizeProfitDistribution stockPointFromWarehouse withdrawFromPoint registerPointCut registerPointCutPayment annulPointCut correctPointCut deliverPointExhibitors confirmPointExhibitorCost withdrawPointExhibitors managePointOperationIntent refundPointCutCredit applyPointCutCredit applyPendingPointCutAdjustment; do
+          for fn in applyCredit releaseCredit refundCancelledOrder convertOrderToFirstSurtido savePointIdentity authorizeProfitDistribution stockPointFromWarehouse withdrawFromPoint correctPointStocking registerPointCut registerPointCutPayment annulPointCut correctPointCut deliverPointExhibitors confirmPointExhibitorCost withdrawPointExhibitors applyOrderIncidentFinancialEvent ensureOrderIncidentCommitmentSnapshot releaseIncidentCreditReservation managePointOperationIntent refundPointCutCredit applyPointCutCredit applyPendingPointCutAdjustment configurePoint; do
             URL="https://us-east1-${P}.cloudfunctions.net/${fn}"
             CODE="$(curl -s -o /tmp/fn-body -w '%{http_code}' -X POST "$URL" \
               -H 'Content-Type: application/json' -d '{}')"

@@ -3,7 +3,7 @@ import { Button, Dialog, useToast } from "../../design-system";
 import { useStore } from "../../app/StoreProvider";
 import { CONVERTED_ORDER_MESSAGE, ConvertedOrderError, StaleOrderError } from "../../app/firebase/firestoreData";
 import { orderLineLabel } from "./orderTicket";
-import { effectiveOrderStatus, orderItems, orderReference, orderTotals } from "../../lib/orders";
+import { effectiveOrderStatus, orderFolioLabel, orderItems, orderTotals } from "../../lib/orders";
 import { ORDER_STATUS_LABELS, advancedMessage, advanceOrder } from "./orderStatus";
 import type { Order } from "../../types";
 
@@ -12,7 +12,7 @@ import type { Order } from "../../types";
 // pieces and clienta, the exact step (Confirmado → Preparando) — and on
 // confirm the CURRENT state decides, never a second advance.
 
-type Props = { order: Order | null; onClose: () => void; onConverted?: (pointId: string) => void };
+type Props = { order: Order | null; onClose: () => void; onPrepared?: () => void; onConverted?: (pointId: string) => void };
 
 // A repeated tap — the one that opened the dialog, or a nervous second one —
 // lands wherever the dialog has just appeared, sometimes on «Preparar pedido»
@@ -34,13 +34,13 @@ export function confirmArmMs(): number {
   return Math.max(ARM_FLOOR_MS, themeMotionMs());
 }
 
-export function PrepareOrderDialog({ order, onClose, onConverted }: Props) {
+export function PrepareOrderDialog({ order, onClose, onConverted, onPrepared }: Props) {
   if (!order) return null;
   // Mounted per opening: its mount starts the settling timer below.
-  return <PrepareConfirmation order={order} onClose={onClose} onConverted={onConverted} />;
+  return <PrepareConfirmation onPrepared={onPrepared} order={order} onClose={onClose} onConverted={onConverted} />;
 }
 
-function PrepareConfirmation({ order, onClose, onConverted }: { order: Order; onClose: () => void; onConverted?: (pointId: string) => void }) {
+function PrepareConfirmation({ order, onClose, onConverted, onPrepared }: { order: Order; onClose: () => void; onPrepared?: () => void; onConverted?: (pointId: string) => void }) {
   const { state, upsertOrder } = useStore();
   const toast = useToast();
   const [armed, setArmed] = useState(false);
@@ -68,7 +68,7 @@ function PrepareConfirmation({ order, onClose, onConverted }: { order: Order; on
     if (!advanced) return;
     onClose();
     upsertOrder(advanced)
-      .then(() => toast.success(advancedMessage(advanced)))
+      .then(() => { toast.success(advancedMessage(advanced)); onPrepared?.(); })
       .catch((error: unknown) => {
         const convertedPointId = error instanceof StaleOrderError ? error.current?.convertedToPointId : undefined;
         if (error instanceof ConvertedOrderError || convertedPointId) {
@@ -89,19 +89,19 @@ function PrepareConfirmation({ order, onClose, onConverted }: { order: Order; on
       footer={
         <>
           <Button size="sm" variant="secondary" onClick={onClose}>Cancelar</Button>
-          <Button size="sm" disabled={!armed} onClick={confirm}>Preparar pedido</Button>
+          <Button size="sm" disabled={!armed} onClick={confirm}>{onPrepared ? "Iniciar preparación" : "Preparar pedido"}</Button>
         </>
       }
     >
       <p className="text-sm font-semibold text-ink">
-        #{orderReference(order.id)} · {order.customerName || customer?.name || "Sin cliente"}
+        #{orderFolioLabel(order)} · {order.customerName || customer?.name || "Sin cliente"}
       </p>
       <p className="text-sm text-on-surface mt-1">
         {preview || "Sin productos"}{items.length > 2 ? ` y ${items.length - 2} más` : ""} ·{" "}
         {pieces} {pieces === 1 ? "pieza" : "piezas"}
       </p>
       <p className="text-sm text-on-surface-soft mt-2">
-        El pedido pasará de Confirmado a Preparando. Ningún otro pedido cambia y puedes cancelar sin dejar rastro.
+        {onPrepared ? "Pasará a Preparando sin descontar materiales. Después revisa los empaques y confirma solo lo que usaste." : "El pedido pasará de Confirmado a Preparando. Ningún otro pedido cambia y puedes cancelar sin dejar rastro."}
       </p>
     </Dialog>
   );

@@ -11,15 +11,81 @@ import {
   useToast,
 } from "../../design-system";
 import { todayIso } from "../../lib/dates";
-import { effectiveOrderStatus, orderReference } from "../../lib/orders";
+import { isValidInheritedDepositDate, paymentOperationErrorMessage, todayIsoMexicoCity } from "./payments";
+import { effectiveOrderStatus, orderFolioLabel, orderFolioLabelById } from "../../lib/orders";
 import { uid } from "../../lib/ids";
 import { formatMoneyExact, moneyToCents, parseAmount, sanitizeMoneyInput } from "../../lib/money";
 import { navigate } from "../../lib/router";
+import { incidentsRefundCommittedCents } from "../../lib/orderMoney";
 import type { Order, OrderPayment } from "../../types";
+import { PAYMENT_METHOD_LABELS, cancelledRefundView, maxAdjustmentSubtractCents, paymentSummary, signedAmountCents } from "./payments";
 import { CONVERTED_ORDER_MESSAGE, ConvertedOrderError, StaleOrderError } from "../../app/firebase/firestoreData";
-import { PAYMENT_METHOD_LABELS, maxAdjustmentSubtractCents, paymentSummary, signedAmountCents } from "./payments";
 import { PriorDebtsPanel } from "./PriorDebtsPanel";
 import { INSTALLMENT_FREQUENCY_LABELS, installmentPlanView } from "./installments";
+
+import { releaseCancelledReservation } from "../../app/firebase/cancelledRefund";
+import { committedBreakdownForProduct } from "../../lib/inventory";
+import { republishStockSignals } from "../../app/firebase/firestoreData";
+
+function ReservationRelease({ order, onClose }: { order: Order; onClose: () => void }) {
+  const { state, retryStateLoad } = useStore();
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const [review, setReview] = useState("");
+  const store = state.stores.find(s => s.id === order.storeId);
+  const ids = [...new Set(order.items.map(item => item.productId).filter((id): id is string => !!id))];
+  const lines = ids.flatMap(productId => {
+    const product = state.products.find(p => p.id === productId && p.storeId === order.storeId);
+    return committedBreakdownForProduct([order], order.storeId, productId).rows.flatMap(row => row.lines.map(line => {
+      const variant = product?.variants?.find(v => v.id === line.variantId);
+      const size = variant?.sizes?.find(s => s.id === line.variantSizeId);
+      const before = (line.variantSizeId ? size : line.variantId ? variant : product)?.quantityOnHand;
+      return { productId, ...line, before, name: product?.name };
+    }));
+  });
+  if (!lines.length) return null;
+  if (!store || !order.revision || lines.some(l => !Number.isSafeInteger(l.before) || !l.name) || order.incidents?.length
+    || order.creditAppliedCents || order.creditConsumedCents || order.incidentRefundCommittedCents) {
+    return <p>Reserva pendiente. Revisa existencias, créditos e incidencias antes de liberarla.</p>;
+  }
+  const revision = order.revision;
+  const snapshot = JSON.stringify([order.id, revision, lines]);
+  async function release() {
+    if (!store || busy) return;
+    setBusy(true);
+    try {
+      await releaseCancelledReservation({
+        storeId: order.storeId, orderId: order.id, revision,
+        confirmed: lines.map(({ productId, variantId, variantSizeId, quantity, before }) =>
+          ({ productId, ...(variantId && { variantId }), ...(variantSizeId && { variantSizeId }), quantity, before })),
+      });
+    } catch {
+      toast.error("No se confirmó la liberación. Actualiza el pedido y verifica las existencias antes de reintentar.");
+      setBusy(false);
+      return;
+    }
+    try {
+      await republishStockSignals(store, state.products, state.categories, ids);
+      toast.success("Reserva liberada");
+    } catch {
+      toast.error("Reserva liberada. Quedó pendiente actualizar el catálogo público.");
+    }
+    onClose();
+    retryStateLoad();
+  }
+  return <section className="grid gap-2">
+    <strong>Reserva pendiente</strong>
+    {lines.map((l, index) => <p key={index}>
+      {[l.name, l.variantColor, l.variantSize].filter(Boolean).join(" · ")} × {l.quantity}
+      {" · "}Disponibles {l.before} → {l.before! + l.quantity}
+    </p>)}
+    {review === snapshot ? <>
+      <p>Confirma que estas piezas no se entregaron, están en tienda y no se sumaron antes por ajuste. El dinero no cambia.</p>
+      <Button disabled={busy} onClick={release}>Confirmar y liberar</Button>
+      <Button disabled={busy} variant="ghost" onClick={() => setReview("")}>Volver</Button>
+    </> : <Button variant="secondary" onClick={() => setReview(snapshot)}>Revisar reserva</Button>}
+  </section>;
+}
 
 function paymentDateLabel(p: OrderPayment): string {
   if (!p.date) return "Fecha desconocida";
@@ -74,12 +140,14 @@ export function OrderPaymentsSheet({
   // Legacy deposit materialization (#123, PO 2026-11-03): the first payment of
   // an order with a pending old anticipo must carry its date/method, estimated
   // by the operator when she does not remember — never left "desconocido".
-  const [inheritedMethod, setInheritedMethod] = useState<"cash" | "transfer">("cash");
+  const [inheritedMethod, setInheritedMethod] = useState<"" | "cash" | "transfer">("");
   const [inheritedDate, setInheritedDate] = useState("");
   const [adjustOpen, setAdjustOpen] = useState(false);
   const [adjustAmountText, setAdjustAmountText] = useState("");
   const [adjustDirection, setAdjustDirection] = useState<"subtract" | "add">("subtract");
   const [adjustNote, setAdjustNote] = useState("");
+  const [adjustMethod, setAdjustMethod] = useState<"" | "cash" | "transfer">("");
+  const [adjustDate, setAdjustDate] = useState(todayIso());
   // #474: money LEAVING needs an explicit, two-step confirmation — the first
   // tap only ARMS with the exact amount; any edit disarms. Mirrors the
   // card-overpay confirmation (#279 B2).
@@ -138,6 +206,15 @@ export function OrderPaymentsSheet({
   const owed = summary.balanceCents > 0;
   // #357: a fully-consumed surplus reads "Saldo $0.00", never "A favor $0.00".
   const favor = summary.balanceCents < 0;
+  // #791: the shared refund read model — the order card derives the SAME
+  // figures from the same helper, so both surfaces agree on every figure.
+  const refundView = cancelled ? cancelledRefundView(order, payments) : null;
+  const totalReceivedCents = refundView ? refundView.grossReceivedCents : summary.receivedCents;
+  const refundOwedCents = refundView ? refundView.pendingRefundCents : 0;
+  const totalRefundedCents = refundView ? refundView.refundedCents : 0;
+  const incidentRefundCommitted = cancelled ? incidentsRefundCommittedCents(order.incidents) : 0;
+  const refundBreakdownUnavailable = cancelled && (loading || loadFailed);
+  const refundBreakdownPlaceholder = loadFailed ? "No disponible" : "Cargando…";
   // #165/#168: the expected calendar for plan orders. The calendar's money
   // comes from the order DOC (transactional accumulator) — by construction the
   // same Σ as the records listed below; the breakdown loads with this sheet.
@@ -150,7 +227,7 @@ export function OrderPaymentsSheet({
     try {
       await registerOrderPayment(order, input);
       if (!active()) return;
-      toast.success("Cobro registrado");
+      toast.success(input.kind === "adjustment" && input.direction === "subtract" ? "Devolución registrada" : "Cobro registrado");
       onDone();
     } catch (error) {
       if (!active()) return;
@@ -160,11 +237,7 @@ export function OrderPaymentsSheet({
         toast.error(CONVERTED_ORDER_MESSAGE);
         return;
       }
-      toast.error(
-        error instanceof Error && error.message
-          ? error.message
-          : "No se pudo registrar el cobro."
-      );
+      toast.error(paymentOperationErrorMessage(error));
     } finally {
       if (view.current.mounted) setSaving(false);
     }
@@ -175,7 +248,11 @@ export function OrderPaymentsSheet({
       toast.error("Confirma la fecha de recepción del cobro.");
       return;
     }
-    if (summary.inheritedPendingCents > 0 && !/^\d{4}-\d{2}-\d{2}$/.test(inheritedDate)) {
+    if (summary.inheritedPendingCents > 0 && !inheritedMethod) {
+      toast.error("Selecciona el método del anticipo previo.");
+      return;
+    }
+    if (summary.inheritedPendingCents > 0 && !isValidInheritedDepositDate(inheritedDate)) {
       toast.error("Captura la fecha del anticipo previo (estímala si no la recuerdas).");
       return;
     }
@@ -209,7 +286,7 @@ export function OrderPaymentsSheet({
         amountText,
         note: note.trim() || undefined,
         ...(summary.inheritedPendingCents > 0
-          ? { inherited: { method: inheritedMethod, date: inheritedDate } }
+          ? { inherited: { method: inheritedMethod as "cash" | "transfer", date: inheritedDate } }
           : {}),
       },
       () => {
@@ -234,9 +311,9 @@ export function OrderPaymentsSheet({
         cents = null; // malformed or out-of-precision: the save path reports it
       }
       if (cents != null && cents > maxCents) {
-        toast.error(
-          `El ajuste excede lo recibido en este pedido. Puedes restar hasta ${formatMoneyExact(maxCents / 100)}.`
-        );
+        toast.error(cancelled && incidentRefundCommitted > 0
+          ? `El importe supera lo disponible para devolver. Considerando los reembolsos ya comprometidos en incidencias, puedes restar hasta ${formatMoneyExact(maxCents / 100)}.`
+          : `El ajuste excede lo recibido en este pedido. Puedes restar hasta ${formatMoneyExact(maxCents / 100)}.`);
         return;
       }
     }
@@ -258,6 +335,14 @@ export function OrderPaymentsSheet({
           toast.error("Escribe el motivo del ajuste.");
           return;
         }
+      if (adjustDirection === "subtract" && adjustMethod !== "cash" && adjustMethod !== "transfer") {
+        toast.error("Selecciona el método de devolución.");
+        return;
+      }
+      if (adjustDirection === "subtract" && !adjustDate) {
+        toast.error("Captura la fecha de devolución.");
+        return;
+      }
         setAdjustArmed(centsNow);
         return; // armed only; nothing registered
       }
@@ -266,10 +351,15 @@ export function OrderPaymentsSheet({
     setAdjustArmed(null);
     const id = intentIdRef.current.adjust ?? uid("adj");
     intentIdRef.current.adjust = id;
-    await save({ kind: "adjustment", id, direction: adjustDirection, amountText: adjustAmountText, note: adjustNote }, () => {
+    const adjustmentInput = adjustDirection === "subtract"
+      ? { kind: "adjustment" as const, id, direction: "subtract" as const, amountText: adjustAmountText, note: adjustNote, method: adjustMethod as "cash" | "transfer", date: adjustDate }
+      : { kind: "adjustment" as const, id, direction: "add" as const, amountText: adjustAmountText, note: adjustNote };
+    await save(adjustmentInput, () => {
       setAdjustAmountText("");
       setAdjustDirection("subtract");
       setAdjustNote("");
+      setAdjustMethod("");
+      setAdjustDate(todayIso());
       setAdjustOpen(false);
       intentIdRef.current.adjust = null;
     });
@@ -285,22 +375,36 @@ export function OrderPaymentsSheet({
         setAdjustOpen(false);
         onClose();
       }}
-      title={`Cobros del pedido #${orderReference(order.id)} · ${customerName}`}
+      title={`Cobros del pedido #${orderFolioLabel(order)} · ${customerName}`}
     >
       <div className="space-y-4">
-        <div className="grid grid-cols-3 gap-3">
+        <p className="text-sm text-on-surface-soft" data-order-context>
+          Cliente: {order.customerName?.trim() || "Sin cliente"}
+        </p>
+        <div className={cancelled ? "grid grid-cols-2 gap-3 md:grid-cols-4" : "grid grid-cols-3 gap-3"}>
           <StatRow label="Total">
             <Money exact amount={summary.totalCents / 100} />
           </StatRow>
-          <StatRow label="Recibido">
-            <Money exact amount={summary.receivedCents / 100} />
+          <StatRow label={cancelled ? "Total recibido" : "Recibido"}>
+            {refundBreakdownUnavailable ? refundBreakdownPlaceholder : <Money exact amount={totalReceivedCents / 100} />}
           </StatRow>
-          {!cancelled && (
-            <StatRow label={converted ? "Saldo histórico" : favor ? "A favor" : "Saldo"} tone={!converted && owed ? "danger" : favor && !converted ? "success" : "default"}>
-              <Money exact amount={Math.abs(summary.balanceCents) / 100} />
+          {cancelled && !converted && (
+            <StatRow label="Devuelto">
+              {refundBreakdownUnavailable ? refundBreakdownPlaceholder : <Money exact amount={totalRefundedCents / 100} />}
             </StatRow>
           )}
+          <StatRow
+            label={converted ? "Saldo histórico" : cancelled ? "Por devolver" : favor ? "A favor" : "Saldo"}
+            tone={converted ? "default" : cancelled ? refundOwedCents > 0 ? "danger" : "default" : owed ? "danger" : favor ? "success" : "default"}
+          >
+            <Money exact amount={converted ? Math.abs(summary.balanceCents) / 100 : cancelled ? refundOwedCents / 100 : Math.abs(summary.balanceCents) / 100} />
+          </StatRow>
         </div>
+
+        {cancelled && order.reservationRelease && <p>Reserva liberada · {formatDateLabel(todayIsoMexicoCity(new Date(order.reservationRelease.at)))}</p>}
+        {cancelled && !converted && order.installmentsReservedAt && !order.reservationRelease
+          && isOwnerOrAdmin && !refundBreakdownUnavailable && !saving && order.paymentsReceivedCents === 0 && summary.receivedCents === 0
+          && <ReservationRelease key={order.id} order={order} onClose={onClose} />}
 
         {/* #559: how much of this saldo is TODAY's order and how much comes
             from her previous ones — the cobro registered below still targets
@@ -309,8 +413,8 @@ export function OrderPaymentsSheet({
           storeId={order.storeId}
           customerId={order.customerId}
           currentOrderId={order.id}
-          currentPendingCents={cancelled || converted ? 0 : Math.max(0, summary.balanceCents)}
-          currentCreditCents={converted ? 0 : Math.max(0, -summary.balanceCents)}
+          currentPendingCents={converted || cancelled ? 0 : Math.max(0, summary.balanceCents)}
+          currentCreditCents={converted || cancelled ? 0 : Math.max(0, -summary.balanceCents)}
           expanded
           onVisitOrder={(orderId) => {
             onClose();
@@ -318,7 +422,7 @@ export function OrderPaymentsSheet({
           }}
         />
 
-        {summary.creditAppliedCents > 0 && (
+        {!cancelled && summary.creditAppliedCents > 0 && (
           <div className="space-y-1 rounded-xl bg-surface p-3 ring-1 ring-edge">
             <p className="text-sm">
               Total del pedido: <Money exact amount={summary.totalCents / 100} />
@@ -330,7 +434,7 @@ export function OrderPaymentsSheet({
                 {(order.creditLedger ?? []).filter((entry) => entry.kind === "application").map((entry) => (
                   <li key={entry.id}>
                     <Money exact amount={entry.amountCents / 100} /> del pedido{" "}
-                    {orderReference(entry.fromOrderId)} · {new Date(entry.at).toLocaleDateString("es-MX")}
+                    {orderFolioLabelById(state.orders, entry.fromOrderId)} · {new Date(entry.at).toLocaleDateString("es-MX")}
                   </li>
                 ))}
               </ul>
@@ -345,15 +449,16 @@ export function OrderPaymentsSheet({
           <div className="space-y-2 rounded-xl bg-surface p-3 ring-1 ring-edge">
             <p className="text-xs text-on-surface-soft">
               Anticipo previo: <Money exact amount={summary.inheritedPendingCents / 100} /> recibido
-              antes de llevar registro — ese dinero ya está en tus manos. Se registra (fecha y método,
-              estímalos si no los recuerdas) junto con el primer cobro nuevo; el monto de abajo es
-              SOLO lo que falte cobrar hoy, nunca el total del pedido.
+              antes de llevar registro — ese dinero ya está en tus manos. {cancelled
+                ? "Registra su fecha y método antes de devolverlo; si no los recuerdas, puedes estimarlos."
+                : "Se registra (fecha y método, estímalos si no los recuerdas) junto con el primer cobro nuevo; el monto de abajo es SOLO lo que falte cobrar hoy, nunca el total del pedido."}
             </p>
             <div className="grid grid-cols-2 gap-3">
               <SelectField
                 label="Método del anticipo"
                 value={inheritedMethod}
-                onChange={(m) => setInheritedMethod(m)}
+                onChange={(m) => setInheritedMethod(m === "cash" || m === "transfer" ? m : "")}
+                placeholder="Selecciona un método"
                 options={[
                   { value: "cash", label: PAYMENT_METHOD_LABELS.cash },
                   { value: "transfer", label: PAYMENT_METHOD_LABELS.transfer },
@@ -363,13 +468,14 @@ export function OrderPaymentsSheet({
                 label="Fecha del anticipo"
                 type="date"
                 value={inheritedDate}
+                max={todayIsoMexicoCity()}
                 onChange={(e) => setInheritedDate(e.target.value)}
               />
             </div>
           </div>
         )}
 
-        {plan && (
+        {plan && !order.reservationRelease && (
           <section className="space-y-2" aria-label="Calendario previsto">
             <div className="flex items-center justify-between gap-3">
               <h4 className="text-sm font-semibold text-on-surface">Calendario previsto</h4>
@@ -423,7 +529,7 @@ export function OrderPaymentsSheet({
           <p role="status" className="text-sm text-on-surface-soft">Cargando cobros…</p>
         ) : loadFailed ? (
           <div className="space-y-2">
-            <p role="alert" className="text-sm text-danger">No se pudo cargar el detalle. Vuelve a cargarlo antes de registrar otro cobro.</p>
+            <p role="alert" className="text-sm text-danger">No se pudo cargar el detalle. El total recibido y devuelto no está disponible; vuelve a cargar antes de registrar otra devolución.</p>
             <Button variant="secondary" onClick={() => setReload((value) => value + 1)}>Volver a cargar cobros</Button>
           </div>
         ) : summary.records.length > 0 ? (
@@ -435,7 +541,7 @@ export function OrderPaymentsSheet({
                     {paymentDateLabel(p)} · {PAYMENT_METHOD_LABELS[p.method] ?? p.method}
                     {p.kind === "adjustment" && (
                       <span className="ml-1 align-middle">
-                        <Badge tone="warning">Ajuste</Badge>
+                        <Badge tone="warning">{p.amount < 0 ? "Devolución" : "Ajuste"}</Badge>
                       </span>
                     )}
                   </p>
@@ -470,28 +576,34 @@ export function OrderPaymentsSheet({
         ) : null}
 
         {summary.inheritedPendingCents > 0
-          && summary.totalCents - summary.receivedCents <= 0 ? (
+          && (summary.totalCents - summary.receivedCents <= 0 || cancelled) ? (
           <div className="space-y-2 border-t border-edge pt-4">
-            <p className="text-sm text-on-surface">
-              El anticipo previo ya cubre el total — no hay nada nuevo que cobrar en este pedido.
-            </p>
-            <p className="text-xs text-on-surface-soft">
-              Registra arriba su fecha y método para que el cierre mensual cuadre con tu caja;
-              estímalos si no los recuerdas. Duplicar el cobro crearía saldo a favor por error.
-            </p>
+            {cancelled ? (
+              <>
+                <p className="text-sm text-on-surface">El pedido está cancelado. Registra arriba la fecha y el método del anticipo previo para habilitar su devolución.</p>
+                <p className="text-xs text-on-surface-soft">Este paso documenta dinero ya recibido; no agrega otro cobro. Si no recuerdas esos datos, puedes estimarlos.</p>
+              </>
+            ) : (
+              <>
+                <p className="text-sm text-on-surface">
+                  El anticipo previo ya cubre el total — no hay nada nuevo que cobrar en este pedido.
+                </p>
+                <p className="text-xs text-on-surface-soft">
+                  Registra arriba su fecha y método para que el cierre mensual cuadre con tu caja;
+                  estímalos si no los recuerdas. Duplicar el cobro crearía saldo a favor por error.
+                </p>
+              </>
+            )}
             <Button
               variant="secondary"
-              disabled={dating || !/^\d{4}-\d{2}-\d{2}$/.test(inheritedDate)}
+              disabled={dating || !inheritedMethod || !isValidInheritedDepositDate(inheritedDate)}
               onClick={() => {
+                if (!inheritedMethod || !isValidInheritedDepositDate(inheritedDate)) return;
                 setDating(true);
                 materializeInheritedDeposit(order, { method: inheritedMethod, date: inheritedDate })
                   .then(() => toast.success("Anticipo registrado."))
                   .catch((error: unknown) => {
-                    const code = error && typeof error === "object" && "code" in error ? (error as { code?: string }).code : undefined;
-                    // Rules denials arrive as raw Firestore English — never show that.
-                    toast.error(code === "permission-denied" || !(error instanceof Error) || !error.message
-                      ? "No se pudo registrar el anticipo. Inténtalo de nuevo."
-                      : error.message);
+                    toast.error(paymentOperationErrorMessage(error));
                   })
                   .finally(() => setDating(false));
               }}
@@ -566,8 +678,9 @@ export function OrderPaymentsSheet({
               </p>
               {adjustDirection === "subtract" && (
                 <p className="text-xs text-on-surface-soft">
-                  Puedes restar hasta {formatMoneyExact(maxAdjustmentSubtractCents(order) / 100)} — lo
-                  cobrado en este pedido.{" "}
+                  Puedes restar hasta {formatMoneyExact(maxAdjustmentSubtractCents(order) / 100)} — {cancelled && incidentRefundCommitted > 0
+                    ? "descontando los reembolsos comprometidos y el crédito reservado en incidencias."
+                    : "lo cobrado en este pedido."}{" "}
                   {/* #288: with a pending legacy anticipo, Recibido shows accumulator +
                       anticipo while the cap counts only cobros — same screen, two
                       numbers. One line connects them instead of reading like a bug. */}
@@ -611,6 +724,26 @@ export function OrderPaymentsSheet({
                 onChange={(e) => { setAdjustArmed(null); setAdjustNote(e.target.value); }}
                 placeholder="p. ej. devolución en efectivo"
               />
+              {adjustDirection === "subtract" && (
+                <div className="grid grid-cols-2 gap-3">
+                  <SelectField
+                    label="Método de devolución"
+                    value={adjustMethod}
+                    onChange={(value) => { setAdjustArmed(null); setAdjustMethod(value); }}
+                    options={[
+                      { value: "", label: "Selecciona método" },
+                      { value: "cash", label: PAYMENT_METHOD_LABELS.cash },
+                      { value: "transfer", label: PAYMENT_METHOD_LABELS.transfer },
+                    ]}
+                  />
+                  <TextField
+                    label="Fecha de devolución"
+                    type="date"
+                    value={adjustDate}
+                    onChange={(event) => { setAdjustArmed(null); setAdjustDate(event.target.value); }}
+                  />
+                </div>
+              )}
               <div className="flex gap-2">
                 <Button
                   variant="secondary"
@@ -637,8 +770,14 @@ export function OrderPaymentsSheet({
                 </Button>
               </div>
             </div>
+          ) : cancelled && summary.inheritedPendingCents > 0 ? (
+            <p className="text-xs text-on-surface-soft">Registra primero la fecha y el método del anticipo previo para habilitar la devolución.</p>
           ) : (
-            <Button variant="ghost" full disabled={saving || loading || loadFailed} onClick={() => setAdjustOpen(true)}>
+            <Button variant="ghost" full disabled={saving || loading || loadFailed} onClick={() => {
+              setAdjustMethod("");
+              setAdjustDate(todayIso());
+              setAdjustOpen(true);
+            }}>
               Registrar ajuste o devolución
             </Button>
           ))}

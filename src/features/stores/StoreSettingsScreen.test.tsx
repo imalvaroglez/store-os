@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   user: null as AppUser | null,
   state: null as ReturnType<typeof fixtureState> | null,
   updateStore: vi.fn(),
+  republishCatalog: vi.fn(),
 }));
 
 vi.mock("../../app/firebase/AuthProvider", () => ({
@@ -35,7 +36,7 @@ vi.mock("../../app/StoreProvider", async (importOriginal) => {
       inviteMember: vi.fn(),
       removeMember: vi.fn(),
       transferStoreOwnership: vi.fn(),
-      republishCatalog: vi.fn(),
+      republishCatalog: mocks.republishCatalog,
       setActiveStore: vi.fn(),
     }),
   };
@@ -49,6 +50,8 @@ beforeEach(() => {
   mocks.state = fixtureState();
   mocks.updateStore.mockReset();
   mocks.updateStore.mockResolvedValue(undefined);
+  mocks.republishCatalog.mockReset();
+  mocks.republishCatalog.mockResolvedValue(undefined);
 });
 
 describe("mínimos de nivel: captura de decimales (#188)", () => {
@@ -204,5 +207,83 @@ describe("aviso de cambio de enlace público (#452)", () => {
       id: "store_olivia", name: "Olivia Nueva", slug: "olivia-nueva",
     });
     expect(await screen.findByRole("link", { name: `${window.location.origin}/catalogo/olivia-nueva` })).toBeTruthy();
+  });
+});
+
+// #547 — la republicación narra su etapa y cada clase de fallo dice SU causa.
+describe("#547 tienda eliminada mientras está abierta", () => {
+  it("no cambia la cantidad de hooks al desaparecer la tienda", () => {
+    const state = fixtureState();
+    mocks.state = state;
+    const view = render(<ToastProvider><StoreSettingsScreen storeId="store_olivia" /></ToastProvider>);
+    mocks.state = { ...state, stores: [] };
+    expect(() => view.rerender(<ToastProvider><StoreSettingsScreen storeId="store_olivia" /></ToastProvider>)).not.toThrow();
+    expect(screen.getByText("Tienda no encontrada.")).toBeTruthy();
+  });
+});
+
+describe("Republicar catálogo: progreso y errores por causa (#547)", () => {
+  it("muestra la etapa con conteo mientras publica y confirma al terminar", async () => {
+    let reportProgress!: (stage: string, processed: number, total: number) => void;
+    mocks.republishCatalog.mockImplementation(
+      (_storeId: string, onProgress?: (stage: string, processed: number, total: number) => void) =>
+        new Promise<void>((resolve) => {
+          reportProgress = (stage: string, processed: number, total: number) => onProgress?.(stage, processed, total);
+          setTimeout(resolve, 50);
+        })
+    );
+    render(<ToastProvider><StoreSettingsScreen storeId="store_olivia" /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Republicar catálogo" }));
+    reportProgress("detalles", 120, 300);
+    expect(await screen.findByText(/Escribiendo fichas \(120\/300\)/)).toBeTruthy();
+    await waitFor(() => expect(screen.getByText(/Catálogo publicado/)).toBeTruthy());
+  });
+
+  it("una ficha sobredimensionada dice cuál y que la versión anterior sigue publicada", async () => {
+    const { PublicCatalogPieceTooLargeError } = await import("../../lib/publicCatalogSegments");
+    mocks.republishCatalog.mockRejectedValue(new PublicCatalogPieceTooLargeError("aro-gigante", 1200000, 900000));
+    render(<ToastProvider><StoreSettingsScreen storeId="store_olivia" /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Republicar catálogo" }));
+    expect(await screen.findByText(/aro-gigante.*La versión anterior sigue publicada/i)).toBeTruthy();
+  });
+
+  it("un conflicto de origen y una verificación fallida se distinguen del error genérico", async () => {
+    const { PublicCatalogConflictError, PublicCatalogVerifyError } = await import("../../lib/publicCatalogSegments");
+    mocks.republishCatalog.mockRejectedValueOnce(new PublicCatalogConflictError(["pieza-1"]));
+    render(<ToastProvider><StoreSettingsScreen storeId="store_olivia" /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Republicar catálogo" }));
+    expect(await screen.findByText(/cambió mientras se publicaba.*nadie activó datos viejos/i)).toBeTruthy();
+
+    mocks.republishCatalog.mockRejectedValueOnce(new PublicCatalogVerifyError("falta el segmento 2"));
+    render(<ToastProvider><StoreSettingsScreen storeId="store_olivia" /></ToastProvider>);
+    fireEvent.click(screen.getAllByRole("button", { name: "Republicar catálogo" }).slice(-1)[0]);
+    expect(await screen.findByText(/La verificación de la publicación falló/i)).toBeTruthy();
+  });
+});
+
+describe("#653 BLQ-1/BLQ-3 — titulares de participación", () => {
+  it("limpiar un titular envía el mapa SIN la subclave y confirma el guardado", async () => {
+    const state = fixtureState();
+    (state.stores[0] as { distributionHolders?: unknown }).distributionHolders = { ferCents: "uid_a", oliviaCents: "uid_b" };
+    mocks.state = state;
+    render(<ToastProvider><StoreSettingsScreen storeId="store_olivia" /></ToastProvider>);
+    const select = screen.getByLabelText(/Titular de Fer 50%/i) as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "" } });
+    await waitFor(() => expect(mocks.updateStore).toHaveBeenCalled());
+    const patch = mocks.updateStore.mock.calls[0][0] as { distributionHolders?: Record<string, string> };
+    expect(patch.distributionHolders).toEqual({ oliviaCents: "uid_b" });
+    expect(patch.distributionHolders).not.toHaveProperty("ferCents");
+    expect(await screen.findByText(/Titular guardado\./i)).toBeTruthy();
+  });
+
+  it("las opciones muestran etiquetas legibles, no UIDs crudos", async () => {
+    const state = fixtureState();
+    (state.stores[0] as { ownerUid?: string }).ownerUid = "u3Xb9QwErTyUiOpAsDfGh1";
+    mocks.state = state;
+    render(<ToastProvider><StoreSettingsScreen storeId="store_olivia" /></ToastProvider>);
+    const select = screen.getByLabelText(/Titular de Fer 50%/i) as HTMLSelectElement;
+    const labels = [...select.options].map((option) => option.label);
+    expect(labels).toContain("Miembro u3Xb9QwE");
+    expect(labels.join(" ")).not.toContain("u3Xb9QwErTyUiOpAsDfGh1");
   });
 });

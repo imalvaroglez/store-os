@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./guarded-test";
 import { adminToken, FIRESTORE_REST, ensureStoreActive, gotoClean, loginAsFirstAdmin, openCatalog, writeEmulatorDoc } from "./helpers";
 import { classifyProjectionFailure, projectionProbeMarker } from "../src/lib/projectionProbe";
 import { PUBLIC_PROJECTION_WAIT_BUDGET_MS, waitForPublicProjectionResponse } from "../src/lib/publicProjectionWait";
@@ -194,8 +194,21 @@ test("seven tickets: capture, targeted errors, save/reopen, one scroll and recei
     category: "jewelry", cost: 10, quantityOnHand: 3, prices: { t_retail: 25 }, isPublic: true, status: "published", slug: "pieza-qa-ticket",
     createdAt: "2026-11-05T12:00:00Z", updatedAt: "2026-11-05T12:00:00Z",
   });
-  const detailUrl = `${FIRESTORE_REST}/publicProducts/store_joyeria__pieza-qa-ticket`;
-  expect((await fetch(detailUrl)).status).toBe(404);
+  const detailUrl = async () => {
+    const storeResponse = await fetch(`${FIRESTORE_REST}/publicStores/joyeria`);
+    if (storeResponse.status === 404) {
+      return `${FIRESTORE_REST}/publicProducts/store_joyeria__pieza-qa-ticket`;
+    }
+    expect(storeResponse.ok).toBe(true);
+    const store = await storeResponse.json();
+    const version = store.fields?.catalogVersion?.stringValue;
+    const id = version
+      ? `store_joyeria__pieza-qa-ticket__${version}`
+      : "store_joyeria__pieza-qa-ticket";
+    return `${FIRESTORE_REST}/publicProducts/${encodeURIComponent(id)}`;
+  };
+  const initialDetailUrl = await detailUrl();
+  expect((await fetch(initialDetailUrl)).status).toBe(404);
   const tickets = Array.from({ length: 7 }, (_, i) => ({ id: `qa-ticket-${i}`, folio: `QA-T-${i + 1}`, supplierName: `Proveedor QA ${i + 1}`, totalConfirmed: 50 }));
   const lines = tickets.flatMap((ticket, i) => Array.from({ length: 5 }, (_, j) => ({
     lineId: `qa-line-${i}-${j}`, ticketId: ticket.id, productId: "ticket_flow_product",
@@ -207,7 +220,7 @@ test("seven tickets: capture, targeted errors, save/reopen, one scroll and recei
     createdAt: "2026-11-05T12:00:00Z", updatedAt: "2026-11-05T12:00:00Z",
   });
   await openJourney(page);
-  const names = page.getByLabel("Producto", { exact: true });
+  const names = page.getByLabel("Producto del ticket", { exact: true });
   await expect(names).toHaveCount(5);
   await expect(names.first()).toHaveValue("Pieza QA 1-1");
   await expect(page.getByLabel("Ticket de esta línea")).toHaveCount(0);
@@ -251,7 +264,7 @@ test("seven tickets: capture, targeted errors, save/reopen, one scroll and recei
   await reopened.getByRole("tab", { name: "Revisión general" }).click();
   await reopened.getByText("Revisar productos (35 renglones)", { exact: true }).click();
   await expect(reopened.getByRole("button", { name: "Todas (35)" })).toBeVisible();
-  await expect(reopened.getByLabel("Producto", { exact: true })).toHaveCount(35);
+  await expect(reopened.getByLabel("Producto del ticket", { exact: true })).toHaveCount(35);
   await reopened.close();
 
   await page.getByRole("tab", { name: "Revisión general" }).click();
@@ -326,12 +339,13 @@ test("seven tickets: capture, targeted errors, save/reopen, one scroll and recei
   // exceptions fail immediately instead of being retried as absence.
   const PROJECTION_POLL_BUDGET = PUBLIC_PROJECTION_WAIT_BUDGET_MS;
   const pollProbe = { status: 0, checks: 0 };
+  const activeDetailUrl = await detailUrl();
   let projectionResponse: Response;
   try {
     projectionResponse = await waitForPublicProjectionResponse(
       async () => {
         pollProbe.checks += 1;
-        const response = await fetch(detailUrl);
+        const response = await fetch(activeDetailUrl);
         pollProbe.status = response.status;
         return response;
       },
@@ -364,7 +378,7 @@ test("seven tickets: capture, targeted errors, save/reopen, one scroll and recei
   // has settled. A hard navigation here can cancel the browser's in-flight
   // projection request, making the next route's 404 look like a CI flake.
   await openJourney(page);
-  await expect(page.getByLabel("Costo unitario", { exact: true }).first()).toBeDisabled();
+  await expect(page.getByLabel("Costo por pieza", { exact: true }).first()).toBeDisabled();
   await expect(page.getByRole("button", { name: "Recibir mercancía", exact: true })).toHaveCount(0);
 
   await gotoClean(page, "/pedidos/nuevo");

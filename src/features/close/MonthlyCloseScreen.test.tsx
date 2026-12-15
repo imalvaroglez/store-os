@@ -331,6 +331,74 @@ describe("#455 estados del contrato", () => {
     expect(screen.getByText("−$200.00")).toBeTruthy();
   });
 
+  it("el héroe usa el signo del importe sellado aunque el recálculo tenga signo opuesto", async () => {
+    const losingRecalculation: Order = {
+      ...contractOrder,
+      items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 300, subtotal: 300, cost: 500 }],
+    };
+    mocks.state.orders = [losingRecalculation];
+    mocks.loadLatestClose.mockImplementation(async (storeId, period) => ({
+      id: `${storeId}__${period}__v1`, storeId, period, version: 1,
+      authorizedByUid: "u_owner", authorizedAt: "2026-12-01T10:00:00.000Z",
+      coverageComplete: true,
+      totals: { salesCents: 50000, costCents: 0, expensesCents: 0, operatingResultCents: 50000, collectionsCents: 0 },
+    }));
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+
+    await waitFor(() => expect(screen.getByText("RESULTADO OPERATIVO AUTORIZADO")).toBeTruthy());
+    const heroAmount = screen.getAllByText("$500.00")[0];
+    expect(heroAmount.className).toContain("text-success");
+    expect(screen.getByText("Cobros sellados").parentElement?.textContent).toContain("$0.00");
+    expect(screen.queryByText("Conciliación de cobros")).toBeNull();
+  });
+
+  it("oculta el monto del héroe si falla la lectura del sello y la estimación es incompleta", async () => {
+    mocks.state.orders = [{
+      ...contractOrder,
+      items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 500, subtotal: 500 }],
+    }];
+    mocks.loadLatestClose.mockReset().mockRejectedValue(new Error("offline"));
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+
+    // Composition with #629: the failure notice may appear both as the
+    // sources alert card and as a preparation impediment bullet.
+    await waitFor(() => expect(screen.getAllByText(/No se pudieron verificar todas las fuentes financieras/i).length).toBeGreaterThan(0));
+    const unavailable = screen.getByText("RESULTADO NO DISPONIBLE");
+    const heroCard = unavailable.parentElement;
+    expect(heroCard?.querySelector("p.tnum")?.textContent).toBe("—");
+    expect(heroCard?.querySelector(".text-success, .text-danger")).toBeNull();
+    expect(screen.getByText("Estimación incompleta")).toBeTruthy();
+    expect(screen.getByText("No se mostró el resultado porque no se pudo verificar la versión sellada.")).toBeTruthy();
+  });
+
+  it.each([
+    ["cobertura incompleta", false, {}],
+    ["falta un total obligatorio", true, { salesCents: 50000, costCents: 0, expensesCents: 0, operatingResultCents: 50000 }],
+    ["centavos no enteros", true, { salesCents: 50000, costCents: 0.5, expensesCents: 0, operatingResultCents: 49999.5, collectionsCents: 0 }],
+    ["resultado no reconciliado", true, { salesCents: 50000, costCents: 0, expensesCents: 0, operatingResultCents: 49000, collectionsCents: 0 }],
+  ])("no presenta como sellado un snapshot con %s", async (_reason, coverageComplete, totals) => {
+    mocks.state.orders = [{
+      ...contractOrder,
+      items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 500, subtotal: 500 }],
+    }];
+    mocks.loadLatestClose.mockResolvedValue({
+      id: "s1__2026-12__v1", storeId: "s1", period: "2026-12", version: 1,
+      authorizedByUid: "u_owner", authorizedAt: "2026-12-01T10:00:00.000Z",
+      coverageComplete, totals,
+    });
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+
+    await waitFor(() => expect(screen.getByText("RESULTADO NO DISPONIBLE")).toBeTruthy());
+    const hero = screen.getByText("RESULTADO NO DISPONIBLE").parentElement;
+    expect(hero?.querySelector("p.tnum")?.textContent).toBe("—");
+    expect(hero?.querySelector(".text-success, .text-danger")).toBeNull();
+    expect(screen.getByText("No se mostró el resultado porque la versión sellada está incompleta.")).toBeTruthy();
+    expect(screen.getByText("Cierre anterior incompleto")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Ir a reparto de utilidades" })).toBeNull();
+    const incompleteClose = screen.getByText("Cierre anterior incompleto").parentElement;
+    expect(incompleteClose?.querySelector(".tnum")).toBeNull();
+  });
+
   it("sin pendientes: estado sobrio, sin contenedor de advertencia vacío", async () => {
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     await waitFor(() => expect(screen.getByText("Ventas de productos entregados")).toBeTruthy());
@@ -340,6 +408,19 @@ describe("#455 estados del contrato", () => {
 });
 
 describe("#456 — drilldowns trazables", () => {
+  it("resume el cotejo sin formulario y separa el subtotal filtrado de la suma íntegra", async () => {
+    mocks.activeStore.ownerUid = "u_owner";
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await screen.findByText("Ventas de productos entregados");
+    expect(screen.queryByLabelText("Observado (efectivo)")).toBeNull();
+    expect(screen.getByRole("button", { name: "Revisar conciliación" })).toBeTruthy();
+    fireEvent.click(screen.getByText("Resultado operativo"));
+    fireEvent.change(screen.getByLabelText(/Buscar por folio/), { target: { value: "sin coincidencias" } });
+    expect(screen.getByText("Subtotal filtrado").parentElement!.textContent).toContain("0.00");
+    expect(screen.getByText("Suma del detalle")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Movimientos" })).toBeTruthy();
+  });
+
   it("clic en Ventas abre «¿De dónde salen estas $X?» con la fila trazable y la suma que cuadra", async () => {
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     await waitFor(() => expect(screen.getByText("Ventas de productos entregados")).toBeTruthy());
@@ -551,7 +632,8 @@ describe("#458 — cierre oficial", () => {
       return Promise.resolve({
         id: "s1__previous__v7", storeId: "s1", period, version: 7,
         authorizedByUid: "u_owner", authorizedAt: "2026-12-01T10:00:00.000Z",
-        totals: { salesCents: 123456, costCents: 10000, expensesCents: 0, operatingResultCents: 113456 },
+        coverageComplete: true,
+        totals: { salesCents: 123456, costCents: 10000, expensesCents: 0, operatingResultCents: 113456, collectionsCents: 0 },
       });
     });
 
@@ -593,7 +675,8 @@ describe("#458 — cierre oficial", () => {
     resolveStoreAClose({
       id: "s1__previous__v7", storeId: "s1", period: "previous", version: 7,
       authorizedByUid: "u_owner", authorizedAt: "2026-12-01T10:00:00.000Z",
-      totals: { salesCents: 123456, costCents: 10000, expensesCents: 0, operatingResultCents: 113456 },
+      coverageComplete: true,
+      totals: { salesCents: 123456, costCents: 10000, expensesCents: 0, operatingResultCents: 113456, collectionsCents: 0 },
     });
 
     await waitFor(() => expect(mocks.loadCloseCore).toHaveBeenCalledWith("s2"));
@@ -621,7 +704,8 @@ describe("#458 — cierre oficial", () => {
     const sealedSnapshot = {
       id: "s1__oct__v1", storeId: "s1", period: "2026-10", version: 1,
       authorizedByUid: "u_owner", authorizedAt: "2026-12-01T10:00:00.000Z",
-      totals: { operatingResultCents: 0 },
+      coverageComplete: true,
+      totals: { salesCents: 0, costCents: 0, expensesCents: 0, operatingResultCents: 0, collectionsCents: 0 },
     };
     mocks.loadLatestClose.mockResolvedValueOnce(null).mockResolvedValue(sealedSnapshot);
     fireEvent.click(screen.getByRole("button", { name: "Confirmar cierre" }));
@@ -653,7 +737,8 @@ describe("#458 — cierre oficial", () => {
     mocks.loadLatestClose.mockReset().mockImplementation(async (_storeId, requestedPeriod) => requestedPeriod === period ? ({
       id: closeId, storeId: "s1", period, version: 1,
       authorizedByUid: "u_owner", authorizedAt: "2026-11-02T10:00:00.000Z",
-      totals: { operatingResultCents: 25000 },
+      coverageComplete: true,
+      totals: { salesCents: 25000, costCents: 0, expensesCents: 0, operatingResultCents: 25000, collectionsCents: 0 },
     }) : null);
     mocks.loadStoreProfitDistributions.mockResolvedValue([{
       id: `s1__${period}__distribution`, intentId: "distribution", storeId: "s1", period, closeId,
@@ -702,6 +787,29 @@ describe("#594 — el cierre sella la revisión que se vio en la vista previa", 
     fireEvent.click(within(dialog).getByRole("button", { name: "Confirmar cierre" }));
     return dialog;
   }
+
+  it.each([[125, true], [0, false], [undefined, true]] as const)(
+    "sella por liquidación sin confundir huella vigente y cotejo de efectivo %s", async (cashCents, pending) => {
+      mocks.state.orders = [];
+      mocks.loadSettlementCloseEvidence.mockResolvedValue({ startsIn: PREV_MONTH, orders: {}, retainedCosts: {}, expenses: {} });
+      mocks.loadCloseReconciliation.mockResolvedValue({
+        id: `s1__${PREV_MONTH}`, storeId: "s1", period: PREV_MONTH, revision: 1,
+        observed: { cashCents, transferCents: 0 }, sourceFingerprint: 'sources:v2:{"collections":[],"excluded":[]}',
+        updatedBy: "u_owner", updatedAt: "2026-12-01T00:00:00Z",
+      });
+      asOwnerOfLastMonth();
+      await confirmLastMonthClose();
+      await waitFor(() => expect(mocks.authorizeMonthlyClose).toHaveBeenCalledTimes(1));
+      expect(mocks.authorizeMonthlyClose.mock.calls[0][0]).toMatchObject({
+        recognitionBasis: "settlement", reconciliationPending: pending,
+        collectionReview: { media: [
+          expect.objectContaining({ medium: "cash", registeredCents: 0, observedCents: cashCents ?? null, differenceCents: cashCents ?? null }),
+          expect.objectContaining({ medium: "transfer", differenceCents: 0 }),
+        ] },
+        totals: { collectionsCents: 0, operatingResultCents: 0 },
+      });
+    }
+  );
 
   it("blocks authorization when loading receipts fails", async () => {
     mocks.loadOrderPaymentsDocs.mockRejectedValue(new Error("offline"));
@@ -998,6 +1106,7 @@ describe("#631 — conciliación de cobros por medio", () => {
 
   it("la dueña captura lo observado, ve la diferencia pendiente y guarda la conciliación", async () => {
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Revisar conciliación" }));
     await waitFor(() => expect(screen.getByText("Conciliación de cobros")).toBeTruthy());
     // Los dos medios del cotejo están presentes con su registrado del contrato ($350 efectivo).
     expect(screen.getByText("Efectivo")).toBeTruthy();
@@ -1024,6 +1133,7 @@ describe("#631 — conciliación de cobros por medio", () => {
     mocks.activeStore.memberUids = ["u_owner", "u_member"];
     mocks.draftOwnerId = "u_member";
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Revisar conciliación" }));
     await waitFor(() => expect(screen.getByText("Conciliación de cobros")).toBeTruthy());
 
     const efectivo = screen.getByLabelText("Observado (efectivo)");
@@ -1053,6 +1163,7 @@ describe("#631 — conciliación de cobros por medio", () => {
 
   it("un cargo personal y una transferencia de reparto se anotan y viajan en el guardado", async () => {
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Revisar conciliación" }));
     await waitFor(() => expect(screen.getByText("Cargo personal de la tarjeta")).toBeTruthy());
     fireEvent.change(screen.getAllByLabelText("Importe")[0], { target: { value: "450" } });
     fireEvent.change(screen.getByLabelText("Motivo"), { target: { value: "Compra personal" } });
@@ -1074,6 +1185,7 @@ describe("#631 — conciliación de cobros por medio", () => {
 
   it("guarda por separado el total del estado compartido y la parte identificada como negocio", async () => {
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Revisar conciliación" }));
     await waitFor(() => expect(screen.getByText("Estado de la tarjeta compartida")).toBeTruthy());
     fireEvent.change(screen.getByLabelText("Total del estado compartido (opcional)"), { target: { value: "2000" } });
     fireEvent.change(screen.getByLabelText("Negocio en el estado (opcional)"), { target: { value: "800" } });
@@ -1088,6 +1200,7 @@ describe("#631 — conciliación de cobros por medio", () => {
 
   it("rechaza importes negativos del estado compartido antes de guardar", async () => {
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Revisar conciliación" }));
     await waitFor(() => expect(screen.getByText("Estado de la tarjeta compartida")).toBeTruthy());
     fireEvent.change(screen.getByLabelText("Total del estado compartido (opcional)"), { target: { value: "-1" } });
     fireEvent.click(screen.getByRole("button", { name: "Guardar conciliación" }));
@@ -1098,6 +1211,7 @@ describe("#631 — conciliación de cobros por medio", () => {
 
   it("rechaza fracciones menores al centavo en el estado de cuenta", async () => {
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Revisar conciliación" }));
     await waitFor(() => expect(screen.getByText("Estado de la tarjeta compartida")).toBeTruthy());
     fireEvent.change(screen.getByLabelText("Negocio en el estado (opcional)"), { target: { value: "1.005" } });
     fireEvent.click(screen.getByRole("button", { name: "Guardar conciliación" }));
@@ -1108,6 +1222,7 @@ describe("#631 — conciliación de cobros por medio", () => {
 
   it("guarda la fecha límite del ciclo con historial de valor anterior, actor y momento", async () => {
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Revisar conciliación" }));
     const dueDate = await screen.findByLabelText("Fecha límite de pago (del estado de cuenta)");
     fireEvent.change(dueDate, { target: { value: "2026-12-15" } });
     fireEvent.click(screen.getByRole("button", { name: "Guardar conciliación" }));
@@ -1126,6 +1241,7 @@ describe("#631 — conciliación de cobros por medio", () => {
       cardStatement: { businessCents: 70000, dueDate: "2026-12-15" }, updatedBy: "u_owner", updatedAt: "",
     } as never);
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Revisar conciliación" }));
     const dueDate = await screen.findByLabelText("Fecha límite de pago (del estado de cuenta)");
     fireEvent.change(dueDate, { target: { value: "" } });
     expect(await screen.findByText(/Fecha límite confirmada:/)).toBeTruthy();
@@ -1140,6 +1256,7 @@ describe("#631 — conciliación de cobros por medio", () => {
       cardStatement: { sharedCents: 80000, businessCents: 70000, dueDate: "2026-12-15" }, updatedBy: "u_owner", updatedAt: "",
     } as never);
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Revisar conciliación" }));
     expect(await screen.findByText(/Confirmado actualmente: compartido \$800\.00 · negocio \$700\.00/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Retirar confirmación de importes" }));
     const confirm = screen.getByRole("button", { name: "Confirmar retiro" });
@@ -1165,6 +1282,7 @@ describe("#631 — conciliación de cobros por medio", () => {
       cardStatement: { sharedCents: 80000, businessCents: 70000 }, updatedBy: "u_owner", updatedAt: "",
     } as never);
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Revisar conciliación" }));
     fireEvent.change(await screen.findByLabelText("Total del estado compartido (opcional)"), { target: { value: "" } });
     fireEvent.change(screen.getByLabelText("Negocio en el estado (opcional)"), { target: { value: "" } });
     expect(await screen.findByText(/Confirmado actualmente: compartido \$800\.00 · negocio \$700\.00/)).toBeTruthy();
@@ -1179,6 +1297,7 @@ describe("#631 — conciliación de cobros por medio", () => {
       cardStatement: { businessCents: 70000, dueDate: "2026-12-15" }, updatedBy: "u_owner", updatedAt: "",
     } as never);
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Revisar conciliación" }));
     await screen.findByLabelText("Fecha límite de pago (del estado de cuenta)");
     fireEvent.click(await screen.findByRole("button", { name: "Quitar fecha confirmada" }));
     const confirm = screen.getByRole("button", { name: "Confirmar retiro" });
@@ -1241,7 +1360,7 @@ describe("#458 r2 — sellados y divergencia", () => {
 
     resolvePayments(payments);
     await waitFor(() => expect(screen.getByRole("button", { name: /Cerrar / })).toBeTruthy());
-    expect(screen.getByText(/Periodo íntegro y verificado/)).toBeTruthy();
+    expect(screen.getByText(/El cálculo cumple las condiciones de cierre/)).toBeTruthy();
   });
 
   it("estado cerrado muestra los IMPORTES SELLADOS y avisa si el recálculo difiere", async () => {
@@ -1249,6 +1368,7 @@ describe("#458 r2 — sellados y divergencia", () => {
     mocks.loadLatestClose.mockReset().mockResolvedValue({
       id: "s1__prev__v1", storeId: "s1", period: "prev", version: 1,
       authorizedByUid: "u_owner", authorizedAt: "2026-12-02T10:00:00.000Z",
+      coverageComplete: true,
       totals: { salesCents: 100000, costCents: 40000, expensesCents: 10000, operatingResultCents: 50000, collectionsCents: 0 },
     });
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
@@ -1259,11 +1379,37 @@ describe("#458 r2 — sellados y divergencia", () => {
 
   });
 
+  it("#633 B1 — con cobros ilegibles NO fabrica divergencia: verificación no disponible + reintento", async () => {
+    mocks.draftOwnerId = "u_owner";
+    mocks.loadLatestClose.mockReset().mockResolvedValue({
+      id: "s1__prev__v1", storeId: "s1", period: "prev", version: 1,
+      authorizedByUid: "u_owner", authorizedAt: "2026-12-02T10:00:00.000Z",
+      coverageComplete: true,
+      totals: { salesCents: 100000, costCents: 40000, expensesCents: 10000, operatingResultCents: 50000, collectionsCents: 0 },
+    });
+    mocks.loadOrderPaymentsDocs.mockReset().mockRejectedValue(new Error("read failed"));
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
+    await waitFor(() => expect(screen.getByText(/Verificación no disponible: no se pudieron leer todas las fuentes/)).toBeTruthy());
+    expect(screen.queryByText(/Los datos actuales del periodo difieren de esta versión sellada/)).toBeNull();
+    // La tarjeta de fallo y el reintento son visibles TAMBIÉN con cierre sellado (B1).
+    expect(screen.getByRole("button", { name: "Reintentar fuentes" })).toBeTruthy();
+  });
+
+  it("#633 B5 — verificación de repartos fallida nunca lee «Periodo al día»", async () => {
+    mocks.draftOwnerId = "u_owner";
+    mocks.loadStoreProfitDistributions.mockReset().mockRejectedValue(new Error("offline"));
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await waitFor(() => expect(screen.getByText(/Verificación de repartos no disponible/)).toBeTruthy());
+    expect(screen.queryByText("Periodo al día")).toBeNull();
+  });
+
   it("#620 (QA): la regla de la versión sellada se lee UNA sola vez y los botones de mes miden ≥40 px", async () => {
     mocks.draftOwnerId = "u_owner";
     mocks.loadLatestClose.mockReset().mockResolvedValue({
       id: "s1__prev__v1", storeId: "s1", period: "prev", version: 1,
       authorizedByUid: "u_owner", authorizedAt: "2026-12-02T10:00:00.000Z",
+      coverageComplete: true,
       totals: { salesCents: 100000, costCents: 40000, expensesCents: 10000, operatingResultCents: 50000, collectionsCents: 0 },
     });
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
@@ -1340,6 +1486,7 @@ describe("#631 r2 — invalidación al cambiar orígenes y cruce de identidad", 
     mocks.loadCloseReconciliation.mockResolvedValue(null);
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Revisar conciliación" }));
     fireEvent.change(await screen.findByLabelText("Observado (efectivo)"), { target: { value: "300" } });
     fireEvent.click(screen.getByRole("button", { name: "Guardar conciliación" }));
     await waitFor(() => expect(mocks.saveCloseReconciliation).toHaveBeenCalledTimes(1));
@@ -1367,9 +1514,11 @@ describe("#631 r2 — invalidación al cambiar orígenes y cruce de identidad", 
       () => new Promise((resolve) => { resolvePrevious = resolve; })
     );
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Revisar conciliación" }));
     // El mes en curso cargó su conciliación ($999 observado en efectivo).
     await waitFor(() => expect(screen.getByLabelText("Observado (efectivo)")).toHaveValue("999"));
     fireEvent.click(screen.getByRole("button", { name: "Mes anterior" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Revisar conciliación" }));
     // Mientras carga la identidad nueva: sin borradores viejos y sin guardado.
     await waitFor(() => expect(screen.getByLabelText("Observado (efectivo)")).toHaveValue(""));
     const save = screen.getByRole("button", { name: "Guardar conciliación" });

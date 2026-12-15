@@ -31,8 +31,10 @@ export function pointIdentityRefusal(error: unknown, fallback: string): string {
 }
 
 export class PointNameTakenError extends Error {
-  constructor() {
-    super("Ya existe un punto activo con ese nombre.");
+  // #670: carries the holder's name when the callable gave it (message
+  // already stripped of the HTTP status suffix), else the generic refusal.
+  constructor(message?: string) {
+    super(message || "Ya existe un punto activo con ese nombre.");
   }
 }
 
@@ -42,6 +44,11 @@ type PointIdentityInput = ({ action: "rename" } & PointRename) | {
   pointId: string;
   name: string;
   priceTierId?: string;
+} | {
+  /** #670: keeps the point's own name; only revalidates its uniqueness. */
+  action: "reactivate";
+  storeId: string;
+  pointId: string;
 };
 
 export async function savePointIdentityTrusted(input: PointIdentityInput): Promise<PointOfSale | null> {
@@ -50,7 +57,9 @@ export async function savePointIdentityTrusted(input: PointIdentityInput): Promi
     return (await call(input)).data;
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "functions/already-exists") {
-      throw new PointNameTakenError();
+      const { message } = error as { message?: unknown };
+      const reason = typeof message === "string" ? message.replace(/\s*\[\d+\]\s*$/, "").trim() : "";
+      throw new PointNameTakenError(reason && reason !== "already-exists" ? reason : undefined);
     }
     throw error;
   }
@@ -283,6 +292,32 @@ export async function stockPointTrusted(params: {
   return res.data;
 }
 
+export type CorrectPointStockingChange = {
+  entryId: string;
+  expected: { quantity: number; variantId?: string | null; variantSizeId?: string | null; markedPriceCents: number };
+  after: { quantity: number; variantId?: string | null; variantSizeId?: string | null; markedPriceCents: number };
+};
+
+export type CorrectPointStockingParams = {
+  storeId: string;
+  pointId: string;
+  originalOperationId: string;
+  intentId: string;
+  motive: string;
+  changes: CorrectPointStockingChange[];
+};
+
+export type CorrectPointStockingResult = {
+  corrected: boolean;
+  alreadyApplied?: boolean;
+  operationId?: string;
+};
+
+export async function correctPointStockingTrusted(params: CorrectPointStockingParams): Promise<CorrectPointStockingResult> {
+  const call = httpsCallable<CorrectPointStockingParams, CorrectPointStockingResult>(functionsInstance(), "correctPointStocking");
+  return (await call(params)).data;
+}
+
 export interface WithdrawLine {
   productId: string;
   variantId?: string;
@@ -380,4 +415,29 @@ export async function withdrawExhibitorsTrusted(params: {
   const call = httpsCallable<Parameters<typeof withdrawExhibitorsTrusted>[0], WithdrawExhibitorsResult>(functionsInstance(), "withdrawPointExhibitors");
   const res = await call(params);
   return res.data;
+}
+
+// #670 — the point's lifecycle: deactivation is a server decision over the
+// point's own evidence (five balances), and reactivation revalidates the
+// active-name uniqueness the same way a create does.
+export type PointDeactivationBlocker =
+  | { kind: "merchandise"; entryId: string; remainingUnits: number; productName?: string }
+  | { kind: "exhibitors"; pieceId: string; name?: string }
+  | { kind: "receivable"; corteId: string; dueCents: number }
+  | { kind: "credit"; corteId: string; creditCents: number }
+  | { kind: "pendingAdjustment"; operationId: string; sourcePeriod?: string };
+
+export type PointConfigurationResult =
+  | { active: boolean; blockers: PointDeactivationBlocker[] }
+  | { deactivated: boolean; pointId: string; deactivatedAt: string };
+
+export async function configurePointCall(action: "status" | "deactivate", storeId: string, pointId: string): Promise<PointConfigurationResult> {
+  const call = httpsCallable<{ action: string; storeId: string; pointId: string }, PointConfigurationResult>(
+    functionsInstance(), "configurePoint",
+  );
+  return (await call({ action, storeId, pointId })).data;
+}
+
+export async function reactivatePointTrusted(storeId: string, pointId: string): Promise<PointOfSale | null> {
+  return savePointIdentityTrusted({ action: "reactivate", storeId, pointId });
 }

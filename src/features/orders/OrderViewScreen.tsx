@@ -1,10 +1,10 @@
-import { useState } from "react";
 import { Button, EmptyState, Screen, ScreenHeader } from "../../design-system";
 import { useStore } from "../../app/StoreProvider";
 import { navigate } from "../../lib/router";
-import { setReturnOrigin, takeReturnOrigin } from "../../lib/returnOrigin";
+import { setReturnOrigin, useReturnOrigin } from "../../lib/returnOrigin";
 import { OrderCard } from "./OrderCard";
-import { orderReference } from "../../lib/orders";
+import { CommercialDateCard } from "./CommercialDateCard";
+import { orderFolioLabel } from "../../lib/orders";
 
 // #668 — the consultation view: touching an Inicio card OPENS the exact
 // order without editing anything. Reading never writes: this screen renders
@@ -13,7 +13,7 @@ import { orderReference } from "../../lib/orders";
 // (so the round trip Inicio → consulta → editor returns whence it came).
 export function OrderViewScreen({ orderId }: { orderId: string }) {
   const { state, activeStore } = useStore();
-  const [returnPath] = useState(() => takeReturnOrigin(orderId));
+  const returnPath = useReturnOrigin(orderId);
   if (!activeStore) return null;
   const order = state.orders.find((item) => item.id === orderId && item.storeId === activeStore.id);
 
@@ -35,8 +35,8 @@ export function OrderViewScreen({ orderId }: { orderId: string }) {
   return (
     <Screen>
       <ScreenHeader
-        title={`Pedido ${orderReference(order.id)}`}
-        subtitle="Consulta — tocar para revisar, sin editar"
+        title={`Pedido ${orderFolioLabel(order)}`}
+        subtitle="Consulta — el pedido se edita con Editar pedido; la fecha comercial, desde su tarjeta"
         action={(
           <div className="flex flex-wrap items-center justify-end gap-2">
             <Button variant="ghost" onClick={() => navigate(returnPath ?? "/")}>
@@ -48,8 +48,12 @@ export function OrderViewScreen({ orderId }: { orderId: string }) {
       />
       {/* Same card, same rules, same sheets as Pedidos: no duplicated form
           logic (the issue forbids re-implementing the editor). */}
-      <div className="mx-auto max-w-5xl">
+      <div className="mx-auto max-w-5xl space-y-3">
         <OrderCard order={order} onEdit={editOrder} showEditAction={false} />
+        {/* #773: the commercial date lives with its audit trail on the
+            consultation view — edits are explicit, never part of the editor's
+            ordinary save. */}
+        <CommercialDateCard order={order} />
       </div>
     </Screen>
   );

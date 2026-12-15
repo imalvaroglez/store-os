@@ -42,11 +42,17 @@
   "callables": [
     "applyCredit",
     "releaseCredit",
+    "refundCancelledOrder",
+    "applyOrderIncidentFinancialEvent",
+    "ensureOrderIncidentCommitmentSnapshot",
+    "releaseIncidentCreditReservation",
     "convertOrderToFirstSurtido",
     "savePointIdentity",
+    "configurePoint",
     "authorizeProfitDistribution",
     "stockPointFromWarehouse",
     "withdrawFromPoint",
+    "correctPointStocking",
     "registerPointCut",
     "registerPointCutPayment",
     "annulPointCut",
@@ -58,6 +64,10 @@
     "refundPointCutCredit",
     "applyPointCutCredit",
     "applyPendingPointCutAdjustment"
+  ],
+  "developmentCallables": [
+    "recordDevelopmentIncident",
+    "recordDevelopmentOperationalEvents"
   ],
   "retainedFunctions": [
     {
@@ -81,5 +91,14 @@
       "field": "runtimeIdentity",
       "reason": "The runtime service account is scoped to its Firebase project; cross-project identities are compared by redacted fingerprint and may differ."
     }
-  ]
+  ],
+  "developmentOptions": {
+    "region": "us-east1",
+    "maxInstances": 1,
+    "concurrency": 1,
+    "retry": false,
+    "memory": "256MiB",
+    "timeoutSeconds": 30,
+    "minInstances": 0
+  }
 }
