@@ -233,4 +233,32 @@ describe("ownerReceivables (#652)", () => {
       expect(result.counterparties.some((c) => c.counterpartyId === "otra-parte")).toBe(false);
     });
   });
+
+  describe("#653 — compensación de reparto (evento no monetario)", () => {
+    const charge = { ...baseEvent, id: "chg-c", kind: "personal_charge_covered" as const, counterpartyId: "operadora", amountCents: 20000, concept: "Cargo personal" };
+
+    it("reduce el saldo por cobrar sin registrar caja ni depósito", () => {
+      const compensation = { ...baseEvent, id: "store-1__dist-1__ferCents", kind: "distribution_compensation" as const, counterpartyId: "operadora", amountCents: 5000, concept: "Compensación reparto 2026-11", originRef: "store-1__2026-11__dist-1" };
+      const result = ownerReceivables({ storeId: "store-1", events: [charge, compensation] });
+      expect(result.totalReceivableCents).toBe(15000);
+      expect(result.cashFromReimbursementsCents).toBe(0);
+      expect(result.cashMovements).toEqual([]);
+      const party = result.counterparties.find((c) => c.counterpartyId === "operadora");
+      expect(party?.state).toBe("parcial");
+    });
+
+    it("un reintento idéntico (mismo id) no duplica la reducción", () => {
+      const compensation = { ...baseEvent, id: "store-1__dist-1__ferCents", kind: "distribution_compensation" as const, counterpartyId: "operadora", amountCents: 5000, concept: "Compensación reparto 2026-11", originRef: "store-1__2026-11__dist-1" };
+      const result = ownerReceivables({ storeId: "store-1", events: [charge, compensation, compensation] });
+      expect(result.totalReceivableCents).toBe(15000);
+      expect(result.rejectedEventIds).toEqual([]);
+    });
+
+    it("mismo id con contenido distinto se rechaza (un id es identidad)", () => {
+      const a = { ...baseEvent, id: "store-1__dist-1__ferCents", kind: "distribution_compensation" as const, counterpartyId: "operadora", amountCents: 5000, concept: "Compensación reparto 2026-11", originRef: "store-1__2026-11__dist-1" };
+      const b = { ...a, amountCents: 6000 };
+      const result = ownerReceivables({ storeId: "store-1", events: [charge, a, b] });
+      expect(result.rejectedEventIds).toContain("store-1__dist-1__ferCents");
+    });
+  });
 });

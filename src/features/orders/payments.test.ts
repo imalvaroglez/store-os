@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   INHERITED_DEPOSIT_PAYMENT_ID,
+  cancelledRefundView,
   buildAdjustmentRecord,
   buildPaymentRecord,
   docReceivedCents,
@@ -562,5 +563,42 @@ describe("#219 Cobros — contratos de captura (auditoría del flujo)", () => {
     expect(() =>
       buildAdjustmentRecord(order(), { kind: "adjustment", id: "adj_p", direction: "subtract", amountText: "0.001", method: "cash", date: "2026-11-02", note: "x" }, "u1", "2026-11-02T10:00:00.000Z")
     ).toThrow(/centavos|decimales/);
+  });
+});
+
+// #791 B1 (devolución Testing 13-dic): «Por devolver» must match the tope
+// the server and the refund form enforce — received − COMMITTED − consumed.
+// Subtracting only EXECUTED refunds inflated the figure past what the form
+// itself rejects (agreed-not-executed incident, #742 credit reservation).
+describe("#791 B1 — cancelledRefundView alinea «Por devolver» al tope comprometido", () => {
+  const base = {
+    id: "o791",
+    storeId: "s791",
+    orderStatus: "cancelled",
+    paymentsReceivedCents: 10000,
+    creditConsumedCents: 0,
+  } as Partial<Order> & Record<string, unknown>;
+
+  it("incidencia acordada sin ejecutar reduce el pendiente al tope del servidor", () => {
+    const view = cancelledRefundView({
+      ...base,
+      incidents: [{ id: "i1", productName: "Anillo", quantity: 1, reason: "Pieza fallada", originalUnitPriceCents: 9000, events: [], resolution: { kind: "refund", refundOwedCents: 5000 } }],
+    }, []);
+    expect(view.pendingRefundCents).toBe(5000); // 10000 − 5000 comprometido
+    expect(view.refundedCents).toBe(0); // nada ejecutado aún
+    expect(view.grossReceivedCents).toBe(10000);
+  });
+
+  it("crédito consumido por pedidos hermanos reduce el pendiente igual que el formulario", () => {
+    const view = cancelledRefundView({ ...base, creditConsumedCents: 3000 }, []);
+    expect(view.pendingRefundCents).toBe(7000);
+  });
+
+  it("reserva de crédito #742 sin confirmar también compromete el tope", () => {
+    const view = cancelledRefundView({
+      ...base,
+      incidents: [{ id: "i2", productName: "Anillo", quantity: 1, reason: "Cambio acordado", originalUnitPriceCents: 9000, events: [], resolution: { kind: "wait_restock", creditPendingCents: 4000 } }],
+    }, []);
+    expect(view.pendingRefundCents).toBe(6000); // 10000 − 4000 reservado
   });
 });

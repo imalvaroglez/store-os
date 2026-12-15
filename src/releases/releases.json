@@ -1,5 +1,18 @@
 [
   {
+    "version": "1.37.0",
+    "date": "2026.12.15",
+    "title": "Cierre con causas, preparación con costos y repartos compensados",
+    "notes": [
+      "El cierre mensual conserva las diferencias con su causa: cuando una diferencia corresponde exactamente a una transferencia ya resuelta, queda marcada con ese origen; lo que no tiene causa exacta sigue pendiente y no permite sellar.",
+      "El cierre mensual ya no permite sellar el mes en curso ni un mes futuro: sólo meses concluidos y con cobertura completa; los periodos inconsistentes se rechazan con un mensaje claro.",
+      "La preparación de un pedido registra los empaques que consume con su costo confirmado: nunca se guarda un costo vacío y lo que falta verificar se ve con esa etiqueta, sin cifras inventadas.",
+      "En el reparto, la deuda de un titular se puede compensar con la tienda y el saldo queda trazado por operación; quitar un titular persiste de verdad.",
+      "La tarjeta de un pedido cancelado muestra el total recibido bruto y una insignia clara cuando hay devolución en curso, siempre conforme al servidor.",
+      "Mantenimiento de seguridad del catálogo público (validación de rutas e imágenes); sin cambios en tu operación diaria."
+    ]
+  },
+  {
     "version": "1.36.1",
     "date": "2026.12.14",
     "title": "Reservas de pedidos cancelados se liberan desde el pedido",
@@ -7,8 +20,7 @@
       "Cuando un pedido cancelado recibió su reembolso completo, sus piezas reservadas se liberan desde el propio pedido con una confirmación en dos pasos que muestra las existencias antes y después.",
       "La liberación no procede si falta el reembolso, hay créditos o incidencias pendientes, o la verificación física no coincide: la app lo dice con un mensaje claro y no mueve existencias.",
       "Reintentar una liberación no duplica resultados, y la fecha de liberación queda visible al reabrir el pedido.",
-      "La guía para revisar pedidos históricos queda en la app, sin barridos manuales de inventario."
-    ]
+      "La guía para revisar pedidos históricos queda en la app, sin barridos manuales de inventario."    ]
   },
   {
     "version": "1.36.0",
