@@ -27,7 +27,11 @@ export function collectPreflightEvidence({ project, sha, contract, source, sourc
   if (project !== "store-os-dev" && project !== "store-os-f7cf8") throw new Error("target-project-not-allowed");
   if (!/^[0-9a-f]{40}$/i.test(sha)) throw new Error("candidate-sha-invalid");
   if (typeof read !== "function") throw new Error("metadata-reader-required");
-  const callables = (sourceCallables || [...source.matchAll(/^export const ([A-Za-z][A-Za-z0-9_]*)\s*=\s*onCall\(/gm)].map((match) => match[1])).sort();
+  const exported = (sourceCallables || [...source.matchAll(/^export const ([A-Za-z][A-Za-z0-9_]*)\s*=\s*onCall\(/gm)].map((match) => match[1])).sort();
+  // #683 qa-83: developmentCallables are exported on purpose (dev-only); the
+  // PRODUCTION contract comparison covers the production set.
+  const development = new Set(contract.developmentCallables ?? []);
+  const callables = exported.filter((name) => !development.has(name));
   if (callables.length === 0 || JSON.stringify(callables) !== JSON.stringify([...contract.callables].sort())) {
     throw new Error("candidate-callable-contract-mismatch");
   }

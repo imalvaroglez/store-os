@@ -353,3 +353,32 @@ test("a failing preflight exits before the mutator in a local gate simulation", 
     await rm(temp, { recursive: true, force: true });
   }
 });
+
+test("#683 qa-83: developmentCallables exports do not break the production contract comparison", () => {
+  const source = expected.callables.map((name) => `export const ${name} = onCall(() => {});`).join("\n");
+  const read = (args) => {
+    if (args[0] === "services") return expected.requiredApis.join("\n");
+    if (args[0] === "functions") return expected.callables.map((name) => ({
+      name: `projects/${expected.project}/locations/us-east1/functions/${name}`,
+      environment: "GEN_2", buildConfig: { runtime: "nodejs22" },
+      serviceConfig: { service: `projects/p/locations/us-east1/services/${name}`, serviceAccountEmail: "runtime@store-os-f7cf8.iam.gserviceaccount.com", uri: `https://us-east1-${expected.project}.cloudfunctions.net/${name}`, maxInstanceCount: 3 },
+    }));
+    if (args[0] === "run") return { bindings: [{ role: "roles/run.invoker", members: ["allUsers"] }] };
+    throw new Error("unexpected command");
+  };
+  const contract = {
+    ...expected, generation: "GEN_2", runtime: "nodejs22", deployerRequiredPermissions: expected.requiredDeployPermissions,
+    preflightRequiredApis: expected.requiredApis,
+    effectiveOptions: { ...expected.effectiveOptions, region: "us-east1", maxInstances: 3 },
+    callableInvoker: { role: "roles/run.invoker", member: "allUsers" },
+    retainedFunctions: [], environmentExceptions: [],
+    developmentCallables: ["recordDevelopmentIncident"],
+  };
+  // The callable set plus a development-only export must still reconcile.
+  const { result } = collectPreflightEvidence({
+    project: expected.project, sha: expected.sha, contract, source,
+    sourceCallables: [...expected.callables, "recordDevelopmentIncident"].sort(),
+    deploymentPermissions: validDeploymentPermissions(), read,
+  });
+  assert.deepEqual(result, { ok: true, failures: [] });
+});
