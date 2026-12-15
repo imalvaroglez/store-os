@@ -101,7 +101,7 @@ export function BreakdownList({
     if (kindFilter && kind !== "todos" && row.kind !== kind) return false;
     if (!query.trim()) return true;
     const needle = query.trim().toLowerCase();
-    return `${readableReference(row.reference, row.date)} ${row.concept} ${row.customerName ?? ""} ${row.productName ?? ""}`.toLowerCase().includes(needle);
+    return `${readableReference(row.reference, row.date)} ${row.concept} ${row.customerName ?? ""} ${row.productName ?? ""} ${row.date}`.toLowerCase().includes(needle);
   };
   const filtered = rows.filter(matches);
   const totalCents = rows.reduce((total, row) => total + row.amountCents, 0);
@@ -131,21 +131,21 @@ export function BreakdownList({
     navigate(`/pedidos/${encodeURIComponent(row.orderId!)}/ver`);
   };
   return (
-    <div>
-      {subtitle && <p className="text-xs text-on-surface-soft">{subtitle}</p>}
-      <div className="mt-3 grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2">
+    <div className="flex min-h-0 flex-1 flex-col">
+      {subtitle && <p className="text-xs text-on-surface-soft shrink-0">{subtitle}</p>}
+      <div className="mt-3 grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2 shrink-0">
         <TextField label="Buscar por folio, clienta o concepto" value={query} onChange={(event) => setQuery(event.target.value)} />
         {kindFilter && (
           <div className="flex items-end gap-1">
             {["todos", "sale", "cost", "expense"].map((option) => (
-              <Button key={option} size="sm" variant={kind === option ? "secondary" : "ghost"} onClick={() => setKind(option)}>
+              <Button key={option} size="sm" variant={kind === option ? "secondary" : "ghost"} aria-pressed={kind === option} onClick={() => setKind(option)}>
                 {option === "todos" ? "Todo" : KIND_LABELS[option]}
               </Button>
             ))}
           </div>
         )}
       </div>
-      <div role="region" aria-label={listLabel ?? "Movimientos"} tabIndex={0} className="mt-3 min-h-0 max-h-[50vh] overflow-y-auto overscroll-contain">
+      <div role="region" aria-label={listLabel ?? "Movimientos"} tabIndex={0} className="mt-3 min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <div className={groupBy === "customer" ? "md:columns-2 md:gap-8 [overflow-wrap:anywhere]" : undefined}>
           {groups.map((group) => (
             <section key={group.key} aria-label={group.name || undefined} className={group.name ? "mb-4 break-inside-avoid" : "mb-3"}>
@@ -190,7 +190,7 @@ export function BreakdownList({
       </div>
       {/* Stable footer: the filtered subtotal is always shown NEXT TO the
           figure's original total — never a replacement for it. */}
-      <div className="mt-2 pt-3 border-t border-rule">
+      <div className="mt-2 pt-3 border-t border-rule shrink-0">
         {searching && (
           <div aria-live="polite" className="flex justify-between text-sm">
             <span>Subtotal filtrado</span>

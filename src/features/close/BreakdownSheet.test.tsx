@@ -105,3 +105,24 @@ describe("#864 — patrón único de desglose", () => {
     expect(screen.getByText(/5 movimientos incluidos · 1 por verificar — cuadra con la cifra del panel/)).toBeInTheDocument();
   });
 });
+
+describe("#864 QA — el pie siempre visible dentro del sheet (móviles bajos)", () => {
+  const manyRows: BreakdownRow[] = Array.from({ length: 300 }, (_, i) => ({
+    date: "2026-11-01", reference: `#R${i}`, concept: `Pedido ${i}`, amountCents: 100 + i, orderId: `o${i}`, customerName: "Ana", kind: "sale",
+  }));
+
+  it("la lista flexiona (flex-1/min-h-0) y el pie queda anclado (shrink-0) con lista larga", () => {
+    const { container } = render(
+      <BreakdownSheet open onClose={() => {}} title="Detalle" concept="Ventas" period="noviembre 2026" rows={manyRows} groupBy="customer" />,
+    );
+    const region = screen.getByRole("region", { name: "Movimientos" });
+    expect(region.className).toContain("flex-1");
+    expect(region.className).toContain("min-h-0");
+    expect(region.className).not.toContain("max-h-[50vh]");
+    const footer = screen.getByText("Suma del detalle").closest("div.mt-2")!;
+    expect(footer.className).toContain("shrink-0");
+    // Grouped sheets show every row at once (#455 contract); progressive
+    // load stays for flat sheets only (P2 debt documented for groups).
+    expect(screen.queryByText(/Mostrar más/)).toBeNull();
+  });
+});
