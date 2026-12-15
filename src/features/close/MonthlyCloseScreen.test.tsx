@@ -147,6 +147,7 @@ describe("MonthlyCloseScreen (vista previa, solo lectura)", () => {
     expect(screen.queryByText(/Todavía no hay entregas verificadas en este periodo/)).toBeNull();
     expect(screen.getByText(/ventas reconocidas al liquidar totalmente el pedido/)).toBeTruthy();
     expect(screen.getByText("REFERENCIA ESTIMADA DE PEDIDOS HEREDADOS")).toBeTruthy();
+    openHelp("Ayuda: pedidos heredados");
     expect(screen.getByText(/no se reconoce como venta ni determina el mes comercial/)).toBeTruthy();
     expect(screen.queryByText(/la venta cuenta al entregarse|ventas al confirmar entrega/i)).toBeNull();
   });
@@ -163,11 +164,13 @@ describe("MonthlyCloseScreen (vista previa, solo lectura)", () => {
     expect(screen.getAllByText("$350.00").length).toBeGreaterThanOrEqual(1); // cifra + grupo de origen
     // Cobros como sección independiente con su chip y su párrafo siempre visible.
     expect(screen.getByText("Por fecha de cobro")).toBeTruthy();
-    expect(screen.getByText(/No representa una ganancia adicional/)).toBeTruthy();
+    expect(screen.getByText(/no representa una ganancia adicional/i)).toBeTruthy();
     // El héroe del resultado lleva su aviso de no autorización.
     expect(screen.getByText("GANANCIA OPERATIVA ESTIMADA")).toBeTruthy();
     expect(screen.getByText(/todavía no está autorizado para reparto/)).toBeTruthy();
-    expect(screen.getAllByText(/Vista preliminar/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/Vista preliminar del mes en curso/)).toBeTruthy();
+    openHelp("Ayuda: cómo leer este resultado");
+    expect(screen.getByText(/Cerrar fija una versión; no autoriza reparto/)).toBeTruthy();
   });
 
   it("si falla la carga de cobros, lo explica y marca los cobros como no disponibles (nunca $0 engañoso)", async () => {
@@ -406,6 +409,11 @@ describe("#455 estados del contrato", () => {
     expect(screen.queryByText(/Hay información pendiente/)).toBeNull();
   });
 });
+
+// #865: policy detail lives in contextual help — open it by keyboard focus.
+function openHelp(label: string): void {
+  fireEvent.focus(screen.getByRole("button", { name: label }));
+}
 
 describe("#456 — drilldowns trazables", () => {
   it("resume el cotejo sin formulario y separa el subtotal filtrado de la suma íntegra", async () => {
@@ -1054,7 +1062,8 @@ describe("#629 — preparación del mes y referencia estimada", () => {
     await waitFor(() => expect(screen.getByText(/IMPACTO ESTIMADO DE PEDIDOS HEREDADOS/i)).toBeTruthy());
     expect(screen.getByText("$300.00")).toBeTruthy();
     expect(screen.getByText(/Referencia: fecha prometida/i)).toBeTruthy();
-    expect(screen.getByText(/El importe superior es una venta estimada, fuera del resultado verificado/i)).toBeTruthy();
+    openHelp("Ayuda: pedidos heredados");
+    expect(screen.getByText(/venta estimada, fuera del resultado verificado/i)).toBeTruthy();
     expect(screen.getByText("Todavía no hay entregas verificadas en este periodo.")).toBeTruthy();
   });
 
