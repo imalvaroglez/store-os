@@ -138,12 +138,12 @@ describe("PackagingSheet (#253)", () => {
     state.expenses.push(supplyExpense("exp_bolsas", 100, "Bolsas"));
     state.expenses.push(supplyExpense("exp_rosa", 10, "Bolsas rosa"));
     render(<ToastProvider><PackagingSheet order={iconicOrder(2)} onClose={() => {}} /></ToastProvider>);
-    expect(screen.getByText(/\(sin suministro\)/)).toBeTruthy(); // hint del moño antes de consumir
+    expect(screen.getAllByText(/solo planeación/).length).toBeGreaterThan(0); // hint del moño antes de consumir
     fireEvent.click(screen.getByRole("button", { name: "Confirmar preparación" }));
     expect(await screen.findByText(/no se pudieron consumir/)).toBeTruthy();
     // Bolsa y rosa se consumen; el moño (sin vincular) queda como problema listado.
     expect(mocks.consumeSupply).toHaveBeenCalledTimes(2);
-    expect(screen.getByText("sin suministro vinculado (solo estimado)")).toBeTruthy();
+    expect(screen.getByText(/sin suministro vinculado: este material es solo planeación/)).toBeTruthy();
   });
 
   it("reintentar tras falla parcial NO reconsume lo ya consumido (H1)", async () => {
@@ -173,7 +173,7 @@ describe("PackagingSheet (#253)", () => {
     render(<ToastProvider><PackagingSheet order={iconicOrder(4)} onClose={() => {}} /></ToastProvider>);
     // Sugerencia: 4 bolsas; ya se consumieron 2 en este pedido → default 2.
     expect(screen.getByDisplayValue("2")).toBeTruthy();
-    expect(screen.getByText(/ya consumidos 2/)).toBeTruthy();
+    expect(screen.getAllByText(/ya consumidos 2/).length).toBeGreaterThan(0);
     expect(screen.getByText(/98 disponibles/)).toBeTruthy();
   });
 
@@ -250,10 +250,11 @@ describe("PackagingSheet preparación una-confirmación (#427)", () => {
     render(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>);
     const units = screen.getAllByDisplayValue("1")[0] as HTMLInputElement; // bolsa perPiece (primera línea)
     fireEvent.change(units, { target: { value: "3" } });
-    // Total con lo capturado: bolsa 3×$0.01 + rosa $1.50 + moño est. $0.43 = $1.96
-    // (con la sugerencia fija sería $1.94: el defecto reportado por QA14).
+    // B2 (devolución 13-dic): el moño SIN enlace es planeación — nunca cobra,
+    // así que el costo real suma sólo lo vinculable: bolsa 3×$0.01 + rosa
+    // $1.50 = $1.53 (antes sumaba el estimado del moño como cargo real).
     const estimate = screen.getByText((_, el) => el?.tagName === "P" && Boolean(el.textContent?.includes("Costo real al confirmar")));
-    expect(estimate.textContent).toContain("$1.96");
+    expect(estimate.textContent).toContain("$1.53");
   });
 
   // QA14 bloqueante 1 (F3) — reintento ambiguo con estado refrescado: la
@@ -324,7 +325,11 @@ describe("PackagingSheet preparación una-confirmación (#427)", () => {
   // Devolución Testing r3 (F3) — bloqueo 1: un costo no verificable nunca se
   // muestra como «≈ $0.00»; el estimado se declara No disponible.
   it("costo no verificable: el estimado dice No disponible, no ≈ $0.00", () => {
-    state.expenses.push(supplyExpense("exp_bolsas", 600, "Bolsas"));
+    // B2: el lote vinculado existe pero su cantidad inicial es ilegible —
+    // costo desconocido, jamás el estimado del material ni $0.00.
+    const loteIlegible = supplyExpense("exp_bolsas", 600, "Bolsas");
+    (loteIlegible.supply as { quantityInitial: number }).quantityInitial = 0;
+    state.expenses.push(loteIlegible);
     state.stores[0].packaging!.materials = [
       { id: "m_bolsa", name: "Bolsa transparente", estimatedCost: 0.5, supplyExpenseId: "exp_bolsas" },
       { id: "m_caja", name: "Caja sin costo", estimatedCost: undefined, supplyExpenseId: undefined },
@@ -364,5 +369,188 @@ describe("PackagingSheet preparación una-confirmación (#427)", () => {
     render(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>); // moño sin vincular
     const estimate = screen.getByText((_, el) => el?.tagName === "P" && Boolean(el.textContent?.includes("Costo real al confirmar")));
     expect(estimate.textContent).toContain("no generan cargo al confirmar");
+  });
+});
+
+// #840 B1/B4/B5 (devolución Testing 13-dic): fail-closed del costo por lote
+// inválido, hoja de consulta en cancelados y fecha civil CDMX del cargo.
+describe("#840 — correcciones B1/B4/B5", () => {
+  it("B1 — lote con cantidad inicial inválida muestra «costo por verificar», sin costo fabricado ni error de render", () => {
+    const lote = supplyExpense("exp_bad", 0, "Lote inválido");
+    lote.amount = NaN;
+    state.expenses.push(lote);
+    state.stores[0].packaging!.materials = [
+      { id: "m_bolsa", name: "Bolsa", estimatedCost: 0.5, supplyExpenseId: "exp_bad" },
+    ];
+    state.stores[0].packaging!.byTier = {
+      t_iconic: { perPiece: [{ materialId: "m_bolsa", units: 1 }], perOrder: [] },
+    };
+    render(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>);
+    expect(screen.getByText(/costo por verificar/)).toBeTruthy();
+    expect(screen.queryByText(/\$NaN/)).toBeNull();
+    const estimate = screen.getByText((_, el) => el?.tagName === "P" && Boolean(el.textContent?.includes("Costo real al confirmar")));
+    expect(estimate.textContent).toContain("No disponible");
+  });
+
+  it("B4 — pedido cancelado: hoja de sólo consulta, sin captura ni botón de confirmar", () => {
+    state.expenses.push(supplyExpense("exp_bolsas", 600, "Bolsas"));
+    const cancelled = { ...iconicOrder(1), orderStatus: "cancelled" } as never;
+    render(<ToastProvider><PackagingSheet order={cancelled} onClose={() => {}} /></ToastProvider>);
+    expect(screen.getByText(/Pedido cancelado\. La hoja es de consulta/)).toBeTruthy();
+    expect(screen.queryByLabelText(/Unidades/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Confirmar preparación/i })).toBeNull();
+  });
+
+  it("B5 — el cargo registrado muestra su fecha civil CDMX, no el corte UTC", () => {
+    const charged = {
+      ...iconicOrder(1),
+      saleExpenses: [{
+        id: "sup_c1", at: "2026-11-20T02:30:00.000Z", by: "u1", amountCents: 150,
+        description: "Bolsas", expenseId: "exp_bolsas", supplyConsumptionId: "c1",
+      }],
+    } as never;
+    render(<ToastProvider><PackagingSheet order={charged} onClose={() => {}} /></ToastProvider>);
+    // 02:30 UTC = 20:30 del 19-nov CDMX: la fecha civil es 2026-11-19.
+    expect(screen.getByText(/2026-11-19/)).toBeTruthy();
+    expect(screen.queryByText(/2026-11-20/)).toBeNull();
+  });
+
+  it("B4 — pedido «preguntó» (asked): run() rechaza antes de consumir cualquier suministro", async () => {
+    state.expenses.push(supplyExpense("exp_bolsas", 600, "Bolsas"));
+    const asked = { ...iconicOrder(1), orderStatus: "asked" } as never;
+    render(<ToastProvider><PackagingSheet order={asked} onClose={() => {}} /></ToastProvider>);
+    const button = screen.queryByRole("button", { name: /Confirmar preparación/i });
+    if (button) fireEvent.click(button);
+    // F3 negative: an unconfirmed order never consumes supplies — the guard
+    // fires before any consumeSupply call, even from a stale view.
+    await vi.waitFor(() => {
+      expect(mocks.consumeSupply).not.toHaveBeenCalled();
+    });
+  });
+
+  it("B3/B6 — lote rotado con consumo previo: no se capturan unidades nuevas y run() no consume el lote nuevo", async () => {
+    // The OLD lot keeps the order's consumption; the material now points to a
+    // NEW lot. The historical units must not vanish and the rotated material
+    // must not offer a fresh capture on the new lot.
+    const viejo = supplyExpense("exp_bolsas_vieja", 600, "Bolsas lote viejo");
+    viejo.supply!.consumptions = [
+      { id: "c1", at: "2026-11-08T00:00:00.000Z", by: "u1", quantity: 1, orderId: "order_pk", materialId: "m_bolsa" },
+    ];
+    state.expenses.push(viejo);
+    state.expenses.push(supplyExpense("exp_bolsas_nueva", 600, "Bolsas lote nueva"));
+    state.expenses.push(supplyExpense("exp_rosa", 50, "Bolsas rosa"));
+    state.stores[0].packaging!.materials = state.stores[0].packaging!.materials.map((m) =>
+      m.id === "m_bolsa" ? { ...m, supplyExpenseId: "exp_bolsas_nueva" } : m
+    );
+    render(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>);
+    // The rotated material shows its historical consumption, never a capture.
+    expect(screen.getByText(/ya consumidos 1/)).toBeTruthy();
+    expect(screen.getByText(/lote cambiado con consumos previos/)).toBeTruthy();
+    const inputs = screen.queryAllByLabelText(/Unidades/i);
+    // rosa/mono remain capturable; the rotated bolsa must NOT offer a field.
+    expect(inputs.length).toBeLessThan(3);
+    const button = screen.queryByRole("button", { name: /Confirmar preparación/i });
+    if (button) fireEvent.click(button);
+    await vi.waitFor(() => {
+      const calls = mocks.consumeSupply.mock.calls as unknown as [{ id: string }][];
+      // F3 negative: the rotated lot is never charged from this sheet.
+      expect(calls.every((call) => call[0].id !== "exp_bolsas_nueva")).toBe(true);
+    });
+  });
+});
+
+describe("#840 — devolución N1–N7 (13-dic)", () => {
+  it("N1 — lote con costo negativo: botón de confirmación no habilita un cargo $0.00", () => {
+    const lote = supplyExpense("exp_bad", 600, "Lote negativo");
+    lote.amount = -15;
+    state.expenses.push(lote);
+    state.stores[0].packaging!.materials = [
+      { id: "m_bolsa", name: "Bolsa", estimatedCost: 0.5, supplyExpenseId: "exp_bad" },
+    ];
+    state.stores[0].packaging!.byTier = { t_iconic: { perPiece: [{ materialId: "m_bolsa", units: 1 }], perOrder: [] } };
+    render(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>);
+    expect(screen.getAllByText(/costo por verificar/).length).toBeGreaterThan(0);
+    const button = screen.getByRole("button", { name: /Confirma solo materiales con costo verificable/ });
+    // Fail-closed: unknown lot cost never enables the authorization.
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("N2 — pedido delivered: hoja en modo consulta, sin captura ni confirmación", () => {
+    state.expenses.push(supplyExpense("exp_bolsas", 600, "Bolsas"));
+    const delivered = { ...iconicOrder(1), orderStatus: "delivered" } as never;
+    render(<ToastProvider><PackagingSheet order={delivered} onClose={() => {}} /></ToastProvider>);
+    expect(screen.queryByLabelText(/Unidades/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Confirmar preparación/i })).toBeNull();
+  });
+
+  it("N2 — pedido quoted con registros: hoja de consulta, no promete una escritura", () => {
+    state.expenses.push(supplyExpense("exp_bolsas", 600, "Bolsas"));
+    const quoted = { ...iconicOrder(1), orderStatus: "quoted" } as never;
+    render(<ToastProvider><PackagingSheet order={quoted} onClose={() => {}} /></ToastProvider>);
+    expect(screen.queryByLabelText(/Unidades/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: /Confirmar preparación/i })).toBeNull();
+  });
+
+  it("N3 — enlace roto: dice «suministro no disponible — costo por verificar», nunca el estimado", () => {
+    // supplyExpenseId configurado a un gasto que NO existe en state.
+    state.stores[0].packaging!.materials = [
+      { id: "m_bolsa", name: "Bolsa", estimatedCost: 0.5, supplyExpenseId: "exp_inexistente" },
+    ];
+    state.stores[0].packaging!.byTier = { t_iconic: { perPiece: [{ materialId: "m_bolsa", units: 1 }], perOrder: [] } };
+    render(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>);
+    expect(screen.getByText(/suministro no disponible — costo por verificar/)).toBeTruthy();
+    expect(screen.queryByText(/estimado \$0\.50 c\/u/)).toBeNull();
+  });
+
+  it("N5 — delivered con consumo huérfano: filas visibles «por verificar», hoja no vacía ni corrupta", () => {
+    const lote = supplyExpense("exp_bolsas", 600, "Bolsas");
+    lote.supply!.consumptions = [
+      { id: "c9", at: "2026-11-08T00:00:00.000Z", by: "u1", quantity: 1, orderId: "order_pk", materialId: "m_bolsa" },
+    ];
+    state.expenses.push(lote);
+    const entregado = {
+      ...iconicOrder(1),
+      orderStatus: "delivered",
+      // Cargo CORRUPTO: amountCents negativo — jamás −$1.00 ni $NaN.
+      saleExpenses: [{ id: "sup_c9", at: "2026-11-08T02:30:00.000Z", by: "u1", amountCents: -100, description: "Bolsas", expenseId: "exp_bolsas", supplyConsumptionId: "c9" }],
+    } as never;
+    render(<ToastProvider><PackagingSheet order={entregado} onClose={() => {}} /></ToastProvider>);
+    expect(screen.getByText(/costo por verificar/)).toBeTruthy();
+    expect(screen.queryByText(/-\$1\.00/)).toBeNull();
+    expect(screen.queryByText(/\$NaN/)).toBeNull();
+    expect(screen.getByText(/Hay consumos cuyo cargo no se puede verificar/)).toBeTruthy();
+  });
+
+  it("N5 — cargo con amountCents ilegible: «costo por verificar», sin $NaN", () => {
+    const ilegible = {
+      ...iconicOrder(1),
+      saleExpenses: [{ id: "sup_cx", at: "2026-11-20T02:30:00.000Z", by: "u1", amountCents: Number.NaN, description: "Bolsas", expenseId: "exp_bolsas", supplyConsumptionId: "cx" }],
+    } as never;
+    render(<ToastProvider><PackagingSheet order={ilegible} onClose={() => {}} /></ToastProvider>);
+    expect(screen.getAllByText(/costo por verificar/).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/\$NaN/)).toBeNull();
+  });
+
+  it("N7 — lote rotado con unidades capturadas: sólo bloquea su línea; los demás materiales confirman", async () => {
+    const viejo = supplyExpense("exp_bolsas_vieja", 600, "Lote viejo");
+    viejo.supply!.consumptions = [
+      { id: "c1", at: "2026-11-08T00:00:00.000Z", by: "u1", quantity: 1, orderId: "order_pk", materialId: "m_bolsa" },
+    ];
+    state.expenses.push(viejo);
+    state.expenses.push(supplyExpense("exp_bolsas_nueva", 600, "Lote nueva"));
+    state.expenses.push(supplyExpense("exp_rosa", 50, "Bolsas rosa"));
+    state.stores[0].packaging!.materials = state.stores[0].packaging!.materials.map((m) =>
+      m.id === "m_bolsa" ? { ...m, supplyExpenseId: "exp_bolsas_nueva" } : m
+    );
+    render(<ToastProvider><PackagingSheet order={iconicOrder(1)} onClose={() => {}} /></ToastProvider>);
+    const button = screen.getByRole("button", { name: /Confirma solo materiales con costo verificable|Confirmar/i });
+    fireEvent.click(button);
+    await vi.waitFor(() => {
+      const calls = mocks.consumeSupply.mock.calls as unknown as [{ id: string }][];
+      // The rotated line blocks ONLY itself: rosa still consumes normally.
+      const consumioRosa = calls.some(([call]) => call.id === "exp_rosa");
+      expect(consumioRosa).toBe(true);
+      expect(calls.every(([{ id }]) => id !== "exp_bolsas_nueva")).toBe(true);
+    });
   });
 });

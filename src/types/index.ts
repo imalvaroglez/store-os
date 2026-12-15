@@ -26,6 +26,10 @@ export type Store = {
   // ids an ownerLedgerEvent counterpartyId may name beyond owner/members.
   // Absent = only owner and members are authorized counterparties.
   ownerLedgerCounterpartyIds?: string[];
+  // #653 (devolución Testing 13-dic, B1): which authorized counterparty HOLDS
+  // each distribution share (mismo titular). A share without a recorded holder
+  // can never be compensated — unknown is not "anyone". Private store config.
+  distributionHolders?: Partial<Record<"ferCents" | "oliviaCents" | "investorCents", string>>;
   // Editable public storefront content. Absent on legacy stores until migrated;
   // screens fall back to defaults via emptyStorefront().
   storefront?: Storefront;
@@ -440,6 +444,14 @@ export type Order = {
    * only certifies the reservation is money-backed — money-backed stock is
    * never released by cancellation alone). */
   installmentsReservedAt?: string;
+  reservationRelease?: {
+    at: string;
+    by: string;
+    revision: number;
+    paymentId: string;
+    reason: "cancelled_pending_in_store";
+    lines: Array<{ productId: string; variantId?: string; variantSizeId?: string; quantity: number; before: number; after: number }>;
+  };
   /** Replaced plans, oldest first — evidence, never rewritten. */
   installmentsHistory?: PastInstallmentPlan[];
   /** #168: Σ signed cents of this order's payment records (cobros positive,
@@ -1121,7 +1133,7 @@ export type CardPayment = {
 export type OwnerLedgerEvent = {
   id: string;
   storeId: string;
-  kind: "personal_charge_covered" | "personal_withdrawal" | "third_party_advance" | "reimbursement" | "advance_settlement" | "reimbursement_reversal";
+  kind: "personal_charge_covered" | "personal_withdrawal" | "third_party_advance" | "reimbursement" | "advance_settlement" | "reimbursement_reversal" | "distribution_compensation";
   /** Authorized counterparty of this store (private configuration). */
   counterpartyId: string;
   amountCents: number;
@@ -1132,6 +1144,10 @@ export type OwnerLedgerEvent = {
   originRef?: string;
   /** A reversal names the event it corrects. */
   reverses?: string;
+  /** #653: for kind "distribution_compensation" only — the share the
+   * compensation applies to ("ferCents" | "oliviaCents" | "investorCents").
+   * originRef carries the profitDistributions doc id. */
+  shareKey?: "ferCents" | "oliviaCents" | "investorCents";
   createdAt: string;
   createdBy: string;
 };

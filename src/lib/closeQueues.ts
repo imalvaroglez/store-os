@@ -48,6 +48,8 @@ export function pendingQueues(inputs: QueueInputs): {
   pedidosSinFecha: Queue;
   cobrosSinFecha: Queue;
   sinCosto: Queue;
+  evidenciaPendiente: Queue;
+  cortesSinCosto: Queue;
 } {
   const { coverage, orders, customers } = inputs;
   const byId = new Map(orders.map((o) => [o.id, o]));
@@ -105,6 +107,40 @@ export function pendingQueues(inputs: QueueInputs): {
     linkPath: "/productos",
   }));
 
+  // #633 B3 (devolución Testing 13-dic): the impediment buttons for
+  // unreadable evidence, delivered-without-line pieces and point cuts without
+  // cost must open sheets WITH rows — never an empty queue derived from
+  // another coverage.
+  const ilegibles: QueueRow[] = coverage.unreadableData.filter((entry) => inStore(entry.orderId)).map((entry) => ({
+    orderId: entry.orderId,
+    reference: entry.reference,
+    customerName: nameOf(customers, byId.get(entry.orderId)?.customerId),
+    concept: entry.reason,
+    status: "pendiente" as const,
+    affectsMonth: "desconocido" as const,
+    linkPath: `/pedidos/${entry.orderId}/ver`,
+  }));
+  const sinLinea: QueueRow[] = coverage.deliveredWithoutLine.filter((entry) => inStore(entry.orderId)).map((entry) => ({
+    orderId: entry.orderId,
+    reference: entry.reference,
+    customerName: nameOf(customers, byId.get(entry.orderId)?.customerId),
+    concept: "Pieza entregada que ya no está en el pedido — la evidencia de entrega se conserva",
+    quantity: entry.quantity,
+    status: "pendiente" as const,
+    affectsMonth: "desconocido" as const,
+    linkPath: `/pedidos/${entry.orderId}/ver`,
+  }));
+  const cortesSinCosto: QueueRow[] = coverage.pointCortesWithoutCost.map((corte) => ({
+    orderId: corte.corteId,
+    reference: corte.corteId,
+    customerName: corte.pointName ?? "Punto de venta",
+    concept: `Corte de punto de venta · ${corte.pendingUnits} ${corte.pendingUnits === 1 ? "pieza vendida/dada de baja sin costo conocido" : "piezas vendidas/dadas de baja sin costo conocido"} — el costo no se inventa`,
+    quantity: corte.pendingUnits,
+    status: "pendiente" as const,
+    affectsMonth: "desconocido" as const,
+    linkPath: "/ventas/puntos",
+  }));
+
   // #457 r2: "sin costo" counts PIECES (what the dashboard row shows), not
   // lines — one number, one meaning across surfaces.
   const sinCostoTotal = costos.reduce((sum, row) => sum + (row.quantity ?? 1), 0);
@@ -115,5 +151,11 @@ export function pendingQueues(inputs: QueueInputs): {
     rows,
   });
 
-  return { pedidosSinFecha: queue(pedidos), cobrosSinFecha: queue(cobros), sinCosto: queue(costos, sinCostoTotal) };
+  return {
+    pedidosSinFecha: queue(pedidos),
+    cobrosSinFecha: queue(cobros),
+    sinCosto: queue(costos, sinCostoTotal),
+    evidenciaPendiente: queue([...ilegibles, ...sinLinea]),
+    cortesSinCosto: queue(cortesSinCosto, cortesSinCosto.reduce((sum, row) => sum + (row.quantity ?? 1), 0)),
+  };
 }

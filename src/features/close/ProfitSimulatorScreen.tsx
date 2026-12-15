@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { Button, Card, Screen, ScreenHeader, TextField } from "../../design-system";
 import { moneyToCents, parseAmount } from "../../lib/money";
 import { proposeDistribution } from "../../lib/profitDistribution";
+import { compensatedDistribution } from "../../lib/compensatedDistribution";
 
 // #459 — SIMULADOR de reparto: explorar montos hipotéticos con el motor
 // canónico de #128 (50/30/20, mayor residuo, pérdidas primero). SOLO LECTURA:
@@ -17,6 +18,9 @@ export function ProfitSimulatorScreen() {
   const [resultText, setResultText] = useState("");
   const [lossText, setLossText] = useState("");
   const [proposedText, setProposedText] = useState("");
+  // #653: hypothetical confirmed debt per participant — a SCENARIO input,
+  // never read from (or written to) the store's ledger.
+  const [debtText, setDebtText] = useState("");
 
   const proposal = useMemo(
     () =>
@@ -29,6 +33,18 @@ export function ProfitSimulatorScreen() {
   );
 
   const money = (value: number) => `$${(value / 100).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+  // #653: the same canonical engine — the simulation shows what a confirmed
+  // receivable would compensate against Fer's share. Pure scenario, no writes.
+  const compensated = useMemo(
+    () => compensatedDistribution({
+      authorizedAmountCents: proposal.distributedCents,
+      split: proposal.split,
+      receivables: cents(debtText) > 0 ? [{ counterpartyId: "fer", balanceCents: cents(debtText), state: "pendiente" }] : [],
+      elections: cents(debtText) > 0 ? [{ shareKey: "ferCents", counterpartyId: "fer", amountCents: cents(debtText) }] : [],
+    }),
+    [proposal, debtText]
+  );
 
   return (
     <Screen>
@@ -58,6 +74,13 @@ export function ProfitSimulatorScreen() {
               value={proposedText}
               onChange={(event) => setProposedText(event.target.value)}
             />
+            <TextField
+              label="Deuda confirmada de Fer (escenario)"
+              inputMode="decimal"
+              value={debtText}
+              onChange={(event) => setDebtText(event.target.value)}
+              hint="Hipotética; el saldo real se lee en Reparto de utilidades"
+            />
           </div>
         </Card>
 
@@ -83,6 +106,25 @@ export function ProfitSimulatorScreen() {
               <span className="text-on-surface-soft">Remanente en el periodo</span>
               <span className="tnum text-ink">{money(proposal.remainderCents)}</span>
             </div>
+            {compensated.totalCompensatedCents > 0 && (
+              <>
+                <div className="flex items-baseline justify-between text-sm border-t border-rule pt-1">
+                  <span className="text-on-surface-soft">Fer: compensación contra deuda</span>
+                  <span className="tnum text-ink">{money(compensated.shares.ferCents.compensatedCents)}</span>
+                </div>
+                <div className="flex items-baseline justify-between text-sm">
+                  <span className="text-on-surface-soft">Fer: neto a transferir</span>
+                  <span className="tnum text-ink">{money(compensated.shares.ferCents.netTransferCents)}</span>
+                </div>
+                <div className="flex items-baseline justify-between text-sm">
+                  <span className="text-on-surface-soft">Deuda restante de Fer</span>
+                  <span className="tnum text-ink">{money(compensated.shares.ferCents.receivableRemainingCents)}</span>
+                </div>
+                <p className="text-xs text-on-surface-soft">
+                  La compensación no registra depósito ni cambia la utilidad; es un evento no monetario auditable.
+                </p>
+              </>
+            )}
           </div>
           <div className="mt-3 flex items-center justify-between">
             <p className="text-xs text-on-surface-soft">Simulación, sin efectos · No autoriza ni realiza pagos.</p>
@@ -93,6 +135,7 @@ export function ProfitSimulatorScreen() {
                 setResultText("");
                 setLossText("");
                 setProposedText("");
+                setDebtText("");
               }}
             >
               Restablecer
