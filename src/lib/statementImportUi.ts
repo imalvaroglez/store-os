@@ -63,3 +63,40 @@ export function statementImportPreviewView(
     differenceText: formatMoneyExact(differenceCents / 100),
   };
 }
+
+// #654 — proposals view glue: the draft's lines against existing records.
+// Pure derivation over `proposeMatches`; nothing here applies, classifies or
+// creates money — every proposal stays a review-only suggestion.
+import type { MatchCandidate, MatchProposal } from "./statementMatching";
+import { proposeMatches } from "./statementMatching";
+
+export type StatementProposalView = {
+  lineFingerprints: string[];
+  status: MatchProposal["status"];
+  /** Operator-facing labels of the proposed candidates. */
+  candidateLabels: string[];
+  totalCents: number;
+  totalText: string;
+};
+
+/**
+ * Review view for a draft: one entry per proposal group, exact amounts, and
+ * every line accounted for exactly once (unknowns stay visible, never
+ * classified). Candidates outside ±3 days or with different exact amounts
+ * simply never appear.
+ */
+export function statementImportProposalsView(
+  doc: StatementImportDoc,
+  candidates: MatchCandidate[],
+): { proposals: StatementProposalView[] } {
+  const proposals = proposeMatches(doc.lines, candidates);
+  return {
+    proposals: proposals.map((proposal) => ({
+      lineFingerprints: proposal.lineFingerprints,
+      status: proposal.status,
+      candidateLabels: proposal.matchedCandidateIds,
+      totalCents: proposal.totalMatchedCents,
+      totalText: formatMoneyExact(proposal.totalMatchedCents / 100),
+    })),
+  };
+}

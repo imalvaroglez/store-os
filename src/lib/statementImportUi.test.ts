@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import {
   statementImportDraftFromText,
   statementImportPreviewView,
+  statementImportProposalsView,
 } from "./statementImportUi";
 import { parseStatementCsv } from "./statementImport";
 import type { StatementImportDoc } from "./statementImportStore";
@@ -79,6 +80,57 @@ describe("statementImportPreviewView", () => {
     const doc: StatementImportDoc = { ...base, status: "confirmada", confirmedBy: "u1", confirmedAt: now };
     const view = statementImportPreviewView(doc, undefined);
     expect(view.confirmed).toBe(true);
+  });
+});
+
+describe("statementImportProposalsView", () => {
+  const base: StatementImportDoc = {
+    id: "s1__x", storeId: "s1", status: "borrador", accountId: "card-olivia",
+    period: "2026-12", fileName: "dic.csv", fileFingerprint: "x",
+    lines: [], parseErrors: [], totals: { chargesCents: 0, depositsCents: 0, netCents: 0 },
+    createdBy: "u1", createdAt: now,
+  };
+  const line = (date: string, amountCents: number, fingerprint: string) => ({ date, description: "x", reference: "r", amountCents, fingerprint });
+
+  const doc: StatementImportDoc = {
+    ...base,
+    lines: [
+      line("2026-12-02", 150000, "L1"),
+      line("2026-12-03", -5830, "L2"),
+      line("2026-12-04", -4000, "L3"),
+      line("2026-12-05", -1800, "L4"),
+    ],
+    totals: { chargesCents: 11630, depositsCents: 150000, netCents: 138370 },
+  };
+
+  const cobro = { id: "cob-1", kind: "cobro" as const, date: "2026-12-02", amountCents: 150000 };
+  const compra = { id: "cmp-1", kind: "compra" as const, date: "2026-12-06", amountCents: 5830 };
+  const compraDup = { id: "cmp-1b", kind: "compra" as const, date: "2026-12-06", amountCents: 5830 };
+
+  it("groups lines per proposal with exact amounts and named status", () => {
+    const view = statementImportProposalsView(doc, [cobro, compra, compraDup, { id: "cmp-2", kind: "compra" as const, date: "2026-12-06", amountCents: 5800 }]);
+    // L1 exact single; L2 exact but two candidates → revisar; L3+L4 sum 5800 exact → varios-a-uno.
+    const statuses = view.proposals.map((p) => p.status);
+    expect(statuses).toContain("propuesta");
+    expect(statuses).toContain("revisar");
+    expect(view.proposals.some((p) => p.lineFingerprints.includes("L1") && p.status === "propuesta" && p.candidateLabels[0]?.includes("cob-1"))).toBe(true);
+    const variosAUno = view.proposals.find((p) => p.lineFingerprints.includes("L3") && p.lineFingerprints.includes("L4"));
+    expect(variosAUno?.status).toBe("propuesta");
+    expect(variosAUno?.totalText).toBe("$58.00");
+  });
+
+  it("keeps unmatched lines as visible unknowns and never classifies them", () => {
+    const view = statementImportProposalsView(doc, [cobro]);
+    const unknowns = view.proposals.filter((p) => p.status === "desconocido").flatMap((p) => p.lineFingerprints);
+    expect(unknowns).toContain("L2");
+    expect(unknowns).toContain("L3");
+    expect(unknowns).toContain("L4");
+    expect(view.proposals.every((p) => p.candidateLabels.length === 0 || p.status !== "desconocido")).toBe(true);
+  });
+
+  it("the count never hides a line: every statement line appears exactly once", () => {
+    const view = statementImportProposalsView(doc, [cobro, compra]);    const all = view.proposals.flatMap((p) => p.lineFingerprints);
+    expect(all.sort()).toEqual(["L1", "L2", "L3", "L4"]);
   });
 });
 

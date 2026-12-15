@@ -576,6 +576,16 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     });
   };
   const close = computeClose(sources);
+  // #654: existing period records the match engine may propose against —
+  // review-only; the proposal view never applies or classifies anything.
+  const matchCandidates = useMemo(() => close.details.collections
+    .filter((row) => /^\d{4}-\d{2}-\d{2}$/.test(row.date))
+    .map((row) => ({
+      id: row.sourceId ?? row.reference,
+      kind: "cobro" as const,
+      date: row.date,
+      amountCents: Math.abs(row.amountCents),
+    })), [close]);
   const paymentDateConfirmations = resultOf(sources?.paymentDateConfirmations) ?? [];
   const loading = !sources || !financial || sources.bases.status === "rejected" || sources.settlement.status === "rejected"
     || sources.paymentDateConfirmations.status === "rejected";
@@ -1414,6 +1424,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           uidValue={draftOwnerId ?? ""}
           onClose={() => setStatementImportOpen(false)}
           onConfirmed={async (confirmedDoc) => { await saveStatementImport(confirmedDoc); }}
+          candidates={matchCandidates}
         />
 
         <Dialog

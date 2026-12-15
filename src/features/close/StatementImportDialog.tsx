@@ -8,12 +8,15 @@
 import { useState } from "react";
 import { Button, Dialog, SelectField, TextField } from "../../design-system";
 import { FileButton } from "../../design-system/FileButton";
-import { parseAmount } from "../../lib/money";
+import { parseAmount, formatMoneyExact } from "../../lib/money";
 import {
   statementImportDraftFromText,
   statementImportPreviewView,
+  statementImportProposalsView,
   type StatementImportDraftState,
+  type StatementProposalView,
 } from "../../lib/statementImportUi";
+import type { MatchCandidate } from "../../lib/statementMatching";
 import type { StatementImportDoc } from "../../lib/statementImportStore";
 import { confirmImport } from "../../lib/statementImportStore";
 
@@ -30,6 +33,7 @@ export function StatementImportDialog({
   period,
   storeId,
   uidValue,
+  candidates,
   open,
   onClose,
   onConfirmed,
@@ -38,6 +42,8 @@ export function StatementImportDialog({
   storeId: string;
   /** Current user id — stamped as the confirming actor. */
   uidValue: string;
+  /** Existing records of the period eligible for matching (review-only). */
+  candidates: MatchCandidate[];
   open: boolean;
   onClose: () => void;
   onConfirmed: (doc: StatementImportDoc) => Promise<void>;
@@ -58,6 +64,7 @@ export function StatementImportDialog({
   })();
 
   const preview = state?.kind === "borrador" ? statementImportPreviewView(state.draft, balances) : undefined;
+  const proposals = state?.kind === "borrador" ? statementImportProposalsView(state.draft, candidates) : undefined;
   const canConfirm = state?.kind === "borrador" && state.canConfirm && !busy;
 
   const reset = () => {
@@ -155,10 +162,60 @@ export function StatementImportDialog({
           <p className="text-xs text-on-surface-soft">
             {state.draft.lines.length} movimientos leídos. Confirmar sella quién y cuándo; los importes quedan como evidencia inmutable.
           </p>
+          {proposals && proposals.proposals.length > 0 && (
+            <ProposalsReview proposals={proposals.proposals} lines={state.draft.lines} />
+          )}
         </div>
       )}
       {error && <p role="alert" className="mt-2 text-sm text-danger">{error}</p>}
     </Dialog>
+  );
+}
+
+const STATUS_LABEL: Record<StatementProposalView["status"], string> = {
+  propuesta: "Coincidencia propuesta",
+  revisar: "Revisar (varias coincidencias exactas)",
+  desconocido: "Sin coincidencia",
+};
+
+/** #654 — review-only match proposals. Nothing is applied or classified
+ * here: every group is a suggestion the owner confirms elsewhere, and a
+ * «desconocido» line stays visible, never auto-classified. */
+function ProposalsReview({ proposals, lines }: { proposals: StatementProposalView[]; lines: StatementImportDoc["lines"] }) {
+  const byFingerprint = new Map(lines.map((l) => [l.fingerprint, l]));
+  const counts = {
+    propuesta: proposals.filter((p) => p.status === "propuesta").length,
+    revisar: proposals.filter((p) => p.status === "revisar").length,
+    desconocido: proposals.filter((p) => p.status === "desconocido").length,
+  };
+  return (
+    <div className="mt-2 rounded-md bg-surface-muted p-3">
+      <p className="text-sm font-semibold text-ink">Coincidencias con tus registros</p>
+      <p className="text-xs text-on-surface-soft">
+        {counts.propuesta} propuesta{counts.propuesta === 1 ? "" : "s"} · {counts.revisar} por revisar · {counts.desconocido} sin coincidencia.
+        Las propuestas son sólo una sugerencia: no se aplican ni clasifican solas.
+      </p>
+      <ul className="mt-2 space-y-1">
+        {proposals.map((p) => (
+          <li key={p.lineFingerprints.join("|")} className="border-b border-rule/60 pb-1 last:border-0 text-xs">
+            <p className="flex flex-wrap items-baseline justify-between gap-2">
+              <span className="text-on-surface">{STATUS_LABEL[p.status]}</span>
+              <span className="tnum">{p.totalText}</span>
+            </p>
+            {p.lineFingerprints.map((f) => byFingerprint.get(f)).filter(Boolean).map((l) => (
+              <p key={l!.fingerprint} className="text-on-surface-soft">
+                {l!.date} · {l!.description || l!.reference || "movimiento"} · <span className="tnum">{formatMoneyExact(Math.abs(l!.amountCents) / 100)}</span>
+              </p>
+            ))}
+            {p.candidateLabels.length > 0 && (
+              <p className="text-on-surface-soft">
+                Registros: {p.candidateLabels.join(", ")}
+              </p>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

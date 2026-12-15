@@ -1601,10 +1601,16 @@ describe("#654 — importación opcional de estado de cuenta", () => {
     expect(fileInput).toBeTruthy();
     fireEvent.change(fileInput!, { target: { files: [csv] } });
     await waitFor(() => expect(screen.getByText(/Vista previa/)).toBeTruthy());
-    expect(screen.getByText("$58.30")).toBeTruthy();
-    expect(screen.getByText("$1,500.00")).toBeTruthy();
+    // #654 inc.4: la vista previa y la revisión de propuestas coexisten —
+    // el mismo importe exacto puede aparecer en ambas secciones.
+    expect(screen.getAllByText("$58.30").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("$1,500.00").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("$1,441.70")).toBeTruthy();
     expect(screen.getByText(/2 movimientos leídos/)).toBeTruthy();
+    // #654 inc.4: la sección de propuestas de coincidencia es visible y de
+    // sólo revisión — sin coincidencias, todo queda «sin coincidencia».
+    expect(screen.getByText(/Coincidencias con tus registros/)).toBeTruthy();
+    expect(screen.getByText(/no se aplican ni clasifican solas/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Confirmar importación/ }));
     await waitFor(() => expect(mocks.saveStatementImport).toHaveBeenCalledTimes(1));
     const saved = mocks.saveStatementImport.mock.calls[0][0] as { status: string; confirmedBy: string; totals: { netCents: number } };
