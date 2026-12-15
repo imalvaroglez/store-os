@@ -208,6 +208,8 @@ async function main() {
   ].join("\n");
   if (OUTPUT === "/dev/stdout") process.stdout.write(summary);
   else writeFileSync(OUTPUT, readFileSync(OUTPUT, "utf8") + summary);
+  // Failures belong in the job log too — a silent exit 1 is undiagnosable.
+  if (!result.ok) process.stdout.write(`Preflight failures: ${result.failures.join(" | ")}\n`);
   if (!result.ok) process.exitCode = 1;
   void evidence;
 }
