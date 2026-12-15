@@ -171,6 +171,11 @@ describe("installmentPlanView (schedule + coverage read model)", () => {
   it("marking the order reserved is reflected (the reservation itself lives on the order)", () => {
     const view = installmentPlanView(order({ installments: plan, installmentsReservedAt: "2026-11-02T10:00:00.000Z" }), "2026-11-01");
     expect(view?.reserved).toBe(true);
+    expect(installmentPlanView(order({
+      installments: plan, installmentsReservedAt: "2026-11-02T10:00:00.000Z", orderStatus: "cancelled",
+      reservationRelease: { by: "owner", at: "2026-11-03T10:00:00.000Z", paymentId: "refund",
+        reason: "cancelled_pending_in_store", revision: 3, lines: [{ productId: "ring", quantity: 1, before: 8, after: 9 }] },
+    }))?.reserved).toBe(false);
   });
 
   it("flags late cuotas informatively (no penalty fields exist)", () => {

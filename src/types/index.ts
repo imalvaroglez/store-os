@@ -440,6 +440,14 @@ export type Order = {
    * only certifies the reservation is money-backed — money-backed stock is
    * never released by cancellation alone). */
   installmentsReservedAt?: string;
+  reservationRelease?: {
+    at: string;
+    by: string;
+    revision: number;
+    paymentId: string;
+    reason: "cancelled_pending_in_store";
+    lines: Array<{ productId: string; variantId?: string; variantSizeId?: string; quantity: number; before: number; after: number }>;
+  };
   /** Replaced plans, oldest first — evidence, never rewritten. */
   installmentsHistory?: PastInstallmentPlan[];
   /** #168: Σ signed cents of this order's payment records (cobros positive,
