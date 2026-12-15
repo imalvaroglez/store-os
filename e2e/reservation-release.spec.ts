@@ -1,6 +1,6 @@
 import { test, expect } from "./guarded-test";
 import { buildSeedState } from "./seed";
-import { FIRESTORE_REST, gotoClean, loginAsFirstAdmin, switchToStore, writeEmulatorDocAsOwner } from "./helpers";
+import { FIRESTORE_REST, gotoClean, loginAsFirstAdmin, switchToStore, waitForRestDoc, writeEmulatorDocAsOwner } from "./helpers";
 
 for (const width of [390, 1280]) {
   test(`@functions #859 historical reservation at ${width}px`, async ({ browser }) => {
@@ -9,6 +9,12 @@ for (const width of [390, 1280]) {
     const page = await context.newPage();
     await loginAsFirstAdmin(page);
     await switchToStore(page, "Joyería");
+    // #877: publicStores/joyeria is written by the app's fire-and-forget
+    // first-snapshot migration, not by this fixture. On a freshly started
+    // emulator the REST read below raced that background write and failed
+    // both widths of run 49578424599 attempt 1. Make the precondition
+    // explicit instead of trusting timing.
+    await waitForRestDoc("publicStores/joyeria");
     const storeId = "store_joyeria", orderId = "hold859", productId = "prod_joyeria_1";
     const createdAt = new Date().toISOString();
     const fields = async (path: string) => {
