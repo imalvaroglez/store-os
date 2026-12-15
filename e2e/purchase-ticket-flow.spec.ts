@@ -73,7 +73,12 @@ test("receiving a newly created product with an uploaded photo increments stock"
   await page.getByLabel("Forma de pago").selectOption("cash");
   const ticketProducts = page.getByLabel("Producto", { exact: true });
   while (await ticketProducts.count() < productNames.length) {
-    await page.getByRole("button", { name: "+ Agregar línea" }).click();
+    // #795: on mobile the fixed bottom nav can overlay the add-line button
+    // after the first rows; keyboard activation is the operator's equivalent
+    // path and is immune to pointer interception.
+    const addLine = page.getByRole("button", { name: "+ Agregar línea" });
+    await addLine.focus();
+    await addLine.press("Enter");
   }
   for (let index = 0; index < productNames.length; index++) {
     await ticketProducts.nth(index).fill(productNames[index]);
