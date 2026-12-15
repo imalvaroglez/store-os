@@ -157,9 +157,13 @@ export function HelpTip({ label, children }: Props) {
         <span
           id={panelId}
           role="tooltip"
+          // #865: at phone widths an anchor-side balloon can clip past the
+          // viewport edge for triggers deep in a paragraph; the panel becomes
+          // an inset-x bottom bubble — always legible at 390px. Desktop keeps
+          // the anchored w-64 panel.
           className={`absolute right-0 z-30 block w-64 rounded-xl border border-edge bg-surface p-3 text-left text-sm font-normal normal-case tracking-normal text-on-surface shadow-lift ${
             flipUp ? "bottom-full mb-1" : "top-full mt-1"
-          }`}
+          } max-md:fixed max-md:inset-x-4 max-md:bottom-4 max-md:top-auto max-md:m-0 max-md:w-auto`}
         >
           {children}
         </span>

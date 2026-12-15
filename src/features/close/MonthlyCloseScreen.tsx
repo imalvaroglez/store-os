@@ -1057,7 +1057,9 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
               {existingClose
                 ? "Los cambios posteriores a la versión sellada generan una versión nueva (#202); este importe no se edita."
                 : close.settlement
-                  ? "Ventas reconocidas al liquidar totalmente el pedido; costo y gastos en su fecha efectiva. Cerrar fija una versión; no autoriza reparto."
+                  // #865 QA: the base-de-cálculo line above already states the
+                  // settlement rule; the tip adds only what it doesn't say.
+                  ? "Costo y gastos en su fecha efectiva. Cerrar fija una versión; no autoriza reparto."
                   : "Ventas según la política de reconocimiento de la tienda, cobros en su fecha real y gastos contados una sola vez. Cerrar fija una versión; no autoriza reparto."}
             </HelpTip>
           </p>
@@ -1301,7 +1303,9 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             Incluye anticipos y pagos de otros meses: no representa una ganancia adicional.{" "}
             <HelpTip label="Ayuda: cobros del periodo">
               Incluye pagos registrados en {MONTH_NAMES[month.month - 1]}, aunque correspondan a ventas de otros meses o anticipos.
-              La venta se reconoce al liquidar totalmente el pedido; el cobro se registra en su fecha real.
+              {close.settlement
+                ? "La venta se reconoce al liquidar totalmente el pedido; el cobro se registra en su fecha real."
+                : "La venta se reconoce según la política de reconocimiento vigente; el cobro se registra en su fecha real."}
             </HelpTip>
           </p>
           {/* #456: groups reconcile the origin of the money; the sales≠collections
