@@ -274,6 +274,20 @@ service cloud.firestore {
     // authority rule is enforced HERE, not only in the UI). Saved versions are
     // immutable for everyone — corrections are linked adjustments, not edits.
     match /closes/{id} {
+      // The clock and canonical key must agree even for stale clients.
+      function finishedClosePeriod(data) {
+        let period = data.get("period", data.get("month", ""));
+        let parts = period.split('-');
+        let today = request.time - duration.value(6, 'h');
+        return period.matches("[0-9]{4}-(0[1-9]|1[0-2])")
+          && timestamp.date(int(parts[0]), int(parts[1]), 1)
+            < timestamp.date(today.year(), today.month(), 1)
+          && data.get("month", period) == period
+          && data.version is int && data.version > 0
+          && id == data.storeId + '__' + period + '__v' + string(data.version)
+          && data.get("authorizedByUid", request.auth.uid) == request.auth.uid
+          && data.get("coverageComplete", !("state" in data || "totals" in data)) == true;
+      }
       function checkedPointRevision() {
         let data = request.resource.data;
         let period = data.get("period", data.get("month", ""));
@@ -297,6 +311,7 @@ service cloud.firestore {
       allow create: if isOwner(request.resource.data.storeId)
         && request.resource.data.id == id
         && request.resource.data.createdBy == request.auth.uid
+        && finishedClosePeriod(request.resource.data)
         && checkedPointRevision();
       allow update, delete: if false;
     }
@@ -1025,7 +1040,7 @@ service cloud.firestore {
       allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
       allow list: if canOperateStore(resource.data.storeId);
       allow create: if canOperateStore(request.resource.data.storeId)
-        && !request.resource.data.keys().hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision', 'depositCorrections', 'deliveries', 'convertedToPointId', 'incidents', 'incidentEvents'])
+        && !request.resource.data.keys().hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision', 'depositCorrections', 'deliveries', 'convertedToPointId', 'incidents', 'incidentEvents', 'reservationRelease', 'installmentsReservedAt'])
         // #380 (revisión r2, CRÍTICO): a fabricated create must not arrive
         // with credit either — cancellation would launder it into real,
         // spendable saldo a favor. Same deny-list discipline as money.
@@ -1059,7 +1074,10 @@ service cloud.firestore {
         // denied. Verbatim carries (unchanged keys) keep ordinary saves
         // working.
         && !request.resource.data.diff(resource.data).affectedKeys()
-          .hasAny(['folioPrefix', 'folioSeq'])
+          .hasAny(['folioPrefix', 'folioSeq', 'reservationRelease'])
+        && (!('reservationRelease' in resource.data)
+            || !request.resource.data.diff(resource.data).affectedKeys()
+                .hasAny(['orderStatus', 'status', 'items', 'deliveries']))
         && validOrderClientUpdate(id, resource.data, request.resource.data);
       // Preserve the parent of immutable money evidence, including net-zero
       // corrections, any stock still held by an installment reservation, and
@@ -1166,7 +1184,12 @@ service cloud.firestore {
         && request.resource.data.concept is string
         && request.resource.data.concept.matches('^\\S(.*\\S)?$')
         && request.resource.data.kind is string
-        && request.resource.data.kind in ['personal_charge_covered', 'personal_withdrawal', 'third_party_advance', 'reimbursement', 'advance_settlement', 'reimbursement_reversal']
+        && request.resource.data.kind in ['personal_charge_covered', 'personal_withdrawal', 'third_party_advance', 'reimbursement', 'advance_settlement', 'reimbursement_reversal', 'distribution_compensation']
+        // #653: a distribution compensation is a MONEY authorization — it can
+        // only be born inside the trusted authorizeProfitDistribution
+        // callable (which revalidates the confirmed receivable balance in the
+        // same transaction). No client SDK create, not even the owner's.
+        && request.resource.data.kind != 'distribution_compensation'
         && ((request.resource.data.kind != 'reimbursement_reversal'
             && request.resource.data.originRef is string
             && request.resource.data.originRef.matches('^\\S(.*\\S)?$'))

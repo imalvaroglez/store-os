@@ -27,6 +27,9 @@ vi.mock("../../app/StoreProvider", async (importOriginal) => {
         products: [],
       },
       activeStore: null,
+      payments: [],
+      // #791: cancelled cards fetch their refund records through the store.
+      loadOrderPayments: async () => {},
     }),
   };
 });

@@ -23,9 +23,14 @@ const KIND_OPTIONS = [
   { value: "reimbursement_reversal", label: "Corrección: un reembolso registrado no se recibió" },
 ] as const;
 
-const KIND_LABEL: Record<OwnerEventKind, string> = Object.fromEntries(
-  KIND_OPTIONS.map((option) => [option.value, option.label])
-) as Record<OwnerEventKind, string>;
+// #653 B2 (devolución Testing 13-dic): every kind needs a READABLE label, but
+// KIND_OPTIONS also feeds the manual registration select — distribution_
+// compensation is callable-only (rules reject client creation), so its label
+// lives here and NOT among the manually creatable options.
+const KIND_LABEL: Record<OwnerEventKind, string> = {
+  ...Object.fromEntries(KIND_OPTIONS.map((option) => [option.value, option.label])),
+  distribution_compensation: "Compensación contra reparto autorizado (sin efectivo)",
+} as Record<OwnerEventKind, string>;
 
 const hasSubCentFraction = (text: string): boolean => {
   const amount = parseAmount(text);

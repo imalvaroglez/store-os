@@ -29,6 +29,22 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#202 closes & ajustes (re
     await env?.cleanup();
   });
 
+  it("rechaza el mes en curso, futuros, periodos cruzados y cobertura incompleta", async () => {
+    const owner = env.authenticatedContext("fer-uid").firestore();
+    const current = new Date(Date.now() - 6 * 3600000).toISOString().slice(0, 7);
+    for (const [period, key, complete] of [
+      [current, current, true], ["2099-12", "2099-12", true],
+      ["2025-10", current, true], ["2025-10", "2025-10", false],
+      ["2025-13", "2025-13", true],
+    ] as const) {
+      const id = `olivia__${key}__v9`;
+      await expect(setDoc(doc(owner, "closes", id), {
+        id, storeId: "olivia", period, version: 9, createdBy: "fer-uid",
+        coverageComplete: complete, state: "closed", authorizedByUid: "fer-uid",
+      })).rejects.toMatchObject({ code: "permission-denied" });
+    }
+  });
+
   it("la dueña crea una versión de cierre; guardada, ni ella puede editarla ni borrarla", async () => {
     const owner = env.authenticatedContext("fer-uid").firestore();
     await setDoc(doc(owner, "closes/olivia__2026-11__v1"), {

@@ -22,7 +22,10 @@ export type OwnerEventKind =
   | "third_party_advance" // adelanto de tercero ligado a compra/gasto → obligación
   | "reimbursement" // reembolso real recibido (reduce por cobrar, sube caja)
   | "advance_settlement" // liquidación de adelanto de tercero
-  | "reimbursement_reversal"; // corrección: un reembolso registrado no se recibió
+  | "reimbursement_reversal" // corrección: un reembolso registrado no se recibió
+  // #653: compensación contra una participación de reparto AUTORIZADA —
+  // reduce el saldo por cobrar SIN registrar depósito ni tocar caja/utilidad.
+  | "distribution_compensation";
 
 export type OwnerEventInput = {
   /** Idempotency key: the economic event's durable id. */
@@ -173,6 +176,12 @@ export function ownerReceivables(input: OwnerReceivablesInput): OwnerReceivables
         cashFromReimbursements += event.amountCents;
         cashMovements.push({ date: event.economicDate, cents: event.amountCents });
       }
+    } else if (event.kind === "distribution_compensation") {
+      // #653: non-monetary — the receivable shrinks but NO cash is registered
+      // (no deposit, no utility change; the audit lives in the linked
+      // profitDistributions doc named by originRef).
+      bucket.reimbursed += event.amountCents;
+      bucket.movements.push(toMovement(event, -event.amountCents));
     }
   }
   let cashReversed = 0;

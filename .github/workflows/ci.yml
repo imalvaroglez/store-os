@@ -35,6 +35,11 @@ on:
         required: false
         default: false
         type: boolean
+      production_preflight_only:
+        description: "#683 (PO 14-dic): solo el preflight de producción LECTURA/SIN MUTACIÓN — nada se despliega"
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   # Tests always use Preview credentials, which point to store-os-dev.
@@ -515,7 +520,7 @@ jobs:
           # both lists. A bare deploy could delete it with --force.
           # Every callable the client trusts must be listed here AND in the
           # verification loop below: #583 shipped correctPointCut in neither.
-          firebase deploy --only functions:applyCredit,functions:releaseCredit,functions:refundCancelledOrder,functions:convertOrderToFirstSurtido,functions:savePointIdentity,functions:authorizeProfitDistribution,functions:stockPointFromWarehouse,functions:withdrawFromPoint,functions:registerPointCut,functions:registerPointCutPayment,functions:annulPointCut,functions:correctPointCut,functions:deliverPointExhibitors,functions:confirmPointExhibitorCost,functions:withdrawPointExhibitors,functions:applyOrderIncidentFinancialEvent,functions:ensureOrderIncidentCommitmentSnapshot,functions:releaseIncidentCreditReservation,functions:managePointOperationIntent,functions:refundPointCutCredit,functions:applyPointCutCredit,functions:applyPendingPointCutAdjustment,functions:configurePoint \
+          firebase deploy --only functions:applyCredit,functions:releaseCredit,functions:refundCancelledOrder,functions:convertOrderToFirstSurtido,functions:savePointIdentity,functions:authorizeProfitDistribution,functions:stockPointFromWarehouse,functions:withdrawFromPoint,functions:correctPointStocking,functions:registerPointCut,functions:registerPointCutPayment,functions:annulPointCut,functions:correctPointCut,functions:deliverPointExhibitors,functions:confirmPointExhibitorCost,functions:withdrawPointExhibitors,functions:applyOrderIncidentFinancialEvent,functions:ensureOrderIncidentCommitmentSnapshot,functions:releaseIncidentCreditReservation,functions:managePointOperationIntent,functions:refundPointCutCredit,functions:applyPointCutCredit,functions:applyPendingPointCutAdjustment,functions:configurePoint \
             --token "$FIREBASE_TOKEN" --non-interactive --force --project "$P"
       - name: Verify the trusted callables answer before rules harden
         # An onCall endpoint that EXISTS rejects a session-less probe with a
@@ -635,6 +640,41 @@ jobs:
   # #685 — always record effective, component-level evidence after the first
   # deployment stage, including partial/failed releases. This job is read-only
   # and does not participate in the publish gate.
+  # ─────────── #683 production preflight ONLY (non-mutating, PO 14-dic) ───────────
+  # Standalone, dispatchable on any ref: runs the same read-only preflight the
+  # production deploy-functions job runs BEFORE any deploy, then stops. It
+  # exchanges the publication actor (FIREBASE_TOKEN) for an access token inside
+  # the runner and calls only testIamPermissions + metadata reads; nothing is
+  # deployed, no IAM change, no callable invoked, no credential printed.
+  production-preflight-check:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.production_preflight_only == true &&
+      inputs.release_production != true
+    runs-on: ubuntu-latest
+    environment: Production
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Authenticate Google metadata reads (production only)
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_PROD_SERVICE_ACCOUNT_JSON }}
+          project_id: store-os-f7cf8
+          create_credentials_file: true
+          export_environment_variables: true
+      - name: Install gcloud for production preflight
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          project_id: store-os-f7cf8
+      - name: Install Firebase CLI for deploy-identity preflight
+        run: npm install --global firebase-tools@15.37.0
+      - name: Production preflight ONLY (read-only, fail-closed; nothing deploys)
+        env:
+          PREFLIGHT_PROJECT: store-os-f7cf8
+          PREFLIGHT_SHA: ${{ github.sha }}
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+        run: node scripts/run-production-preflight.mjs
   release-components-report:
     needs: [env-select, build-test, rules-and-e2e, deploy-functions, deploy-rules, deploy]
     if: >-

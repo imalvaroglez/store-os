@@ -70,6 +70,17 @@ describe("OwnerReceivablesCard (#652)", () => {
     expect(screen.getByText(/saldo \$125\.00/)).toBeInTheDocument();
   });
 
+  it("#653 B2 — una compensación de reparto muestra su etiqueta legible, nunca «undefined»", async () => {
+    mocks.load.mockResolvedValue([
+      event({}),
+      event({ id: "own3", kind: "distribution_compensation", amountCents: 5000, economicDate: "2026-11-25", concept: "Compensación reparto 2026-11" }),
+    ]);
+    renderCard();
+    await waitFor(() => expect(screen.getByText(/Movimientos \(2\)/)).toBeInTheDocument());
+    expect(screen.getByText(/Compensación contra reparto autorizado \(sin efectivo\)/)).toBeInTheDocument();
+    expect(screen.queryByText(/undefined/)).toBeNull();
+  });
+
   it("registrar un evento válido persiste con los campos del contrato", async () => {
     renderCard();
     await waitFor(() => expect(screen.getAllByText(/Sin evidencia registrada/)[0]).toBeInTheDocument());

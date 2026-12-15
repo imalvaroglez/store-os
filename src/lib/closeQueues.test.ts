@@ -167,3 +167,49 @@ describe("#629 — referencia estimada en la cola de pedidos sin fecha", () => {
     expect(sinPromesa.concept).toContain("sin referencia estimada");
   });
 });
+
+// #633 B3 (devolución Testing 13-dic): every impediment queue carries its OWN
+// rows — unreadable evidence, delivered-without-line pieces and point cuts
+// without cost never open an empty sheet.
+describe("#633 B3 — colas propias de evidencia y cortes", () => {
+  it("evidenciaPendiente junta ilegibles y entregas sin línea con sus conceptos", () => {
+    const inputs: QueueInputs = {
+      storeId: "s1", month: { year: 2026, month: 11 },
+      coverage: {
+        deliveredWithoutDate: [], linesWithoutCost: [], unconfirmedCollections: [],
+        unreadableData: [{ orderId: "o1", reference: "#A", reason: "Liquidación histórica pendiente de acreditar" }],
+        deliveredWithoutLine: [{ orderId: "o2", reference: "#B", quantity: 3 }],
+        linesWithInheritedCost: [], unreadableExpenses: [],
+        pointCortesWithoutCost: [], pendingPointAdjustments: [], complete: false,
+      },
+      orders: [], customers: [],
+    };
+    const queues = pendingQueues(inputs);
+    expect(queues.evidenciaPendiente.rows).toHaveLength(2);
+    expect(queues.evidenciaPendiente.rows.some((row) => row.concept.includes("Liquidación histórica"))).toBe(true);
+    expect(queues.evidenciaPendiente.rows.some((row) => row.quantity === 3)).toBe(true);
+  });
+
+  it("cortesSinCosto lista cada corte con punto y piezas pendientes", () => {
+    const inputs: QueueInputs = {
+      storeId: "s1", month: { year: 2026, month: 11 },
+      coverage: {
+        deliveredWithoutDate: [], linesWithoutCost: [], unconfirmedCollections: [],
+        unreadableData: [], deliveredWithoutLine: [],
+        linesWithInheritedCost: [], unreadableExpenses: [],
+        pointCortesWithoutCost: [
+          { corteId: "corte-1", pointName: "Plaza", pendingUnits: 2 },
+          { corteId: "corte-2", pendingUnits: 5 },
+        ],
+        pendingPointAdjustments: [], complete: false,
+      },
+      orders: [], customers: [],
+    };
+    const queues = pendingQueues(inputs);
+    expect(queues.cortesSinCosto.rows).toHaveLength(2);
+    expect(queues.cortesSinCosto.total).toBe(7);
+    expect(queues.cortesSinCosto.rows[0].customerName).toBe("Plaza");
+    expect(queues.cortesSinCosto.rows[1].customerName).toBe("Punto de venta"); // sin nombre legible, nunca inventado
+    expect(queues.cortesSinCosto.rows[0].concept).toContain("2");
+  });
+});

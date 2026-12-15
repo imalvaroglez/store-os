@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { StrictMode } from "react";
 import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../design-system";
@@ -45,9 +46,16 @@ describe("OrderEditorScreen back target (#463)", () => {
     store.activeStore = activeStore;
   });
 
+  it("returns directly to the close after consultation and editing", () => {
+    setReturnOrigin("o1", "/productos/cierre");
+    render(<StrictMode><ToastProvider><OrderEditorScreen /></ToastProvider></StrictMode>);
+    screen.getByRole("button", { name: "← Cierre mensual" }).click();
+    expect(navigate).toHaveBeenCalledWith("/productos/cierre");
+  });
+
   it("returns to Productos when the pedido was opened from the committed breakdown", () => {
     setReturnOrigin("o1", "/productos");
-    render(<ToastProvider><OrderEditorScreen /></ToastProvider>);
+    render(<StrictMode><ToastProvider><OrderEditorScreen /></ToastProvider></StrictMode>);
     expect(screen.getByRole("button", { name: "← Productos" })).toBeTruthy();
     // #463 r2: the return goes through history.back() — the browser restores
     // the catalog's scroll position natively (verified 10/10 by UX with the
