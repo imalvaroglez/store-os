@@ -160,7 +160,7 @@ describe("#867 QA — la carga tardía no borra la captura", () => {
     await waitFor(() => expect(field).toHaveValue(""));
     // The operator starts typing BEFORE the async load finishes.
     fireEvent.change(field, { target: { value: "8000" } });
-    act(() => resolveLoad([{ period: currentPeriodKey, version: 1, authorizedAt: "", resultCents: 123456 }]));
+    act(() => resolveLoad([{ id: "c-late", storeId: "s1", period: currentPeriodKey, version: 1, authorizedByUid: "u_owner", authorizedAt: "", totals: { salesCents: 0, costCents: 0, expensesCents: 0, operatingResultCents: 123456, collectionsCents: 0 } }]));
     await waitFor(() => expect(mocks.loadClosesForStore).toReturn());
     // Her capture survives the late arrival.
     await new Promise((r) => setTimeout(r, 50));
