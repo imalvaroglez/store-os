@@ -746,18 +746,15 @@ test("customer price level applies to new order lines", async ({ sharedPage: pag
   await expect(page.getByText(name)).toBeVisible();
   await gotoClean(page, "/pedidos"); // #454: la hoja vive dentro del área Ventas — los flujos navegan por ruta
   await page.getByRole("button", { name: "+ Nuevo" }).click();
-  // Select the freshly created customer EXPLICITLY from the dropdown instead of
-  // relying on the exact-name auto-bind: the customer list arrives via cloud
-  // sync, and racing the sync made this test flaky when run after other tests.
-  // Clear the restored draft's customer query so the FULL customer list shows
-  // (the dropdown filters by the current text), then pick the freshly created
-  // customer by partial match — the option's accessible name carries the
-  // customer's phone as detail. The auto-waited click also absorbs any delay
-  // of the cloud sync delivering the new customer.
+  // Select the freshly created customer explicitly. A partial prefix avoids
+  // the exact-name auto-bind while the cloud customer list hydrates; clearing
+  // first also discards a restored draft's prior customer query.
   await page.getByLabel("Cliente").fill("");
-  await page.getByRole("option", { name: new RegExp(name) }).click();
-  // A restored draft of another customer turns this first switch into the
-  // confirmation dialog; applying the new customer's prices is the point.
+  await page.getByLabel("Cliente").fill(name.slice(0, -1));
+  const newCustomerOption = page.getByRole("option", { name: new RegExp(name) });
+  await expect(newCustomerOption).toBeVisible({ timeout: 30_000 });
+  await newCustomerOption.click();
+  // A restored draft may require confirmation before applying this customer.
   const switchDialog = page.getByRole("dialog", { name: "Cambiar cliente" });
   if (await switchDialog.isVisible({ timeout: 1500 }).catch(() => false)) {
     await switchDialog.getByRole("button", { name: `Aplicar precios de ${name}` }).click();
