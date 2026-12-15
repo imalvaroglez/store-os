@@ -1,5 +1,16 @@
 [
   {
+    "version": "1.36.1",
+    "date": "2026.12.14",
+    "title": "Reservas de pedidos cancelados se liberan desde el pedido",
+    "notes": [
+      "Cuando un pedido cancelado recibió su reembolso completo, sus piezas reservadas se liberan desde el propio pedido con una confirmación en dos pasos que muestra las existencias antes y después.",
+      "La liberación no procede si falta el reembolso, hay créditos o incidencias pendientes, o la verificación física no coincide: la app lo dice con un mensaje claro y no mueve existencias.",
+      "Reintentar una liberación no duplica resultados, y la fecha de liberación queda visible al reabrir el pedido.",
+      "La guía para revisar pedidos históricos queda en la app, sin barridos manuales de inventario."
+    ]
+  },
+  {
     "version": "1.36.0",
     "date": "2026.12.14",
     "title": "Surtidos del punto corregibles y catálogo público más seguro",
