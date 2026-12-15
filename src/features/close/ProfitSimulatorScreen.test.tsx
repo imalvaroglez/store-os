@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../design-system";
 import { ProfitSimulatorScreen } from "./ProfitSimulatorScreen";
@@ -146,5 +146,24 @@ describe("ProfitSimulatorScreen (#459 · #867)", () => {
     fireEvent.click(toggle);
     expect(screen.queryByText(/neto a transferir/i)).toBeNull();
     expect(screen.queryByLabelText(/Deuda confirmada/i)).toBeNull();
+  });
+});
+
+const currentPeriodKey = closesForStore[0].period;
+
+describe("#867 QA — la carga tardía no borra la captura", () => {
+  it("un prefilled asíncrono posterior nunca sobrescribe lo que la operadora tecleó", async () => {
+    let resolveLoad: (value: typeof closesForStore) => void = () => {};
+    mocks.loadClosesForStore.mockClear().mockImplementation(() => new Promise((resolve) => { resolveLoad = resolve; }));
+    render(<ProfitSimulatorScreen />);
+    const field = screen.getByLabelText(/Resultado del periodo/);
+    await waitFor(() => expect(field).toHaveValue(""));
+    // The operator starts typing BEFORE the async load finishes.
+    fireEvent.change(field, { target: { value: "8000" } });
+    act(() => resolveLoad([{ period: currentPeriodKey, version: 1, authorizedAt: "", resultCents: 123456 }]));
+    await waitFor(() => expect(mocks.loadClosesForStore).toReturn());
+    // Her capture survives the late arrival.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByLabelText(/Resultado del periodo/)).toHaveValue("8000");
   });
 });
