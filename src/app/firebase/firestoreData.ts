@@ -5339,7 +5339,12 @@ export async function saveStatementImport(doc_: StatementImportDoc): Promise<Sta
   if (current.exists() && current.get("status") === "confirmada") {
     throw new Error("Ese estado ya fue confirmado; la evidencia confirmada no se reescribe.");
   }
-  await setDoc(ref, doc_ as unknown as Record<string, unknown>);
+  // The rules seal the transition borrador → confirmada as two writes: a
+  // draft create, then the owner-signed confirmation update. A single create
+  // of a `confirmada` doc would bypass that signature contract.
+  const { confirmedBy: _sealed, ...draftRest } = doc_;
+  await setDoc(ref, { ...draftRest, status: "borrador" } as unknown as Record<string, unknown>);
+  await setDoc(ref, doc_ as unknown as Record<string, unknown>, { merge: true });
   return doc_;
 }
 
