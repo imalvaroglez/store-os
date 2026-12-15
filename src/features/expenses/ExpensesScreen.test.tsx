@@ -310,7 +310,8 @@ describe("#868 — toolbar de Gastos con patrón de Productos", () => {
     expect(screen.getByText(/Gasolina del viaje/)).toBeTruthy();
     // Filtered sum next to the unfiltered total — never confused.
     expect(screen.getByText(/gastos ·/).textContent).toContain("$120.50 de $500.50 sin filtros");
-    fireEvent.change(screen.getByLabelText(/Buscar gastos/i), { target: { value: "DEF456" } });
+    // #868 QA: the folio searchable here is the one the close shows (#EXP_DE).
+    fireEvent.change(screen.getByLabelText(/Buscar gastos/i), { target: { value: "EXP_DE" } });
     expect(screen.getByText(/Bolsas de empaque/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Limpiar filtros" }));
     expect(screen.getByText(/3 gastos sueltos/)).toBeTruthy();
@@ -332,9 +333,9 @@ describe("#868 — toolbar de Gastos con patrón de Productos", () => {
   it("ordena por importe y fecha con dirección estable, sin consultar por tecla", () => {
     render(<ToastProvider><ExpensesScreen /></ToastProvider>);
     fireEvent.change(screen.getByLabelText(/Ordenar por/i), { target: { value: "amount" } });
-    const list = screen.getByRole("list", { name: "Gastos del periodo" });
+    const list = screen.getByRole("list", { name: "Lista de gastos" });
     expect(within(list).getAllByRole("listitem")).toHaveLength(3);
     fireEvent.click(screen.getByRole("button", { name: /Cambiar dirección/i }));
-    expect(within(screen.getByRole("list", { name: "Gastos del periodo" })).getAllByRole("listitem")).toHaveLength(3);
+    expect(within(screen.getByRole("list", { name: "Lista de gastos" })).getAllByRole("listitem")).toHaveLength(3);
   });
 });

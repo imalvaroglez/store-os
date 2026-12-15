@@ -85,7 +85,9 @@ export function ExpensesScreen() {
       if (filters.category && expense.category !== filters.category) return false;
       if (filters.method && (expense.paymentMethod ?? "") !== filters.method) return false;
       if (!needle) return true;
-      const folio = `#${expense.id.replace(/^exp(?:ense)?_/, "").slice(0, 6).toUpperCase()}`;
+      // #868 QA: the SAME derivation the close shows (monthlyClose.ts) — one
+      // visible identifier, one canonical function.
+      const folio = `#${expense.id.slice(0, 6).toUpperCase()}`;
       const haystack = `${expense.description ?? ""} ${LOOSE_EXPENSE_CATEGORY_LABEL[expense.category] ?? ""} ${expense.paymentMethod ? PURCHASE_PAYMENT_METHOD_LABEL[expense.paymentMethod] ?? "" : ""} ${folio} ${expense.date}`.toLowerCase();
       return haystack.includes(needle);
     });
@@ -94,7 +96,8 @@ export function ExpensesScreen() {
       ? direction * (a.amount - b.amount)
       : direction * a.date.localeCompare(b.date) || direction * a.id.localeCompare(b.id));
   }, [expenses, filters]);
-  const sumCents = (rows: typeof expenses) => Math.round(rows.reduce((total, expense) => total + expense.amount * 100, 0));
+  // #868 QA P3: canonical per-row cent rounding (Σ round(row) ≠ round(Σ)).
+  const sumCents = (rows: typeof expenses) => rows.reduce((total, expense) => total + orderAmountCents(expense.amount), 0);
   const filteredSumCents = sumCents(filteredExpenses);
   const totalSumCents = sumCents(expenses);
   const money = (cents: number) => `$${(cents / 100).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -315,7 +318,7 @@ export function ExpensesScreen() {
           icon={<div className="text-6xl">🔍</div>}
         />
       ) : (
-        <ul aria-label="Gastos del periodo" className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3 list-none! m-0! p-0!">
+        <ul aria-label="Lista de gastos" className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3 list-none! m-0! p-0!">
           {filteredExpenses.map((expense) => (
             <li key={expense.id}>
               <ExpenseCard expense={expense} purchases={state.purchases} orders={state.orders} onEdit={openEdit} />
