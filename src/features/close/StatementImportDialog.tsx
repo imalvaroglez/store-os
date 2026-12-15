@@ -10,6 +10,7 @@ import { Button, Dialog, SelectField, TextField } from "../../design-system";
 import { FileButton } from "../../design-system/FileButton";
 import { parseAmount, formatMoneyExact } from "../../lib/money";
 import {
+  statementClassificationText,
   statementImportDraftFromText,
   statementImportPreviewView,
   statementImportProposalsView,
@@ -17,8 +18,8 @@ import {
   type StatementProposalView,
 } from "../../lib/statementImportUi";
 import type { MatchCandidate } from "../../lib/statementMatching";
-import type { StatementImportDoc } from "../../lib/statementImportStore";
-import { confirmImport } from "../../lib/statementImportStore";
+import type { LineClassificationLabel, StatementImportDoc } from "../../lib/statementImportStore";
+import { classifyImportLine, confirmImport } from "../../lib/statementImportStore";
 
 /** Accounts Fer reconciles today. A future store-config list can replace
  * this literal without changing the dialog's flow. */
@@ -85,6 +86,14 @@ export function StatementImportDialog({
       storeId, uid: uidValue, now: new Date().toISOString(), fileName: file.name, csvText: text,
       scope: { accountId, period },
     }));
+  };
+
+  const onClassify = (lineFingerprint: string, label: LineClassificationLabel) => {
+    if (state?.kind !== "borrador") return;
+    setState({
+      ...state,
+      draft: classifyImportLine(state.draft, lineFingerprint, label, uidValue, new Date().toISOString()),
+    });
   };
 
   const onConfirm = async () => {
@@ -163,7 +172,12 @@ export function StatementImportDialog({
             {state.draft.lines.length} movimientos leídos. Confirmar sella quién y cuándo; los importes quedan como evidencia inmutable.
           </p>
           {proposals && proposals.proposals.length > 0 && (
-            <ProposalsReview proposals={proposals.proposals} lines={state.draft.lines} />
+            <ProposalsReview
+              proposals={proposals.proposals}
+              lines={state.draft.lines}
+              classificationText={(f) => statementClassificationText(state.draft, f)}
+              onClassify={onClassify}
+            />
           )}
         </div>
       )}
@@ -181,7 +195,12 @@ const STATUS_LABEL: Record<StatementProposalView["status"], string> = {
 /** #654 — review-only match proposals. Nothing is applied or classified
  * here: every group is a suggestion the owner confirms elsewhere, and a
  * «desconocido» line stays visible, never auto-classified. */
-function ProposalsReview({ proposals, lines }: { proposals: StatementProposalView[]; lines: StatementImportDoc["lines"] }) {
+function ProposalsReview({ proposals, lines, classificationText, onClassify }: {
+  proposals: StatementProposalView[];
+  lines: StatementImportDoc["lines"];
+  classificationText: (fingerprint: string) => "Personal" | "Negocio" | undefined;
+  onClassify: (fingerprint: string, label: LineClassificationLabel) => void;
+}) {
   const byFingerprint = new Map(lines.map((l) => [l.fingerprint, l]));
   const counts = {
     propuesta: proposals.filter((p) => p.status === "propuesta").length,
@@ -203,8 +222,18 @@ function ProposalsReview({ proposals, lines }: { proposals: StatementProposalVie
               <span className="tnum">{p.totalText}</span>
             </p>
             {p.lineFingerprints.map((f) => byFingerprint.get(f)).filter(Boolean).map((l) => (
-              <p key={l!.fingerprint} className="text-on-surface-soft">
-                {l!.date} · {l!.description || l!.reference || "movimiento"} · <span className="tnum">{formatMoneyExact(Math.abs(l!.amountCents) / 100)}</span>
+              <p key={l!.fingerprint} className="flex flex-wrap items-baseline gap-2 text-on-surface-soft">
+                <span>
+                  {l!.date} · {l!.description || l!.reference || "movimiento"} · <span className="tnum">{formatMoneyExact(Math.abs(l!.amountCents) / 100)}</span>
+                </span>
+                {classificationText(l!.fingerprint) ? (
+                  <span className="rounded bg-surface px-1.5 py-0.5 text-[11px] text-ink">{classificationText(l!.fingerprint)}</span>
+                ) : p.status === "desconocido" && (
+                  <span className="flex gap-1">
+                    <Button variant="secondary" className="!px-2 !py-0.5 !text-[11px]" onClick={() => onClassify(l!.fingerprint, "personal")}>Marcar personal</Button>
+                    <Button variant="secondary" className="!px-2 !py-0.5 !text-[11px]" onClick={() => onClassify(l!.fingerprint, "negocio")}>Marcar negocio</Button>
+                  </span>
+                )}
               </p>
             ))}
             {p.candidateLabels.length > 0 && (

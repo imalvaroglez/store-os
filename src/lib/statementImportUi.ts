@@ -79,6 +79,18 @@ export type StatementProposalView = {
   totalText: string;
 };
 
+/** Operator-facing text of a line's explicit classification. Undefined =
+ * «desconocido»: the label only exists when the owner marked it (issue #654). */
+export function statementClassificationText(
+  doc: StatementImportDoc,
+  lineFingerprint: string,
+): "Personal" | "Negocio" | undefined {
+  const label = doc.classifications?.[lineFingerprint]?.label;
+  if (label === "personal") return "Personal";
+  if (label === "negocio") return "Negocio";
+  return undefined;
+}
+
 /**
  * Review view for a draft: one entry per proposal group, exact amounts, and
  * every line accounted for exactly once (unknowns stay visible, never

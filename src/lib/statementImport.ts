@@ -54,6 +54,10 @@ export type StatementPreview = {
 
 const HEADER = ["fecha", "descripcion", "referencia", "monto"];
 
+/** QA size gate (issue #654): monthly CSV statements are tiny; anything
+ * larger is rejected unread with a named error rather than parsed. */
+export const MAX_STATEMENT_CSV_CHARS = 2_000_000;
+
 const PERIOD_RE = /^\d{4}-\d{2}$/;
 
 // Stable, dependency-free 64-bit-ish string hash (FNV-1a twice with
@@ -91,6 +95,9 @@ export function statementFingerprint(csvText: string, scope: StatementScope): st
 export function parseStatementCsv(csvText: string, scope: StatementScope): ParseSuccess | ParseFailure {
   if (!PERIOD_RE.test(scope.period)) {
     return { ok: false, errors: ["periodo inválido: se requiere YYYY-MM"] };
+  }
+  if (csvText.length > MAX_STATEMENT_CSV_CHARS) {
+    return { ok: false, errors: [`archivo excede el tamaño límite (${MAX_STATEMENT_CSV_CHARS} caracteres)`] };
   }
   const rows = csvText.split(/\r?\n/).filter((row) => row.trim().length > 0);
   if (rows.length === 0) {

@@ -66,6 +66,25 @@ describe("proposeMatches", () => {
     expect(result.every((m) => m.status === "desconocido")).toBe(true);
   });
 
+  it("una referencia exacta desambigua dos candidatos del mismo importe (#654 AC1)", () => {
+    const dup = [
+      { id: "rep-a", kind: "reparto" as const, date: "2026-11-05", amountCents: 40000, reference: "REP-A" },
+      { id: "rep-b", kind: "reparto" as const, date: "2026-11-05", amountCents: 40000, reference: "REP-B" },
+    ];
+    const result = proposeMatches([line("2026-11-05", 40000, "REP-B")], dup);
+    expect(result[0].status).toBe("propuesta");
+    expect(result[0].matchedCandidateIds).toEqual(["rep-b"]);
+  });
+
+  it("una referencia que no coincide NO fuerza la propuesta: sigue «revisar»", () => {
+    const dup = [
+      { id: "rep-a", kind: "reparto" as const, date: "2026-11-05", amountCents: 40000, reference: "REP-A" },
+      { id: "rep-b", kind: "reparto" as const, date: "2026-11-05", amountCents: 40000, reference: "REP-B" },
+    ];
+    const result = proposeMatches([line("2026-11-05", 40000, "OTRA")], dup);
+    expect(result[0].status).toBe("revisar");
+  });
+
   it("una línea con dos candidatos exactos queda «revisar» con ambos", () => {
     const dup = [...candidates, { id: "cobro-1042", kind: "cobro" as const, date: "2026-11-03", amountCents: 40000 }];
     const result = proposeMatches([line("2026-11-02", 40000)], dup);

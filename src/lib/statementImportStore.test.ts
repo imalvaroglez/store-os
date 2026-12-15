@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { parseStatementCsv, type StatementScope } from "./statementImport";
 import {
   buildDraftImport,
+  classifyImportLine,
+  type LineClassificationLabel,
   canConfirmImport,
   canDeleteImport,
   confirmImport,
@@ -58,6 +60,24 @@ describe("statementImports draft", () => {
     expect(doc.parseErrors[0]).toContain("fuera del periodo");
     expect(doc.totals).toEqual({ chargesCents: 0, depositsCents: 0, netCents: 0 });
     expect(canConfirmImport(doc)).toBe(false);
+  });
+});
+
+describe("explicit line classification (#654: negocio/personal/desconocido)", () => {
+  it("an unknown line can be explicitly marked personal; unmarked ones stay desconocido", () => {
+    const doc = draft();
+    const fingerprint = doc.lines[0].fingerprint;
+    const classified = classifyImportLine(doc, fingerprint, "personal", "u1", "2026-12-14T14:00:00-06:00");
+    expect(classified.classifications?.[fingerprint]).toEqual({ label: "personal", by: "u1", at: "2026-12-14T14:00:00-06:00" });
+    expect(classified.classifications?.[doc.lines[1].fingerprint]).toBeUndefined();
+  });
+
+  it("classification is explicit only: draft lines only, known labels only", () => {
+    const doc = draft();
+    const confirmed = confirmImport(doc, "u1", "2026-12-14T13:00:00-06:00");
+    expect(() => classifyImportLine(confirmed, doc.lines[0].fingerprint, "personal", "u1", "now")).toThrow();
+    expect(() => classifyImportLine(doc, "missing-fp", "personal", "u1", "now")).toThrow();
+    expect(() => classifyImportLine(doc, doc.lines[0].fingerprint, "desconocido" as unknown as LineClassificationLabel, "u1", "now")).toThrow();
   });
 });
 

@@ -20,6 +20,17 @@ export type StatementImportTotals = {
 };
 
 /** A `statementImports` document. Lines and totals are immutable evidence. */
+/** Explicit operator classification of a statement line. Only "negocio" /
+ * "personal" are valid labels: a line with no classification and no match
+ * stays "desconocido" — the system never assumes one (issue #654). */
+export type LineClassificationLabel = "negocio" | "personal";
+
+export type LineClassification = {
+  label: LineClassificationLabel;
+  by: string;
+  at: string;
+};
+
 export type StatementImportDoc = {
   id: string;
   storeId: string;
@@ -32,6 +43,9 @@ export type StatementImportDoc = {
   lines: StatementLine[];
   /** Named errors when the file could not be fully read. */
   parseErrors: string[];
+  /** Explicit operator classifications by line fingerprint. Absent = the
+   * line stays «desconocido»; lines themselves are immutable evidence. */
+  classifications?: Record<string, LineClassification>;
   totals: StatementImportTotals;
   createdBy: string;
   createdAt: string;
@@ -100,4 +114,29 @@ export function confirmImport(doc: StatementImportDoc, uid: string, now: string)
  * discard; confirmed imports are money evidence and are never deleted. */
 export function canDeleteImport(doc: StatementImportDoc): boolean {
   return doc.status === "borrador";
+}
+
+/** Explicitly classify one line of a DRAFT (the operator marks a genuine
+ * personal/business movement). Throws on confirmed imports, unknown lines
+ * and invalid labels — a classification can never be invented silently. */
+export function classifyImportLine(
+  doc: StatementImportDoc,
+  lineFingerprint: string,
+  label: LineClassificationLabel,
+  by: string,
+  at: string,
+): StatementImportDoc {
+  if (doc.status !== "borrador") {
+    throw new Error("sólo se clasifica material en borrador");
+  }
+  if (label !== "negocio" && label !== "personal") {
+    throw new Error(`etiqueta de clasificación inválida: ${label}`);
+  }
+  if (!doc.lines.some((l) => l.fingerprint === lineFingerprint)) {
+    throw new Error("la línea no pertenece a esta importación");
+  }
+  return {
+    ...doc,
+    classifications: { ...doc.classifications, [lineFingerprint]: { label, by, at } },
+  };
 }

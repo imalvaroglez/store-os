@@ -7,6 +7,7 @@
 // - Centavos enteros exactos; todo importe firmado (+ abono / - cargo).
 import { describe, expect, it } from "vitest";
 import {
+  MAX_STATEMENT_CSV_CHARS,
   lineFingerprint,
   parseStatementCsv,
   statementFingerprint,
@@ -31,6 +32,14 @@ describe("parseStatementCsv", () => {
     expect(result.lines[0].date).toBe("2026-11-02");
     expect(result.lines[0].reference).toBe("COBRO-1041");
     expect(result.lines[1].description).toBe("Traslado propio a ahorro");
+  });
+
+  it("rechaza un archivo que excede el tamaño límite: sin confirmar, error nombrado", () => {
+    const huge = "fecha,descripcion,referencia,monto\n" + "2026-11-02,x,REF,1.00\n".repeat(300000);
+    const result = parseStatementCsv(huge, { accountId: "bank-1", period: "2026-11" });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.errors).toEqual([`archivo excede el tamaño límite (${MAX_STATEMENT_CSV_CHARS} caracteres)`]);
   });
 
   it("rechaza CSV sin encabezado válido: sin confirmar, con errores por fila", () => {

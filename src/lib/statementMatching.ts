@@ -15,6 +15,11 @@ export type MatchCandidate = {
   date: string;
   /** Magnitude in cents (always positive). */
   amountCents: number;
+  /** Canonical reference when the record carries one; used to disambiguate
+   * several exact-amount candidates (issue #654: coincidencias por
+   * importe/fecha/referencia). An absent or non-matching reference never
+   * forces a proposal on its own. */
+  reference?: string;
 };
 
 export type MatchStatus = "propuesta" | "revisar" | "desconocido";
@@ -64,17 +69,23 @@ export function proposeMatches(lines: StatementLine[], candidates: MatchCandidat
     });
   };
 
-  // 1) Exact single matches. Several exact candidates → revisar (not consumed).
+  // 1) Exact single matches. Several exact candidates → revisar (not
+  //    consumed), unless exactly one of them also matches the line's
+  //    reference, which resolves the ambiguity without hiding the others.
   for (const line of lines) {
     if (used.has(line.fingerprint)) continue;
     const exact = candidates.filter(
       (c) => available.has(c.id) && c.amountCents === Math.abs(line.amountCents) && withinDays(line.date, c.date),
     );
-    if (exact.length === 1) {
-      available.delete(exact[0].id);
-      emit([line], "propuesta", [exact[0].id]);
-    } else if (exact.length > 1) {
-      emit([line], "revisar", exact.map((c) => c.id));
+    const byReference = line.reference
+      ? exact.filter((c) => c.reference === line.reference)
+      : [];
+    const chosen = byReference.length === 1 ? byReference : exact;
+    if (chosen.length === 1) {
+      available.delete(chosen[0].id);
+      emit([line], "propuesta", [chosen[0].id]);
+    } else if (chosen.length > 1) {
+      emit([line], "revisar", chosen.map((c) => c.id));
     }
   }
 

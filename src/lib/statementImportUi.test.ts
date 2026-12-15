@@ -5,12 +5,14 @@
 // draft can be confirmed — an unreadable file never reaches «Confirmar».
 import { describe, expect, it } from "vitest";
 import {
+  statementClassificationText,
   statementImportDraftFromText,
   statementImportPreviewView,
   statementImportProposalsView,
 } from "./statementImportUi";
 import { parseStatementCsv } from "./statementImport";
 import type { StatementImportDoc } from "./statementImportStore";
+import { classifyImportLine } from "./statementImportStore";
 
 const scope = { accountId: "card-olivia", period: "2026-12" };
 
@@ -131,6 +133,22 @@ describe("statementImportProposalsView", () => {
   it("the count never hides a line: every statement line appears exactly once", () => {
     const view = statementImportProposalsView(doc, [cobro, compra]);    const all = view.proposals.flatMap((p) => p.lineFingerprints);
     expect(all.sort()).toEqual(["L1", "L2", "L3", "L4"]);
+  });
+});
+
+describe("explicit classification view (#654 AC2)", () => {
+  it("sin clasificar no hay etiqueta: la línea sigue desconocida, nunca personal", () => {
+    const state = statementImportDraftFromText({ storeId: "s1", uid: "u1", now, fileName: "dic.csv", csvText: VALID_CSV, scope });
+    if (state.kind !== "borrador") throw new Error("draft esperado");
+    expect(statementClassificationText(state.draft, state.draft.lines[0].fingerprint)).toBeUndefined();
+  });
+
+  it("la etiqueta explícita de la operaria se muestra tal cual", () => {
+    const state = statementImportDraftFromText({ storeId: "s1", uid: "u1", now, fileName: "dic.csv", csvText: VALID_CSV, scope });
+    if (state.kind !== "borrador") throw new Error("draft esperado");
+    const draft = classifyImportLine(state.draft, state.draft.lines[1].fingerprint, "personal", "u1", now);
+    expect(statementClassificationText(draft, draft.lines[1].fingerprint)).toBe("Personal");
+    expect(statementClassificationText(draft, draft.lines[0].fingerprint)).toBeUndefined();
   });
 });
 
