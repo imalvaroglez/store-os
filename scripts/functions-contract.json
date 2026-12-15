@@ -69,12 +69,7 @@
     "recordDevelopmentIncident",
     "recordDevelopmentOperationalEvents"
   ],
-  "retainedFunctions": [
-    {
-      "name": "importPurchasePdf",
-      "reason": "Legacy Cloud Function retained after #681; excluded from the active callable source and deployment list. Report presence without changing it."
-    }
-  ],
+  "retainedFunctions": [],
   "environmentExceptions": [
     {
       "project": "store-os-dev",

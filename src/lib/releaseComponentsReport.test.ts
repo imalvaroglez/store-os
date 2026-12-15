@@ -82,9 +82,10 @@ describe("release component report", () => {
     expect(result.every((item: any) => item.state === "desconocido")).toBe(true);
   });
 
-  it("keeps the retained import function visible when the effective API list is unavailable", () => {
-    const retained = report({ functions: [] }).functions.find((item: any) => item.name === "importPurchasePdf");
-    expect(retained).toMatchObject({ kind: "retenida", state: "desconocido" });
+  it("lists only the active callables as expected-missing when the effective API list is unavailable", () => {
+    const names = report({ functions: [] }).functions.map((item: any) => item.name);
+    expect(names).toContain("applyCredit");
+    expect(names).not.toContain("importPurchasePdf");
   });
 
   it("labels skipped evidence as unverified and gives the release runbook next step", () => {

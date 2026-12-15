@@ -44,8 +44,8 @@ describe("Cloud Functions audit evidence", () => {
     const records = [
       callableRecord(active, "us-central1"),
       callableRecord(active, "us-east1"),
-      callableRecord("importPurchasePdf", "us-central1"),
-      callableRecord("importPurchasePdf", "us-east1"),
+      callableRecord("someLegacyFunction", "us-central1"),
+      callableRecord("someLegacyFunction", "us-east1"),
     ];
     const report = auditProject(project, (args: string[]) => ({
       status: AUDIT_STATUSES.VERIFIED,
@@ -53,7 +53,7 @@ describe("Cloud Functions audit evidence", () => {
     }));
 
     expect(report.functions[active].status).toBe(AUDIT_STATUSES.UNKNOWN);
-    expect(report.outsideContract.filter((item) => item.name === "importPurchasePdf")).toHaveLength(2);
+    expect(report.outsideContract.filter((item) => item.name === "someLegacyFunction")).toHaveLength(2);
   });
 
   it("treats an empty, well-formed IAM policy as a real missing binding", () => {

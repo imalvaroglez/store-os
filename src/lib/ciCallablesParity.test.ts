@@ -57,7 +57,7 @@ function developmentCallables(): string[] {
 }
 
 describe("#626: callables exportados ↔ publicación ↔ sondeo en CI", () => {
-  it("excludes the retained legacy OCR resource from export, deploy and probe", () => {
+  it("keeps the retired legacy OCR resource absent from export, deploy and probe (#860)", () => {
     expect([...exportedCallables(), ...deployList(), ...probeList()]).not.toContain("importPurchasePdf");
   });
 
