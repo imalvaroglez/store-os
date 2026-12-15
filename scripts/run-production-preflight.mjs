@@ -69,6 +69,28 @@ function readJson(command) { return JSON.parse(run(command)); }
 /** #683 (PO, opción B): enabled services via serviceusage REST with the
  * actor token — serviceusage.services.use covers listing ENABLED services for
  * API consumers; no extra permission, no gcloud. */
+/** #683 (PO, opción B): Run IAM policy via REST with the actor token — the
+ * gcloud call ran under the metadata SA, which lacks the permission. Policies
+ * are pre-fetched per active callable; collectPreflightEvidence reads them
+ * synchronously from the map. */
+async function runIamPoliciesByService(project, accessToken, inventory, contract, fetchImpl = fetch) {
+  const policies = new Map();
+  for (const fn of inventory) {
+    const name = String(fn?.name ?? "").split("/").at(-1);
+    const region = String(fn?.name ?? "").match(/locations\/([^/]+)\/functions/)?.[1];
+    const service = fn?.serviceConfig?.service?.split("/").pop();
+    if (!contract.callables.includes(name) || !region || !service || policies.has(service)) continue;
+    const url = `https://run.googleapis.com/v1/projects/${project}/locations/${region}/services/${service}:getIamPolicy`;
+    const response = await fetchImpl(url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) throw new Error(`run-iam-rest-${response.status}:${service}`);
+    policies.set(service, await response.json());
+  }
+  return policies;
+}
+
 async function listEnabledServices(project, accessToken, fetchImpl = fetch) {
   const enabled = [];
   let pageToken = "";
@@ -157,11 +179,19 @@ async function main() {
     getAccessToken: getFirebaseDeployAccessToken,
   });
   const enabledServices = await listEnabledServices(PROJECT, actorAccessToken);
+  const iamPolicies = await runIamPoliciesByService(PROJECT, actorAccessToken, inventory, CONTRACT);
   const { evidence, result, runtimeCount } = collectPreflightEvidence({
     project: PROJECT, sha: SHA, contract: CONTRACT, sourceCallables: sourceCallableNames(),
     inventorySnapshot: inventory, deploymentPermissions,
     read: (args) => {
       if (args[0] === "services") return enabledServices.join("\n");
+      if (args[0] === "run") {
+        // collectPreflightEvidence calls read(["run","services","get-iam-policy",<service>,...]).
+        const service = args[3];
+        const policy = iamPolicies.get(service);
+        if (!policy) throw new Error(`run-iam-policy-missing:${service}`);
+        return policy;
+      }
       const command = ["gcloud", ...args];
       return readJson(command);
     },
