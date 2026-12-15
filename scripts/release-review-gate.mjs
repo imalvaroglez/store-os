@@ -182,6 +182,61 @@ function fail(message) {
   process.exit(1);
 }
 
+// #851 (wired into #317): complete-CI evidence per EXACT head SHA. A run of
+// "PR guards" alone must never qualify — that confusion is the demonstrated
+// defect class (#841 near-miss). Same contract as scripts/check-exact-sha-ci.cjs;
+// fail closed on missing/ambiguous/failed evidence. Unknown is never green.
+const CI_WORKFLOW_NAME = "CI";
+const CI_WORKFLOW_PATH = ".github/workflows/ci.yml";
+const CI_REQUIRED_JOBS = ["build-test", "rules-and-e2e"];
+
+export function verifyExactShaCiEvidence({ sha, runs, jobsByRunId }) {
+  const reasons = [];
+  if (!/^[0-9a-f]{40}$/.test(sha ?? "")) reasons.push(`head SHA inválido para evidencia CI: "${sha}"`);
+  const qualifying = (runs ?? []).filter((run) =>
+    run.head_sha === sha && run.name === CI_WORKFLOW_NAME && run.path === CI_WORKFLOW_PATH
+    && run.status === "completed" && run.conclusion === "success");
+  if (qualifying.length === 0) {
+    reasons.push(`sin corrida completada y exitosa de "${CI_WORKFLOW_NAME}" (${CI_WORKFLOW_PATH}) para ${sha} — los runs de "PR guards" NO acreditan CI`);
+    return { ok: false, reasons };
+  }
+  for (const run of qualifying) {
+    const jobs = jobsByRunId[run.id] ?? [];
+    const blocking = [];
+    for (const required of CI_REQUIRED_JOBS) {
+      const matches = jobs.filter((job) => job.name === required);
+      if (matches.length === 0) blocking.push(`sin job ${required}`);
+      else if (matches.length > 1) blocking.push(`${required} duplicado (${matches.length})`);
+      else if (matches[0].conclusion !== "success") blocking.push(`${required}=${matches[0].conclusion}`);
+    }
+    if (blocking.length === 0) return { ok: true, reasons: [], evidence: `run ${run.id}: ${CI_REQUIRED_JOBS.join(" y ")} en success — ${run.html_url ?? ""}` };
+    reasons.push(`run ${run.id} no acredita: ${blocking.join(" · ")}`);
+  }
+  return { ok: false, reasons };
+}
+
+async function jobsForRun(repository, runId) {
+  const jobs = [];
+  for (let page = 1; ; page += 1) {
+    const chunk = await githubJson(`https://api.github.com/repos/${repository}/actions/runs/${runId}/jobs?per_page=100&page=${page}`);
+    if (!Array.isArray(chunk.jobs)) fail(`run ${runId}: respuesta de jobs inválida.`);
+    jobs.push(...chunk.jobs);
+    if (chunk.jobs.length < 100) return jobs;
+  }
+}
+
+async function requireExactShaCi(repository, headSha, label) {
+  const runs = await githubJson(`https://api.github.com/repos/${repository}/actions/runs?head_sha=${headSha}&per_page=100`);
+  if (!Array.isArray(runs.workflow_runs)) fail(`${label}: respuesta de corridas inválida.`);
+  const jobsByRunId = {};
+  for (const run of runs.workflow_runs.filter((run) => run.name === CI_WORKFLOW_NAME && run.path === CI_WORKFLOW_PATH && run.head_sha === headSha)) {
+    jobsByRunId[run.id] = await jobsForRun(repository, run.id);
+  }
+  const verdict = verifyExactShaCiEvidence({ sha: headSha, runs: runs.workflow_runs, jobsByRunId });
+  if (!verdict.ok) fail(`${label} (${headSha}): evidencia CI incompleta — ${verdict.reasons.join("; ")}`);
+  process.stdout.write(`${label}: CI completo del SHA exacto ✔ ${verdict.evidence}\n`);
+}
+
 async function githubJson(url) {
   const token = process.env.GITHUB_TOKEN;
   const response = await fetch(url, {
@@ -297,6 +352,10 @@ async function main() {
       })),
     }]);
     if (!result.eligible) fail(result.blockers.join("; "));
+    // #851 wiring: beyond review verdicts, the head SHA itself must carry a
+    // complete green CI run — mechanically unreachable to approve a story on
+    // PR-guards evidence alone.
+    await requireExactShaCi(repository, mergedPull.headSha, `PR #${mergedPull.number}`);
   }
 
   process.stdout.write(`RELEASE REVIEW GATE: PASS — ${productPulls.length} PR(s), evidencia vigente sobre cada head SHA.\n`);

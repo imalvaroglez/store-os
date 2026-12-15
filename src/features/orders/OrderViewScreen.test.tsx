@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// @vitest-environment jsdom
+import { StrictMode } from "react";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { ToastProvider } from "../../design-system";
@@ -64,7 +64,7 @@ describe("OrderViewScreen — consulta sin edición (#668)", () => {
     mocks.state = state;
     const order = state.orders.find((o) => o.storeId === state.activeStoreId)!;
     setReturnOrigin(order.id, "/productos/cierre");
-    render(<ToastProvider><OrderViewScreen orderId={order.id} /></ToastProvider>);
+    render(<StrictMode><ToastProvider><OrderViewScreen orderId={order.id} /></ToastProvider></StrictMode>);
     fireEvent.click(screen.getByRole("button", { name: "← Cierre mensual" }));
     expect(mocks.navigate).toHaveBeenCalledWith("/productos/cierre");
     mocks.navigate.mockReset();

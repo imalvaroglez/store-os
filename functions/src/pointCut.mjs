@@ -49,7 +49,9 @@ function isRealDate(text) {
   return date.getUTCFullYear() === y && date.getUTCMonth() === m - 1 && date.getUTCDate() === d;
 }
 
-function cutSettlementTotals(netCents, operations, cutIds) {
+/** #670: shared with pointConfiguration.mjs, which reuses the same settlement
+ * truth to decide whether a point still has money out or credit in favor. */
+export function cutSettlementTotals(netCents, operations, cutIds) {
   if (!Number.isSafeInteger(netCents) || netCents < 0) {
     throw new HttpsError("failed-precondition", "El neto del corte no tiene evidencia completa.");
   }
@@ -123,6 +125,14 @@ function verifiedCutChain(corteId, cut, operationsById) {
 
 function isoNow() {
   return new Date().toISOString();
+}
+
+
+// #670: the point's shared revision stamp — called at the START of the
+// transaction's write phase (all reads already done; Firestore requires
+// reads before writes). See readPoint for why every operation writes it — EXACTLY once per operation (#670 return: never per item).
+function stampPointRevision(tx, db, pointId) {
+  tx.update(db.collection("points").doc(pointId), { operationRevision: FieldValue.increment(1) });
 }
 
 async function readPoint(tx, db, storeId, pointId) {
@@ -266,12 +276,17 @@ async function validateCutProducts(tx, db, storeId, lines, writeOffs) {
  */
 // #524 QA dictamen (mayor): the store's AUTHORIZED monthly closes — read
 // INSIDE each transaction so a close that lands mid-flight is honored.
-async function sealedPeriods(tx, db, storeId) {
-  const snap = await tx.get(db.collection("closes").where("storeId", "==", storeId));
+export async function sealedPeriods(tx, db, storeId, maxPeriods = undefined) {
+  let query = db.collection("closes").where("storeId", "==", storeId);
+  if (Number.isSafeInteger(maxPeriods) && maxPeriods >= 0) query = query.limit(maxPeriods + 1);
+  const snap = await tx.get(query);
+  if (Number.isSafeInteger(maxPeriods) && maxPeriods >= 0 && snap.size > maxPeriods) {
+    throw new HttpsError("resource-exhausted", "El historial de cierres excede el límite de revisión segura.");
+  }
   return new Set(snap.docs.map((doc) => (doc.get("period") ?? doc.get("month"))).filter(Boolean));
 }
 
-function assertOpenPeriod(sealed, isoDate, message) {
+export function assertOpenPeriod(sealed, isoDate, message) {
   const period = String(isoDate ?? "").slice(0, 7);
   if (!isRealDate(isoDate)) throw new HttpsError("failed-precondition", "La fecha efectiva de este movimiento requiere revisión.");
   if (sealed.has(period)) {
@@ -279,7 +294,7 @@ function assertOpenPeriod(sealed, isoDate, message) {
   }
 }
 
-function bumpPointCloseRevision(tx, db, storeId, date) {
+export function bumpPointCloseRevision(tx, db, storeId, date) {
   const period = date.slice(0, 7);
   const ref = db.collection("adminStores").doc(storeId).collection("pointCloseRevisions").doc(period);
   tx.set(ref, { revision: FieldValue.increment(1) }, { merge: true });
@@ -377,6 +392,7 @@ export const registerPointCut = onCall(
 
       const at = isoNow();
       const by = req.auth.uid;
+      stampPointRevision(tx, db, pointId); // ONE per corte (#670)
       // Sales before write-offs is already the plan's order; each allocation
       // lands on ITS entry (the FIFO evidence #524 demands).
       const consumption = new Map();
@@ -991,6 +1007,7 @@ export const annulPointCut = onCall(
 
       const at = isoNow();
       const by = req.auth.uid;
+      stampPointRevision(tx, db, pointId); // ONE per anulación (#670)
       // #605 (H2): the restore is ONE transaction — per-entry updates plus
       // three fixed docs. Refuse in Spanish before staging any write
       // (creation caps keep this unreachable for new cortes; pre-cap data
@@ -1207,6 +1224,7 @@ export const correctPointCut = onCall(
 
       const at = isoNow();
       const by = req.auth.uid;
+      stampPointRevision(tx, db, pointId); // ONE per corrección (#670)
       // Net consumption delta per entry: new plan minus restore — one write.
       const delta = new Map();
       for (const [entryId, quantity] of restored) delta.set(entryId, (delta.get(entryId) ?? 0) - quantity);

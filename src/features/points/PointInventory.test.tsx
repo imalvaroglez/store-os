@@ -8,7 +8,8 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, fireEvent, within, waitFor } from "@testing-library/react";
 import { PendingAttemptNotice, PointInventory } from "./PointInventory";
-import type { PointEntry, PointOperation } from "../../types";
+import type { PointEntry, PointOperation, Product } from "../../types";
+import type { CorrectPointStockingParams, CorrectPointStockingResult } from "../../app/firebase/pointFunctions";
 
 const BASE = {
   storeId: "store_olivia",
@@ -54,9 +55,11 @@ type MountProps = {
   operations?: PointOperation[];
   clearSignal?: number;
   busy?: boolean;
+  products?: Product[];
+  onCorrectStocking?: (params: CorrectPointStockingParams) => Promise<CorrectPointStockingResult>;
 };
 
-function mountInventory({ entries = [], operations = [], clearSignal, busy }: MountProps = {}) {
+function mountInventory({ entries = [], operations = [], clearSignal, busy, products, onCorrectStocking }: MountProps = {}) {
   const onRegisterCut = vi.fn();
   const onWithdraw = vi.fn();
   const onViewCut = vi.fn();
@@ -67,6 +70,8 @@ function mountInventory({ entries = [], operations = [], clearSignal, busy }: Mo
       onRegisterCut={onRegisterCut}
       onWithdraw={onWithdraw}
       onViewCut={onViewCut}
+      {...(products ? { products } : {})}
+      {...(onCorrectStocking ? { onCorrectStocking } : {})}
       {...(clearSignal !== undefined ? { clearSignal } : {})}
       {...(busy !== undefined ? { busy } : {})}
     />
@@ -78,6 +83,38 @@ const selectRow = (label: string) => screen.getByLabelText(`Seleccionar ${label}
 const rowQty = (label: string) => screen.getAllByLabelText(`Piezas de ${label}`)[0] as HTMLInputElement;
 const priceQty = (label: string, money: string) =>
   screen.getAllByLabelText(`Piezas de ${label} a ${money}`)[0] as HTMLInputElement;
+
+describe("#671 corrección auditable desde la entrega", () => {
+  it("ofrece corregir solo un surtido elegible y abre la vista previa con costo histórico", () => {
+    const onCorrectStocking = vi.fn().mockResolvedValue({ corrected: true });
+    mountInventory({
+      entries: [entryOf("eligible-entry", {
+        quantity: 3, unitCostCents: 40001, originOperationId: "surtido-original",
+      })],
+      products: [{ id: "p_cartera", storeId: "store_olivia", name: "Cartera de piel", quantityOnHand: 5, cost: 400.01 } as Product],
+      onCorrectStocking,
+    });
+    fireEvent.click(screen.getAllByRole("button", { name: "Detalles" })[0]);
+    expect(screen.getAllByRole("button", { name: "Corregir surtido" }).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getAllByRole("button", { name: "Corregir surtido" })[0]);
+    expect(screen.getByRole("dialog", { name: "Corregir surtido" })).toBeTruthy();
+    expect(screen.getByText("Valuación antes: $1,200.03")).toBeTruthy();
+    expect(onCorrectStocking).not.toHaveBeenCalled();
+  });
+
+  it("no ofrece corregir entradas consumidas ni las que provienen de pedidos", () => {
+    mountInventory({
+      entries: [
+        entryOf("partial", { quantity: 2, consumedQty: 1, originOperationId: "stock-partial" }),
+        entryOf("from-order", { originOrderId: "order-1", originOperationId: "stock-order" }),
+      ],
+      products: [{ id: "p_cartera", storeId: "store_olivia", name: "Cartera de piel", quantityOnHand: 5, cost: 215 } as Product],
+      onCorrectStocking: vi.fn().mockResolvedValue({ corrected: true }),
+    });
+    fireEvent.click(screen.getAllByRole("button", { name: "Detalles" })[0]);
+    expect(screen.queryAllByRole("button", { name: "Corregir surtido" })).toHaveLength(0);
+  });
+});
 
 describe("PointInventory · inventario consolidado (#597)", () => {
   it("filtra la captura por búsqueda y por filas con cambios sin perder la selección", () => {

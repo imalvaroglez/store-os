@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useStore } from "../../app/StoreProvider";
 import {
   Badge,
@@ -13,7 +13,8 @@ import {
   TextArea,
   useToast,
 } from "../../design-system";
-import { orderItems, orderReference, orderTotals, paymentStatusForOrder, effectiveOrderStatus } from "../../lib/orders";
+import { effectiveOrderStatus, orderFolioLabel, orderFolioLabelById, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
+import { cancelledRefundView } from "./payments";
 import { cdmxToday } from "../../lib/monthlyClose";
 import { incidentsSaleAdjustmentCents } from "../../lib/orderMoney";
 import { shortageByDimension } from "../../lib/inventory";
@@ -44,7 +45,7 @@ function orderMutationErrorMessage(error: unknown): string {
   return error instanceof StaleOrderError ? error.message : "No se pudo actualizar el pedido.";
 }
 
-function appliedCreditOrigins(order: Order): string[] {
+function appliedCreditOrigins(order: Order, orders?: readonly Order[]): string[] {
   const amountByOrigin = new Map<string, number>();
   for (const entry of order.creditLedger ?? []) {
     if (!entry.fromOrderId || !Number.isSafeInteger(entry.amountCents) || entry.amountCents <= 0) continue;
@@ -53,11 +54,11 @@ function appliedCreditOrigins(order: Order): string[] {
   }
   return [...amountByOrigin]
     .filter(([, amount]) => amount > 0)
-    .map(([originId]) => `#${orderReference(originId)}`);
+    .map(([originId]) => `#${orderFolioLabelById(orders, originId)}`);
 }
 
 export function OrderCard({ order, onEdit, showEditAction = true }: { order: Order; onEdit: () => void; showEditAction?: boolean }) {
-  const { upsertOrder, registerOrderPayment, state, activeStore } = useStore();
+  const { upsertOrder, registerOrderPayment, state, activeStore, payments, loadOrderPayments } = useStore();
   // #524: resolved point name for the converted-order badge.
   const pointName = (pointId: string) => state.points?.find((p) => p.id === pointId)?.name;
   const [ticketOpen, setTicketOpen] = useState(false);
@@ -78,10 +79,13 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
   const customer = state.customers.find((c) => c.id === order.customerId && c.storeId === order.storeId);
   // #563: does this order already have packaging records to consult? (A
   // converted order keeps the button ONLY in that case.)
-  const orderHasPackagingRecords = (state.expenses ?? []).some(
-    (expense) => expense.storeId === order.storeId && expense.supply
-      && (expense.supply.consumptions ?? []).some((consumption) => consumption.orderId === order.id)
+  const consumptions = (state.expenses ?? []).flatMap((expense) =>
+    expense.storeId === order.storeId
+      ? (expense.supply?.consumptions ?? []).filter((entry) => entry.orderId === order.id)
+        .map((entry) => ({ expenseId: expense.id, id: entry.id }))
+      : []
   );
+  const orderHasPackagingRecords = consumptions.length > 0;
   // #427 — preparation view: what this order's packaging still needs, derived
   // from the same consumption evidence the sheet uses. Planning estimates only;
   // the real charge is the consumption transaction's supplyChargeCents.
@@ -93,10 +97,19 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
   });
   const items = orderItems(order);
   const totals = orderTotals(order);
-  const creditOrigins = appliedCreditOrigins(order);
+  const creditOrigins = appliedCreditOrigins(order, state.orders);
   const paymentStatus = paymentStatusForOrder(order);
   const status = effectiveOrderStatus(order);
-  const prepPending = !isConverted && status !== "cancelled"
+  const pendingMaterials = prepView.lines.filter((line) => line.pendingUnits > 0);
+  const supplyCharges = (order.saleExpenses ?? []).filter((charge) => charge.supplyConsumptionId);
+  // B5 (devolución 13-dic): a negative amountCents would inflate the profit —
+  // only finite non-negative integer charges reconcile.
+  const chargesComplete = supplyCharges.length === consumptions.length && consumptions.every((entry) =>
+    supplyCharges.some((charge) => charge.expenseId === entry.expenseId && charge.supplyConsumptionId === entry.id &&
+      Number.isSafeInteger(charge.amountCents) && charge.amountCents >= 0));
+  const actualCents = supplyCharges.reduce((sum, charge) => sum + charge.amountCents, 0);
+  const prepPending = !isConverted && status !== "cancelled" && status !== "delivered"
+    && (status === "confirmed" || status === "preparing" || status === "ready")
     && (prepView.status === "pending" || prepView.status === "partial");
   const verb = nextActionVerb(status);
   // #165/#168 read model for plan orders: Recibido/Saldo come from the order
@@ -110,6 +123,28 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
   // pieza. A cancelled order is a full return: its profit is not realized, so
   // no estimate is shown. Cash collected (Total/Pagado/Saldo) stays separate.
   const profitView = status === "cancelled" ? undefined : orderProfitBreakdown(order, state.purchases);
+  // #791: a cancelled card shows the SAME gross/devuelto/por-devolver figures
+  // as the Cobros sheet — both derive them from cancelledRefundView. The
+  // refunds are signed records, so the card fetches this order's records once
+  // per revision (scoped read: only cancelled orders that received money).
+  const isCancelledCard = status === "cancelled";
+  const [refundRecords, setRefundRecords] = useState<{ key: string; state: "fetching" | "ready" | "failed" } | null>(null);
+  const refundKey = `${order.id}#${order.paymentsRevision ?? 0}`;
+  useEffect(() => {
+    if (!isCancelledCard || isConverted) return;
+    if (refundRecords?.key === refundKey && refundRecords.state !== "failed") return;
+    let active = true;
+    setRefundRecords({ key: refundKey, state: "fetching" });
+    loadOrderPayments(order.id)
+      .then(() => { if (active) setRefundRecords({ key: refundKey, state: "ready" }); })
+      .catch(() => { if (active) setRefundRecords({ key: refundKey, state: "failed" }); });
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isCancelledCard, isConverted, refundKey]);
+  const refundView = isCancelledCard ? cancelledRefundView(order, payments) : null;
+  const refundBreakdownUnavailable = isCancelledCard
+    && (refundRecords?.key !== refundKey || refundRecords.state !== "ready");
+  const refundBreakdownPlaceholder = refundRecords?.state === "failed" ? "No disponible" : "Cargando…";
   // #309: the shared canonical derivation — negative stock on the exact
   // dimension each line moves (variant stock for variant lines), so the card
   // badge, the editor and the category review can never disagree.
@@ -133,7 +168,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
     if (printingRef.current) return;
     printingRef.current = true;
     const previous = document.title;
-    document.title = receiptFileName(order.id, order.customerName || customer?.name);
+    document.title = receiptFileName(orderFolioLabel(order), order.customerName || customer?.name);
     let timer = 0;
     const restore = () => {
       window.clearTimeout(timer);
@@ -231,12 +266,30 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
     <Card className="p-4 sm:p-5">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <h3 className="font-semibold text-ink truncate">#{orderReference(order.id)} · {order.customerName || customer?.name || "Sin cliente"}</h3>
+          <h3 className="font-semibold text-ink truncate">#{orderFolioLabel(order)} · {order.customerName || customer?.name || "Sin cliente"}</h3>
           <p className="text-xs text-ink-soft truncate">{preview || "Sin productos"}{items.length > 3 && " …"}</p>
         </div>
         <div className="flex flex-col items-end gap-1 shrink-0">
           <Badge tone={ORDER_STATUS_TONE[status]}>{ORDER_STATUS_LABELS[status]}</Badge>
-          {planView ? (
+          {/* #791 B2 (devolución Testing 13-dic): a cancelled card describes
+             its refund state FIRST — plan/debt vocabulary never wins on a
+             cancelled order, whatever its installments or refund records. */}
+          {status === "cancelled" && !isConverted ? (
+            refundBreakdownUnavailable ? (
+              <Badge tone="neutral">{refundBreakdownPlaceholder}</Badge>
+            ) : (refundView?.pendingRefundCents ?? 0) > 0 ? (
+              <Badge tone="warning">Devolución parcial</Badge>
+            ) : (refundView?.refundedCents ?? 0) > 0 ? (
+              <Badge tone="neutral">Devuelto</Badge>
+            ) : (refundView?.grossReceivedCents ?? 0) > 0 ? (
+              /* Money came in and is fully earmarked (committed refunds /
+                 consumed credit) but nothing is handed back YET — in progress,
+                 never debt vocabulary. */
+              <Badge tone="neutral">Devolución en curso</Badge>
+            ) : (
+              <Badge tone="neutral">Sin cobros por devolver</Badge>
+            )
+          ) : planView ? (
             <>
               <Badge tone="info">Pagos por partes</Badge>
               {planView.reserved && <Badge tone="success">Apartado</Badge>}
@@ -257,7 +310,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
         <span>{orderDate}</span>
       </div>
 
-      <div className="grid grid-cols-3 gap-3 mt-3 text-sm">
+      <div className={`grid ${status === "cancelled" ? "grid-cols-2 md:grid-cols-4" : "grid-cols-3"} gap-3 mt-3 text-sm`}>
         <div>
           <StatRow label="Total"><Money exact amount={totals.estimatedTotal} /></StatRow>
           {/* #455 r3 (UX): a confirmed posventa adjustment reconciles the card
@@ -283,7 +336,21 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
           })()}
         </div>
         {status === "cancelled" ? (
-          <StatRow label="Recibido"><Money exact amount={totals.paid} /></StatRow>
+          <>
+          {/* #791: same label, same figure as the Cobros sheet — the GROSS
+              received (refunds never erase money), then what was handed back
+              and what is still owed back, each with its own label. */}
+          <StatRow label="Total recibido">
+            {refundBreakdownUnavailable ? refundBreakdownPlaceholder : <Money exact amount={(refundView?.grossReceivedCents ?? 0) / 100} />}
+          </StatRow>
+          <StatRow label="Devuelto">
+            {refundBreakdownUnavailable ? refundBreakdownPlaceholder : <Money exact amount={(refundView?.refundedCents ?? 0) / 100} />}
+          </StatRow>
+          <StatRow label="Por devolver" tone={!refundBreakdownUnavailable && (refundView?.pendingRefundCents ?? 0) > 0 ? "danger" : "default"}>
+            {refundBreakdownUnavailable ? refundBreakdownPlaceholder : <Money exact amount={(refundView?.pendingRefundCents ?? 0) / 100} />}
+
+          </StatRow>
+          </>
         ) : planView ? (
           <>
             <StatRow label="Recibido"><Money exact amount={planView.receivedCents / 100} /></StatRow>
@@ -318,7 +385,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
             : " de otro pedido de la clienta."}
         </p>
       )}
-      {profitView && profitView.profitCents != null && (
+      {chargesComplete && profitView && profitView.profitCents != null && (
         <p className="text-xs text-ink-soft mt-2">
           Ganancia estimada: <Money exact className={profitView.profitCents < 0 ? "text-danger" : ""} amount={profitView.profitCents / 100} />
           {" "}· costo de compra <Money exact amount={profitView.acquisitionCents / 100} />
@@ -335,7 +402,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
       {/* #427 — the preparation lives with the order: pending materials with
           planning estimate, so consuming them is one visible step Fer cannot
           forget. Estimates are plan-only; the real charge is the consumption. */}
-      {!isConverted && status !== "cancelled" && prepView.lines.length > 0 && (
+      {!isConverted && status !== "cancelled" && status !== "delivered" && prepView.lines.length > 0 && (
         <div className="mt-2 space-y-1 rounded-lg border border-edge bg-surface px-3 py-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-sm font-semibold text-ink">Preparación</p>
@@ -347,12 +414,19 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
               <span className="text-xs font-semibold text-on-surface-soft">Pendiente</span>
             )}
           </div>
-          {prepView.lines.filter((line) => line.pendingUnits > 0).slice(0, 3).map((line) => (
+          {pendingMaterials.slice(0, 3).map((line) => (
             <p key={line.materialId} className="text-xs text-ink-soft">
               {line.pendingUnits} × {line.name}
-              {line.unitEstimateCents !== null && ` · aprox. ${formatMoneyExact(line.unitEstimateCents / 100)}`}
+              {line.rotatedLot
+                ? " · costo por verificar (lote cambiado con consumos previos)"
+                : line.unitEstimateCents !== null && ` · aprox. ${formatMoneyExact(line.unitEstimateCents / 100)} c/u`}
             </p>
           ))}
+          {pendingMaterials.length > 3 && <p className="text-xs">Y {pendingMaterials.length - 3} más en el estimado</p>}
+          {prepPending && prepView.estimatedPendingTotalKnown && profitView?.profitCents != null &&
+            !profitView.linesWithoutCost && chargesComplete && (
+            <p className="text-sm font-semibold">Ganancia estimada con empaques: {formatMoneyExact((profitView.profitCents - prepView.estimatedPendingTotalCents) / 100)}</p>
+          )}
           {prepView.status !== "registered" && (
             <p className="text-xs text-on-surface-soft">
               {/* F3: a pending material without a verifiable cost makes the
@@ -360,12 +434,13 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
                   a total («unknown is never zero»). */}
               {prepView.estimatedPendingTotalKnown
                 ? <>Materiales estimados: <Money exact amount={prepView.estimatedPendingTotal} /></>
-                : prepView.estimatedPendingTotal > 0
-                  ? <>Materiales estimados: al menos <Money exact amount={prepView.estimatedPendingTotal} /> (estimación incompleta: hay material pendiente sin costo)</>
-                  : "Materiales estimados: No disponible — hay material pendiente sin costo verificable"}
+                : "Materiales estimados: No disponible — hay material pendiente sin costo verificable"}
             </p>
           )}
         </div>
+      )}
+      {(orderHasPackagingRecords || supplyCharges.length > 0) && (
+        <p className="mt-2 text-sm tnum">Suministros registrados: {chargesComplete ? formatMoneyExact(actualCents / 100) : "costo por verificar"}</p>
       )}
       {shortages.length > 0 && <Badge tone="warning">Faltan {shortages.reduce((sum, shortage) => sum + shortage.missing, 0)} piezas</Badge>}
       {/* #524: converted order — the merchandise (and its money) lives at a
@@ -383,10 +458,15 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
         {/* #563: on a converted order «Empaques» and «Incidencia» exist only
             to CONSULT records already there — the write flows live in the
             point's cut, and a button with nothing behind it would promise an
-            action the transaction rejects. */}
-        {order.orderStatus !== "cancelled" && (activeStore?.packaging?.materials.length ?? 0) > 0
-          && (!isConverted || orderHasPackagingRecords) && (
-          <Button variant="ghost" onClick={() => setPackagingOpen(true)}>{prepPending ? "Preparar pedido" : "Empaques"}</Button>
+            action the transaction rejects.
+            N6 (devolución 13-dic): existing records keep the button visible
+            on EVERY status (cancelled/delivered/asked/quoted included) so
+            the consult sheet stays reachable; the sheet itself is read-only
+            outside confirmed|preparing|ready. */}
+        {(orderHasPackagingRecords || supplyCharges.length > 0 || prepPending) && (
+          <Button variant={prepPending ? "secondary" : "ghost"} onClick={() => setPackagingOpen(true)}>
+            {prepPending ? (prepView.status === "partial" ? "Continuar preparación" : "Registrar empaques") : "Empaques"}
+          </Button>
         )}
         {(order.deliveries ?? []).length > 0 && status !== "cancelled" && (
           <Button variant="ghost" onClick={() => setDeliveryOpen(true)}>Entregas</Button>
@@ -502,6 +582,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
     <DeliverySheet order={displayOrder} open={deliveryOpen} onClose={() => setDeliveryOpen(false)} />
     <PrepareOrderDialog
       order={prepareOpen ? order : null}
+      onPrepared={prepPending ? () => setPackagingOpen(true) : undefined}
       onClose={() => setPrepareOpen(false)}
       onConverted={(pointId) => setConfirmedConvertedPointId(pointId)}
     />

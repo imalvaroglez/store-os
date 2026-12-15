@@ -23,6 +23,10 @@ const BUSINESS_DOCS: Array<{ name: string; path: (store: string) => string; doc:
   { name: "purchases", path: (s) => `purchases/matrix-${s}`, doc: (s) => ({ storeId: s, status: "draft", lines: [] }) },
   { name: "customers", path: (s) => `customers/matrix-${s}`, doc: (s) => ({ storeId: s, name: "Clienta" }) },
   { name: "orders", path: (s) => `orders/matrix-${s}`, doc: (s) => ({ storeId: s, items: [], notes: "x", createdAt: "", updatedAt: "" }) },
+  // #652: append-only owner/counterparty money evidence — create is allowed
+  // for members, update/delete must be DENIED for everyone (the matrix's
+  // "legitimate owner UPDATE/DELETE allowed" row does NOT apply; covered by
+  // its own suite ownerLedgerRules.emulator.test.ts).
 ];
 
 type Ctx = "anon" | "memberA" | "memberB" | "superAdmin";

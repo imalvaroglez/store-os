@@ -148,6 +148,15 @@ describe("committedForProduct", () => {
       installmentsReservedAt: "2026-11-02T10:00:00.000Z",
     });
     expect(committedForProduct([backed("cancelled")], "s1", "p1")).toBe(2); // dinero las sostiene
+    const pending = { ...backed("cancelled"), paymentsReceivedCents: 0 };
+    const released: Order = { ...pending, reservationRelease: {
+      at: "2026-12-14T20:00:00Z", by: "owner", revision: 2, paymentId: "refund", reason: "cancelled_pending_in_store",
+      lines: [{ productId: "p1", quantity: 2, before: 7, after: 9 }],
+    } };
+    expect(committedForProduct([pending], "s1", "p1")).toBe(2);
+    expect(committedForProduct([released], "s1", "p1")).toBe(0);
+    expect(reservationDeltasForOrderChange(pending, released)).toEqual(new Map([["p1", 2]]));
+    expect(reservationDeltasForOrderChange(released, released)).toEqual(new Map());
     expect(committedForProduct([backed("delivered")], "s1", "p1")).toBe(0); // ya consumidas
   });
 });

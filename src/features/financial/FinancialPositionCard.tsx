@@ -3,7 +3,8 @@ import { Button, Card, Dialog, Money, SelectField, StatRow, TextField, useToast 
 import { useStore } from "../../app/StoreProvider";
 import { positionOfStore, PURCHASE_PAYMENT_METHOD_LABEL } from "./position";
 import { cardObligations, distributionAvailability, purchaseCardCharges } from "../../lib/cardCycles";
-import { loadCloseReconciliations, loadStoreProfitDistributions } from "../../app/firebase/firestoreData";
+import { loadCloseReconciliations, loadOwnerLedgerEvents, loadStoreProfitDistributions } from "../../app/firebase/firestoreData";
+import { ownerEventsFromLedger, ownerReceivables } from "../../lib/ownerReceivables";
 import { pendingDistributionCents, type ProfitDistributionDoc } from "../../lib/profitDistribution";
 import type { CloseReconciliationDoc } from "../../lib/collectionReconciliation";
 import { todayIso } from "../../lib/dates";
@@ -32,6 +33,9 @@ export function FinancialPositionCard() {
   const toast = useToast();
   const [payOpen, setPayOpen] = useState(false);
   const [liquidityEvidence, setLiquidityEvidence] = useState<LiquidityEvidence>({ status: "loading" });
+  // #652 (devolución Testing 12-dic, bloqueo 3): received reimbursements are
+  // cash IN — loaded on demand (bounded read) and fed to the position.
+  const [reimbursements, setReimbursements] = useState<Array<{ date: string; cents: number }>>([]);
   const [liquidityAttempt, setLiquidityAttempt] = useState(0);
   const [amountText, setAmountText] = useState("");
   const [date, setDate] = useState(todayIso());
@@ -53,9 +57,12 @@ export function FinancialPositionCard() {
     if (!activeStore) return;
     const storeId = activeStore.id;
     setLiquidityEvidence({ status: "loading" });
-    Promise.all([loadCloseReconciliations(storeId), loadStoreProfitDistributions(storeId)])
-      .then(([reconciliations, distributions]) => {
-        if (alive) setLiquidityEvidence({ status: "ready", storeId, reconciliations, distributions });
+    Promise.all([loadCloseReconciliations(storeId), loadStoreProfitDistributions(storeId), loadOwnerLedgerEvents(storeId)])
+      .then(([reconciliations, distributions, ownerEvents]) => {
+        if (alive) {
+          setLiquidityEvidence({ status: "ready", storeId, reconciliations, distributions });
+          setReimbursements(ownerReceivables({ storeId, events: ownerEventsFromLedger(ownerEvents) }).cashMovements);
+        }
       })
       .catch(() => { if (alive) setLiquidityEvidence({ status: "error" }); });
     return () => { alive = false; };
@@ -79,6 +86,9 @@ export function FinancialPositionCard() {
         // #524 M3: point-of-sale collections are money IN for the registered
         // cash box, on their real date.
         pointOperations: state.pointOperations ?? [],
+        // #652: received owner reimbursements enter the SAME canonical cash
+        // box on their real date — never an isolated aggregate.
+        reimbursements,
       })
     : null;
 

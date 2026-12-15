@@ -207,7 +207,7 @@ export function installmentPlanView(
     totalCents,
     receivedCents,
     balanceCents,
-    reserved: !!order.installmentsReservedAt,
+    reserved: !!order.installmentsReservedAt && !order.reservationRelease,
     deliveryBlocked: balanceCents > 0,
   };
 }

@@ -57,4 +57,16 @@ describe("ProfitSimulatorScreen (#459)", () => {
     fireEvent.click(screen.getByRole("button", { name: /Restablecer/i }));
     expect(input.value).toBe("");
   });
+
+  it("#653 — escenario con deuda confirmada: compensación, neto y deuda restante (sin escrituras)", () => {
+    render(<ToastProvider><ProfitSimulatorScreen /></ToastProvider>);
+    fireEvent.change(screen.getByLabelText(/Resultado del periodo/i), { target: { value: "1000" } });
+    fireEvent.change(screen.getByLabelText(/Monto hipotético/i), { target: { value: "1000" } });
+    fireEvent.change(screen.getByLabelText(/Deuda confirmada de Fer/i), { target: { value: "200" } });
+    expect(screen.getByText(/Fer: compensación contra deuda/i)).toBeTruthy();
+    expect(screen.getAllByText(/\$200\.00/).length).toBeGreaterThanOrEqual(1); // compensado
+    expect(screen.getByText(/Fer: neto a transferir/i)).toBeTruthy();
+    expect(screen.getByText(/Deuda restante de Fer/i)).toBeTruthy();
+    expect(screen.getByText(/no registra depósito ni cambia la utilidad/i)).toBeTruthy();
+  });
 });

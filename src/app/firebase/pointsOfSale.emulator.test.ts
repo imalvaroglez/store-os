@@ -278,7 +278,11 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST || !process.env.FIREBASE_AU
 
     const owner = env.authenticatedContext("pt-owner").firestore();
     const point = doc(owner, "points/pt-store__vitrina");
-    await updateDoc(point, { active: false });
+    // #670: `active` is callable-only now — seed deactivation as admin, the
+    // way the trusted transaction would have left it.
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), "points/pt-store__vitrina"), { active: false });
+    });
     await expect(renamePointTx(input)).rejects.toThrow(/punto activo/i);
     expect((await getDoc(point)).data()).toMatchObject({ name: "Vitrina plaza", active: false });
   });
@@ -397,7 +401,11 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST || !process.env.FIREBASE_AU
     await expect(createPointTx(replacement)).resolves.toMatchObject({ id: replacement.id, name });
     const owner = env.authenticatedContext("pt-owner").firestore();
     expect((await getDoc(doc(owner, "points", original.id))).get("name")).toBe(`Nombre nuevo ${id}`);
-    await updateDoc(doc(owner, "points", replacement.id), { active: false });
+    // #670: `active` flips only through the trusted callables — seed the
+    // deactivation as admin instead of a (now forbidden) client write.
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await updateDoc(doc(ctx.firestore(), "points", replacement.id), { active: false });
+    });
     await expect(updateDoc(doc(owner, "points", replacement.id), { active: true })).rejects.toThrow();
     await expect(createPointTx({ ...replacement, id: `pt-store__libre-${id}` })).resolves.toMatchObject({ name });
   });

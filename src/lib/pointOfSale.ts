@@ -492,16 +492,22 @@ export type CortePlan = {
  * plan in functions/src/pointCutMath.mjs) keep the same numbers — the port
  * tests fail if they drift. */
 export const MAX_TRANSACTION_WRITES = 500;
-/** A corte creation writes one update per touched entry, the corte document
- * and the close-revision counter; its later anulación adds one more fixed
- * document and a correction up to two more, so creation reserves all four —
- * the pieces of a corte that exists must always be able to come back. */
-export const CUT_FIXED_WRITES = 4;
+/** A corte creation writes one update per touched entry, the corte document,
+ * the close-revision counter and the point's shared revision stamp (#670);
+ * its later anulación or corrección needs at least as many fixed writes
+ * (every operation stamps EXACTLY once), so creation reserves all — the
+ * pieces of a corte that exists must always be able to come back. */
+export const CUT_FIXED_WRITES = 6;
 /** A retiro writes one update per distinct product doc, one per consumed
- * entry and the operation document; it has no revert path of its own. */
-export const WITHDRAW_FIXED_WRITES = 1;
-/** A surtido updates distinct warehouse products, creates point entries and records one operation. */
-export const STOCK_FIXED_WRITES = 1;
+ * entry, the operation document and the shared revision stamp (#670). */
+export const WITHDRAW_FIXED_WRITES = 2;
+/** A surtido updates distinct warehouse products, creates point entries,
+ * records one operation and stamps the point's shared revision (#670). */
+export const STOCK_FIXED_WRITES = 2;
+/** A surtido correction writes the correction operation, bumps the affected
+ * close revision and stamps the point's shared revision (#670), like every
+ * trusted point operation. */
+export const STOCK_CORRECTION_FIXED_WRITES = 3;
 
 /** #605 (H2): can this retiro commit in ONE transaction? `distinctProducts`
  * are the product docs its lines restore; `touchedEntries` the entry docs
@@ -513,6 +519,29 @@ export function withdrawTooLarge(distinctProducts: number, touchedEntries: numbe
 /** Can this surtido commit in ONE transaction? */
 export function stockTooLarge(distinctProducts: number, newEntries: number): boolean {
   return distinctProducts + newEntries + STOCK_FIXED_WRITES > MAX_TRANSACTION_WRITES;
+}
+
+export function stockCorrectionTooLarge(distinctProducts: number, changedEntries: number): boolean {
+  return distinctProducts + changedEntries + STOCK_CORRECTION_FIXED_WRITES > MAX_TRANSACTION_WRITES;
+}
+
+/** A lost response may leave the stock corrected while its public projection
+ * still needs retrying; an idempotent replay must therefore republish too. */
+export function stockCorrectionResultNeedsRepublish(result: { corrected?: boolean; alreadyApplied?: boolean }): boolean {
+  return result.corrected === true || result.alreadyApplied === true;
+}
+
+/** Public availability depends on quantity and stock dimension, never the
+ * label price. Avoid a public Firestore refresh for price-only corrections. */
+export function stockCorrectionChangesStock(
+  changes: Array<{
+    expected: { quantity: number; variantId?: string | null; variantSizeId?: string | null };
+    after: { quantity: number; variantId?: string | null; variantSizeId?: string | null };
+  }>,
+): boolean {
+  return changes.some(({ expected, after }) => expected.quantity !== after.quantity ||
+    (expected.variantId ?? null) !== (after.variantId ?? null) ||
+    (expected.variantSizeId ?? null) !== (after.variantSizeId ?? null));
 }
 
 /**

@@ -162,6 +162,26 @@ jobs:
           RELEASE_REVIEW_RANGE: release/last..${{ steps.candidate.outputs.sha }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: node scripts/release-review-gate.mjs
+      # #851 — Compuerta mecánica de evidencia CI por SHA exacto: tras congelar
+      # el candidato, exigir que el SHA tenga (o adquiera en el dispatch) un run
+      # del workflow CI con build-test y rules-and-e2e en success. Esta compuerta
+      # corre ANTES del despacho y falla cerrado; evita confundir un check de
+      # "PR guards" con CI completo (defecto demostrado en #841). Se ejecuta con
+      # el verificador standalone para TODA ventana (con o sin reuso), así los
+      # dictámenes pueden citar su salida en lugar de leer el rollup a mano.
+      - name: Verificar CI completo del SHA exacto (falla cerrado)
+        if: steps.candidate.outputs.skip_reason == ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if node scripts/check-exact-sha-ci.cjs --repo "$GITHUB_REPOSITORY" --sha "${{ steps.candidate.outputs.sha }}"; then
+            echo "- Compuerta #851: CI completo ya verificado en el SHA exacto ✔" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### ✘ Compuerta #851: el SHA congelado no tiene CI completo verde todavía." >> "$GITHUB_STEP_SUMMARY"
+            echo "Sin CI completo del SHA exacto no se despacha la ventana (fail-closed)." >&2
+            exit 1
+          fi
 
       - name: Despachar el release (ci.yml sobre main, SHA verificado)
         id: dispatch

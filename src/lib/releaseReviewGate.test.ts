@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { changedFilesFromNameStatus, dedupeMergedPulls, evaluateReleaseReviewGate, financialClassForPullData, financialClassesFromReview, isNonProductReleasePull, linkedIssueNumbers, mergedPulls, validateDirectCommits, type ReleasePullRequest } from "../../scripts/release-review-gate.mjs";
+import { verifyExactShaCiEvidence, changedFilesFromNameStatus, dedupeMergedPulls, evaluateReleaseReviewGate, financialClassForPullData, financialClassesFromReview, isNonProductReleasePull, linkedIssueNumbers, mergedPulls, validateDirectCommits, type ReleasePullRequest } from "../../scripts/release-review-gate.mjs";
 
 const headSha = "a".repeat(40);
 let nextReviewId = 1;
@@ -373,4 +373,47 @@ describe("release review gate", () => {
       expect(result.blockers).toContain(`PR #900: falta dictamen de Integridad Financiera aprobado en el head SHA actual para ${declaredClass}`);
     },
   );
+});
+
+describe("#851 wiring — evidencia CI completa por SHA exacto en el gate", () => {
+  const SHA = "a".repeat(40);
+  const ciRun = (id: number, overrides: Record<string, unknown> = {}) => ({
+    id, name: "CI", path: ".github/workflows/ci.yml", status: "completed", conclusion: "success", head_sha: SHA, html_url: `run-${id}`,
+    ...overrides,
+  });
+  const guardsRun = (id: number) => ({
+    id, name: "PR guards", path: ".github/workflows/pr-guards.yml", status: "completed", conclusion: "success", head_sha: SHA,
+  });
+  const greenJobs = { 1: [{ name: "build-test", conclusion: "success" }, { name: "rules-and-e2e", conclusion: "success" }] };
+
+  it("acepta: run del workflow CI verde con ambas suites únicas en success", () => {
+    const verdict = verifyExactShaCiEvidence({ sha: SHA, runs: [guardsRun(9), ciRun(1)], jobsByRunId: greenJobs });
+    expect(verdict.ok).toBe(true);
+    expect(verdict.evidence).toContain("build-test y rules-and-e2e");
+  });
+
+  it("rechaza: sólo PR guards verde (el defecto demostrado de #841)", () => {
+    const verdict = verifyExactShaCiEvidence({ sha: SHA, runs: [guardsRun(9)], jobsByRunId: {} });
+    expect(verdict.ok).toBe(false);
+    expect(verdict.reasons.join(" ")).toContain("PR guards");
+  });
+
+  it("rechaza: CI rojo + guards verde; y sin runs", () => {
+    const red = verifyExactShaCiEvidence({ sha: SHA, runs: [ciRun(1, { conclusion: "failure" }), guardsRun(9)], jobsByRunId: greenJobs });
+    expect(red.ok).toBe(false);
+    const none = verifyExactShaCiEvidence({ sha: SHA, runs: [], jobsByRunId: {} });
+    expect(none.ok).toBe(false);
+  });
+
+  it("rechaza: job requerido ausente, duplicado o reprobado dentro del run verde", () => {
+    expect(verifyExactShaCiEvidence({ sha: SHA, runs: [ciRun(1)], jobsByRunId: { 1: [{ name: "build-test", conclusion: "success" }] } }).ok).toBe(false);
+    expect(verifyExactShaCiEvidence({ sha: SHA, runs: [ciRun(1)], jobsByRunId: { 1: [...greenJobs[1], { name: "build-test", conclusion: "success" }] } }).ok).toBe(false);
+    expect(verifyExactShaCiEvidence({ sha: SHA, runs: [ciRun(1)], jobsByRunId: { 1: [{ name: "build-test", conclusion: "success" }, { name: "rules-and-e2e", conclusion: "failure" }] } }).ok).toBe(false);
+  });
+
+  it("rechaza un workflow ajeno con el mismo nombre «CI» y SHA truncado", () => {
+    const foreign = ciRun(1, { path: ".github/workflows/other-ci.yml" });
+    expect(verifyExactShaCiEvidence({ sha: SHA, runs: [foreign], jobsByRunId: greenJobs }).ok).toBe(false);
+    expect(verifyExactShaCiEvidence({ sha: SHA.slice(0, 8), runs: [ciRun(1)], jobsByRunId: greenJobs }).ok).toBe(false);
+  });
 });

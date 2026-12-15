@@ -33,6 +33,9 @@ export type FinancialPositionInput = {
   expenses: Array<{ date: string; amount: number; paymentMethod?: PurchasePaymentMethod }>;
   /** Card payments: reduce cash AND card debt — never a second expense. */
   cardPayments: Array<{ date: string; amountCents: number }>;
+  /** #652: owner reimbursements received (positive) and their reversals
+   * (negative) — cash IN on the real economic date. */
+  reimbursements?: Array<{ date: string; cents: number }>;
 };
 
 export type FinancialPosition = {
@@ -67,6 +70,12 @@ export function financialPosition(input: FinancialPositionInput): FinancialPosit
   const collected = input.payments
     .filter((payment) => onOrAfter(payment.date, input.activatedAt))
     .reduce((sum, payment) => sum + (payment.amountCents ?? centsOf(payment.amount)), 0)
+    // #652: a received reimbursement is money physically in hand — it joins
+    // the registered cash box on its own economic date (reversals arrive as
+    // negative cents and take it back out).
+    + (input.reimbursements ?? [])
+      .filter((movement) => onOrAfter(movement.date, input.activatedAt))
+      .reduce((sum, movement) => sum + movement.cents, 0)
     // #524 M3 (QA 25-nov): the registered cash box must mirror the money
     // physically in hand — point collections are cash/transfer IN on their
     // real date, respecting the activation cutoff exactly like order payments.
@@ -150,6 +159,10 @@ export function positionOfStore(input: {
    * money IN (an annulled cut never has one: the callable rejects annulling a
    * collected cut). */
   pointOperations?: PointOperation[];
+  /** #652 (devolución Testing 12-dic, bloqueo 3): owner reimbursements are
+   * REAL cash IN on their economic date — they enter the canonical registered
+   * cash box here, not in an isolated aggregate. */
+  reimbursements?: Array<{ date: string; cents: number }>;
 }): FinancialPosition {
   return financialPosition({
     activatedAt: input.activatedAt,
@@ -170,6 +183,7 @@ export function positionOfStore(input: {
     })),
     expenses: input.expenses.map((expense) => ({ date: expense.date, amount: expense.amount, paymentMethod: expense.paymentMethod })),
     cardPayments: input.cardPayments.map((payment) => ({ date: payment.date, amountCents: payment.amountCents })),
+    reimbursements: input.reimbursements,
   });
 }
 

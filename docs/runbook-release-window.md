@@ -94,6 +94,10 @@ contra lo servido + tag `release/last`.
 
 ## Fallas y recuperación
 
+Para diagnosticar y decidir ante versiones parciales, usa el procedimiento
+de solo lectura [Diagnóstico y recuperación de una publicación parcial](partial-release-recovery.md).
+No reintentes ni despliegues desde una estación.
+
 | Síntoma | Acción |
 |---|---|
 | Dictámenes ausentes, vencidos, rechazados o clasificación financiera ausente | No se despacha producción. Actualizar la historia/PR y obtener las reviews independientes sobre el head SHA vigente; no reusar aprobaciones de una cabeza anterior. |
@@ -110,8 +114,9 @@ del runbook Sev-1).
 
 ## Qué NO hace la ventana
 
-- No toca issues ni el tablero: el cierre `Por liberar → Done` lo reconcilia
-  la sesión ejecutora tras leer el resultado y el tag, con evidencia.
+- No toca issues: el cierre `status:por-liberar` → `status:done` por REST lo aplica
+  la sesión ejecutora tras leer el resultado y el tag, con evidencia, y encola la
+  sincronización del tablero al reconciliador único.
 - No construye desde ramas arbitrarias (solo SHAs de `main`).
 - No escribe datos/seeds productivos; no crea versiones vacías.
 
@@ -122,11 +127,10 @@ del runbook Sev-1).
   ve en el pie de la app al desplegar — disponible desde las ~08:00 aunque la
   sesión ejecutora esté caída.
 - **Mensaje WhatsApp copiable (`docs/releases/notas-para-fer.md`):** lo
-  redacta la sesión ejecutora al reconciliar el tablero tras la ventana (usa
+  redacta la sesión ejecutora al cerrar los estados por REST tras la ventana (usa
   la sección "En esta versión" del job summary como fuente). Si la sesión
   está caída a la hora de la ventana, ese mensaje queda pendiente hasta su
-  siguiente ciclo — el bloqueo se ve en el tablero (historias aún en Por
-  liberar) y no pierde información.
+  siguiente ciclo — el bloqueo se ve en las issues aún con `status:por-liberar` y no pierde información.
 
 ## Primera vez / adopción
 

@@ -12,12 +12,27 @@
       "required": true
     },
     {
+      "file": "src/app/firebase/orderFolio.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
       "file": "src/app/firebase/orderTransactions.emulator.test.ts",
       "runner": "firestore",
       "required": true
     },
     {
       "file": "src/app/firebase/orderPayments.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/commercialDate.rules.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/commercialDate.transaction.rules.emulator.test.ts",
       "runner": "firestore",
       "required": true
     },
@@ -38,7 +53,7 @@
     },
     {
       "file": "src/app/firebase/incidents.emulator.test.ts",
-      "runner": "firestore",
+      "runner": "functions",
       "required": true
     },
     {
@@ -68,6 +83,16 @@
     },
     {
       "file": "src/app/firebase/republishStockSignals.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/publicCatalog.race.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/publicCatalogSegments.emulator.test.ts",
       "runner": "firestore",
       "required": true
     },
@@ -197,6 +222,11 @@
       "required": true
     },
     {
+      "file": "src/app/firebase/pointConfiguration.emulator.test.ts",
+      "runner": "functions",
+      "required": true
+    },
+    {
       "file": "src/app/firebase/incidentsNoChange.emulator.test.ts",
       "runner": "functions",
       "required": true
@@ -232,7 +262,32 @@
       "required": true
     },
     {
+      "file": "src/app/firebase/cancelledRefund.emulator.test.ts",
+      "runner": "functions",
+      "required": true
+    },
+    {
       "file": "src/app/firebase/settlementClose.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "functions/src/pointStock.capacity.emulator.test.mjs",
+      "runner": "functions-node",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/ownerLedgerRules.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/incidentDiagnostics.emulator.test.ts",
+      "runner": "functions",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/distributionHolders.emulator.test.ts",
       "runner": "firestore",
       "required": true
     }

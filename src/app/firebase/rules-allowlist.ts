@@ -40,3 +40,11 @@ export const FORBIDDEN_TELEMETRY_PACKAGES = [
 export const FORBIDDEN_TELEMETRY_ROUTES = [
   "/__vercel/insights", "/_vercel/insights",
 ] as const;
+
+// G-P08: Firebase callable egress is limited to the two configured Store OS
+// projects and their deployed us-east1 endpoint. Do not replace with a suffix
+// wildcard: arbitrary Cloud Functions projects are not an approved destination.
+export const APPROVED_FIREBASE_FUNCTION_HOSTS = [
+  "us-east1-store-os-dev.cloudfunctions.net",
+  "us-east1-store-os-f7cf8.cloudfunctions.net",
+] as const;

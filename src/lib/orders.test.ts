@@ -8,6 +8,10 @@ import {
   orderBucket,
   orderCountsTowardToPay,
   invalidOrderQuantityIndexes,
+  DEFAULT_ORDER_FOLIO_PREFIX,
+  normalizeOrderFolioPrefix,
+  orderFolioLabel,
+  orderFolioLabelById,
   orderReference,
   orderTotals,
   paymentStatusForOrder,
@@ -312,5 +316,52 @@ describe("migrateOrder conserva el vínculo de conversión (#524)", () => {
     expect(migrated.convertedToPointId).toBe("s1__mostrador");
     expect(orderBucket(migrated)).toBe("other");
     expect(orderCountsTowardToPay(migrated)).toBe(false);
+  });
+});
+
+describe("orderFolioLabel — folio legible por tienda (#772)", () => {
+  it("formatea la serie nueva con relleno fijo de 6 dígitos", () => {
+    expect(orderFolioLabel({ id: "order_x", folioPrefix: "OL", folioSeq: 1 })).toBe("OL-000001");
+    expect(orderFolioLabel({ id: "order_x", folioPrefix: "SO", folioSeq: 12345 })).toBe("SO-012345");
+    expect(orderFolioLabel({ id: "order_x", folioPrefix: "SO", folioSeq: 1234567 })).toBe("SO-1234567");
+  });
+
+  it("históricos sin folio conservan la referencia derivada (sin segunda identidad)", () => {
+    expect(orderFolioLabel({ id: "order_abc-123" })).toBe(orderReference("order_abc-123"));
+    expect(orderFolioLabel({ id: "order_abc-123", folioPrefix: "OL" })).toBe(orderReference("order_abc-123"));
+    expect(orderFolioLabel({ id: "order_abc-123", folioSeq: 3 })).toBe(orderReference("order_abc-123"));
+  });
+
+  it("ignora folios malformados (fail-closed a la referencia derivada)", () => {
+    expect(orderFolioLabel({ id: "order_abc-123", folioPrefix: "OL", folioSeq: 0 })).toBe("ABC123");
+    expect(orderFolioLabel({ id: "order_abc-123", folioPrefix: "", folioSeq: 2 })).toBe("ABC123");
+    expect(orderFolioLabel({ id: "order_abc-123", folioPrefix: "OL", folioSeq: 1.5 })).toBe("ABC123");
+  });
+
+  it("orderFolioLabelById resuelve el folio cuando la colección está en alcance", () => {
+    const orders = [
+      { id: "order_aaa-111", folioPrefix: "OL", folioSeq: 1 },
+      { id: "order_bbb-222" },
+    ] as Order[];
+    expect(orderFolioLabelById(orders, "order_aaa-111")).toBe("OL-000001");
+    expect(orderFolioLabelById(orders, "order_bbb-222")).toBe(orderReference("order_bbb-222"));
+    expect(orderFolioLabelById(undefined, "order_aaa-111")).toBe(orderReference("order_aaa-111"));
+  });
+
+  it("normalizeOrderFolioPrefix: mayúsculas, sin acentos, alfanumérico, máx 8", () => {
+    expect(normalizeOrderFolioPrefix(" ó-lia ")).toBe("OLIA");
+    expect(normalizeOrderFolioPrefix("Tienda María 2026!")).toBe("TIENDAMA");
+    expect(normalizeOrderFolioPrefix(undefined)).toBe("");
+    expect(DEFAULT_ORDER_FOLIO_PREFIX).toBe("SO");
+  });
+
+  it("migrateOrder lleva el folio verbatim y nunca lo inventa", () => {
+    const kept = migrateOrder(base({ folioPrefix: "OL", folioSeq: 7 }));
+    expect(kept.folioPrefix).toBe("OL");
+    expect(kept.folioSeq).toBe(7);
+    expect(migrateOrder(base()).folioPrefix).toBeUndefined();
+    expect(migrateOrder(base({ folioPrefix: "OL", folioSeq: 0 })).folioSeq).toBeUndefined();
+    // Determinista: la misma fuente produce el mismo folio siempre.
+    expect(orderFolioLabel(kept)).toBe(orderFolioLabel(migrateOrder(base({ folioPrefix: "OL", folioSeq: 7 }))));
   });
 });

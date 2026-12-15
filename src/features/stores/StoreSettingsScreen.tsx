@@ -3,7 +3,13 @@ import { useStore } from "../../app/StoreProvider";
 import { useAuth } from "../../app/firebase/AuthProvider";
 import { Button, TextField, SelectField, Dialog, Sheet, useToast } from "../../design-system";
 import { STORE_TYPE_LABELS } from "../../lib/labels";
-import { PublicCatalogProjectionError, SlugTakenError } from "../../app/firebase/firestoreData";
+import {
+  PublicCatalogConflictError,
+  PublicCatalogPieceTooLargeError,
+  PublicCatalogProjectionError,
+  PublicCatalogVerifyError,
+  SlugTakenError,
+} from "../../app/firebase/firestoreData";
 import { createWhatsAppShareCatalogUrl } from "../../lib/whatsapp";
 import { slugify } from "../../lib/catalog";
 import { navigate } from "../../lib/router";
@@ -46,6 +52,18 @@ export function StoreSettingsScreen({
   const initialSlug = useRef(store?.slug ?? "").current;
   const initialWhatsapp = useRef(store?.whatsappPhone ?? "").current;
   const [inviteEmail, setInviteEmail] = useState("");
+  // #652 (devolución Testing 12-dic): authorized treasury counterparties —
+  // private store config; only owner/admin edits; append/remove by id.
+  const treasuryParties = store?.ownerLedgerCounterpartyIds ?? [];
+  // #653 B1: candidates to hold a distribution share — exactly the ids the
+  // callable accepts as authorized counterparties (owner, members, treasury).
+  const holderOptions = [...new Set([
+    store?.ownerUid,
+    ...(store?.memberUids ?? []),
+    ...treasuryParties,
+  ].filter((id): id is string => Boolean(id)))];
+  const [newPartyId, setNewPartyId] = useState("");
+  const [partyError, setPartyError] = useState<string | null>(null);
   const [inviteMsg, setInviteMsg] = useState<string | null>(null);
   const [transferUid, setTransferUid] = useState("");
   const [busy, setBusy] = useState(false);
@@ -61,6 +79,7 @@ export function StoreSettingsScreen({
   const [skuPrefix, setSkuPrefix] = useState(store?.skuPrefix ?? "");
   const [confirmSkuPrefix, setConfirmSkuPrefix] = useState(false);
   const [showSuppliers, setShowSuppliers] = useState(false);
+  const [catalogStage, setCatalogStage] = useState<string | null>(null);
   // ── Niveles de precio (scalable-pricing) ──
   const [tiersDraft, setTiersDraft] = useState<PriceTierDef[]>(() => (store?.priceTiers ?? CANONICAL_TIERS).map((t) => ({ ...t })));
   const [defaultTierDraft, setDefaultTierDraft] = useState<string>(store?.defaultTierId ?? "t_retail");
@@ -87,17 +106,40 @@ export function StoreSettingsScreen({
   async function republish() {
     setCatalogBusy(true);
     setCatalogMsg(null);
+    setCatalogStage("Preparando…");
     try {
-      await republishCatalog(store!.id);
+      await republishCatalog(store!.id, (stage, processed, total) => {
+        // #547: the publication narrates its real progress — stage + counts,
+        // never a frozen percentage.
+        const labels: Record<string, string> = {
+          origen: "Leyendo el catálogo",
+          detalles: "Escribiendo fichas",
+          segmentos: "Escribiendo segmentos",
+          "verificación": "Verificando la publicación",
+          "activación": "Activando la nueva versión",
+          limpieza: "Limpiando la versión anterior",
+        };
+        const label = labels[stage] ?? stage;
+        setCatalogStage(total > 0 ? `${label} (${processed}/${total})` : label);
+      });
       setCatalogMsg("Catálogo publicado. Visible en /catalogo/" + store!.slug);
     } catch (error) {
-      setCatalogMsg(
-        error instanceof PublicCatalogProjectionError
-          ? "No se pudo actualizar el catálogo público. La configuración privada no cambió. Revisa los permisos de Firestore."
-          : "No se pudo publicar. Intenta de nuevo."
-      );
+      // #547: each failure class names ITS cause — size, conflict, verification
+      // or permissions — never a generic "try again".
+      if (error instanceof PublicCatalogPieceTooLargeError) {
+        setCatalogMsg(`${error.message} La versión anterior sigue publicada.`);
+      } else if (error instanceof PublicCatalogConflictError) {
+        setCatalogMsg(`${error.message} La versión anterior sigue publicada; nadie activó datos viejos.`);
+      } else if (error instanceof PublicCatalogVerifyError) {
+        setCatalogMsg(`${error.message} Revisa tu conexión e inténtalo de nuevo.`);
+      } else if (error instanceof PublicCatalogProjectionError) {
+        setCatalogMsg("No se pudo actualizar el catálogo público. La configuración privada no cambió. Revisa los permisos de Firestore.");
+      } else {
+        setCatalogMsg("No se pudo publicar. Intenta de nuevo.");
+      }
     } finally {
       setCatalogBusy(false);
+      setCatalogStage(null);
     }
   }
 
@@ -382,6 +424,96 @@ export function StoreSettingsScreen({
       </div>
 
       {isOwnerOrAdmin && (
+        <div className="space-y-2">
+          <h3 className="text-xs font-semibold text-ink-soft uppercase tracking-wide">Contrapartes de tesorería</h3>
+          <p className="text-sm text-ink-soft">
+            Personas o proveedores autorizados para registrar cuentas por cobrar y adelantos, además de la dueña y los miembros.
+          </p>
+          {treasuryParties.map((partyId) => (
+            <div key={partyId} className="flex items-center justify-between bg-surface rounded-md px-3 py-2 ring-1 ring-edge">
+              <span className="text-sm text-ink break-all">{partyId}</span>
+              <Button size="sm" variant="ghost" onClick={async () => {
+                try {
+                  await updateStore({ id: store!.id, ownerLedgerCounterpartyIds: treasuryParties.filter((p) => p !== partyId) });
+                } catch {
+                  toast.error("No se pudo quitar la contraparte. Intenta de nuevo.");
+                }
+              }}>
+                Quitar
+              </Button>
+            </div>
+          ))}
+          <TextField
+            label="Nueva contraparte (id corto)"
+            placeholder="p. ej. proveedor-luz"
+            value={newPartyId}
+            onChange={(e) => setNewPartyId(e.target.value)}
+          />
+          {partyError && <p className="text-xs text-danger">{partyError}</p>}
+          <Button full variant="secondary" disabled={!newPartyId.trim()} onClick={async () => {
+            const id = newPartyId.trim();
+            if (/\s/.test(id)) { setPartyError("El id no puede contener espacios."); return; }
+            if (treasuryParties.includes(id)) { setPartyError("Esa contraparte ya está autorizada."); return; }
+            setPartyError(null);
+            try {
+              await updateStore({ id: store!.id, ownerLedgerCounterpartyIds: [...treasuryParties, id] });
+              setNewPartyId("");
+            } catch {
+              setPartyError("No se pudo autorizar la contraparte. Intenta de nuevo.");
+            }
+          }}>
+            Autorizar contraparte
+          </Button>
+        </div>
+      )}
+
+      {isOwnerOrAdmin && (
+        <div className="space-y-2">
+          <h3 className="text-xs font-semibold text-ink-soft uppercase tracking-wide">Reparto — titulares de participación</h3>
+          <p className="text-sm text-ink-soft">
+            Quién recibe cada participación del reparto (50/30/20). La compensación contra saldos por cobrar sólo se ofrece
+            al titular registrado de la misma participación; una participación sin titular no se puede compensar.
+          </p>
+          {([
+            { shareKey: "ferCents", label: "Fer 50%" },
+            { shareKey: "oliviaCents", label: "Fondo Olivia 30%" },
+            { shareKey: "investorCents", label: "Inversionista 20%" },
+          ] as const).map(({ shareKey, label }) => (
+            <SelectField
+              key={shareKey}
+              label={`Titular de ${label}`}
+              value={store?.distributionHolders?.[shareKey] ?? ""}
+              onChange={async (value) => {
+                // Clearing DELETES the key (an undefined value would be
+                // stripped from the merge patch and silently keep the old
+                // holder — a stale holder must never survive a clear).
+                const next = { ...store?.distributionHolders };
+                if (value) next[shareKey] = value;
+                else delete next[shareKey];
+                try {
+                  await updateStore({ id: store!.id, distributionHolders: next });
+                  toast.success("Titular guardado.");
+                } catch (error) {
+                  // #653 BLQ-3: the private doc may already be saved when only
+                  // the public projection fails — the message must not claim
+                  // the holder itself failed to save.
+                  if (error instanceof PublicCatalogProjectionError) {
+                    toast.error("El titular se guardó, pero falló la publicación del catálogo. Usa «Republicar catálogo» para repararla.");
+                  } else {
+                    toast.error("No se pudo guardar el titular. Intenta de nuevo.");
+                  }
+                }
+              }}
+              options={[
+                { value: "", label: "Sin titular registrado" },
+                ...holderOptions.map((id) => ({ value: id, label: id === user?.uid ? "Tú" : id.length >= 20 ? `Miembro ${id.slice(0, 8)}` : id })),
+              ]}
+            />
+          ))}
+        </div>
+      )}
+
+      {isOwnerOrAdmin && (
         <div className="space-y-3">
           <h3 className="text-xs font-semibold text-ink-soft uppercase tracking-wide">Catálogo público</h3>
           <p className="text-sm text-ink-soft break-all">{catalogUrl}</p>
@@ -398,6 +530,7 @@ export function StoreSettingsScreen({
           <Button full variant="secondary" onClick={republish} disabled={catalogBusy}>
             Republicar catálogo
           </Button>
+          {catalogBusy && catalogStage && <p className="mt-1 text-xs text-on-surface-soft">{catalogStage}…</p>}
           {catalogMsg && <p className="text-xs text-ink-soft">{catalogMsg}</p>}
         </div>
       )}

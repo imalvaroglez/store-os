@@ -16,7 +16,7 @@ import { monthRanking, currentMonth } from "../../lib/resellerRanking";
 import { stockAlertLevel, stockAlertText } from "../../lib/inventory";
 import { orderProfitBreakdown } from "../../lib/saleProfit";
 import { moneyToCents } from "../../lib/money";
-import { effectiveOrderStatus, orderCountsTowardToPay, orderItems, orderReference, orderTotals } from "../../lib/orders";
+import { effectiveOrderStatus, orderCountsTowardToPay, orderFolioLabel, orderItems, orderTotals } from "../../lib/orders";
 import { setReturnOrigin } from "../../lib/returnOrigin";
 import { StaleOrderError } from "../../app/firebase/firestoreData";
 import { iconicStatus } from "../../lib/iconic";
@@ -24,6 +24,7 @@ import { formatDate } from "../../lib/dates";
 import { ORDER_STATUS_LABELS, advancedMessage, nextActionVerb, advanceOrder } from "../orders/orderStatus";
 import { OrderPaymentsSheet } from "../orders/OrderPaymentsSheet";
 import { FinancialPositionCard } from "../financial/FinancialPositionCard";
+import { OwnerReceivablesCard } from "../financial/OwnerReceivablesCard";
 import { DeliverySheet } from "../orders/DeliverySheet";
 import { pendingDeliveries } from "../../lib/deliveries";
 import { PrepareOrderDialog } from "../orders/PrepareOrderDialog";
@@ -237,6 +238,7 @@ export function HomeScreen() {
                   // route mental «veo mi pedido → lo toco» — Total/Saldo included.
                   // It never changes state; the actions below stop the tap.
                   onClick={() => openOrder(o.id)}
+                  keyboardActionProvided
                 >
                   <div className="flex items-center justify-between gap-3">
                     {/* The keyboard/assistive entry: same destination as the
@@ -255,7 +257,7 @@ export function HomeScreen() {
                         </span>
                         {/* The folio is the app's order identity (#XXXXXX). */}
                         <span className="block text-xs text-ink-soft truncate">
-                          #{orderReference(o.id)} · {customer?.name ?? "—"} · {ORDER_STATUS_LABELS[status]}
+                          #{orderFolioLabel(o)} · {customer?.name ?? "—"} · {ORDER_STATUS_LABELS[status]}
                         </span>
                       </span>
                     </Button>
@@ -413,6 +415,7 @@ export function HomeScreen() {
 
       <Reveal>
         <FinancialPositionCard />
+        <OwnerReceivablesCard />
       </Reveal>
 
     </Screen>
