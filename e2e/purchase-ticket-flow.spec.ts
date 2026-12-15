@@ -73,10 +73,9 @@ test("receiving a newly created product with an uploaded photo increments stock"
   await page.getByLabel("Forma de pago").selectOption("cash");
   const ticketProducts = page.getByLabel("Producto", { exact: true });
   while (await ticketProducts.count() < productNames.length) {
-    // #795: on mobile the fixed bottom nav overlays the add-line button once
-    // several rows exist (pointer interception). A DOM-level click drives the
-    // same handler deterministically regardless of the overlay's hit-testing.
-    await page.getByRole("button", { name: "+ Agregar línea" }).evaluate((el) => (el as HTMLElement).click());
+    // #795/#582: real taps only — the sticky action bar now clears the bottom
+    // nav via the measured --bottom-nav-height, so hit-testing must pass.
+    await page.getByRole("button", { name: "+ Agregar línea" }).click();
   }
   for (let index = 0; index < productNames.length; index++) {
     await ticketProducts.nth(index).fill(productNames[index]);
