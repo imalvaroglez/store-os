@@ -10,8 +10,9 @@ import { assertNoCustomRuntimeServiceAccount, REQUIRED_DEPLOYER_PERMISSIONS } fr
 const REQUIRED_LIST = [...REQUIRED_DEPLOYER_PERMISSIONS];
 
 function writeActorEvidence(lines) {
-  if (OUTPUT === "/dev/stdout") process.stdout.write(lines.join("\n") + "\n");
-  else writeFileSync(OUTPUT, readFileSync(OUTPUT, "utf8") + lines.join("\n") + "\n");
+  // Always visible in the job log (evidence), and in the step summary.
+  process.stdout.write(lines.join("\n") + "\n");
+  if (OUTPUT !== "/dev/stdout") writeFileSync(OUTPUT, readFileSync(OUTPUT, "utf8") + lines.join("\n") + "\n");
 }
 
 const PROJECT = process.env.PREFLIGHT_PROJECT || "";
