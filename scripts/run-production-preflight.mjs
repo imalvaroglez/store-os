@@ -103,7 +103,10 @@ async function latestBuildServiceAccount(project, accessToken, fetchImpl = fetch
     const payload = await response.json();
     for (const build of payload.builds ?? []) {
       const account = build?.serviceAccount;
-      if (typeof account === "string" && /@(?:[A-Za-z0-9.-]+\.iam|cloudbuild|developer)\.gserviceaccount\.com$/.test(account)) return account;
+      if (typeof account === "string" && /@(?:[A-Za-z0-9.-]+\.iam|cloudbuild|developer)\.gserviceaccount\.com$/.test(account)) {
+        // The record carries a full resource name; the inventory wants the email.
+        return account.split("/").at(-1);
+      }
     }
   } catch { /* fall back to the convention below */ }
   return null;
