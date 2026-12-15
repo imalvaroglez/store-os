@@ -178,6 +178,9 @@ async function main() {
     serviceAccounts,
     getAccessToken: getFirebaseDeployAccessToken,
   });
+  // #683: per-account status in the job log — names only, never credentials.
+  process.stdout.write(`ActAs evidence: ${deploymentPermissions.status} · ${
+    (deploymentPermissions.serviceAccountActAs ?? []).map((entry) => `${entry.serviceAccount}:${entry.status}:${entry.actAs ? "yes" : "no"}`).join(", ") || "(sin cuentas)"}\n`);
   const enabledServices = await listEnabledServices(PROJECT, actorAccessToken);
   const iamPolicies = await runIamPoliciesByService(PROJECT, actorAccessToken, inventory, CONTRACT);
   const { evidence, result, runtimeCount } = collectPreflightEvidence({
