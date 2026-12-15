@@ -80,3 +80,27 @@ export async function collectDeploymentPermissionEvidence({
     serviceAccountActAs,
   };
 }
+
+/** #683 (PO 14-dic authorization): the actor's EFFECTIVE permissions against
+ * the destination project, from the publication actor's own token — pure REST
+ * (testIamPermissions), no gcloud/SA dependency, never prints the credential.
+ * Runs BEFORE any gcloud metadata read so the authorized check always reports
+ * even when the metadata service account cannot read the inventory. */
+export async function collectProjectPermissionEvidence({
+  project, refreshToken, getAccessToken, fetchImpl = fetch,
+}) {
+  if (!validProject(project) || typeof refreshToken !== "string" || !refreshToken
+    || typeof getAccessToken !== "function") return { project, principal: "firebase-deploy-token", status: "inaccessible", permissions: [] };
+  try {
+    const accessToken = await getAccessToken(refreshToken);
+    if (typeof accessToken !== "string" || !accessToken) return { project, principal: "firebase-deploy-token", status: "inaccessible", permissions: [] };
+    const permissions = await queryPermissions({
+      fetchImpl, accessToken,
+      url: `https://cloudresourcemanager.googleapis.com/v1/projects/${project}:testIamPermissions`,
+      permissions: REQUIRED_DEPLOYER_PERMISSIONS,
+    });
+    return { project, principal: "firebase-deploy-token", status: "verified", permissions };
+  } catch {
+    return { project, principal: "firebase-deploy-token", status: "inaccessible", permissions: [] };
+  }
+}

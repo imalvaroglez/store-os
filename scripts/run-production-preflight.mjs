@@ -4,8 +4,15 @@ import { createRequire } from "node:module";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { collectPreflightEvidence, getDeploymentServiceAccounts } from "./preflight-cloud-functions.mjs";
-import { collectDeploymentPermissionEvidence } from "./firebase-deploy-iam.mjs";
-import { assertNoCustomRuntimeServiceAccount } from "./preflight-cloud-functions-core.mjs";
+import { collectDeploymentPermissionEvidence, collectProjectPermissionEvidence } from "./firebase-deploy-iam.mjs";
+import { assertNoCustomRuntimeServiceAccount, REQUIRED_DEPLOYER_PERMISSIONS } from "./preflight-cloud-functions-core.mjs";
+
+const REQUIRED_LIST = [...REQUIRED_DEPLOYER_PERMISSIONS];
+
+function writeActorEvidence(lines) {
+  if (OUTPUT === "/dev/stdout") process.stdout.write(lines.join("\n") + "\n");
+  else writeFileSync(OUTPUT, readFileSync(OUTPUT, "utf8") + lines.join("\n") + "\n");
+}
 
 const PROJECT = process.env.PREFLIGHT_PROJECT || "";
 const SHA = process.env.PREFLIGHT_SHA || "";
@@ -57,6 +64,26 @@ async function main() {
   const checkoutSha = run(["git", "rev-parse", "HEAD"]).trim();
   if (SHA !== checkoutSha) throw new Error("candidate-sha-does-not-match-checkout");
   if (!process.env.FIREBASE_TOKEN) throw new Error("firebase-deploy-token-unavailable");
+  // #683 (PO 14-dic): the actor's effective permissions come FIRST — pure
+  // REST from the publication actor's token, independent of the metadata SA.
+  // It must be reported even when the later gcloud inventory cannot be read.
+  const actorEvidence = await collectProjectPermissionEvidence({
+    project: PROJECT,
+    refreshToken: process.env.FIREBASE_TOKEN,
+    getAccessToken: getFirebaseDeployAccessToken,
+  });
+  const actorSummary = [
+    `### Actor de publicación (${PROJECT}) — evidencia de permisos efectivos`,
+    `- Principal: token de despliegue Firebase (FIREBASE_TOKEN); nunca se imprime.`,
+    `- testIamPermissions (solo lectura): ${actorEvidence.status}`,
+  ];
+  if (actorEvidence.status === "verified") {
+    const missing = REQUIRED_LIST.filter((permission) => !actorEvidence.permissions.includes(permission));
+    actorSummary.push(`- Permisos requeridos: ${REQUIRED_LIST.length - missing.length}/${REQUIRED_LIST.length} verificados${missing.length ? ` — FALTAN: ${missing.join(", ")}` : " ✔"}`);
+  } else {
+    actorSummary.push("- No se pudo acreditar el actor con los mecanismos existentes (inaccesible).");
+  }
+  writeActorEvidence(actorSummary);
   const inventory = readJson(["gcloud", "functions", "list", "--regions=-", "--project", PROJECT, "--format=json"]);
   const projectNumber = readJson(["gcloud", "projects", "describe", PROJECT, "--format=json"]).projectNumber;
   const defaultBuildIdentity = readJson(["gcloud", "builds", "get-default-service-account", "--project", PROJECT, "--format=json"]);

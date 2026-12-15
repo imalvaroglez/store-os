@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { collectDeploymentPermissionEvidence } from "./firebase-deploy-iam.mjs";
+import { collectDeploymentPermissionEvidence, collectProjectPermissionEvidence } from "./firebase-deploy-iam.mjs";
 import { REQUIRED_DEPLOYER_PERMISSIONS } from "./preflight-cloud-functions-core.mjs";
 
 const project = "store-os-f7cf8";
@@ -55,4 +55,22 @@ test("deployment permission collector fails closed when Firebase token exchange 
   });
   assert.equal(evidence.status, "inaccessible");
   assert.equal(JSON.stringify(evidence).includes("secret-bearing"), false);
+});
+
+test("#683 project-level actor evidence reports effective permissions before any gcloud dependency", async () => {
+  const fetchOk = async () => ({ ok: true, json: async () => ({ permissions: [...REQUIRED_DEPLOYER_PERMISSIONS] }) });
+  const full = await collectProjectPermissionEvidence({ project: "store-os-f7cf8", refreshToken: "rt", getAccessToken: async () => "at", fetchImpl: fetchOk });
+  assert.equal(full.status, "verified");
+  assert.deepEqual(full.permissions, [...REQUIRED_DEPLOYER_PERMISSIONS]);
+
+  const partial = await collectProjectPermissionEvidence({
+    project: "store-os-f7cf8", refreshToken: "rt", getAccessToken: async () => "at",
+    fetchImpl: async () => ({ ok: true, json: async () => ({ permissions: [REQUIRED_DEPLOYER_PERMISSIONS[0]] }) }),
+  });
+  assert.equal(partial.status, "verified");
+  assert.equal(partial.permissions.length, 1);
+
+  const inaccessible = await collectProjectPermissionEvidence({ project: "store-os-f7cf8", refreshToken: "rt", getAccessToken: async () => { throw new Error("no"); }, fetchImpl: fetchOk });
+  assert.equal(inaccessible.status, "inaccessible");
+  assert.deepEqual(inaccessible.permissions, []);
 });
