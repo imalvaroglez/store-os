@@ -39,6 +39,8 @@ import { signedAmountCents } from "../orders/payments";
 import { SalesBreakdown } from "./SalesBreakdown";
 // #864: the ONE drilldown pattern for every figure of the close.
 import { BreakdownSheet } from "./BreakdownSheet";
+// #869: the compact waterfall of the SAME formula figures.
+import { ResultWaterfall, waterfallSteps } from "./ResultWaterfall";
 import { orderFolioLabel } from "../../lib/orders";
 
 const hasSubCentFraction = (text: string): boolean => {
@@ -1131,6 +1133,21 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         ) : (
           <Card>
             <h3 className="text-sm font-semibold text-ink">¿Cómo llegamos a este resultado?</h3>
+            {/* #869: ONE compact visualization of the figures below — same
+                snapshot, same values; it complements, never replaces, the
+                traceable rows and drilldowns. */}
+            <div className="mt-2">
+              <ResultWaterfall
+                loading={loading} showAmounts={false}
+                steps={waterfallSteps({
+                  salesCents: close.salesCents,
+                  costCents: close.costCents,
+                  grossMarginCents: close.grossMarginCents,
+                  expensesCents: close.expensesCents,
+                  operatingResultCents: close.operatingResultCents,
+                })}
+              />
+            </div>
             {!loading && close.salesCents === 0 && (
               <p className="text-xs text-on-surface-soft mt-1">{close.settlement
                 ? "Todavía no hay ventas reconocidas por liquidación total en este periodo."
