@@ -1,5 +1,18 @@
 [
   {
+    "version": "1.39.0",
+    "date": "2026.12.17",
+    "title": "El cierre explica de dónde sale tu resultado, y tus estados de cuenta entran sin recaptura",
+    "notes": [
+      "En el cierre mensual, la tarjeta «¿Cómo llegamos a este resultado?» ahora muestra un diagrama que va de las ventas al resultado: ventas → costo → margen → gastos → resultado, con canal dedicado a cada cobro acreditado; si un mes no se puede trazar con certeza, no se dibuja nada inventado.",
+      "Puedes importar tu estado de cuenta en CSV desde el cierre: la app propone solo coincidencias exactas por importe, fecha y referencia; lo dudoso queda para que tú lo decidas, y lo desconocido se queda visible, nunca en cero.",
+      "Las líneas sin coincidencia las marcas tú como negocio o personal; cada clasificación queda trazada con su folio.",
+      "En Gastos, la búsqueda y los filtros funcionan como en Productos: busca por folio, concepto o monto, y filtra por categoría, forma de pago y estado.",
+      "En el punto de venta, un retiro confirmado que haya que corregir se corrige con una operación enlazada: el retiro original queda intacto y cada pieza regresa exactamente de donde salió, con su costo histórico.",
+      "Mantenimiento interno del sistema (verificaciones de despliegue más estrictas); sin cambios en tus fórmulas ni en tus datos."
+    ]
+  },
+  {
     "version": "1.38.0",
     "date": "2026.12.16",
     "title": "Deuda de tickets visible y cierre más claro y navegable",
