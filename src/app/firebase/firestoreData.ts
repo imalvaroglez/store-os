@@ -5366,3 +5366,77 @@ export async function loadCloseReconciliations(
   );
   return snap.docs.map((d) => ({ ...(d.data() as CloseReconciliationDoc), id: d.id }));
 }
+
+/** #866 QA: signature of the period's close EVIDENCE — the reconciliation's
+ * revision/updatedAt plus the latest close's identity/version. Pure; used to
+ * tell an external write (another session sealing the period or saving the
+ * reconciliation) from a no-op re-delivery of the same state. */
+export function closeEvidenceSignature(
+  reconciliation: Pick<CloseReconciliationDoc, "revision" | "updatedAt"> | null | undefined,
+  close: { id: string; version?: number } | null | undefined,
+): string {
+  return `recon:${reconciliation?.revision ?? "none"}:${reconciliation?.updatedAt ?? "none"}`
+    + `|close:${close?.id ?? "none"}:${close?.version ?? "none"}`;
+}
+
+/** #866 QA: watch the period's close evidence for EXTERNAL writes while the
+ * close screen stays mounted — a period sealed in another session must not
+ * keep rendering as a preliminary estimate, and a reconciliation saved
+ * elsewhere must not stay hidden behind the session cache. Bounded: one
+ * document plus one per-period closes query, unsubscribed by the caller.
+ * Snapshots with local pending writes (this session's own saves) are
+ * ignored; this session's acknowledged saves may cost one redundant
+ * server-directed reload, never a stale figure. */
+export function watchCloseEvidence(
+  storeId: string,
+  period: string,
+  onExternalChange: () => void,
+): () => void {
+  const { db } = getFirebase();
+  let reconPart = "recon:none:none";
+  let closePart = "close:none:none";
+  let reconReady = false;
+  let closeReady = false;
+  let baseline = "";
+  const reconcileSig = () => {
+    // Arm only after BOTH listeners delivered their initial snapshot —
+    // otherwise the second one's arrival would read as a change.
+    if (!reconReady || !closeReady) return;
+    const signature = `${reconPart}|${closePart}`;
+    if (!baseline) {
+      baseline = signature;
+      return;
+    }
+    if (signature !== baseline) {
+      baseline = signature;
+      onExternalChange();
+    }
+  };
+  const unsubs = [
+    onSnapshot(
+      doc(db, "closeReconciliations", closeReconciliationDocId(storeId, period)),
+      { includeMetadataChanges: true },
+      (snap) => {
+        if (snap.metadata.hasPendingWrites) return;
+        const data = snap.exists() ? (snap.data() as CloseReconciliationDoc) : null;
+        reconPart = `recon:${data?.revision ?? "none"}:${data?.updatedAt ?? "none"}`;
+        reconReady = true;
+        reconcileSig();
+      },
+    ),
+    onSnapshot(
+      query(collection(db, "closes"), where("storeId", "==", storeId), where("period", "==", period)),
+      { includeMetadataChanges: true },
+      (snap) => {
+        if (snap.metadata.hasPendingWrites) return;
+        const latest = snap.docs
+          .map((d) => ({ ...(d.data() as { version?: number }), id: d.id }))
+          .sort((a, b) => (b.version ?? 0) - (a.version ?? 0))[0];
+        closePart = `close:${latest?.id ?? "none"}:${latest?.version ?? "none"}`;
+        closeReady = true;
+        reconcileSig();
+      },
+    ),
+  ];
+  return () => unsubs.forEach((unsub) => unsub());
+}
