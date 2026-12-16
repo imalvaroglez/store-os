@@ -58,6 +58,8 @@ Project migration has a manual gate: do not delete **Pendientes** or its workflo
 
 ## Product quality and required references
 
+Development owns Product Design before implementation. Apply the [shared composition and visual blockers](docs/DESIGN.md#product-design) through existing Development, independent Testing and composed Release gates in LOOPS.md. Minor fixes reuse approved patterns without additional PO review.
+
 Store OS is cloud-first, mobile-first, and Spanish (Mexico) in its UI; code, identifiers, and comments are in English. Prefer the least complex solution that preserves accessibility, reversibility, auditability, permissions, data integrity, and operator context. Avoid unrequested abstractions; mark deliberate shortcuts with `ponytail:`. Never use raw UI controls or bypass design-system tokens/gates.
 
 When applicable, consult these existing sources before acting; their procedures are mandatory:

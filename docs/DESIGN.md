@@ -1,5 +1,19 @@
 # Guía de diseño del panel
 
+## Product Design
+
+Decisión PO del 16 de diciembre de 2026 · [épica #525](https://github.com/imalvaroglez/store-os/issues/525). Antes de rediseñar una pantalla o introducir un patrón, Development prepara un prototipo visual con datos sintéticos, navegación cuando haya recorrido, tamaños móvil y escritorio y estados representativos. Las historias relacionadas enlazan la misma composición versionada de pantalla, detalles y retorno. Quien integra mantiene la referencia común al cambiar el montaje. Para un ajuste menor basta el patrón vigente y la inspección enfocada en contexto. Sin nuevo visto bueno del PO salvo encargo expreso.
+
+Bloquea la entrega si al ejecutar la tarea se observa cualquiera de estos efectos en la superficie completa, aun fuera del diff cuando la interacción de cambios lo provoca.
+
+- **Jerarquía.** La operadora no distingue dato principal, alcance, incertidumbre o siguiente acción. Un estado ordinario parece una incidencia.
+- **Coherencia.** Acciones o detalles equivalentes cambian de significado, signo, posición o tratamiento sin causa operativa.
+- **Legibilidad.** Se pierden etiquetas, cifras, foco, contraste o controles. Una gráfica oculta datos, representa cero con longitud positiva o depende solo del color.
+- **Densidad.** Repeticiones, tarjetas o texto desplazan datos necesarios o fuerzan pasos evitables. Compactar oculta evidencia o reduce objetivos táctiles.
+- **Espacio.** Huecos, columnas descompensadas, recortes o desplazamiento evitable dificultan comparar o actuar. Comprobar contenido desigual y listas largas.
+
+En el registro existente enlazar capturas completas reproducibles por SHA, tamaño, tema y estado, con detalle abierto y retorno cuando aplique. Comparar antes y después en cambios relevantes, incluyendo claro y oscuro, caso normal y excepción. Para cambios menores basta la vista afectada en contexto y variantes de riesgo. Evidencia visual aplicable ausente deja la comprobación pendiente. Una prueba de clases o DOM no demuestra el resultado visible.
+
 ## Carga operativa y estados de atención
 
 La UI separa preparación normal de una incidencia que requiere intervención. Un aviso explica la condición observada, su impacto concreto y la acción disponible; no vuelve a solicitar pasos concluidos ni presenta datos faltantes ordinarios como fallas. Mantén visible la incertidumbre financiera que afecte el cierre, la conciliación o el reparto. No agregues formularios o comprobaciones manuales sin necesidad operativa demostrada; automatiza la complejidad en Store OS y conserva contexto al resolver una excepción.

@@ -78,6 +78,8 @@ Si la issue es pequeña, basta el conjunto mínimo de objetivo, regla/resultado 
 
 Antes de escribir UI, Development define composición, jerarquía, estados y recomposición responsive; antes de Testing, abre la aplicación, inspecciona las superficies afectadas y corrige problemas visuales observables. Los patrones concretos reutilizables viven en [la guía de diseño](DESIGN.md).
 
+Product Design corresponde a Development. Una sola composición enlazada desde las historias relacionadas guía la integración. UX obtiene evidencia independiente y Release verifica el lote ejecutado según [LOOPS](../LOOPS.md) y [Product Design](DESIGN.md#product-design). Se usan los roles y dictámenes existentes.
+
 ## Continuidad y handoffs
 
 - Development retoma En progreso y toma Por iniciar dentro del objetivo. Usa la [Definition of Done de Development](../LOOPS.md#development) y sigue con la cola mientras corre CI. Una consulta, diagnóstico o plan de implementación no basta para pasar a Testing. Registra en la issue los bloqueos verificables y sigue con el trabajo independiente.
