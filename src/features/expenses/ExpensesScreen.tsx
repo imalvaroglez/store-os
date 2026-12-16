@@ -21,6 +21,7 @@ import {
   useToast,
 } from "../../design-system";
 import { formatDate } from "../../lib/dates";
+import { navigate } from "../../lib/router";
 import { uid } from "../../lib/ids";
 import { moneyToCents, sanitizeMoneyInput, formatMoneyExact } from "../../lib/money";
 import { lastPaymentMethodUsed, PURCHASE_PAYMENT_METHOD_LABEL } from "../financial/position";
@@ -42,6 +43,7 @@ import {
   supplyAvailableQuantity,
   supplyAverageUnitCostCents,
 } from "../../lib/expenses";
+import { pendingMethodQueue, type PendingMethodRow } from "../../lib/financialMethodQueue";
 
 export function ExpensesScreen() {
   const { state, activeStore, saveExpense } = useStore();
@@ -63,6 +65,15 @@ export function ExpensesScreen() {
   const expenses = useMemo(
     () => state.expenses.filter((expense) => expense.storeId === activeStore?.id).sort((a, b) => b.date.localeCompare(a.date)),
     [state.expenses, activeStore?.id]
+  );
+
+  // #655: tickets/expenses captured without a payment method are a PENDING
+  // state — derived from synced data, no extra reads. The queue shows the
+  // exact original figures and the direct action; a pending method is never
+  // silently counted as cash or zero.
+  const methodQueue = useMemo(
+    () => (activeStore ? pendingMethodQueue({ storeId: activeStore.id, purchases: state.purchases, expenses: state.expenses }) : { rows: [], totalCents: 0 }),
+    [activeStore, state.purchases, state.expenses]
   );
 
   function openCreate() {
@@ -200,6 +211,9 @@ export function ExpensesScreen() {
           </div>
         }
       />
+      {methodQueue.rows.length > 0 ? (
+        <PendingMethodQueueCard rows={methodQueue.rows} totalCents={methodQueue.totalCents} onClassifyExpense={(expense) => openEdit(expense)} />
+      ) : null}
       {expenses.length === 0 ? (
         <EmptyState
           title="Sin gastos sueltos"
@@ -218,7 +232,11 @@ export function ExpensesScreen() {
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-3">
             <TextField label="Importe" inputMode="decimal" placeholder="0.00" disabled={!!editing} value={amountText} onChange={(e) => setAmountText(sanitizeMoneyInput(e.target.value))} />
-            <TextField label="Fecha" type="date" disabled={!!editing} value={date} onChange={(e) => setDate(e.target.value)} />
+            {/* #655: the ECONOMIC date — when the outlay happened (a late
+                capture keeps its own registration instant in createdAt, so a
+                ticket captured today for yesterday is not evidence that it
+                happened today). Immutable once saved: it is evidence. */}
+            <TextField label="Fecha del gasto (económica)" type="date" disabled={!!editing} value={date} onChange={(e) => setDate(e.target.value)} />
             {!locked && (
             <SelectField
               label="Forma de pago"
@@ -567,3 +585,59 @@ function ConsumeSheet({ expense, orders, onClose, onConsume }: {
 
 const PAYMENT_METHOD_OPTIONS = (Object.keys(PURCHASE_PAYMENT_METHOD_LABEL) as PurchasePaymentMethod[])
   .map((method) => ({ value: method, label: PURCHASE_PAYMENT_METHOD_LABEL[method] }));
+
+// #655 — the pending-payment-method queue. Pure presentation over derived
+// rows: exact original figures, chronological order, and the SAME record's
+// classification path (never a second capture of the same outlay).
+function PendingMethodQueueCard({ rows, totalCents, onClassifyExpense }: {
+  rows: PendingMethodRow[];
+  totalCents: number;
+  onClassifyExpense: (expense: LooseExpense) => void;
+}) {
+  const { state } = useStore();
+  const recordCount = rows.length;
+  return (
+    <Card className="mb-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-sm font-semibold text-ink">Pendientes de forma de pago</h2>
+          <p className="text-xs text-on-surface-soft mt-1">
+            {recordCount} {recordCount === 1 ? "registro" : "registros"} · {formatMoneyExact(totalCents / 100)} capturados sin forma de pago
+          </p>
+        </div>
+      </div>
+      <ul className="mt-3 space-y-2">
+        {rows.map((row) => (
+          <li key={`${row.kind}:${row.id}`} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-surface-muted px-3 py-2">
+            <div className="min-w-0">
+              <p className="truncate text-sm font-medium text-ink">{row.label}</p>
+              <p className="text-xs text-on-surface-soft">
+                {formatDate(row.date)} · {formatMoneyExact(row.amount)} · {row.kind === "expense" ? "Gasto suelto" : "Ticket de compra"}
+              </p>
+            </div>
+            {row.kind === "expense" ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  // Open the SAME record (origin update — no duplicate expense).
+                  const expense = state.expenses.find((candidate) => candidate.id === row.id);
+                  if (expense) onClassifyExpense(expense);
+                }}
+              >
+                Clasificar
+              </Button>
+            ) : (
+              <Button size="sm" variant="secondary" onClick={() => navigate(row.linkPath)}>
+                Ir a la compra
+              </Button>
+            )}
+          </li>
+        ))}
+      </ul>
+      <p className="mt-3 text-xs text-on-surface-soft">
+        Un registro sin forma de pago queda pendiente: no se cuenta como efectivo ni como cero hasta que lo clasifiques.
+      </p>
+    </Card>
+  );
+}

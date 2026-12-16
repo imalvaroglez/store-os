@@ -7,6 +7,7 @@ name: status-labels-guard
 on:
   schedule:
     - cron: "20 13 * * 1" # lunes 07:20 CDMX (13:20 UTC), fuera de la ventana de release
+    - cron: "10 11 * * *" # diario 05:10 CDMX (11:10 UTC), antes de la ventana de Release (#854)
   workflow_dispatch:
 
 permissions:
@@ -32,3 +33,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           STORE_OS_REPO: ${{ github.repository }}
         run: node scripts/issue-status.mjs audit --all
+
+  # #854: detección diaria de regresiones de historias aprobadas (anomalía
+  # 14-dic 02:05 CST). Fail-closed: workflow en rojo con el listado.
+  regression:
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '10 11 * * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Detectar regresiones de por-liberar sin devolución (REST, fail-closed)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STORE_OS_REPO: ${{ github.repository }}
+        run: node scripts/status-regression-guard.mjs audit --hours 25
