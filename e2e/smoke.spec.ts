@@ -752,10 +752,16 @@ test("customer price level applies to new order lines", async ({ sharedPage: pag
   // Clear the restored draft's customer query so the FULL customer list shows
   // (the dropdown filters by the current text), then pick the freshly created
   // customer by partial match — the option's accessible name carries the
-  // customer's phone as detail. The auto-waited click also absorbs any delay
-  // of the cloud sync delivering the new customer.
+  // customer's phone as detail.
   await page.getByLabel("Cliente").fill("");
-  await page.getByRole("option", { name: new RegExp(name) }).click();
+  // #877: after the reload the editor's options come from the freshly
+  // subscribed customers collection. On a cold emulator that initial snapshot
+  // can exceed the 10s action budget (specimen: tren 49533062725), so make the
+  // sync an explicit precondition of the click — a missing option fails here,
+  // with the sync named as the cause, instead of inside a bare locator.click.
+  const customerOption = page.getByRole("option", { name: new RegExp(name) });
+  await expect(customerOption).toBeAttached({ timeout: 20_000 });
+  await customerOption.click();
   // A restored draft of another customer turns this first switch into the
   // confirmation dialog; applying the new customer's prices is the point.
   const switchDialog = page.getByRole("dialog", { name: "Cambiar cliente" });
@@ -960,8 +966,14 @@ test("cancelled orders show money to return separately from five prior debts", a
   await expect(priorDebts).toContainText("$200.00");
   await sheet.getByRole("button", { name: "Cerrar", exact: true }).click();
   await expect(card.getByText("Por devolver", { exact: true })).toBeVisible();
-  await expect(card.getByText("$50.00", { exact: true })).toBeVisible();
+  await expect(card.getByText("Por devolver", { exact: true }).locator("..")).toContainText("$50.00");
   await expect(card.getByText("Saldo", { exact: true })).toHaveCount(0);
+  // #791: la tarjeta muestra el mismo Total recibido BRUTO que la hoja, con
+  // el desglose Devuelto/Por devolver y una insignia que describe la devolución.
+  await expect(card.getByText("Total recibido", { exact: true }).locator("..")).toContainText("$100.00");
+  await expect(card.getByText("Devuelto", { exact: true }).locator("..")).toContainText("$50.00");
+  await expect(card.getByText("Devolución parcial", { exact: true })).toBeVisible();
+  await expect(card.getByText("Anticipo parcial", { exact: true })).toHaveCount(0);
   await card.getByRole("button", { name: "Cobros", exact: true }).click();
 
   await page.reload();
@@ -984,8 +996,13 @@ test("cancelled orders show money to return separately from five prior debts", a
   await expect(priorDebts).toContainText("$200.00");
   await sheet.getByRole("button", { name: "Cerrar", exact: true }).click();
   await expect(card.getByText("Por devolver", { exact: true })).toBeVisible();
-  await expect(card.getByText("$0.00", { exact: true })).toBeVisible();
+  await expect(card.getByText("Por devolver", { exact: true }).locator("..")).toContainText("$0.00");
   await expect(card.getByText("Saldo", { exact: true })).toHaveCount(0);
+  // #791: devolución total — bruto conservado y la insignia dice «Devuelto»,
+  // nunca «Sin anticipo» (el pedido sí recibió dinero y se devolvió entero).
+  await expect(card.getByText("Total recibido", { exact: true }).locator("..")).toContainText("$100.00");
+  await expect(card.getByText("Devuelto", { exact: true })).toHaveCount(2); // insignia + fila
+  await expect(card.getByText("Sin anticipo", { exact: true })).toHaveCount(0);
 });
 
 test("canonical money in the order editor survives a notes save and reload (#225)", async ({ sharedPage: page }, testInfo) => {

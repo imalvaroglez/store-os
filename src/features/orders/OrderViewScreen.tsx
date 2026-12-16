@@ -1,8 +1,7 @@
-import { useState } from "react";
 import { Button, EmptyState, Screen, ScreenHeader } from "../../design-system";
 import { useStore } from "../../app/StoreProvider";
 import { navigate } from "../../lib/router";
-import { setReturnOrigin, takeReturnOrigin } from "../../lib/returnOrigin";
+import { setReturnOrigin, useReturnOrigin } from "../../lib/returnOrigin";
 import { OrderCard } from "./OrderCard";
 import { CommercialDateCard } from "./CommercialDateCard";
 import { orderFolioLabel } from "../../lib/orders";
@@ -14,7 +13,7 @@ import { orderFolioLabel } from "../../lib/orders";
 // (so the round trip Inicio → consulta → editor returns whence it came).
 export function OrderViewScreen({ orderId }: { orderId: string }) {
   const { state, activeStore } = useStore();
-  const [returnPath] = useState(() => takeReturnOrigin(orderId));
+  const returnPath = useReturnOrigin(orderId);
   if (!activeStore) return null;
   const order = state.orders.find((item) => item.id === orderId && item.storeId === activeStore.id);
 

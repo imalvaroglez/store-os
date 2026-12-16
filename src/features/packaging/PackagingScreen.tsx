@@ -113,6 +113,18 @@ export function PackagingScreen() {
   const dirty = JSON.stringify(draft) !== JSON.stringify(savedPackaging);
   const returnCategoryId = new URLSearchParams(window.location.search).get("categoria");
   const hasAvailableSupplies = supplies.some((expense) => supplyAvailableQuantity(expense) > 0);
+  // B3 (devolución Testing 13-dic): a material whose linked lot already has
+  // consumptions can never move to a different lot — rotating mid-preparation
+  // would orphan the historical charges on the old lot and invite a double
+  // consumption. Evidence is the store's own supply consumption ledger.
+  // N4 (devolución 13-dic): LEGACY consumptions (no materialId) count too —
+  // a lot with legacy history is equally «in use», seen from either side.
+  const materialInUse = (materialId: string) =>
+    supplies.some((expense) =>
+      (expense.supply?.consumptions ?? []).some((c) => c.materialId === materialId)
+    );
+  const legacyLotInUse = (expenseId: string) =>
+    supplies.some((expense) => expense.id === expenseId && (expense.supply?.consumptions ?? []).length > 0);
 
   // A draft belongs to one signed-in person and store. Restore it after route
   // changes/reloads, but never carry it across a store or account switch.
@@ -287,9 +299,17 @@ export function PackagingScreen() {
                     </div>
                     <div className="flex gap-1">
               {(hasAvailableSupplies || !!material.supplyExpenseId) && (
-                        <Button size="sm" variant="ghost" onClick={() => setSupplySetup({ material })}>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={materialInUse(material.id)}
+                          onClick={() => setSupplySetup({ material })}
+                        >
                           {material.supplyExpenseId ? "Cambiar lote" : "Vincular suministro"}
                         </Button>
+                      )}
+                      {material.supplyExpenseId && materialInUse(material.id) && (
+                        <span className="text-xs text-warning self-center">lote con consumos</span>
                       )}
                       <Button size="sm" variant="ghost" onClick={() => setMaterialDialog(material)}>Editar</Button>
                       <Button size="sm" variant="ghost" onClick={() => removeMaterial(material.id)}>Eliminar</Button>
@@ -415,6 +435,7 @@ export function PackagingScreen() {
           materials={draft.materials}
           packaging={draft}
           supplies={supplies}
+          lotInUse={legacyLotInUse}
           tiers={tiers}
           onClose={() => setSupplySetup(null)}
           onApply={(material, usages) => {
@@ -432,6 +453,7 @@ function SupplySetupDialog({
   materials,
   packaging,
   supplies,
+  lotInUse,
   tiers,
   onClose,
   onApply,
@@ -440,6 +462,8 @@ function SupplySetupDialog({
   materials: PackagingMaterial[];
   packaging: StorePackaging;
   supplies: ReturnType<typeof useStore>["state"]["expenses"];
+  /** N4: a lot with any consumption (legacy included) never accepts a link. */
+  lotInUse: (expenseId: string) => boolean;
   tiers: Array<{ id: string; label: string }>;
   onClose: () => void;
   onApply: (material: PackagingMaterial, usages: UsageSelection[]) => void;
@@ -511,6 +535,10 @@ function SupplySetupDialog({
   const canSubmit = hasUsableSupply
     && !duplicateMaterial
     && !needsSameNameChoice
+    // N4 (devolución 13-dic): a lot with ANY consumption (legacy included)
+    // never accepts a new material link — rotating onto a used lot is the
+    // same double-charge class as rotating off a used one.
+    && (!selectedSupply || !lotInUse(selectedSupply.id))
     && (!!targetMaterial || nameForNewMaterial.length > 0)
     && (hasSelectedUsage || changesSupplyLink);
 
@@ -532,6 +560,13 @@ function SupplySetupDialog({
   function save() {
     if (!selectedSupply || !hasUsableSupply) {
       toast.error("Elige un suministro con existencias disponibles.");
+      return;
+    }
+    // N4 (devolución 13-dic): a used lot (any consumption, legacy included)
+    // never takes a new material link — re-validated in save(), not only in
+    // the button, so a stale view cannot rotate onto a used lot.
+    if (lotInUse(selectedSupply.id)) {
+      toast.error("Ese lote ya tiene consumos registrados; vincúlalo desde su material actual o usa una compra nueva.");
       return;
     }
     if (duplicateMaterial) {
@@ -622,6 +657,9 @@ function SupplySetupDialog({
                 )}
                 {supplyAvailableQuantity(selectedSupply) === 0 && (
                   <p className="text-xs text-warning">Este lote está agotado. Elige otra compra para conservar el mismo material.</p>
+                )}
+                {lotInUse(selectedSupply.id) && (
+                  <p className="text-xs text-warning">Este lote ya tiene consumos registrados; no puede vincularse a otro material.</p>
                 )}
               </div>
             )}

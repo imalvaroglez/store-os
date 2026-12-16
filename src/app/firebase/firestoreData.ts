@@ -304,7 +304,7 @@ export function stripUndefined(value: unknown): unknown {
 
 export function projectAdminStore(store: { id: string } & Record<string, unknown>) {
   const out: Record<string, unknown> = { storeId: store.id };
-  for (const key of ["name", "slug", "type", "ownerUid", "memberUids", "createdAt", "updatedAt", "ownerLedgerCounterpartyIds"] as const) {
+  for (const key of ["name", "slug", "type", "ownerUid", "memberUids", "createdAt", "updatedAt", "ownerLedgerCounterpartyIds", "distributionHolders"] as const) {
     if (store[key] !== undefined) out[key] = store[key];
   }
   // Defaults only when the caller passed membership (a full store object):
@@ -375,6 +375,27 @@ export async function saveEntity(
   // This single chokepoint covers every store write (create, update, invite,
   // remove, transfer) since they all flow through saveEntity("stores", ...).
   if (name === "stores") {
+    // #653 BLQ-1 (devolución Testing 13-dic): the holders map is written as a
+    // PATCH, and Firestore merge does NOT delete absent nested keys — a
+    // cleared holder would survive in stores AND adminStores (the doc the
+    // distribution callable reads) and stay authorized in the server. The UI
+    // sends the FULL desired map, so every stored key absent from the patch
+    // becomes an explicit deleteField() tombstone in both projections.
+    if (Object.prototype.hasOwnProperty.call(clean, "distributionHolders")
+      && clean.distributionHolders && typeof clean.distributionHolders === "object") {
+      const nextHolders = clean.distributionHolders as Record<string, unknown>;
+      const storedDoc = await getDoc(doc(db, "stores", id));
+      if (storedDoc.exists()) {
+        const storedHolders = (storedDoc.data() as Record<string, unknown>).distributionHolders;
+        if (storedHolders && typeof storedHolders === "object") {
+          const merged = { ...(storedHolders as Record<string, unknown>), ...nextHolders };
+          for (const key of Object.keys(merged)) {
+            if (!(key in nextHolders)) merged[key] = deleteField();
+          }
+          clean.distributionHolders = merged;
+        }
+      }
+    }
     const batch = writeBatch(db);
     batch.set(doc(db, "stores", id), clean, { merge: true });
     batch.set(doc(db, "adminStores", id), projectAdminStore({ ...clean, id }), { merge: true });
@@ -670,8 +691,8 @@ export async function loadProfitDistributions(
 export async function authorizeProfitDistribution(
   doc_: AuthorizeProfitDistributionInput
 ): Promise<{ id: string }> {
-  const { storeId, period, closeId, intentId, authorizedAmountCents, split } = doc_;
-  return authorizeProfitDistributionTrusted({ storeId, period, closeId, intentId, authorizedAmountCents, split });
+  const { storeId, period, closeId, intentId, authorizedAmountCents, split, compensations } = doc_;
+  return authorizeProfitDistributionTrusted({ storeId, period, closeId, intentId, authorizedAmountCents, split, compensations });
 }
 
 /** #773: the commercial date cannot move into (or out of) a period with an
@@ -875,9 +896,12 @@ export async function loadCloseCore(storeId: string) {
     if (snapshot.metadata.hasPendingWrites) throw new CloseSourcesConflict();
     return snapshot.docs.map((entry) => ({ ...(entry.data() as T), id: entry.id }));
   }
-  const [rawOrders, expenses, pointOperations, points] = await Promise.all([
+  const [rawOrders, expenses, pointOperations, points, purchases] = await Promise.all([
     read<Order>("orders"), read<LooseExpense>("expenses"),
     read<PointOperation>("pointOperations"), read<PointOfSale>("points"),
+    // #655: purchases feed ONLY the pending-payment-method surface of the
+    // close; no price/cost is ever derived from them here.
+    read<Purchase>("purchases"),
   ]);
   // Incomplete point evidence must not be silently omitted by the close.
   const dated = (value: string | undefined) => !!value && /^\d{4}-\d{2}-\d{2}/.test(value)
@@ -901,7 +925,7 @@ export async function loadCloseCore(storeId: string) {
     if (snapshot.exists() && snapshot.get("storeId") === storeId) return { ...snapshot.data(), id } as Product;
     return undefined;
   }))).filter((product) => product !== undefined);
-  return { orders, expenses, products, pointOperations, points };
+  return { orders, expenses, products, pointOperations, points, purchases };
 }
 
 /** Read only the immutable financial adjustments for the reviewed month. */
@@ -1601,6 +1625,7 @@ export async function saveOrderWithStockTx(
       // A caller can neither erase existing evidence nor invent it on create.
       // Only the canonical doc (or the payment transaction) owns these fields.
       installmentsReservedAt: previous?.installmentsReservedAt,
+      reservationRelease: previous?.reservationRelease,
       lastPaymentId: typeof docData?.lastPaymentId === "string" ? docData.lastPaymentId : undefined,
       paymentsRevision: typeof docData?.paymentsRevision === "number" ? docData.paymentsRevision : undefined,
       paymentsReceivedCents: typeof docData?.paymentsReceivedCents === "number" ? docData.paymentsReceivedCents : undefined,
@@ -4782,8 +4807,17 @@ export async function consumeSupplyTx(params: {
     if (!expense.supply) throw new Error("Este gasto no es un suministro.");
     if ((expense.supply.consumptions ?? []).some((existing) => existing.id === consumption.id)) return; // idempotent
     const { supplyAvailableQuantity, supplyChargeCents } = await import("../../lib/expenses");
+    const { supplyEstimateCents } = await import("../../lib/packaging");
     if (consumption.quantity <= 0 || !Number.isSafeInteger(consumption.quantity)) {
       throw new Error("La cantidad a consumir debe ser mayor que cero.");
+    }
+    // #840 N1 (devolución Testing 13-dic): the lot's charge-relevant cost must
+    // be verifiable BEFORE any write — a negative/non-finite amount or an
+    // unreadable quantityInitial would otherwise charge Math.max(0, …) = $0.00
+    // for real merchandise («unknown is never zero», «nothing incomplete
+    // enables an authorization»). supplyEstimateCents is the shared guard.
+    if (supplyEstimateCents(expense) == null) {
+      throw new Error("El costo del lote no es verificable — revisa el gasto antes de consumir.");
     }
     if (supplyAvailableQuantity(expense) < consumption.quantity) {
       throw new Error(`Solo quedan ${supplyAvailableQuantity(expense)} disponibles de este suministro.`);
@@ -4799,6 +4833,14 @@ export async function consumeSupplyTx(params: {
       if ((orderData.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
       // #563: a converted order is history — this transaction is closed for it.
       assertOrderNotConverted(orderData);
+      // #840 B4/N2 (devolución Testing 13-dic): only a sale-committed order
+      // admits a physical consumption — the in-tx re-check covers races and
+      // the legacy `status` field (asked/quoted/delivered/cancelled inherit).
+      const { effectiveOrderStatus } = await import("../../lib/orders");
+      const orderStatus = effectiveOrderStatus(orderData);
+      if (orderStatus !== "confirmed" && orderStatus !== "preparing" && orderStatus !== "ready") {
+        throw new Error("Solo un pedido confirmado admite consumo de empaques.");
+      }
     }
     const updatedAt = consumption.at;
     const nextSupply = {
@@ -5367,4 +5409,78 @@ export async function deleteStatementImportDraft(doc_: StatementImportDoc): Prom
   }
   const { db } = getFirebase();
   await deleteDoc(doc(db, "statementImports", doc_.id));
+}
+
+/** #866 QA: signature of the period's close EVIDENCE — the reconciliation's
+ * revision/updatedAt plus the latest close's identity/version. Pure; used to
+ * tell an external write (another session sealing the period or saving the
+ * reconciliation) from a no-op re-delivery of the same state. */
+export function closeEvidenceSignature(
+  reconciliation: Pick<CloseReconciliationDoc, "revision" | "updatedAt"> | null | undefined,
+  close: { id: string; version?: number } | null | undefined,
+): string {
+  return `recon:${reconciliation?.revision ?? "none"}:${reconciliation?.updatedAt ?? "none"}`
+    + `|close:${close?.id ?? "none"}:${close?.version ?? "none"}`;
+}
+
+/** #866 QA: watch the period's close evidence for EXTERNAL writes while the
+ * close screen stays mounted — a period sealed in another session must not
+ * keep rendering as a preliminary estimate, and a reconciliation saved
+ * elsewhere must not stay hidden behind the session cache. Bounded: one
+ * document plus one per-period closes query, unsubscribed by the caller.
+ * Snapshots with local pending writes (this session's own saves) are
+ * ignored; this session's acknowledged saves may cost one redundant
+ * server-directed reload, never a stale figure. */
+export function watchCloseEvidence(
+  storeId: string,
+  period: string,
+  onExternalChange: () => void,
+): () => void {
+  const { db } = getFirebase();
+  let reconPart = "recon:none:none";
+  let closePart = "close:none:none";
+  let reconReady = false;
+  let closeReady = false;
+  let baseline = "";
+  const reconcileSig = () => {
+    // Arm only after BOTH listeners delivered their initial snapshot —
+    // otherwise the second one's arrival would read as a change.
+    if (!reconReady || !closeReady) return;
+    const signature = `${reconPart}|${closePart}`;
+    if (!baseline) {
+      baseline = signature;
+      return;
+    }
+    if (signature !== baseline) {
+      baseline = signature;
+      onExternalChange();
+    }
+  };
+  const unsubs = [
+    onSnapshot(
+      doc(db, "closeReconciliations", closeReconciliationDocId(storeId, period)),
+      { includeMetadataChanges: true },
+      (snap) => {
+        if (snap.metadata.hasPendingWrites) return;
+        const data = snap.exists() ? (snap.data() as CloseReconciliationDoc) : null;
+        reconPart = `recon:${data?.revision ?? "none"}:${data?.updatedAt ?? "none"}`;
+        reconReady = true;
+        reconcileSig();
+      },
+    ),
+    onSnapshot(
+      query(collection(db, "closes"), where("storeId", "==", storeId), where("period", "==", period)),
+      { includeMetadataChanges: true },
+      (snap) => {
+        if (snap.metadata.hasPendingWrites) return;
+        const latest = snap.docs
+          .map((d) => ({ ...(d.data() as { version?: number }), id: d.id }))
+          .sort((a, b) => (b.version ?? 0) - (a.version ?? 0))[0];
+        closePart = `close:${latest?.id ?? "none"}:${latest?.version ?? "none"}`;
+        closeReady = true;
+        reconcileSig();
+      },
+    ),
+  ];
+  return () => unsubs.forEach((unsub) => unsub());
 }

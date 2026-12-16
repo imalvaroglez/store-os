@@ -383,6 +383,7 @@ export function deliveredByDimension(order: Order): Map<string, number> {
 }
 
 function holdsPieces(o: Order): boolean {
+  if (o.reservationRelease && effectiveOrderStatus(o) === "cancelled") return false;
   if (o.installmentsReservedAt || (o.installments && (o.paymentsReceivedCents ?? 0) > 0)) {
     return true;
   }

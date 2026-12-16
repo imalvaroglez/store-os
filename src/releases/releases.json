@@ -1,5 +1,43 @@
 [
   {
+    "version": "1.38.0",
+    "date": "2026.12.16",
+    "title": "Deuda de tickets visible y cierre más claro y navegable",
+    "notes": [
+      "En Compras, los tickets y gastos sueltos que quedaron sin forma de pago se ven en una tarjeta de pendientes con su total exacto; al clasificarlos se actualiza el mismo registro, sin duplicar compras.",
+      "El gasto distingue su fecha económica del día en que lo capturaste.",
+      "El desglose de cada cifra del cierre —ventas, costo, margen, gastos y resultado— sigue un mismo patrón: buscador y filtros, con el subtotal filtrado siempre junto al total original.",
+      "El cierre mensual quedó más compacto: una sola frase de estado en el resumen, ayuda disponible cuando la pides, y el orden fijo de resultado, cobros y pendientes.",
+      "Cambiar entre meses del cierre es inmediato con periodos ya consultados: la app no recarga fuentes que no cambiaron.",
+      "El simulador de reparto parte de un periodo ya calculado; las compensaciones quedan como un escenario aparte.",
+      "La tarjeta «¿Cómo llegamos a este resultado?» muestra la cascada ventas → costo → margen → gastos → resultado, con importes firmados y subtotales.",
+      "Mantenimiento interno del sistema; sin cambios en tu operación diaria."
+    ]
+  },
+  {
+    "version": "1.37.0",
+    "date": "2026.12.15",
+    "title": "Cierre con causas, preparación con costos y repartos compensados",
+    "notes": [
+      "El cierre mensual conserva las diferencias con su causa: cuando una diferencia corresponde exactamente a una transferencia ya resuelta, queda marcada con ese origen; lo que no tiene causa exacta sigue pendiente y no permite sellar.",
+      "El cierre mensual ya no permite sellar el mes en curso ni un mes futuro: sólo meses concluidos y con cobertura completa; los periodos inconsistentes se rechazan con un mensaje claro.",
+      "La preparación de un pedido registra los empaques que consume con su costo confirmado: nunca se guarda un costo vacío y lo que falta verificar se ve con esa etiqueta, sin cifras inventadas.",
+      "En el reparto, la deuda de un titular se puede compensar con la tienda y el saldo queda trazado por operación; quitar un titular persiste de verdad.",
+      "La tarjeta de un pedido cancelado muestra el total recibido bruto y una insignia clara cuando hay devolución en curso, siempre conforme al servidor.",
+      "Mantenimiento de seguridad del catálogo público (validación de rutas e imágenes); sin cambios en tu operación diaria."
+    ]
+  },
+  {
+    "version": "1.36.1",
+    "date": "2026.12.14",
+    "title": "Reservas de pedidos cancelados se liberan desde el pedido",
+    "notes": [
+      "Cuando un pedido cancelado recibió su reembolso completo, sus piezas reservadas se liberan desde el propio pedido con una confirmación en dos pasos que muestra las existencias antes y después.",
+      "La liberación no procede si falta el reembolso, hay créditos o incidencias pendientes, o la verificación física no coincide: la app lo dice con un mensaje claro y no mueve existencias.",
+      "Reintentar una liberación no duplica resultados, y la fecha de liberación queda visible al reabrir el pedido.",
+      "La guía para revisar pedidos históricos queda en la app, sin barridos manuales de inventario."    ]
+  },
+  {
     "version": "1.36.0",
     "date": "2026.12.14",
     "title": "Surtidos del punto corregibles y catálogo público más seguro",
