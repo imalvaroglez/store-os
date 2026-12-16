@@ -1507,7 +1507,7 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
         </p>
       ) : (
         /* Sticky footer: total, diferencia y acciones — nothing else. */
-        <div className="sticky z-30 border-t border-edge bg-surface p-3 shadow-xs bottom-[calc(4.25rem+env(safe-area-inset-bottom))] md:bottom-0 rounded-lg">
+        <div className="sticky z-30 border-t border-edge bg-surface p-3 shadow-xs bottom-[var(--bottom-nav-height,calc(4.75rem+env(safe-area-inset-bottom)))] md:bottom-0 rounded-lg">
           <div className="max-w-5xl mx-auto">
             <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
               <span className="text-ink-soft">
