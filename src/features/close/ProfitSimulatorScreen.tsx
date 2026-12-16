@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Card, CheckboxField, Screen, ScreenHeader, TextField } from "../../design-system";
 import { moneyToCents, parseAmount } from "../../lib/money";
 import { proposeDistribution } from "../../lib/profitDistribution";
+import { cdmxMonthKey } from "../../lib/monthlyClose";
 import { compensatedDistribution } from "../../lib/compensatedDistribution";
 import { loadClosesForStore } from "../../app/firebase/firestoreData";
 import { useStore } from "../../app/StoreProvider";
@@ -28,10 +29,6 @@ type ReferenceClose = {
 
 const MONTH_NAMES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 
-function cdmxPeriodKey(): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Mexico_City", year: "numeric", month: "2-digit" }).format(new Date());
-}
-
 function shiftPeriod(key: string, offset: number): string {
   const [year, month] = key.split("-").map(Number);
   const zeroBased = year * 12 + (month - 1) + offset;
@@ -47,12 +44,15 @@ export function ProfitSimulatorScreen() {
   const { activeStore, stateStatus } = useStore();
   // #867: period selector — same CDMX-month discipline as the close screen.
   const [offset, setOffset] = useState(0);
-  const periodKey = useMemo(() => shiftPeriod(cdmxPeriodKey(), offset), [offset]);
+  const periodKey = useMemo(() => shiftPeriod(cdmxMonthKey(new Date().toISOString()), offset), [offset]);
   const [closes, setCloses] = useState<ReferenceClose[] | null>(null);
+  // #867 QA P2: a FAILED reference read is a state, never "no close exists".
+  const [referenceFailed, setReferenceFailed] = useState(false);
   useEffect(() => {
     let alive = true;
     if (!activeStore?.id || stateStatus !== "ready") return;
     setCloses(null);
+    setReferenceFailed(false);
     loadClosesForStore(activeStore.id)
       .then((docs) => {
         if (!alive) return;
@@ -73,7 +73,7 @@ export function ProfitSimulatorScreen() {
         setCloses([...latest.values()]);
       })
       .catch(() => {
-        if (alive) setCloses([]);
+        if (alive) { setCloses([]); setReferenceFailed(true); }
       });
     return () => { alive = false; };
   }, [activeStore?.id, stateStatus]);
@@ -90,14 +90,26 @@ export function ProfitSimulatorScreen() {
   const [compensationOpen, setCompensationOpen] = useState(false);
   const [debtText, setDebtText] = useState("");
 
-  // Changing the period (or its arrival) returns to that period's reference.
+  // #867 QA: changing the period returns to that period's reference, but a
+  // LATE async arrival must never clobber a capture the operator began —
+  // prefill applies only while the field is virgin (untouched by her).
+  const resultEdited = useRef(false);
   useEffect(() => {
+    resultEdited.current = false;
     setResultText(referenceResultText);
     setLossText("");
     setProposedText("");
     setCompensationOpen(false);
     setDebtText("");
-  }, [periodKey, referenceResultText]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [periodKey]);
+  useEffect(() => {
+    if (!resultEdited.current) setResultText(referenceResultText);
+  }, [referenceResultText]);
+  const editResult = (value: string) => {
+    resultEdited.current = true;
+    setResultText(value);
+  };
 
   const reset = () => {
     setResultText(referenceResultText);
@@ -141,7 +153,7 @@ export function ProfitSimulatorScreen() {
         title="Simulador de reparto"
         subtitle={`Simulación, sin efectos — no autoriza ni realiza pagos · ${periodLabel(periodKey)}`}
         action={
-          <div className="flex items-center gap-1" aria-label="Cambio de mes">
+          <div role="group" className="flex items-center gap-1" aria-label="Cambio de mes">
             <Button variant="ghost" aria-label="Mes anterior" className="min-w-10" onClick={() => setOffset((v) => v - 1)}>‹</Button>
             <Button variant="ghost" aria-label="Mes siguiente" className="min-w-10" disabled={offset >= 0} onClick={() => setOffset((v) => Math.min(0, v + 1))}>›</Button>
           </div>
@@ -155,7 +167,9 @@ export function ProfitSimulatorScreen() {
             ) : closes === null ? (
               "Cargando referencia del periodo…"
             ) : (
-              "Sin cierre autorizado de este periodo: resultado desconocido — escenario manual."
+              referenceFailed
+                ? "No se pudo consultar la referencia del periodo: reintenta más tarde; escenario manual."
+                : "Sin cierre autorizado de este periodo: resultado desconocido — escenario manual."
             )}
           </p>
           <div className="mt-2 grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -163,7 +177,7 @@ export function ProfitSimulatorScreen() {
               label="Resultado del periodo (escenario)"
               inputMode="decimal"
               value={resultText}
-              onChange={(event) => setResultText(event.target.value)}
+              onChange={(event) => editResult(event.target.value)}
               hint={reference ? "Precargado del cierre autorizado; edítalo solo para escenarios" : "Hipotético; no se lee de ningún cierre"}
             />
             <TextField
@@ -209,7 +223,7 @@ export function ProfitSimulatorScreen() {
               <span className="tnum text-ink">{money(proposal.baseCents)}</span>
             </div>
             <div className="flex items-baseline justify-between text-sm border-t border-rule pt-1">
-              <span className="text-ink">Fer 50%</span>
+              <span className="text-ink">Fer (titular 50%)</span>
               <span className="tnum text-ink">{money(proposal.split.ferCents)}</span>
             </div>
             <div className="flex items-baseline justify-between text-sm">
@@ -227,15 +241,15 @@ export function ProfitSimulatorScreen() {
             {compensated && compensated.totalCompensatedCents > 0 && (
               <>
                 <div className="flex items-baseline justify-between text-sm border-t border-rule pt-1">
-                  <span className="text-on-surface-soft">Titular 50%: compensación contra deuda</span>
+                  <span className="text-on-surface-soft">Fer (titular 50%): compensación contra deuda</span>
                   <span className="tnum text-ink">{money(compensated.shares.ferCents.compensatedCents)}</span>
                 </div>
                 <div className="flex items-baseline justify-between text-sm">
-                  <span className="text-on-surface-soft">Titular 50%: neto a transferir</span>
+                  <span className="text-on-surface-soft">Fer (titular 50%): neto a transferir</span>
                   <span className="tnum text-ink">{money(compensated.shares.ferCents.netTransferCents)}</span>
                 </div>
                 <div className="flex items-baseline justify-between text-sm">
-                  <span className="text-on-surface-soft">Saldo restante del titular</span>
+                  <span className="text-on-surface-soft">Saldo restante del titular (Fer)</span>
                   <span className="tnum text-ink">{money(compensated.shares.ferCents.receivableRemainingCents)}</span>
                 </div>
                 <p className="text-xs text-on-surface-soft">
