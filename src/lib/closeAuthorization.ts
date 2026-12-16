@@ -1,3 +1,4 @@
+import type { MediumReconciliation } from "./collectionReconciliation";
 import type { MonthlyClose } from "./monthlyClose";
 
 // #458 — the OFFICIAL close. A preview is never a close: this module derives
@@ -6,7 +7,7 @@ import type { MonthlyClose } from "./monthlyClose";
 // idempotent by construction). Authorization is OWNER-ONLY (Firestore rules
 // enforce it; the UI never relies on hiding a button).
 
-export type CloseQueueKey = "pedidos" | "cobros" | "costo";
+export type CloseQueueKey = "pedidos" | "cobros" | "costo" | "evidencia" | "cortes";
 
 export type CloseImpediment = { reason: string; queue?: CloseQueueKey };
 
@@ -119,10 +120,15 @@ export function closeStatus(input: {
   // would freeze the gap: the closed month blocks annulling the cut.
   if (c.pointCortesWithoutCost.length > 0) {
     const units = c.pointCortesWithoutCost.reduce((sum, corte) => sum + corte.pendingUnits, 0);
-    impediments.push({ reason: `Cortes de puntos de venta con costo de ${units} ${units === 1 ? "pieza pendiente" : "piezas pendientes"} que podrían afectar ${monthName}`, queue: "costo" });
+    // #633 B3: the corte list is its OWN queue (point/corte/pieces) — the
+    // generic "costo" queue derives from linesWithoutCost and stays empty
+    // here, which read as "nothing to review".
+    impediments.push({ reason: `Cortes de puntos de venta con costo de ${units} ${units === 1 ? "pieza pendiente" : "piezas pendientes"} que podrían afectar ${monthName}`, queue: "cortes" });
   }
   if (c.deliveredWithoutLine.length > 0 || c.unreadableData.length > 0) {
-    impediments.push({ reason: close.settlement ? "Hay pedidos o liquidaciones con evidencia pendiente de verificar" : "Hay entregas con evidencia que no se puede interpretar del todo", queue: "pedidos" });
+    // #633 B3: "pedidos" opens deliveredWithoutDate; these rows are their own
+    // evidence queue so the button always opens a sheet WITH rows.
+    impediments.push({ reason: close.settlement ? "Hay pedidos o liquidaciones con evidencia pendiente de verificar" : "Hay entregas con evidencia que no se puede interpretar del todo", queue: "evidencia" });
   }
   if (c.unreadableExpenses.length > 0) {
     impediments.push({ reason: "Hay gastos con fecha no interpretable que podrían afectar este periodo" });
@@ -193,6 +199,71 @@ export class CloseSourcesConflict extends Error {
   }
 }
 
+/** #633 B2 (devolución Testing 13-dic): the reconciliation invariants are
+ * enforced at the DOMAIN BOUNDARY — buildCloseSnapshot never trusts a
+ * caller-supplied `cuadra`. A row that violates any invariant throws instead
+ * of being sealed: uniqueness per medium, registeredCents matching the close,
+ * differenceCents == observed − registered, a coherent status, attribution
+ * only on transfer and never beyond the covered difference, and zero undated
+ * / adjustment collections. Unknown is never silently accepted as reconciled. */
+export class ReconciliationInvariantError extends Error {
+  constructor(detail: string) {
+    super(`La conciliación no cumple sus invariantes y no se puede sellar: ${detail}`);
+    this.name = "ReconciliationInvariantError";
+  }
+}
+
+function assertReconciliationInvariants(close: MonthlyClose, media: MediumReconciliation[]): void {
+  for (const medium of ["cash", "transfer"] as const) {
+    const rows = media.filter((row) => row.medium === medium);
+    if (rows.length !== 1) {
+      throw new ReconciliationInvariantError(`el medio ${medium} aparece ${rows.length} veces.`);
+    }
+    const row = rows[0];
+    const registered = medium === "cash"
+      ? close.collectionsByMedium.cashCents
+      : close.collectionsByMedium.transferCents;
+    if (row.registeredCents !== registered) {
+      throw new ReconciliationInvariantError(`el registrado de ${medium} (${row.registeredCents}) no coincide con el cierre (${registered}).`);
+    }
+    if (row.observedCents === null) {
+      if (row.differenceCents !== null || row.status === "cuadra") {
+        throw new ReconciliationInvariantError(`${medium} sin observado no puede estar cuadrado.`);
+      }
+    } else {
+      if (row.differenceCents !== row.observedCents - row.registeredCents) {
+        throw new ReconciliationInvariantError(`la diferencia de ${medium} no es observado − registrado.`);
+      }
+      // #633 MY-1 (devolución Testing 13-dic): #631 accepts «cuadra por
+      // atribución exacta» — the whole transfer difference is attributed to
+      // resolved prior distributions. Difference 0 or exact coverage, never
+      // anything in between.
+      const coveredByAttribution = medium === "transfer" && row.attributedCents > 0 && row.differenceCents === row.attributedCents;
+      if (row.status === "cuadra" && row.differenceCents !== 0 && !coveredByAttribution) {
+        throw new ReconciliationInvariantError(`${medium} cuadra con diferencia ${row.differenceCents}.`);
+      }
+      if (row.status === "diferencia_pendiente" && row.differenceCents === 0) {
+        throw new ReconciliationInvariantError(`${medium} con diferencia cero no está cuadrado.`);
+      }
+    }
+    if (medium === "cash" && row.attributedCents !== 0) {
+      throw new ReconciliationInvariantError("la atribución de reparto previo sólo aplica a transferencias.");
+    }
+    if (medium === "transfer" && row.attributedCents < 0) {
+      throw new ReconciliationInvariantError("la atribución de reparto previo no puede ser negativa.");
+    }
+    if (medium === "transfer" && row.observedCents !== null && row.attributedCents > Math.max(0, row.observedCents - row.registeredCents)) {
+      throw new ReconciliationInvariantError("la atribución de reparto previo excede la diferencia del medio.");
+    }
+  }
+  if (close.collectionsByMedium.undatedCents !== 0) {
+    throw new ReconciliationInvariantError("hay cobros sin fecha (distintos de cero).");
+  }
+  if (close.collectionsByMedium.adjustmentsCents !== 0) {
+    throw new ReconciliationInvariantError("hay ajustes sin medio (distintos de cero).");
+  }
+}
+
 /** The immutable versioned snapshot (Firestore rules demand id==body.id and
  * createdBy==uid — the #202 closes collection contract). */
 export function buildCloseSnapshot(input: {
@@ -201,9 +272,15 @@ export function buildCloseSnapshot(input: {
   uid: string;
   now: string;
   version: number;
-  reconciliationVerified?: boolean;
+  reconciliation?: {
+    current: boolean;
+    media: MediumReconciliation[];
+  };
 }) {
   const { storeId, close, uid, now, version } = input;
+  // B2: verify BEFORE building — an incoherent reconciliation can never be
+  // sealed, whatever the caller claims.
+  if (input.reconciliation) assertReconciliationInvariants(close, input.reconciliation.media);
   const id = closeDocId(storeId, close.month, version);
   return {
     id,
@@ -213,7 +290,11 @@ export function buildCloseSnapshot(input: {
     monthLabel: close.monthLabel,
     ...(close.settlement ? {
       recognitionBasis: "settlement" as const,
-      reconciliationPending: !input.reconciliationVerified || close.coverage.unconfirmedCollections.length > 0
+      ...(input.reconciliation ? { collectionReview: input.reconciliation } : {}),
+      reconciliationPending: !input.reconciliation?.current ||
+        !["cash", "transfer"].every((medium) => input.reconciliation?.media.some((row) =>
+          row.medium === medium && row.observedCents !== null && row.status === "cuadra")) ||
+        close.coverage.unconfirmedCollections.length > 0
         || (close.settlement.reconciliationNotes?.length ?? 0) > 0,
     } : {}),
     totals: {
@@ -242,6 +323,7 @@ export type CloseSnapshotDoc = {
   monthLabel: string;
   recognitionBasis?: "settlement";
   reconciliationPending?: boolean;
+  collectionReview?: { current: boolean; media: MediumReconciliation[] };
   totals: {
     salesCents: number;
     costCents: number;

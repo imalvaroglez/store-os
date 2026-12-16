@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Badge, Button, Card, Dialog, Money, Screen, ScreenHeader, SelectField, TextField } from "../../design-system";
+import { Badge, Button, Card, CheckboxField, Dialog, Money, Screen, ScreenHeader, SelectField, TextField } from "../../design-system";
 import { moneyToCents, parseAmount } from "../../lib/money";
 import { uid } from "../../lib/ids";
 import {
@@ -12,6 +12,9 @@ import {
 } from "../../lib/profitDistribution";
 import type { CloseSnapshotDoc } from "../../lib/closeAuthorization";
 import { cardObligations, distributionAvailability, purchaseCardCharges } from "../../lib/cardCycles";
+import { compensatedDistribution, effectiveDistributionLiquidity, type CompensationElection, type ShareKey } from "../../lib/compensatedDistribution";
+import { ownerReceivables, ownerEventsFromLedger, type CounterpartyBalance } from "../../lib/ownerReceivables";
+import { loadOwnerLedgerEvents } from "../../app/firebase/firestoreData";
 import { positionOfStore } from "../financial/position";
 import {
   authorizeProfitDistribution,
@@ -81,6 +84,11 @@ export function ProfitDistributionScreen() {
   // replays it (idempotent); a NEW authorization mints a fresh one, so two
   // legitimate authorizations of the same amount never collapse.
   const intentIdRef = useRef<string | null>(null);
+  // #653: confirmed receivables (#652) feed the compensation elections. No
+  // evidence read = no elections (unknown ≠ zero, never silently compensable).
+  const [receivableParties, setReceivableParties] = useState<Array<Pick<CounterpartyBalance, "counterpartyId" | "balanceCents" | "state">> | null>(null);
+  const [compensationParty, setCompensationParty] = useState<Partial<Record<ShareKey, string>>>({});
+  const [provisionQuarterly, setProvisionQuarterly] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -131,15 +139,28 @@ export function ProfitDistributionScreen() {
     if (!activeStore) return;
     const storeId = activeStore.id;
     setLiquidityEvidence({ status: "loading" });
-    Promise.all([loadStoreProfitDistributions(storeId), loadCloseReconciliations(storeId)])
-      .then(([distributions, reconciliations]) => {
-        if (alive) setLiquidityEvidence({ status: "ready", storeId, distributions, reconciliations });
+    Promise.all([loadStoreProfitDistributions(storeId), loadCloseReconciliations(storeId), loadOwnerLedgerEvents(storeId).catch(() => null)])
+      .then(([distributions, reconciliations, ownerEvents]) => {
+        if (!alive) return;
+        setLiquidityEvidence({ status: "ready", storeId, distributions, reconciliations });
+        // #653: only CONFIRMED receivable-class balances (never store
+        // obligations) are offered for compensation; a failed read leaves
+        // null = unknown, which offers no elections.
+        setReceivableParties(ownerEvents === null ? null : ownerReceivables({ storeId, events: ownerEventsFromLedger(ownerEvents) })
+          .counterparties
+          .filter((c) => !c.isStoreObligation && c.balanceCents > 0)
+          .map(({ counterpartyId, balanceCents, state }) => ({ counterpartyId, balanceCents, state })));
       })
-      .catch(() => { if (alive) setLiquidityEvidence({ status: "error" }); });
+      .catch(() => { if (alive) { setLiquidityEvidence({ status: "error" }); setReceivableParties(null); } });
     return () => { alive = false; };
   }, [activeStore?.id, liquidityAttempt]);
   const close = useMemo(() => closes.find((c) => c.period === period) ?? null, [closes, period]);
   const isOwner = !!activeStore?.ownerUid && activeStore.ownerUid === draftOwnerId;
+  // #653 BLQ-3: never expose raw Firebase UIDs where the app already has a
+  // readable convention — «Tú» for the current user, «Miembro …» for other
+  // UIDs; treasury counterparty ids are short and stay as-is (DESIGN.md:50).
+  const holderLabel = (id: string) =>
+    id === draftOwnerId ? "Tú" : id.length >= 20 ? `Miembro ${id.slice(0, 8)}` : id;
 
   const lossBefore = useMemo(() => accumulatedLossBefore(closes, period || "~"), [closes, period]);
   const missingResultPeriods = useMemo(() => closes
@@ -229,6 +250,54 @@ export function ProfitDistributionScreen() {
   const availabilityReady = liquidity !== null;
   const availabilityFailed = liquidityEvidence.status === "error" || financial.status === "error" || stateStatus === "error";
 
+  // #653 (devolución Testing 13-dic, B1) — mismo titular de extremo a extremo:
+  // the store records which authorized counterparty holds each share; only
+  // that party is offered (and accepted) for the share's compensation. A share
+  // without a recorded holder is NEVER compensable — unknown is not "anyone".
+  const holderByShare = activeStore?.distributionHolders;
+  const holderOf = (shareKey: ShareKey) => holderByShare?.[shareKey];
+  const elections: CompensationElection[] = useMemo(() => {
+    if (!review || receivableParties === null) return [];
+    const keys: ShareKey[] = ["ferCents", "oliviaCents", "investorCents"];
+    return keys.flatMap((shareKey) => {
+      const partyId = compensationParty[shareKey];
+      if (!partyId) return [];
+      if (holderOf(shareKey) !== partyId) return [];
+      const party = receivableParties.find((candidate) => candidate.counterpartyId === partyId);
+      if (!party) return [];
+      const amount = Math.min(review.split[shareKey], party.balanceCents);
+      return amount > 0 ? [{ shareKey, counterpartyId: partyId, amountCents: amount }] : [];
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [review, receivableParties, compensationParty, holderByShare]);
+  const compensated = useMemo(() => {
+    if (!review) return null;
+    return compensatedDistribution({
+      authorizedAmountCents: review.amountCents,
+      split: review.split,
+      receivables: receivableParties ?? [],
+      elections,
+      receivablesEvidenceStatus: receivableParties === null ? "unknown" : "confirmed",
+      holderByShare,
+    });
+  }, [review, receivableParties, elections, holderByShare]);
+  const effective = useMemo(() => {
+    if (!liquidity || !compensated) return null;
+    return effectiveDistributionLiquidity({
+      registeredCashCents: liquidity.registeredCashCents,
+      pendingCardObligationCents: liquidity.pendingCardObligationCents,
+      pendingDistributionCents: liquidity.committedCents,
+      netTransferCents: compensated.totalNetTransferCents,
+      newReserveCents: provisionQuarterly ? review?.split.investorCents ?? 0 : 0,
+    });
+  }, [liquidity, compensated, provisionQuarterly, review]);
+  // The strict #653 effective-capacity block applies to the COMPENSATED flow
+  // it introduces (elections or explicit provisioning). Without them, the
+  // approved #459/#632 contract stands: exceeding the suggested maximum warns
+  // but remains the dueña's decision.
+  const compensationActive = elections.length > 0 || provisionQuarterly;
+  const compensationBlocked = compensationActive && compensated !== null && (compensated.blockers.length > 0 || effective === null || effective.status !== "ok");
+
   function retryAvailability() {
     setError(null);
     setLiquidityAttempt((attempt) => attempt + 1);
@@ -239,6 +308,10 @@ export function ProfitDistributionScreen() {
 
   async function confirmReview() {
     if (!activeStore || !close || !review || !availabilityReady || !periodDistributionsReady || !resultSourcesComplete || maxPending === null) return;
+    // #653: a blocked compensation desglose (over-balance election, unknown
+    // receivables evidence, or insufficient EFFECTIVE liquidity) never
+    // authorizes — the callable revalidates the balances server-side anyway.
+    if (compensationBlocked) return;
     setAuthorizing(true);
     setError(null);
     try {
@@ -280,7 +353,17 @@ export function ProfitDistributionScreen() {
         uid: draftOwnerId, now: new Date().toISOString(),
         intentId: intentIdRef.current ?? uid("dist"),
       });
-      await authorizeProfitDistribution(doc);
+      // #653 BLQ-2 (devolución Testing 13-dic): a callable REJECTION (wrong
+      // holder, insufficient balance, used intent…) is the server's own
+      // verdict — surfacing it as a generic "availability" error hides the
+      // real cause. It gets its own surface with the faithful message; the
+      // review stays so the operator can correct and retry.
+      try {
+        await authorizeProfitDistribution({ ...doc, compensations: elections });
+      } catch (error) {
+        setError(error instanceof Error ? error.message : "No se pudo autorizar el reparto. Inténtalo de nuevo.");
+        return;
+      }
       const updatedPeriodDistributions = await loadProfitDistributions(activeStore.id, close.period);
       setDistributions(updatedPeriodDistributions);
       setAmountText("");
@@ -499,6 +582,10 @@ export function ProfitDistributionScreen() {
                   // attempt never lends its identity to a different amount
                   // later (review r6 minor 2).
                   intentIdRef.current = uid("dist");
+                  // #653: each fresh review starts without elections — a
+                  // cancelled attempt never lends its choices to another.
+                  setCompensationParty({});
+                  setProvisionQuarterly(false);
                   setReview({ amountCents: amount, split });
                 }}
               >
@@ -514,7 +601,7 @@ export function ProfitDistributionScreen() {
                   <>
                     <Button variant="ghost" disabled={authorizing} onClick={() => setReview(null)}>Cancelar</Button>
                     <Button
-                      disabled={authorizing || !availabilityReady || !periodDistributionsReady || !resultSourcesComplete || maxPending === null}
+                      disabled={authorizing || !availabilityReady || !periodDistributionsReady || !resultSourcesComplete || maxPending === null || compensationBlocked}
                       onClick={() => void confirmReview()}
                     >                      {authorizing ? "Autorizando…" : "Autorizar"}
                     </Button>
@@ -537,6 +624,92 @@ export function ProfitDistributionScreen() {
                   <li className="flex items-baseline justify-between"><span>Fondo Olivia 30%</span><span className="tnum"><Money exact amount={(review?.split.oliviaCents ?? 0) / 100} /></span></li>
                   <li className="flex items-baseline justify-between"><span>Inversionista 20%</span><span className="tnum"><Money exact amount={(review?.split.investorCents ?? 0) / 100} /></span></li>
                 </ul>
+
+                {review && (
+                  <div className="mt-3 space-y-2 border-t border-rule pt-2">
+                    <p className="text-xs font-semibold text-ink">Compensación contra saldos por cobrar confirmados</p>
+                    {receivableParties === null ? (
+                      <p className="text-xs text-on-surface-soft">
+                        No se pudo leer el historial de cuentas por cobrar: desconocido, no cero. Sin compensación; reintenta la verificación si deseas compensar.
+                      </p>
+                    ) : receivableParties.length === 0 ? (
+                      <p className="text-xs text-on-surface-soft">Ninguna contraparte tiene saldo por cobrar confirmado pendiente.</p>
+                    ) : (
+                      <div className="space-y-1">
+                        {(["ferCents", "oliviaCents", "investorCents"] as const).map((shareKey) => {
+                          const label = shareKey === "ferCents" ? "Fer 50%" : shareKey === "oliviaCents" ? "Fondo Olivia 30%" : "Inversionista 20%";
+                          // B1: only the share's RECORDED holder is offered —
+                          // a cross-holder choice is impossible in the UI, not
+                          // merely warned about.
+                          const holder = holderByShare?.[shareKey];
+                          const holderParty = holder ? receivableParties.find((party) => party.counterpartyId === holder) : undefined;
+                          return (
+                            <div key={shareKey} className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-xs text-on-surface-soft">{label}</span>
+                              <div className="w-56 max-w-full">
+                                {!holder ? (
+                                  <p className="text-xs text-on-surface-soft">
+                                    Titular no registrado: registra quién recibe esta participación en Tienda → Administrar tienda → «Reparto — titulares de participación» para poder compensarla.
+                                  </p>
+                                ) : !holderParty || holderParty.balanceCents <= 0 ? (
+                                  <p className="text-xs text-on-surface-soft">Sin deuda por cobrar confirmada del titular {holderLabel(holder)}.</p>
+                                ) : (
+                                  <SelectField
+                                    label="Compensar deuda de"
+                                    value={compensationParty[shareKey] ?? ""}
+                                    onChange={(value) => setCompensationParty((current) => ({ ...current, [shareKey]: value }))}
+                                    options={[
+                                      { value: "", label: "Sin compensación" },
+                                      { value: holderParty.counterpartyId, label: `${holderLabel(holderParty.counterpartyId)} · debe ${money(holderParty.balanceCents)}` },
+                                    ]}
+                                  />
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {compensated && compensated.totalCompensatedCents > 0 && (
+                      <div className="space-y-1 rounded-md border border-rule/60 p-2 text-xs">
+                        <p className="font-semibold text-ink">Desglose con compensación</p>
+                        {(["ferCents", "oliviaCents", "investorCents"] as const).map((shareKey) => {
+                          const share = compensated.shares[shareKey];
+                          if (share.compensatedCents === 0 && share.eligibleDebtCents === 0) return null;
+                          const label = shareKey === "ferCents" ? "Fer" : shareKey === "oliviaCents" ? "Fondo Olivia" : "Inversionista";
+                          return (
+                            <p key={shareKey} className="text-on-surface-soft">
+                              {label}: bruto {money(share.grossCents)} − compensado {money(share.compensatedCents)} = neto a transferir {money(share.netTransferCents)} · saldo por cobrar restante {money(share.receivableRemainingCents)}
+                            </p>
+                          );
+                        })}
+                        <p className="font-semibold text-ink">
+                          Total compensado {money(compensated.totalCompensatedCents)} · total neto a transferir {money(compensated.totalNetTransferCents)}
+                        </p>
+                        <p className="text-on-surface-soft">
+                          La compensación no registra depósito ni cambia la utilidad; queda como evento auditable vinculado a esta autorización.
+                        </p>
+                      </div>
+                    )}
+                    <div className="max-w-md">
+                      <CheckboxField
+                        label="Provisionar el pago trimestral del inversionista"
+                        caption="Cuenta la reserva nueva al validar la capacidad de esta autorización."
+                        checked={provisionQuarterly}
+                        onChange={setProvisionQuarterly}
+                      />
+                    </div>
+                    {effective && (
+                      <p className={effective.status === "ok" ? "text-xs text-on-surface-soft" : "text-xs text-danger"} role={effective.status === "ok" ? undefined : "alert"}>
+                        Capacidad: salidas y reservas nuevas {money(effective.requiredCents)} de fondos utilizables {money(effective.availableCents)}
+                        {effective.status !== "ok" && " — bloqueado."}
+                      </p>
+                    )}
+                    {compensated?.blockers.map((blocker) => (
+                      <p key={blocker} role="alert" className="text-xs text-danger">{blocker}</p>
+                    ))}
+                  </div>
+                )}
                 {excessOverSuggested > 0 && (
                   <p role="alert" className="mt-2 text-sm text-warning">
                     Supera el efectivo libre sugerido por {money(excessOverSuggested)} (sugerido: {money(suggestedMax ?? 0)} tras obligaciones
