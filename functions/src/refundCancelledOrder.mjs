@@ -148,6 +148,9 @@ export const refundCancelledOrder = onCall(
     if (claimsPlatformAdmin && req.auth?.token?.email_verified !== true) {
       throw new HttpsError("permission-denied", "Verifica el correo de la plataforma.");
     }
+    if (req.data?.action === "releaseReservation") {
+      return releaseReservation(req.data, uid, isPlatformAdmin(req.auth));
+    }
     const input = validateRequest(req.data);
     const platformAdmin = isPlatformAdmin(req.auth);
     const db = getFirestore();
@@ -173,6 +176,14 @@ export const refundCancelledOrder = onCall(
       if ((order.orderStatus ?? order.status ?? "") !== "cancelled") {
         throw new HttpsError("failed-precondition", "Este pedido ya no está cancelado. Vuelve a abrir los cobros antes de registrar la devolución.");
       }
+      // #791: defense in depth — a converted order's money lives at its point
+      // of sale; the sister incident callables already reject this shape.
+      if (typeof order.convertedToPointId === "string" && order.convertedToPointId) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Este pedido se convirtió en surtido de un punto de venta; su mercancía se administra en Puntos de venta.",
+        );
+      }
 
       if (paymentSnap.exists) {
         const saved = paymentSnap.data();
@@ -189,13 +200,6 @@ export const refundCancelledOrder = onCall(
           });
         }
         return { paymentId: input.paymentId, alreadyRegistered: true };
-      }
-
-      if (typeof order.convertedToPointId === "string" && order.convertedToPointId.length > 0) {
-        throw new HttpsError(
-          "failed-precondition",
-          "Este pedido ya se convirtió en surtido de punto. No se puede registrar una devolución nueva desde el pedido cancelado.",
-        );
       }
 
       const receivedCents = order.paymentsReceivedCents;
@@ -251,3 +255,91 @@ export const refundCancelledOrder = onCall(
     });
   },
 );
+
+// Separate, explicit intent on the existing authenticated cancellation endpoint.
+// Never inferred from a refund. The order is the single-use idempotency key.
+async function releaseReservation(data, uid, admin) {
+  const { storeId, orderId, revision, confirmed } = data;
+  const validId = id => typeof id === "string" && !!id && !id.includes("/");
+  function check(ok) {
+    if (!ok) throw new HttpsError("failed-precondition", "No se pudo verificar la reserva. Actualiza el pedido y revisa cobros, entregas y existencias.");
+  }
+  check(validId(storeId) && validId(orderId) && Array.isArray(confirmed) && confirmed.length > 0 && confirmed.length <= 100);
+  const db = getFirestore();
+  const ref = db.collection("orders").doc(orderId);
+  return db.runTransaction(async tx => {
+    if (!admin && (await tx.get(db.collection("adminStores").doc(storeId))).get("ownerUid") !== uid) {
+      throw new HttpsError("permission-denied", "Solo la dueña puede liberar la reserva.");
+    }
+    const order = (await tx.get(ref)).data();
+    check(order?.storeId === storeId && order.orderStatus === "cancelled" && !order.convertedToPointId);
+    if (order.reservationRelease) return order.reservationRelease;
+    check(typeof order.installmentsReservedAt === "string" && order.installmentsReservedAt
+      && Number.isSafeInteger(revision) && revision > 0 && revision === order.revision
+      && Number.isSafeInteger(revision + 1) && order.paymentsReceivedCents === 0
+      && (order.deposit === 0 || order.inheritedDepositMaterialized === true)
+      && (order.creditAppliedCents ?? 0) === 0 && (order.creditConsumedCents ?? 0) === 0
+      && (order.incidentRefundCommittedCents ?? 0) === 0 && !order.incidents?.length
+      && !order.incidentEvents?.length && Array.isArray(order.items));
+    const paymentId = order.lastPaymentId;
+    check(validId(paymentId));
+    const refund = (await tx.get(ref.collection("payments").doc(paymentId))).data();
+    check(refund?.storeId === storeId && refund.orderId === orderId && refund.kind === "adjustment"
+      && Number.isSafeInteger(refund.amountCents) && refund.amountCents < 0);
+
+    const pending = new Map();
+    function add(line, sign) {
+      const { productId, variantId, variantSizeId, quantity } = line;
+      check(validId(productId) && (variantId === undefined || validId(variantId))
+        && (variantSizeId === undefined || (variantId && validId(variantSizeId)))
+        && Number.isSafeInteger(quantity) && quantity > 0);
+      const key = JSON.stringify([productId, variantId, variantSizeId]);
+      const count = (pending.get(key) ?? 0) + sign * quantity;
+      check(Number.isSafeInteger(count) && count >= 0);
+      if (count) pending.set(key, count);
+      else pending.delete(key);
+    }
+    for (const item of order.items) add(item, 1);
+    for (const event of order.deliveries ?? []) {
+      check(event.orderId === orderId && event.storeId === storeId && Array.isArray(event.lines));
+      for (const line of event.lines) add(line, -1);
+    }
+    check(confirmed.length === pending.size);
+    const products = new Map();
+    const lines = [];
+    const at = new Date().toISOString();
+    for (const { productId, variantId, variantSizeId, quantity, before } of confirmed) {
+      const key = JSON.stringify([productId, variantId, variantSizeId]);
+      check(pending.has(key) && pending.get(key) === quantity && Number.isSafeInteger(before)
+        && before >= 0 && Number.isSafeInteger(before + quantity));
+      pending.delete(key);
+      if (!products.has(productId)) {
+        const product = (await tx.get(db.collection("products").doc(productId))).data();
+        check(product?.storeId === storeId && product.status !== "archived" && !product.mergedInto);
+        products.set(productId, product);
+      }
+      const product = products.get(productId);
+      let shelf = product;
+      for (const [field, id] of [["variants", variantId], ["sizes", variantSizeId]]) {
+        if (!id) check(!shelf[field]?.length);
+        else {
+          const matches = shelf[field]?.filter(row => row.id === id);
+          check(matches?.length === 1);
+          shelf = matches[0];
+        }
+      }
+      check(shelf.quantityOnHand === before);
+      shelf.quantityOnHand += quantity;
+      shelf.updatedAt = at;
+      lines.push({ productId, ...(variantId && { variantId }), ...(variantSizeId && { variantSizeId }),
+        quantity, before, after: shelf.quantityOnHand });
+    }
+    for (const [id, product] of products) {
+      tx.update(db.collection("products").doc(id), { updatedAt: at, ...(product.variants?.length
+        ? { variants: product.variants } : { quantityOnHand: product.quantityOnHand }) });
+    }
+    const reservationRelease = { by: uid, at, reason: "cancelled_pending_in_store", revision, paymentId, lines };
+    tx.update(ref, { reservationRelease, revision: revision + 1, updatedAt: at });
+    return reservationRelease;
+  });
+}

@@ -303,7 +303,7 @@ export function stripUndefined(value: unknown): unknown {
 
 export function projectAdminStore(store: { id: string } & Record<string, unknown>) {
   const out: Record<string, unknown> = { storeId: store.id };
-  for (const key of ["name", "slug", "type", "ownerUid", "memberUids", "createdAt", "updatedAt", "ownerLedgerCounterpartyIds"] as const) {
+  for (const key of ["name", "slug", "type", "ownerUid", "memberUids", "createdAt", "updatedAt", "ownerLedgerCounterpartyIds", "distributionHolders"] as const) {
     if (store[key] !== undefined) out[key] = store[key];
   }
   // Defaults only when the caller passed membership (a full store object):
@@ -374,6 +374,27 @@ export async function saveEntity(
   // This single chokepoint covers every store write (create, update, invite,
   // remove, transfer) since they all flow through saveEntity("stores", ...).
   if (name === "stores") {
+    // #653 BLQ-1 (devolución Testing 13-dic): the holders map is written as a
+    // PATCH, and Firestore merge does NOT delete absent nested keys — a
+    // cleared holder would survive in stores AND adminStores (the doc the
+    // distribution callable reads) and stay authorized in the server. The UI
+    // sends the FULL desired map, so every stored key absent from the patch
+    // becomes an explicit deleteField() tombstone in both projections.
+    if (Object.prototype.hasOwnProperty.call(clean, "distributionHolders")
+      && clean.distributionHolders && typeof clean.distributionHolders === "object") {
+      const nextHolders = clean.distributionHolders as Record<string, unknown>;
+      const storedDoc = await getDoc(doc(db, "stores", id));
+      if (storedDoc.exists()) {
+        const storedHolders = (storedDoc.data() as Record<string, unknown>).distributionHolders;
+        if (storedHolders && typeof storedHolders === "object") {
+          const merged = { ...(storedHolders as Record<string, unknown>), ...nextHolders };
+          for (const key of Object.keys(merged)) {
+            if (!(key in nextHolders)) merged[key] = deleteField();
+          }
+          clean.distributionHolders = merged;
+        }
+      }
+    }
     const batch = writeBatch(db);
     batch.set(doc(db, "stores", id), clean, { merge: true });
     batch.set(doc(db, "adminStores", id), projectAdminStore({ ...clean, id }), { merge: true });
@@ -669,8 +690,8 @@ export async function loadProfitDistributions(
 export async function authorizeProfitDistribution(
   doc_: AuthorizeProfitDistributionInput
 ): Promise<{ id: string }> {
-  const { storeId, period, closeId, intentId, authorizedAmountCents, split } = doc_;
-  return authorizeProfitDistributionTrusted({ storeId, period, closeId, intentId, authorizedAmountCents, split });
+  const { storeId, period, closeId, intentId, authorizedAmountCents, split, compensations } = doc_;
+  return authorizeProfitDistributionTrusted({ storeId, period, closeId, intentId, authorizedAmountCents, split, compensations });
 }
 
 /** #773: the commercial date cannot move into (or out of) a period with an
@@ -1600,6 +1621,7 @@ export async function saveOrderWithStockTx(
       // A caller can neither erase existing evidence nor invent it on create.
       // Only the canonical doc (or the payment transaction) owns these fields.
       installmentsReservedAt: previous?.installmentsReservedAt,
+      reservationRelease: previous?.reservationRelease,
       lastPaymentId: typeof docData?.lastPaymentId === "string" ? docData.lastPaymentId : undefined,
       paymentsRevision: typeof docData?.paymentsRevision === "number" ? docData.paymentsRevision : undefined,
       paymentsReceivedCents: typeof docData?.paymentsReceivedCents === "number" ? docData.paymentsReceivedCents : undefined,
@@ -4781,8 +4803,17 @@ export async function consumeSupplyTx(params: {
     if (!expense.supply) throw new Error("Este gasto no es un suministro.");
     if ((expense.supply.consumptions ?? []).some((existing) => existing.id === consumption.id)) return; // idempotent
     const { supplyAvailableQuantity, supplyChargeCents } = await import("../../lib/expenses");
+    const { supplyEstimateCents } = await import("../../lib/packaging");
     if (consumption.quantity <= 0 || !Number.isSafeInteger(consumption.quantity)) {
       throw new Error("La cantidad a consumir debe ser mayor que cero.");
+    }
+    // #840 N1 (devolución Testing 13-dic): the lot's charge-relevant cost must
+    // be verifiable BEFORE any write — a negative/non-finite amount or an
+    // unreadable quantityInitial would otherwise charge Math.max(0, …) = $0.00
+    // for real merchandise («unknown is never zero», «nothing incomplete
+    // enables an authorization»). supplyEstimateCents is the shared guard.
+    if (supplyEstimateCents(expense) == null) {
+      throw new Error("El costo del lote no es verificable — revisa el gasto antes de consumir.");
     }
     if (supplyAvailableQuantity(expense) < consumption.quantity) {
       throw new Error(`Solo quedan ${supplyAvailableQuantity(expense)} disponibles de este suministro.`);
@@ -4798,6 +4829,14 @@ export async function consumeSupplyTx(params: {
       if ((orderData.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
       // #563: a converted order is history — this transaction is closed for it.
       assertOrderNotConverted(orderData);
+      // #840 B4/N2 (devolución Testing 13-dic): only a sale-committed order
+      // admits a physical consumption — the in-tx re-check covers races and
+      // the legacy `status` field (asked/quoted/delivered/cancelled inherit).
+      const { effectiveOrderStatus } = await import("../../lib/orders");
+      const orderStatus = effectiveOrderStatus(orderData);
+      if (orderStatus !== "confirmed" && orderStatus !== "preparing" && orderStatus !== "ready") {
+        throw new Error("Solo un pedido confirmado admite consumo de empaques.");
+      }
     }
     const updatedAt = consumption.at;
     const nextSupply = {
