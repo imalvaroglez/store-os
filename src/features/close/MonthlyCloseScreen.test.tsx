@@ -34,7 +34,7 @@ const mocks = vi.hoisted(() => ({
   loadStoreProfitDistributions: vi.fn(async () => [] as unknown),
   saveCloseReconciliation: vi.fn(async (doc_: unknown) => doc_),
   // #866 QA: inert by default — cases replace it to capture the callback.
-  watchCloseEvidence: vi.fn(() => () => {}) as typeof import("../../app/firebase/firestoreData").watchCloseEvidence,
+  watchCloseEvidence: vi.fn((_storeId: string, _period: string, _onExternalChange: () => void) => () => {}),
   authorizeMonthlyClose: vi.fn(),
 }));
 vi.mock("../../app/StoreProvider", () => ({ useStore: () => ({ state: mocks.state, activeStore: mocks.activeStore, stateStatus: "ready", draftOwnerId: mocks.draftOwnerId ?? "u_owner" }) }));
