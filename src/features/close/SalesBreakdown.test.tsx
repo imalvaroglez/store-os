@@ -69,7 +69,7 @@ describe("sales breakdown", () => {
     fireEvent.change(screen.getByLabelText(/Buscar por folio/), { target: { value: "sofía" } });
     expect(screen.queryByRole("region", { name: "Karina Vargas" })).toBeNull();
     expect(screen.getByRole("region", { name: "Sofía Zamora" })).toBeInTheDocument();
-    expect(screen.getByText("Suma de los resultados").parentElement!.textContent).toContain("$835.00");
+    expect(screen.getByText("Subtotal filtrado").parentElement!.textContent).toContain("$835.00");
     expect(screen.getByText("Suma del detalle").parentElement!.textContent).toContain("$4,130.00");
     expect(screen.getByText(/2 de 6 ventas mostradas/)).toBeInTheDocument();
     // Subtotals under a search describe only what is on screen.
@@ -77,11 +77,11 @@ describe("sales breakdown", () => {
     expect(screen.queryByText(/cuadra con la cifra del panel/)).toBeNull();
     fireEvent.change(screen.getByLabelText(/Buscar por folio/), { target: { value: "#111111" } });
     expect(screen.getByText("#111111")).toBeInTheDocument();
-    expect(screen.getByText("Suma de los resultados").parentElement!.textContent).toContain("$2,305.00");
+    expect(screen.getByText("Subtotal filtrado").parentElement!.textContent).toContain("$2,305.00");
     expect(within(region("Karina Vargas")).getByRole("heading", { name: /Karina Vargas · 1 pedido/ })).toBeInTheDocument();
     expect(within(region("Karina Vargas")).getByText("$2,305.00", { selector: "span.font-semibold" })).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/Buscar por folio/), { target: { value: "zzz-ajeno" } });
     expect(screen.getByText("Sin ventas con esos criterios.")).toBeInTheDocument();
-    expect(screen.getByText("Suma de los resultados").parentElement!.textContent).toContain("$0.00");
+    expect(screen.getByText("Subtotal filtrado").parentElement!.textContent).toContain("$0.00");
   });
 });

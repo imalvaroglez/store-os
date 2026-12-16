@@ -1,0 +1,244 @@
+import { useMemo, useState } from "react";
+import { Button, Sheet, TextField } from "../../design-system";
+import { navigate } from "../../lib/router";
+import { setReturnOrigin } from "../../lib/returnOrigin";
+import { formatDate } from "../../lib/dates";
+import { formatMoneyExact } from "../../lib/money";
+import { readableReference } from "./SalesBreakdown";
+
+/** #864: one traceable row of ANY figure's drilldown — the same shape the
+ * close engine already produces for sales, costs, expenses and collections. */
+export type BreakdownRow = {
+  date: string;
+  reference: string;
+  concept: string;
+  amountCents: number;
+  orderId?: string;
+  customerName?: string;
+  productName?: string;
+  kind?: string;
+  /** Secondary progressive detail (defaults to concept + clienta). */
+  detail?: string;
+};
+
+/** A row's secondary line — what the evidence holds, never an invented day. */
+function rowDetail(row: BreakdownRow): string {
+  if (row.detail) return row.detail;
+  return row.customerName ? `${row.concept} · ${row.customerName}` : row.concept;
+}
+
+/** The date at the precision the evidence holds: a YYYY-MM adjustment reads
+ * as its month, never as an invented day. */
+const MONTH_ONLY = /^\d{4}-(0[1-9]|1[0-2])$/;
+const MONTH_NAMES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+function rowDate(date: string): string {
+  if (MONTH_ONLY.test(date)) {
+    const [year, month] = date.split("-").map(Number);
+    return `${MONTH_NAMES[month - 1]} de ${year}`;
+  }
+  return formatDate(date);
+}
+
+const money = (cents: number) => (cents < 0 ? `−${formatMoneyExact(-cents / 100)}` : formatMoneyExact(cents / 100));
+
+const KIND_LABELS: Record<string, string> = { sale: "Ventas", cost: "Costos", expense: "Gastos", collection: "Cobros" };
+
+export type BreakdownFooterStats = {
+  rows: number;
+  shown: number;
+  excluded: number;
+};
+
+export type BreakdownListProps = {
+  rows: BreakdownRow[];
+  /** Group by clienta/corte or kind when it adds value; flat otherwise. */
+  groupBy?: "none" | "customer" | "kind";
+  /** #456 r2: composite sheets (ganancia/resultado) offer a kind filter. */
+  kindFilter?: boolean;
+  /** Money that STAYS OUT of the total, each with its explicit cause. */
+  excluded?: Array<{ reference: string; amountCents: number; cause: string }>;
+  rowNoun?: string;
+  rowNounPlural?: string;
+  /** The row action's visible text — «Ver» everywhere by default. */
+  verText?: string;
+  /** The row action's accessible label; defaults to `${verText} ${reference}`. */
+  verLabel?: (row: BreakdownRow) => string;
+  /** Overrides the default navigate (p. ej. to conserve the return origin). */
+  onVer?: (row: BreakdownRow) => void;
+  /** Names each group when grouping adds value (p. ej. cortes → Puntos de venta). */
+  groupName?: (row: BreakdownRow) => string;
+  /** Stable, comprehensible group order (largest subtotal first by default). */
+  sortGroups?: (a: { name: string; totalCents: number }, b: { name: string; totalCents: number }) => number;
+  /** Each group's count caption (p. ej. «2 pedidos»). */
+  groupCount?: (rows: BreakdownRow[]) => string;
+  /** The unfiltered footer summary; defaults to the shared wording. */
+  footerSummary?: (stats: BreakdownFooterStats) => string;
+  /** The filtered-count wording; «mostrados» by default, «mostradas» for ventas. */
+  shownWord?: string;
+  /** Accessible name of the scrollable list region. */
+  listLabel?: string;
+  /** Rows whose detail line already carries the date (p. ej. ventas liquidadas). */
+  hideDate?: (row: BreakdownRow) => boolean;
+  /** The lead line under a title the caller already owns. */
+  subtitle?: string;
+};
+
+/** #864: the ONE drilldown pattern for every financial figure of the close —
+ * semantic title, period, shared search, pertinent filters, grouped or flat
+ * traceable rows, and a stable footer whose filtered subtotal is always shown
+ * NEXT TO the figure's original total. Pure presentation: it never recomputes
+ * a figure, and an empty/error state is never a $0. */
+export function BreakdownList({
+  rows, groupBy = "none", kindFilter = false,
+  excluded, rowNoun = "movimiento", rowNounPlural = "movimientos",
+  verText = "Ver", verLabel, onVer, groupName, sortGroups, groupCount, footerSummary, shownWord = "mostrados", listLabel, subtitle, hideDate,
+}: BreakdownListProps) {
+  const [query, setQuery] = useState("");
+  const [visible, setVisible] = useState(50);
+  const [kind, setKind] = useState<string>("todos");
+
+  const matches = (row: BreakdownRow) => {
+    if (kindFilter && kind !== "todos" && row.kind !== kind) return false;
+    if (!query.trim()) return true;
+    const needle = query.trim().toLowerCase();
+    return `${readableReference(row.reference, row.date)} ${row.concept} ${row.customerName ?? ""} ${row.productName ?? ""} ${row.date}`.toLowerCase().includes(needle);
+  };
+  const filtered = rows.filter(matches);
+  const totalCents = rows.reduce((total, row) => total + row.amountCents, 0);
+  const shownCents = filtered.reduce((total, row) => total + row.amountCents, 0);
+
+  const groups = useMemo(() => {
+    if (groupBy === "none") return [{ key: "all", name: "", rows: filtered, totalCents: shownCents }];
+    const byGroup = new Map<string, BreakdownRow[]>();
+    for (const row of filtered) {
+      const name = groupBy === "kind"
+        ? KIND_LABELS[row.kind ?? ""] ?? "Otros"
+        : groupName ? groupName(row) : row.customerName || "Sin clienta";
+      byGroup.set(name, [...(byGroup.get(name) ?? []), row]);
+    }
+    return [...byGroup]
+      .map(([name, list]) => ({
+        key: name, name, rows: list,
+        totalCents: list.reduce((total, row) => total + row.amountCents, 0),
+      }))
+      .sort(sortGroups ?? ((a, b) => b.totalCents - a.totalCents || a.name.localeCompare(b.name)));
+  }, [filtered, groupBy, groupName, sortGroups, shownCents]);
+
+  const searching = !!query.trim() || (kindFilter && kind !== "todos");
+  const stats: BreakdownFooterStats = { rows: rows.length, shown: filtered.length, excluded: excluded?.length ?? 0 };
+  const defaultVer = (row: BreakdownRow) => {
+    setReturnOrigin(row.orderId!, "/productos/cierre");
+    navigate(`/pedidos/${encodeURIComponent(row.orderId!)}/ver`);
+  };
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {subtitle && <p className="text-xs text-on-surface-soft shrink-0">{subtitle}</p>}
+      <div className="mt-3 grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2 shrink-0">
+        <TextField label="Buscar por folio, clienta o concepto" value={query} onChange={(event) => setQuery(event.target.value)} />
+        {kindFilter && (
+          <div className="flex items-end gap-1">
+            {["todos", "sale", "cost", "expense"].map((option) => (
+              <Button key={option} size="sm" variant={kind === option ? "secondary" : "ghost"} aria-pressed={kind === option} onClick={() => setKind(option)}>
+                {option === "todos" ? "Todo" : KIND_LABELS[option]}
+              </Button>
+            ))}
+          </div>
+        )}
+      </div>
+      <div role="region" aria-label={listLabel ?? "Movimientos"} tabIndex={0} className="mt-3 min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <div className={groupBy === "customer" ? "md:columns-2 md:gap-8 [overflow-wrap:anywhere]" : undefined}>
+          {groups.map((group) => (
+            <section key={group.key} aria-label={group.name || undefined} className={group.name ? "mb-4 break-inside-avoid" : "mb-3"}>
+              {group.name && (
+                <div className="flex items-baseline justify-between gap-3 min-h-10 border-b border-rule/70">
+                  <h3 className="text-sm font-semibold text-on-surface">
+                    {group.name}{" "}{groupCount ? <span className="font-normal text-on-surface-soft">· {groupCount(group.rows)}</span> : null}
+                  </h3>
+                  <span className="tnum text-sm font-semibold text-ink shrink-0">{money(group.totalCents)}</span>
+                </div>
+              )}
+              {group.rows.slice(0, groupBy === "none" ? visible : group.rows.length).map((row, index) => (
+                <div key={`${row.reference}-${row.date}-${index}`} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 min-h-10 py-1 border-b border-rule/60">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-ink">{readableReference(row.reference, row.date)}</p>
+                    <p className="text-xs text-on-surface-soft">{hideDate?.(row) ? null : <><span className="tnum">{rowDate(row.date)}</span>{" · "}</>}{rowDetail(row)}</p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0 ml-auto">
+                    {/* Signed tabular amount — a $0 row stays visible evidence. */}
+                    <span className="tnum text-sm text-ink">{money(row.amountCents)}</span>
+                    {row.orderId && (
+                      <Button size="sm" variant="ghost" className="px-2! py-0! min-h-0! text-xs!"
+                        aria-label={verLabel ? verLabel(row) : `Ver pedido ${row.reference}`}
+                        onClick={() => (onVer ? onVer(row) : defaultVer(row))}>
+                        {verText}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </section>
+          ))}
+          {groupBy === "none" && filtered.length > visible && (
+            <Button size="sm" variant="ghost" className="w-full" onClick={() => setVisible((v) => v + 100)}>
+              Mostrar más ({filtered.length - visible} restantes)
+            </Button>
+          )}
+          {filtered.length === 0 && (
+            <p className="text-sm text-on-surface-soft py-3">Sin {rowNounPlural} con esos criterios.</p>
+          )}
+        </div>
+      </div>
+      {/* Stable footer: the filtered subtotal is always shown NEXT TO the
+          figure's original total — never a replacement for it. */}
+      <div className="mt-2 pt-3 border-t border-rule shrink-0">
+        {searching && (
+          <div aria-live="polite" className="flex justify-between text-sm">
+            <span>Subtotal filtrado</span>
+            <span className="tnum">{money(shownCents)}</span>
+          </div>
+        )}
+        <div className="flex items-baseline justify-between gap-3 text-sm font-semibold">
+          <span>Suma del detalle</span>
+          <span className="tnum text-ink">{money(totalCents)}</span>
+        </div>
+        <p className="text-xs text-on-surface-soft mt-1">
+          {searching
+            ? `${filtered.length} de ${rows.length} ${rowNounPlural} ${shownWord} — limpia la búsqueda para ver el total del periodo.`
+            : footerSummary
+              ? footerSummary(stats)
+              : `${rows.length} ${rows.length === 1 ? rowNoun : rowNounPlural} incluidos`
+                + (excluded && excluded.length > 0 ? ` · ${excluded.length} por verificar` : "")
+                + " — cuadra con la cifra del panel."}
+        </p>
+        {excluded && excluded.length > 0 && (
+          <div className="mt-2">
+            <p className="text-xs font-semibold text-on-surface">Fuera del total</p>
+            {excluded.map((entry, index) => (
+              <p key={index} className="text-xs text-on-surface-soft">
+                {readableReference(entry.reference)} · {money(entry.amountCents)} — {entry.cause}
+              </p>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** #864: the same pattern inside its own Sheet — title, concept and period
+ * lead every figure's drilldown identically. */
+export function BreakdownSheet({
+  open, onClose, title, concept, period, ...list
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  concept: string;
+  period: string;
+} & BreakdownListProps) {
+  return (
+    <Sheet open={open} onClose={onClose} title={title} className="flex flex-col overflow-hidden!" contentClassName="flex min-h-0 flex-col w-full max-w-2xl">
+      <BreakdownList subtitle={`${concept} · ${period} · hora Centro de México`} {...list} />
+    </Sheet>
+  );
+}

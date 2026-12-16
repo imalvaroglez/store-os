@@ -1,5 +1,20 @@
 [
   {
+    "version": "1.38.0",
+    "date": "2026.12.16",
+    "title": "Deuda de tickets visible y cierre más claro y navegable",
+    "notes": [
+      "En Compras, los tickets y gastos sueltos que quedaron sin forma de pago se ven en una tarjeta de pendientes con su total exacto; al clasificarlos se actualiza el mismo registro, sin duplicar compras.",
+      "El gasto distingue su fecha económica del día en que lo capturaste.",
+      "El desglose de cada cifra del cierre —ventas, costo, margen, gastos y resultado— sigue un mismo patrón: buscador y filtros, con el subtotal filtrado siempre junto al total original.",
+      "El cierre mensual quedó más compacto: una sola frase de estado en el resumen, ayuda disponible cuando la pides, y el orden fijo de resultado, cobros y pendientes.",
+      "Cambiar entre meses del cierre es inmediato con periodos ya consultados: la app no recarga fuentes que no cambiaron.",
+      "El simulador de reparto parte de un periodo ya calculado; las compensaciones quedan como un escenario aparte.",
+      "La tarjeta «¿Cómo llegamos a este resultado?» muestra la cascada ventas → costo → margen → gastos → resultado, con importes firmados y subtotales.",
+      "Mantenimiento interno del sistema; sin cambios en tu operación diaria."
+    ]
+  },
+  {
     "version": "1.37.0",
     "date": "2026.12.15",
     "title": "Cierre con causas, preparación con costos y repartos compensados",

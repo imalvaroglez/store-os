@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Badge, Button, Card, Screen, ScreenHeader, Sheet, TextField } from "../../design-system";
+import { Badge, Button, Card, HelpTip, Screen, ScreenHeader, Sheet, TextField } from "../../design-system";
 import { navigate } from "../../lib/router";
 import {
   adoptCostBase,
@@ -14,6 +14,7 @@ import {
   loadStoreProfitDistributions,
   loadLatestClose,
   loadOrderPaymentsDocs,
+  watchCloseEvidence,
   confirmUndatedPaymentDate,
   saveCloseReconciliation,
 } from "../../app/firebase/firestoreData";
@@ -36,7 +37,11 @@ import { useStore } from "../../app/StoreProvider";
 import { formatMoneyExact, moneyToCents } from "../../lib/money";
 import { setReturnOrigin } from "../../lib/returnOrigin";
 import { signedAmountCents } from "../orders/payments";
-import { readableReference, SalesBreakdown } from "./SalesBreakdown";
+import { SalesBreakdown } from "./SalesBreakdown";
+// #864: the ONE drilldown pattern for every figure of the close.
+import { BreakdownSheet } from "./BreakdownSheet";
+// #869: the compact waterfall of the SAME formula figures.
+import { ResultWaterfall, waterfallSteps } from "./ResultWaterfall";
 import { orderFolioLabel } from "../../lib/orders";
 
 const hasSubCentFraction = (text: string): boolean => {
@@ -123,107 +128,6 @@ function FormulaRow({
     >
       {body}
     </Button>
-  );
-}
-
-/** #456: one figure's drilldown — “¿De dónde salen estos $X?” with the
- * traceable rows, search, progressive load and exact reconciliation. */
-function FigureDetailSheet({
-  open, onClose, title, concept, rows, period, excluded, kindFilter = false,
-}: {
-  open: boolean;
-  onClose: () => void;
-  title: string;
-  concept: string;
-  rows: Array<{ date: string; reference: string; concept: string; amountCents: number; orderId?: string; customerName?: string; kind?: string }>;
-  period: string;
-  excluded?: Array<{ reference: string; amountCents: number; cause: string }>;
-  /** #456 r2: composite sheets (ganancia/resultado) offer a kind filter. */
-  kindFilter?: boolean;
-}) {
-  const [query, setQuery] = useState("");
-  const [visible, setVisible] = useState(50);
-  const [kind, setKind] = useState<string>("todos");
-  useEffect(() => { setQuery(""); setVisible(50); setKind("todos"); }, [open]);
-  const filtered = rows.filter((row) => {
-    if (kindFilter && kind !== "todos" && row.kind !== kind) return false;
-    if (!query.trim()) return true;
-    const needle = query.trim().toLowerCase();
-    return `${readableReference(row.reference, row.date)} ${row.concept} ${row.customerName ?? ""}`.toLowerCase().includes(needle);
-  });
-  const sum = rows.reduce((total, row) => total + row.amountCents, 0);
-  return (
-    <Sheet open={open} onClose={onClose} title={title} className="flex flex-col overflow-hidden!" contentClassName="flex min-h-0 flex-col w-full">
-      <p className="text-xs text-on-surface-soft">{concept} · {period} · hora Centro de México</p>
-      <div className="mt-3 grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2">
-        <TextField label="Buscar por folio, clienta o concepto" value={query} onChange={(event) => setQuery(event.target.value)} />
-        {kindFilter && (
-          <div className="flex flex-wrap items-end gap-1">
-            {["todos", "sale", "cost", "expense"].map((option) => (
-              <Button key={option} size="sm" variant={kind === option ? "secondary" : "ghost"} onClick={() => setKind(option)}>
-                {option === "todos" ? "Todo" : option === "sale" ? "Ventas" : option === "cost" ? "Costos" : "Gastos"}
-              </Button>
-            ))}
-          </div>
-        )}
-      </div>
-      <div role="region" aria-label="Movimientos" tabIndex={0} className="mt-3 min-h-0 space-y-2 overflow-y-auto overscroll-contain">
-        {filtered.length === 0 && <p className="text-sm">Sin movimientos para esta búsqueda.</p>}
-        {filtered.slice(0, visible).map((row, index) => (
-          <div key={`${row.reference}-${row.date}-${index}`} className="flex items-baseline justify-between gap-3 text-sm border-b border-rule/60 pb-1">
-            <div className="min-w-0 [overflow-wrap:anywhere]">
-              <span className="tnum text-xs text-on-surface-soft">{row.date}</span>{" "}
-              <span className="text-ink">{readableReference(row.reference, row.date)}</span>
-              {row.customerName && <span className="text-on-surface-soft"> · {row.customerName}</span>}
-              <span className="text-on-surface-soft"> · {row.concept}</span>
-            </div>
-            <div className="flex items-baseline gap-2 shrink-0">
-              <span className="tnum">{signedMoney(row.amountCents)}</span>
-              {row.orderId && (
-                <Button size="sm" variant="ghost" aria-label={`Ver pedido ${row.reference}`} onClick={() => {
-                  setReturnOrigin(row.orderId!, "/productos/cierre");
-                  navigate(`/pedidos/${encodeURIComponent(row.orderId!)}/ver`);
-                }}>
-                  Ver
-                </Button>
-              )}
-            </div>
-          </div>
-        ))}
-        {filtered.length > visible && (
-          <Button size="sm" variant="ghost" className="w-full" onClick={() => setVisible((v) => v + 100)}>
-            Mostrar más ({filtered.length - visible} restantes)
-          </Button>
-        )}
-        {excluded && excluded.length > 0 && (
-          <div className="mt-2">
-            <p className="text-xs font-semibold text-on-surface">Fuera del total</p>
-            {excluded.map((entry, index) => (
-              <p key={index} className="text-xs text-on-surface-soft">
-                {readableReference(entry.reference)} · {signedMoney(entry.amountCents)} — {entry.cause}
-              </p>
-            ))}
-          </div>
-        )}
-      </div>
-      <div className="mt-4 pt-3 border-t border-rule">
-        <div className="flex items-baseline justify-between text-sm font-semibold">
-          <span>Suma del detalle</span>
-          <span className="tnum">{signedMoney(sum)}</span>
-        </div>
-        {(query.trim() || kind !== "todos") && (
-          <div aria-live="polite" className="flex justify-between text-sm">
-            <span>Subtotal filtrado</span>
-            <span className="tnum">{signedMoney(filtered.reduce((total, row) => total + row.amountCents, 0))}</span>
-          </div>
-        )}
-        <p className="text-xs text-on-surface-soft mt-1">
-          {rows.length} {rows.length === 1 ? "movimiento incluido" : "movimientos incluidos"}
-          {excluded && excluded.length > 0 ? ` · ${excluded.length} por verificar` : ""} — cuadra con la cifra del panel.
-        </p>
-
-      </div>
-    </Sheet>
   );
 }
 
@@ -483,15 +387,65 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     activeStoreId, periodKey, stateStatus, retry, liveSources,
   ]);
   const [loaded, setLoaded] = useState<{ request: typeof request; sources: CloseSourceReads }>();
-  const sources = loaded?.request === request ? loaded.sources : undefined;
+  // #866: revisit an already-loaded, still-valid period without a redundant
+  // second query round. Session-scoped, in-component cache (nothing persists,
+  // nothing crosses stores) keyed by the SAME request identity that already
+  // invalidates on any source change (storeId · period · live sources · retry).
+  // In-flight promises are deduplicated, so A→B→A races resolve per key.
+  const closeCache = useRef(new Map<string, { reads?: CloseSourceReads; promise?: Promise<CloseSourceReads> }>());
+  const requestKey = JSON.stringify(request);
+  const sources = loaded?.request === request
+    ? loaded.sources
+    : closeCache.current.get(requestKey)?.reads;
   useEffect(() => {
     if (!request.activeStoreId || request.stateStatus !== "ready") return;
     let alive = true;
-    void loadCloseSources(request.activeStoreId, request.periodKey).then((reads) => {
+    let entry = closeCache.current.get(requestKey);
+    if (!entry) {
+      entry = {};
+      // loadCloseSources settles (allSettled) — failures stay per-key states.
+      const pending = entry;
+      pending.promise = loadCloseSources(request.activeStoreId, request.periodKey).then((reads) => {
+        pending.reads = reads;
+        return reads;
+      });
+      closeCache.current.set(requestKey, pending);
+      // Bound the cache to the most recent periods; insertion order evicts.
+      while (closeCache.current.size > 6) closeCache.current.delete(closeCache.current.keys().next().value as string);
+    }
+    if (entry.reads) {
+      setLoaded({ request, sources: entry.reads });
+      return () => { alive = false; };
+    }
+    void entry.promise!.then((reads) => {
       if (alive) setLoaded({ request, sources: reads });
     });
     return () => { alive = false; };
-  }, [request]);
+  }, [request, requestKey]);
+  // #866 QA: a saved reconciliation must travel INTO the cache entry and the
+  // loaded sources — otherwise revisiting the period (A→B→A) serves the
+  // pre-save read and the just-saved cotejo renders empty / «Cotejo
+  // pendiente» again.
+  const recordSavedReconciliation = (saved: CloseReconciliationDoc) => {
+    const showingThisPeriod = loaded?.request === request;
+    const reads = showingThisPeriod ? loaded.sources : closeCache.current.get(requestKey)?.reads;
+    if (!reads) return;
+    const next: CloseSourceReads = { ...reads, reconciliation: { status: "fulfilled", value: saved } };
+    const entry = closeCache.current.get(requestKey);
+    if (entry) entry.reads = next;
+    if (showingThisPeriod) setLoaded({ request, sources: next });
+  };
+  // #866 QA: EXTERNAL writes (another session sealing this period or saving
+  // its reconciliation) invalidate the session cache while the screen stays
+  // mounted — a sealed period must stop rendering as a preliminary estimate.
+  // Bounded listeners (one doc + one per-period query), unsubscribed on
+  // store/period change or unmount; our own acknowledged saves may cost one
+  // redundant server-directed reload, never a stale figure.
+  useEffect(() => {
+    if (!request.activeStoreId || request.stateStatus !== "ready") return;
+    return watchCloseEvidence(request.activeStoreId, request.periodKey, () =>
+      setRetry((attempt) => attempt + 1));
+  }, [request.activeStoreId, request.stateStatus, request.periodKey]);
   const financial = resultOf(sources?.financial);
   const storeOrders = financial?.orders ?? [];
   const existingClose = resultOf(sources?.existing);
@@ -580,6 +534,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       settlementEvidence: resultOf(reads?.settlement),
       paymentsByOrder: resultOf(reads?.payments) ?? {},
       expenses: core?.expenses ?? [], customers: state.customers ?? [],
+      purchases: core?.purchases,
       pointOperations: core?.pointOperations, points: core?.points, products: core?.products,
       adoptedCostBases: (resultOf(reads?.bases) ?? []).map((base) => ({ ...base, variantId: base.variantId ?? undefined })),
     });
@@ -749,6 +704,20 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       explanation: `Quedaron fuera del cálculo; revisa Gastos antes de cerrar.${expenseIds.length ? ` Registro${expenseIds.length === 1 ? "" : "s"}: ${expenseIds.map((id) => `#${id.slice(0, 6).toUpperCase()}`).join(", ")}.` : ""}`,
       actionLabel: "Abrir Gastos",
       onOpen: () => navigate("/productos/gastos"),
+    });
+  }
+
+  // #655: purchase tickets without a payment method are INFORMATIONAL for the
+  // close — the outlay is real regardless of method; only its classification
+  // (card debt / own money / third party) is pending. It never blocks the
+  // official close nor invents a figure.
+  if (c.purchaseTicketsWithoutMethod.length > 0) {
+    pendings.push({
+      count: c.purchaseTicketsWithoutMethod.length,
+      label: c.purchaseTicketsWithoutMethod.length === 1 ? "ticket de compra pendiente de forma de pago" : "tickets de compra pendientes de forma de pago",
+      explanation: "El desembolso es real; falta clasificar cómo se pagó (tarjeta, cuenta, efectivo o adelanto) para la posición financiera.",
+      actionLabel: "Abrir Compras",
+      onOpen: () => navigate("/productos/compras"),
     });
   }
 
@@ -968,6 +937,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         updatedAt: savedAt,
       });
       setReconciliation(saved);
+      recordSavedReconciliation(saved);
 
       setReconLoadedId(request);
       setDueDateChangeReason("");
@@ -1010,6 +980,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         updatedAt: retiredAt,
       });
       setReconciliation(saved);
+      recordSavedReconciliation(saved);
       setCardStatementText("");
       setSharedCardStatementText("");
       setStatementRetirementOpen(false);
@@ -1142,14 +1113,25 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           <p className={`serif-display tnum text-4xl leading-tight mt-1 ${resultTone === "success" ? "text-success" : resultTone === "danger" ? "text-danger" : "text-ink"}`}>
             {(loading && !sealedCloseResultAvailable) || sealedCloseResultUnavailable ? "—" : signedMoney(displayedResultCents)}
           </p>
+          {/* #865: ONE brief state phrase next to the figure; the policy
+              detail lives in contextual help, never repeated as narrative. */}
           <p className="text-sm text-on-surface-soft mt-2">
             {sealedCloseReadFailed
               ? "No se mostró el resultado porque no se pudo verificar la versión sellada."
               : sealedCloseResultUnavailable
                 ? "No se mostró el resultado porque la versión sellada está incompleta."
               : existingClose
-              ? "Importe de la versión sellada; los cambios posteriores generan una versión nueva."
-              : "Este monto todavía no está autorizado para reparto."}
+              ? "Importe de la versión sellada."
+              : "Este monto todavía no está autorizado para reparto."}{" "}
+            <HelpTip label="Ayuda: cómo leer este resultado">
+              {existingClose
+                ? "Los cambios posteriores a la versión sellada generan una versión nueva (#202); este importe no se edita."
+                : close.settlement
+                  // #865 QA: the base-de-cálculo line above already states the
+                  // settlement rule; the tip adds only what it doesn't say.
+                  ? "Costo y gastos en su fecha efectiva. Cerrar fija una versión; no autoriza reparto."
+                  : "Ventas según la política de reconocimiento de la tienda, cobros en su fecha real y gastos contados una sola vez. Cerrar fija una versión; no autoriza reparto."}
+            </HelpTip>
           </p>
           {!existingClose && !loading && (close.settlement || isCurrentMonth) && <p className="mt-1 text-xs text-on-surface-soft">
             {close.settlement ? "Base de cálculo: ventas reconocidas al liquidar totalmente el pedido y cortes de puntos." : isCurrentMonth ? "Vista preliminar del mes en curso." : null}
@@ -1195,6 +1177,21 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         ) : (
           <Card>
             <h3 className="text-sm font-semibold text-ink">¿Cómo llegamos a este resultado?</h3>
+            {/* #869: ONE compact visualization of the figures below — same
+                snapshot, same values; it complements, never replaces, the
+                traceable rows and drilldowns. */}
+            <div className="mt-2">
+              <ResultWaterfall
+                loading={loading} showAmounts={false}
+                steps={waterfallSteps({
+                  salesCents: close.salesCents,
+                  costCents: close.costCents,
+                  grossMarginCents: close.grossMarginCents,
+                  expensesCents: close.expensesCents,
+                  operatingResultCents: close.operatingResultCents,
+                })}
+              />
+            </div>
             {!loading && close.salesCents === 0 && (
               <p className="text-xs text-on-surface-soft mt-1">{close.settlement
                 ? "Todavía no hay ventas reconocidas por liquidación total en este periodo."
@@ -1388,8 +1385,13 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             {loading ? "—" : paymentsFailed ? "no disponibles" : formatMoneyExact(close.collectionsCents / 100)}
           </p>
           <p className="text-sm text-on-surface-soft mt-2">
-            Incluye pagos registrados en {MONTH_NAMES[month.month - 1]}, aunque correspondan a ventas de otros meses o anticipos.
-            No representa una ganancia adicional.
+            Incluye anticipos y pagos de otros meses: no representa una ganancia adicional.{" "}
+            <HelpTip label="Ayuda: cobros del periodo">
+              Incluye pagos registrados en {MONTH_NAMES[month.month - 1]}, aunque correspondan a ventas de otros meses o anticipos.
+              {close.settlement
+                ? "La venta se reconoce al liquidar totalmente el pedido; el cobro se registra en su fecha real."
+                : "La venta se reconoce según la política de reconocimiento vigente; el cobro se registra en su fecha real."}
+            </HelpTip>
           </p>
           {/* #456: groups reconcile the origin of the money; the sales≠collections
               gap is a DATES difference, never an invented profit or loss. */}
@@ -1404,9 +1406,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                 </div>
               ))}
               <p className="text-xs text-on-surface-soft mt-2">
-                {close.settlement
-                  ? "La venta se reconoce cuando el pedido queda liquidado por completo; el cobro se registra en su fecha real."
-                  : "Ventas y cobros se agrupan por sus fechas efectivas. La diferencia entre ambas cifras no es una ganancia ni un faltante."}
+                Ventas y cobros se agrupan por sus fechas efectivas: la diferencia entre ambas cifras no es una ganancia ni un faltante.
               </p>
             </div>
           )}
@@ -1437,7 +1437,10 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             {canPrepareReconciliation && <Button size="sm" variant="secondary" onClick={() => setReviewing(!reviewing)}>{reviewing ? "Ocultar captura" : "Revisar conciliación"}</Button>}
             {(reviewing || !canPrepareReconciliation) && <section aria-label="Detalle de conciliación" className="mt-3 border-t border-rule pt-3">
             <p className="text-xs text-on-surface-soft mt-0.5">
-              Contrasta lo registrado con lo que observaste en tu estado de cuenta o arqueo, por medio. Una diferencia queda pendiente: no se clasifica sola.
+              Contrasta lo registrado con lo observado, por medio.{" "}
+              <HelpTip label="Ayuda: conciliación de cobros">
+                Compara contra tu estado de cuenta o arqueo. Una diferencia queda pendiente: no se clasifica sola.
+              </HelpTip>
             </p>
             {reconError && <p role="alert" className="text-sm text-danger mt-2">No se pudo cargar la conciliación del periodo.</p>}
             <div className="mt-2 space-y-2">
@@ -1518,7 +1521,10 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
 
                 <p className="pt-2 text-sm font-semibold text-ink">Estado de la tarjeta compartida</p>
                 <p className="text-xs text-on-surface-soft">
-                  Captura el total compartido y la parte identificada como negocio. Lo restante sigue «sin clasificar»: no se considera deuda de la tienda ni gasto personal.
+                  Total compartido y parte de negocio.{" "}
+                  <HelpTip label="Ayuda: estado de la tarjeta compartida">
+                    Lo restante sigue «sin clasificar»: no se considera deuda de la tienda ni gasto personal.
+                  </HelpTip>
                 </p>
                 <div className="max-w-xs">
                   <TextField
@@ -1745,12 +1751,13 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
               {close.estimatedLegacyDeliveries.rows.length === 1
                 ? "1 pedido entregado antes de la evidencia de entregas"
                 : `${close.estimatedLegacyDeliveries.rows.length} pedidos entregados antes de la evidencia de entregas`}
-              {" con fecha prometida en este mes."}
-              {close.settlement
-                ? " El importe superior es una referencia de entrega: no se reconoce como venta ni determina el mes comercial; la venta se reconoce al liquidarse totalmente el pedido."
-                : " El importe superior es una venta estimada, fuera del resultado verificado; la evidencia real determina su tratamiento según la política vigente."}
-              {" Costo estimado: "}
-              {close.estimatedLegacyDeliveries.costCents === null ? "pendiente de costo" : signedMoney(close.estimatedLegacyDeliveries.costCents)}.
+              {" con fecha prometida en este mes · Costo estimado: "}
+              {close.estimatedLegacyDeliveries.costCents === null ? "pendiente de costo" : signedMoney(close.estimatedLegacyDeliveries.costCents)}.{" "}
+              <HelpTip label="Ayuda: pedidos heredados">
+                {close.settlement
+                  ? "El importe es una referencia de entrega: no se reconoce como venta ni determina el mes comercial; la venta se reconoce al liquidarse totalmente el pedido."
+                  : "El importe es una venta estimada, fuera del resultado verificado; la evidencia real determina su tratamiento según la política vigente."}
+              </HelpTip>
             </p>
           </Card>
         )}
@@ -1790,7 +1797,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
 
       {/* #456 drilldowns — the same-task detail for every figure. */}
       <Sheet
-        className="flex flex-col overflow-hidden!" contentClassName="flex min-h-0 flex-col w-full"
+        className="flex flex-col overflow-hidden!" contentClassName="flex min-h-0 flex-col w-full max-w-2xl"
         open={detail === "sales"} onClose={() => setDetail(null)}
         title={`¿De dónde salen estas ${formatMoneyExact(close.salesCents / 100)}?`}
       >
@@ -1799,29 +1806,32 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           subtitle={`${close.settlement ? "Ventas de pedidos liquidados y puntos" : "Ventas de productos entregados"} · ${monthName} · hora Centro de México`}
         />
       </Sheet>
-      <FigureDetailSheet
+      <BreakdownSheet
         open={detail === "costs"} onClose={() => setDetail(null)}
-        title={`¿De dónde salen estos ${formatMoneyExact(close.costCents / 100)}?`}
+        title={`¿De dónde salen estos ${signedMoney(-close.costCents)}?`}
         concept="Costo de los productos vendidos" period={monthName}
-        rows={close.details.costs}
+        rows={close.details.costs} groupBy="customer" rowNoun="costo" rowNounPlural="costos"
+        verText="Ver pedido"
       />
-      <FigureDetailSheet
+      <BreakdownSheet
         open={detail === "margin"} onClose={() => setDetail(null)}
         title={`¿De dónde salen estas ${formatMoneyExact(close.grossMarginCents / 100)}?`}
         concept="Ganancia antes de gastos (ventas − costo)" period={monthName}
-        rows={[...close.details.sales, ...close.details.costs]} kindFilter
+        rows={[...close.details.sales, ...close.details.costs]} kindFilter groupBy="kind"
+        rowNoun="movimiento" rowNounPlural="movimientos"
       />
-      <FigureDetailSheet
+      <BreakdownSheet
         open={detail === "expenses"} onClose={() => setDetail(null)}
-        title={`¿De dónde salen estos ${formatMoneyExact(close.expensesCents / 100)}?`}
+        title={`¿De dónde salen estos ${signedMoney(-close.expensesCents)}?`}
         concept="Gastos operativos del mes" period={monthName}
-        rows={close.details.expenses}
+        rows={close.details.expenses} rowNoun="gasto" rowNounPlural="gastos"
       />
-      <FigureDetailSheet
+      <BreakdownSheet
         open={detail === "result"} onClose={() => setDetail(null)}
         title={`¿De dónde salen estas ${formatMoneyExact(close.operatingResultCents / 100)}?`}
         concept="Resultado operativo (ventas − costo − gastos)" period={monthName}
-        rows={[...close.details.sales, ...close.details.costs, ...close.details.expenses]} kindFilter
+        rows={[...close.details.sales, ...close.details.costs, ...close.details.expenses]} kindFilter groupBy="kind"
+        rowNoun="movimiento" rowNounPlural="movimientos"
       />
       {/* #457 review queues — same task, filtered and searchable. */}
       <QueueSheet
@@ -1875,11 +1885,11 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         {dateConfirmationError && <p role="alert" className="text-sm text-danger mt-2">{dateConfirmationError}</p>}
       </Dialog>
 
-      <FigureDetailSheet
+      <BreakdownSheet
         open={detail === "collections" && !loading && !paymentsFailed} onClose={() => setDetail(null)}
         title={paymentsFailed ? "Cobros no disponibles" : `¿De dónde salen estos ${formatMoneyExact(close.collectionsCents / 100)}?`}
         concept="Dinero recibido durante el mes" period={monthName}
-        rows={close.details.collections}
+        rows={close.details.collections} rowNoun="cobro" rowNounPlural="cobros"
         excluded={close.details.excludedCollections}
       />
     </Screen>
