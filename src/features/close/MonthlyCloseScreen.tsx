@@ -1712,7 +1712,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
 
       {/* #456 drilldowns — the same-task detail for every figure. */}
       <Sheet
-        className="flex flex-col overflow-hidden!" contentClassName="flex min-h-0 flex-col w-full"
+        className="flex flex-col overflow-hidden!" contentClassName="flex min-h-0 flex-col w-full max-w-2xl"
         open={detail === "sales"} onClose={() => setDetail(null)}
         title={`¿De dónde salen estas ${formatMoneyExact(close.salesCents / 100)}?`}
       >
@@ -1723,7 +1723,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       </Sheet>
       <BreakdownSheet
         open={detail === "costs"} onClose={() => setDetail(null)}
-        title={`¿De dónde salen estos ${formatMoneyExact(close.costCents / 100)}?`}
+        title={`¿De dónde salen estos ${signedMoney(-close.costCents)}?`}
         concept="Costo de los productos vendidos" period={monthName}
         rows={close.details.costs} groupBy="customer" rowNoun="costo" rowNounPlural="costos"
         verText="Ver pedido"
@@ -1737,7 +1737,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       />
       <BreakdownSheet
         open={detail === "expenses"} onClose={() => setDetail(null)}
-        title={`¿De dónde salen estos ${formatMoneyExact(close.expensesCents / 100)}?`}
+        title={`¿De dónde salen estos ${signedMoney(-close.expensesCents)}?`}
         concept="Gastos operativos del mes" period={monthName}
         rows={close.details.expenses} rowNoun="gasto" rowNounPlural="gastos"
       />
