@@ -57,6 +57,7 @@ function pointOperationKindLabel(kind: PointOperation["kind"]): string {
     aplicacion_saldo: "Aplicación de saldo",
     ajuste_pendiente: "Ajuste pendiente",
     ajuste_financiero: "Ajuste financiero",
+    "correccion-retiro": "Corrección de retiro",
   };
   return labels[kind];
 }

@@ -1153,7 +1153,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       expect(resData(await sell(point, "c0", "2026-12-10", 4))).toMatchObject({ registered: true }); // lot 1 ×3 + lot 2 ×1
       expect(resData(await sell(point, "c1", "2026-12-15", 1))).toMatchObject({ registered: true }); // lot 2 ×1
       expect(resData(await callCutLegacy(operator.app, "withdrawFromPoint", {
-        storeId: point.storeId, pointId: point.pointId, intentId: "c_withdraw", lines: [{ productId: point.productId, qty: 1 }],
+        storeId: point.storeId, pointId: point.pointId, intentId: "c_withdraw", physicalDate: "2026-12-10", lines: [{ productId: point.productId, qty: 1 }],
       }))).toMatchObject({ withdrawn: true }); // lot 2 ×1 (FIFO)
       expect(resData(await sell(point, "c2", "2026-12-22", 1))).toMatchObject({ registered: true }); // lot 3 ×1
       expect(await Promise.all(lots.map(leftOf))).toEqual([0, 0, 3]);
@@ -1184,7 +1184,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       const point = await seedPoint("pt594d", [{ id: "pe594d", entryDate: "2026-12-01", quantity: 5 }]);
       expect(resData(await sell(point, "d0", "2026-12-10", 2))).toMatchObject({ registered: true });
       expect(resData(await callCutLegacy(operator.app, "withdrawFromPoint", {
-        storeId: point.storeId, pointId: point.pointId, intentId: "d_withdraw", lines: [{ productId: point.productId, qty: 3 }],
+        storeId: point.storeId, pointId: point.pointId, intentId: "d_withdraw", physicalDate: "2026-12-10", lines: [{ productId: point.productId, qty: 3 }],
       }))).toMatchObject({ withdrawn: true });
       expect(await leftOf("pe594d")).toBe(0);
       const withdrawalBefore = await opOf("reti_d_withdraw");
@@ -1381,7 +1381,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       };
       let [withdrawn, firstCorrection] = await Promise.allSettled([
         callCutLegacy(operator.app, "withdrawFromPoint", {
-          storeId: point.storeId, pointId: point.pointId, intentId: "k_withdraw", lines: [{ productId: point.productId, qty: 4 }],
+          storeId: point.storeId, pointId: point.pointId, intentId: "k_withdraw", physicalDate: "2026-12-10", lines: [{ productId: point.productId, qty: 4 }],
         }),
         correct(),
       ]);
@@ -1399,7 +1399,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
         // the reviewed FIFO allocation stale; re-review the same capture
         // against the now-current point instead of accepting a hidden replan.
         withdrawn = await callCutLegacy(operator.app, "withdrawFromPoint", {
-          storeId: point.storeId, pointId: point.pointId, intentId: "k_withdraw", lines: [{ productId: point.productId, qty: 4 }],
+          storeId: point.storeId, pointId: point.pointId, intentId: "k_withdraw", physicalDate: "2026-12-10", lines: [{ productId: point.productId, qty: 4 }],
         }).then(
           (value) => ({ status: "fulfilled" as const, value }),
           (reason) => ({ status: "rejected" as const, reason })
@@ -1420,7 +1420,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       await sell(point, "l0", "2026-12-10", 3);
       const [withdrawn, annulled] = await Promise.allSettled([
         callCutLegacy(operator.app, "withdrawFromPoint", {
-          storeId: point.storeId, pointId: point.pointId, intentId: "l_withdraw", lines: [{ productId: point.productId, qty: 4 }],
+          storeId: point.storeId, pointId: point.pointId, intentId: "l_withdraw", physicalDate: "2026-12-10", lines: [{ productId: point.productId, qty: 4 }],
         }),
         callCutLegacy(operator.app, "annulPointCut", {
           storeId: point.storeId, pointId: point.pointId, corteId: "corte_l0", intentId: "l_annul", motive: "Carrera",
@@ -1618,7 +1618,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       const point = await seedPoint("pt594q", [{ id: "pe594q", entryDate: "2026-12-01", quantity: 5 }]);
       expect(resData(await sell(point, "q0", "2026-12-10", 2))).toMatchObject({ registered: true });
       expect(resData(await callCutLegacy(operator.app, "withdrawFromPoint", {
-        storeId: point.storeId, pointId: point.pointId, intentId: "q_w", lines: [{ productId: point.productId, qty: 1 }],
+        storeId: point.storeId, pointId: point.pointId, intentId: "q_w", physicalDate: "2026-12-10", lines: [{ productId: point.productId, qty: 1 }],
       }))).toMatchObject({ withdrawn: true });
       expect((await entryOf("pe594q")).consumedQty).toBe(3);
       expect((await opOf("reti_q_w")).entryAllocations).toEqual([{ entryId: "pe594q", quantity: 1 }]);
@@ -2252,7 +2252,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#598 revalidación de asi
     })).resolves.toMatchObject({ data: { cleared: true } });
 
     const refusedWithdraw = {
-      storeId: STORE, pointId: RX, intentId: "rx-durable-withdraw-refused",
+      storeId: STORE, pointId: RX, intentId: "rx-durable-withdraw-refused", physicalDate: "2026-11-18",
       lines: [{ productId: "rx-durable-product", qty: 1 }], expectedAllocations: [{ entryId: "pe-rx-missing", quantity: 1 }],
     };
     await callCut(operator.app, "managePointOperationIntent", {

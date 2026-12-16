@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
   correctPointCut: vi.fn(),
   stockPoint: vi.fn(),
   withdrawFromPoint: vi.fn(),
+  correctWithdrawFromPoint: vi.fn(),
   annulPointCut: vi.fn(),
   deliverPointExhibitors: vi.fn(),
   confirmExhibitorCost: vi.fn(),
@@ -69,6 +70,7 @@ vi.mock("../../app/StoreProvider", async (importOriginal) => {
       correctPointCut: mocks.correctPointCut,
       stockPoint: mocks.stockPoint,
       withdrawFromPoint: mocks.withdrawFromPoint,
+      correctWithdrawFromPoint: mocks.correctWithdrawFromPoint,
       annulPointCut: mocks.annulPointCut,
       deliverPointExhibitors: mocks.deliverPointExhibitors,
       confirmExhibitorCost: mocks.confirmExhibitorCost,
@@ -183,6 +185,8 @@ beforeEach(() => {
   mocks.stockPoint.mockResolvedValue({ stocked: true, entryCount: 1, units: 2 });
   mocks.withdrawFromPoint.mockReset();
   mocks.withdrawFromPoint.mockResolvedValue({ withdrawn: true, units: 1 });
+  mocks.correctWithdrawFromPoint.mockReset();
+  mocks.correctWithdrawFromPoint.mockResolvedValue({ corrected: true, units: 2 });
   mocks.annulPointCut.mockReset();
   mocks.annulPointCut.mockResolvedValue({ registered: true });
   mocks.deliverPointExhibitors.mockReset();
@@ -6040,5 +6044,131 @@ describe("#670 configuración y ciclo de vida del punto", () => {
     fireEvent.click(screen.getByRole("button", { name: /Reactivar/ }));
     await screen.findByText(/reactivado/i);
     expect(mocks.reactivatePoint).toHaveBeenCalledWith("store_olivia", "store_olivia__mostrador");
+  });
+});
+
+describe("#672 B-C: la fecha física del retiro nunca se precarga obsoleta", () => {
+  function pointFixture() {
+    state.points = [{
+      id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro",
+      active: true, priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+    } as typeof state.points[number]];
+    state.pointEntries = [
+      { id: "pe1", storeId: "store_olivia", pointId: "store_olivia__mostrador", productId: "p1", productName: "Perfume", entryDate: "2026-11-01", quantity: 2, consumedQty: 0, markedPriceCents: 95000, unitCostCents: 40000, createdAt: NOW, updatedAt: NOW } as PointEntry,
+    ];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("en un montaje persistente, el retiro del día siguiente abre con la fecha de hoy", async () => {
+    vi.setSystemTime(new Date("2026-12-13T12:00:00"));
+    pointFixture();
+    // Retiro del día 13: el diálogo se abre con la fecha de hoy por defecto.
+    fireEvent.click(screen.getByLabelText("Seleccionar Perfume"));
+    fireEvent.change(screen.getAllByLabelText("Piezas de Perfume")[0], { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+    expect(screen.getByLabelText("Fecha física del retiro")).toHaveValue("2026-12-13");
+    // El mismo montaje sigue abierto al día siguiente (tablet del punto).
+    vi.setSystemTime(new Date("2026-12-14T09:00:00"));
+    fireEvent.click(screen.getByRole("button", { name: "Volver a selección" }));
+    // «Volver a selección» conserva la fila marcada; no se vuelve a marcar
+    // (marcarla de nuevo la deseleccionaría).
+    fireEvent.change(screen.getAllByLabelText("Piezas de Perfume")[0], { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
+    // La fecha precargada es la de HOY, no la del retiro del día anterior.
+    expect(screen.getByLabelText("Fecha física del retiro")).toHaveValue("2026-12-14");
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar retiro" }));
+    await screen.findByText(/Retiro: 1 piezas/i);
+    expect(mocks.withdrawFromPoint).toHaveBeenCalledWith(
+      expect.objectContaining({ physicalDate: "2026-12-14" })
+    );
+  });
+});
+
+describe("#672 B-D: la corrección de retiros es alcanzable por la operadora", () => {
+  function pointWithWithdrawalFixture(operations?: PointOperation[]) {
+    state.points = [{
+      id: "store_olivia__mostrador", storeId: "store_olivia", name: "Mostrador centro",
+      active: true, priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+    } as typeof state.points[number]];
+    // One entry of 5 pieces, 2 of them withdrawn by the confirmed retiro.
+    state.pointEntries = [
+      { id: "pe1", storeId: "store_olivia", pointId: "store_olivia__mostrador", productId: "p1", productName: "Perfume", entryDate: "2026-11-01", quantity: 5, consumedQty: 2, markedPriceCents: 95000, unitCostCents: 40000, createdAt: NOW, updatedAt: NOW } as PointEntry,
+    ];
+    state.pointOperations = operations ?? [
+      { id: "retiro_1", storeId: "store_olivia", pointId: "store_olivia__mostrador", kind: "retiro", confirmedBy: "u1", confirmedAt: NOW, physicalDate: "2026-11-05", units: 2, entryAllocations: [{ entryId: "pe1", quantity: 2 }] } as PointOperation,
+    ];
+    mount();
+    fireEvent.click(screen.getByText("Mostrador centro"));
+  }
+
+  it("el retiro confirmado aparece en Mercancía con «Corregir»; la vista previa AC1 y el motivo llegan al callable", async () => {
+    pointWithWithdrawalFixture();
+    // The withdrawal is listed in the mercancía tab with its «Corregir» action.
+    fireEvent.click(screen.getByRole("button", { name: "Corregir" }));
+    // AC1 preview: entries and quantities restored, before/after, historical cost.
+    expect(screen.getAllByText(/Perfume/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Punto 3 → 5/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/\$400\.00 por pieza \(costo histórico\)/)).toBeTruthy();
+    expect(screen.getByTestId("withdraw-correction-value").textContent).toBe("$800.00");
+    // Confirm requires a motive.
+    const confirm = screen.getByRole("button", { name: "Confirmar corrección" });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Motivo de la corrección"), { target: { value: "Se retiraron piezas que seguían en el punto." } });
+    expect(confirm).toBeEnabled();
+    fireEvent.click(confirm);
+    await screen.findByText(/Retiro corregido: 2 piezas vuelven al punto\./i);
+    expect(mocks.correctWithdrawFromPoint).toHaveBeenCalledWith(
+      expect.objectContaining({
+        storeId: "store_olivia",
+        pointId: "store_olivia__mostrador",
+        operationId: "retiro_1",
+        motive: "Se retiraron piezas que seguían en el punto.",
+      })
+    );
+    expect(mocks.correctWithdrawFromPoint.mock.calls[0][0].intentId).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it("un retiro ya corregido se muestra «Corregido» sin acción", () => {
+    pointWithWithdrawalFixture([
+      { id: "retiro_1", storeId: "store_olivia", pointId: "store_olivia__mostrador", kind: "retiro", confirmedBy: "u1", confirmedAt: NOW, physicalDate: "2026-11-05", units: 2, entryAllocations: [{ entryId: "pe1", quantity: 2 }] } as PointOperation,
+      { id: "corr_retiro_1", storeId: "store_olivia", pointId: "store_olivia__mostrador", kind: "correccion-retiro", confirmedBy: "u1", confirmedAt: NOW, operationId: "retiro_1", reversions: [{ entryId: "pe1", quantity: 2 }] } as PointOperation,
+    ]);
+    expect(screen.queryByRole("button", { name: "Corregir" })).toBeNull();
+    expect(screen.getByText("Corregido")).toBeTruthy();
+  });
+
+  it("un mes cerrado bloquea la corrección con la razón visible y sin botón de confirmar", async () => {
+    mocks.closes = [{ period: "2026-11" }];
+    pointWithWithdrawalFixture();
+    // The sealed periods load asynchronously; wait for the withdrawal row.
+    await screen.findByRole("button", { name: "Corregir" });
+    fireEvent.click(screen.getByRole("button", { name: "Corregir" }));
+    expect(screen.getByText(/El mes de la fecha física del retiro está cerrado/i)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Confirmar corrección" })).toBeNull();
+    expect(mocks.correctWithdrawFromPoint).not.toHaveBeenCalled();
+  });
+
+  it("piezas usadas por un corte posterior: el motivo visible del bloqueo, sin callable", () => {
+    // The cut consumed the same pieces the withdrawal returned to the point.
+    state.pointEntries = [
+      { id: "pe1", storeId: "store_olivia", pointId: "store_olivia__mostrador", productId: "p1", productName: "Perfume", entryDate: "2026-11-01", quantity: 5, consumedQty: 4, markedPriceCents: 95000, unitCostCents: 40000, createdAt: NOW, updatedAt: NOW } as PointEntry,
+    ];
+    pointWithWithdrawalFixture([
+      { id: "retiro_1", storeId: "store_olivia", pointId: "store_olivia__mostrador", kind: "retiro", confirmedBy: "u1", confirmedAt: NOW, physicalDate: "2026-11-05", units: 2, entryAllocations: [{ entryId: "pe1", quantity: 2 }] } as PointOperation,
+      { id: "corte_1", storeId: "store_olivia", pointId: "store_olivia__mostrador", kind: "corte", confirmedBy: "u1", confirmedAt: NOW, status: "cobrado", saleAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe1", quantity: 2 }] }], writeOffAllocations: [] } as PointOperation,
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Corregir" }));
+    expect(screen.getByText(/usadas en movimientos posteriores/i)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Confirmar corrección" })).toBeNull();
+    expect(mocks.correctWithdrawFromPoint).not.toHaveBeenCalled();
   });
 });

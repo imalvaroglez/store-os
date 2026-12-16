@@ -761,10 +761,23 @@ export const applyPendingPointCutAdjustment = onCall(
  * the withdrawals; a withdrawal has no cancel or revert path, so every
  * recorded one is live. A LOWER bound, never an exact match: consumption with
  * no allocation record (older movements) must never refuse a release.
+ * #672 B-B: a corrected withdrawal is no longer fully live — its correction's
+ * reversions released those pieces back to the entry, so they count
+ * NEGATIVELY (mirror of pointStock.mjs's traced balance). Without this, a
+ * corrected withdrawal would keep blocking cut corrections/annulments on its
+ * entries forever, breaking the withdraw → correct → cut → annul lifecycle.
  */
 function heldByOtherMovements(entryId, otherMovements) {
   let held = 0;
   for (const op of otherMovements) {
+    if (op.kind === "correccion-retiro") {
+      for (const reversion of op.reversions ?? []) {
+        if (reversion?.entryId === entryId && Number.isSafeInteger(reversion.quantity)) {
+          held -= reversion.quantity;
+        }
+      }
+      continue;
+    }
     const allocations = op.kind === "retiro"
       ? op.entryAllocations
       : op.kind === "corte" && op.status !== "anulado"

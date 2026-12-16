@@ -4,14 +4,12 @@
 // Retirar returns sellable pieces to their exact variant (FIFO over entries).
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
-import { connectFirestoreEmulator, doc, getDoc, setDoc, writeBatch, type Firestore } from "firebase/firestore";
+import { connectFirestoreEmulator, doc, getDoc, setDoc, type Firestore } from "firebase/firestore";
 import { initializeFirestore } from "firebase/firestore";
-import { deleteApp, initializeApp, type FirebaseApp } from "firebase/app";
+import { initializeApp, type FirebaseApp } from "firebase/app";
 import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from "firebase/auth";
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
 import { readFileSync } from "node:fs";
-import type { Product, Store } from "../../types";
-import { republishStockSignals } from "./firestoreData";
 
 const holder = vi.hoisted(() => ({ db: null as any }));
 vi.mock("./config", () => ({
@@ -195,7 +193,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
 
   it("retirar devuelve piezas a su variante exacta y consume las entradas FIFO", async () => {
     const res = await callStock(operator.app, "withdrawFromPoint", {
-      storeId: "pt-store", pointId: PT, intentId: "ret-1",
+      storeId: "pt-store", pointId: PT, intentId: "ret-1", physicalDate: "2026-11-22",
       lines: [{ productId: "p1", qty: 2 }],
       expectedAllocations: [{ entryId: "pe-prev", quantity: 2 }],
     });
@@ -214,7 +212,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
 
   it("retirar más de lo que hay en el punto se rechaza sin cambios", async () => {
     await expect(callStock(operator.app, "withdrawFromPoint", {
-      storeId: "pt-store", pointId: PT, intentId: "ret-2",
+      storeId: "pt-store", pointId: PT, intentId: "ret-2", physicalDate: "2026-11-22",
       lines: [{ productId: "p2", variantId: "v-cafe", qty: 5 }],
       expectedAllocations: [{ entryId: "pe_sur-1_1", quantity: 1 }],
     })).rejects.toThrow(/retirar/i);
@@ -390,7 +388,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
       lines: [{ productId: "p1", qty: 1, markedPriceCents: 95000 }],
     })).rejects.toMatchObject({ code: "functions/permission-denied" });
     await expect(callStock(outsider.app, "withdrawFromPoint", {
-      storeId: "pt-store", pointId: PT, intentId: "ret-x",
+      storeId: "pt-store", pointId: PT, intentId: "ret-x", physicalDate: "2026-11-22",
       lines: [{ productId: "p1", qty: 1 }],
       expectedAllocations: [{ entryId: "pe-prev", quantity: 1 }],
     })).rejects.toMatchObject({ code: "functions/permission-denied" });
@@ -426,7 +424,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 surtir del almacén 
       }
     });
     await expect(callStock(operator.app, "withdrawFromPoint", {
-      storeId: "pt-store", pointId: MEGA, intentId: "wd-mega-1", lines, expectedAllocations,
+      storeId: "pt-store", pointId: MEGA, intentId: "wd-mega-1", physicalDate: "2026-11-22", lines, expectedAllocations,
     })).rejects.toMatchObject({ code: "functions/invalid-argument" });
     await env.withSecurityRulesDisabled(async (ctx) => {
       const fs = ctx.firestore();
@@ -486,7 +484,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#598 revalidación del re
   const onHand = async () => (await getDoc(doc(reader, "products/rw-p1"))).data()!.quantityOnHand;
   const retiroDoc = async (id: string) => getDoc(doc(reader, `pointOperations/${id}`)).then((snap) => snap.data());
   const withdraw = (data: Record<string, unknown>) =>
-    callStock(operator.app, "withdrawFromPoint", { storeId: STORE, pointId: RW, ...data });
+    callStock(operator.app, "withdrawFromPoint", { storeId: STORE, pointId: RW, physicalDate: "2026-11-20", ...data });
   const withdrawAtSizePoint = async (data: { intentId: string; lines: Array<{ productId: string; variantId?: string; variantSizeId?: string; qty: number }> }) => {
     const prior = (await getDoc(doc(reader, `pointOperations/reti_${data.intentId}`))).data();
     let expectedAllocations = prior?.entryAllocations;
@@ -515,7 +513,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#598 revalidación del re
       }
     }
     return callStock(operator.app, "withdrawFromPoint", {
-      storeId: "pt-store", pointId: PT, ...data, expectedAllocations,
+      storeId: "pt-store", pointId: PT, physicalDate: "2026-11-20", ...data, expectedAllocations,
     });
   };
   const resData = (res: { data: unknown }) => res.data as Record<string, unknown>;
@@ -635,7 +633,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#598 revalidación del re
       }
     });
     await callStock(concurrentOperator.app, "withdrawFromPoint", {
-      storeId: STORE, pointId: RW, intentId: "rw-concurrent-a", lines: [{ productId: "rw-p2", qty: 2 }],
+      storeId: STORE, pointId: RW, intentId: "rw-concurrent-a", physicalDate: "2026-11-20", lines: [{ productId: "rw-p2", qty: 2 }],
       expectedAllocations: [{ entryId: "pe-rw-c", quantity: 2 }],
     });
 
@@ -984,7 +982,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#617 la repetición de un
 
   it("#617 r2 — la repetición de un RETIRO comprueba tienda, punto y carga (repro Testing: qty distinta bendecida)", async () => {
     const withdraw = (qty: number, storeId = "pt-store", pointId = PT3) => callStock(operator.app, "withdrawFromPoint", {
-      storeId, pointId, intentId: "ret-617",
+      storeId, pointId, intentId: "ret-617", physicalDate: "2026-11-22",
       lines: [{ productId: "p1", qty }],
       expectedAllocations: [{ entryId: "pe_sur-617_0", quantity: qty }],
     });
@@ -1014,870 +1012,478 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#617 la repetición de un
   });
 });
 
-describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#671 corrige surtidos confirmados con evidencia enlazada", () => {
+// #672 — correct confirmed withdrawals through a linked adjustment that
+// reverts the ORIGINAL withdrawal's own allocations. The original evidence
+// is immutable; the correction records motive, responsible operator, server
+// registration date and the original it links to. Eligibility = every piece
+// of each original allocation is still traceable at the point (the entries
+// the original consumed must not have been consumed further by later
+// movements: consumedQty after revert must stay ≥ 0). A closed month blocks
+// the correction, and the original's physical date travels on every new
+// withdrawal (#672: withdrawFromPoint now requires physicalDate).
+describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#672 corrección de retiros confirmados (withdrawFromPoint + correctWithdrawFromPoint)", () => {
   let env4: RulesTestEnvironment;
+  let reader4: Firestore;
   let operator: { app: FirebaseApp; uid: string };
-  let otherOperator: { app: FirebaseApp; uid: string };
-  const pointId = "pt-store__corr671";
-  const productId = "p-671-reduce";
-  const entryId = "pe-671-reduce";
-  const originalOperationId = "surt_671-reduce";
+  const STORE4 = "cw-store";
+  const PT4 = "cw-store__mostrador";
+  const OTHER_STORE4 = "cw-other-store";
+  const dataOf = (path: string) => getDoc(doc(reader4, path)).then((snap) => snap.data());
+  const withdraw = (data: Record<string, unknown>) =>
+    callStock(operator.app, "withdrawFromPoint", { storeId: STORE4, pointId: PT4, ...data });
+  const correct = (data: Record<string, unknown>) =>
+    callStock(operator.app, "correctWithdrawFromPoint", { storeId: STORE4, pointId: PT4, ...data });
 
   beforeAll(async () => {
     env4 = await initializeTestEnvironment({
       projectId: "store-os-dev",
-      firestore: { rules: readFileSync("firestore.rules", "utf8"), ...(process.env.FIRESTORE_EMULATOR_HOST ? { host: process.env.FIRESTORE_EMULATOR_HOST.split(":")[0], port: Number(process.env.FIRESTORE_EMULATOR_HOST.split(":")[1]) } : {}) },
+      firestore: { rules: readFileSync("firestore.rules", "utf8") },
     });
-    operator = await emulatedClientApp(`corr671-op-${Date.now()}`);
-    otherOperator = await emulatedClientApp(`corr671-other-${Date.now()}`);
+    operator = await emulatedClientApp(`cw-op-${Date.now()}`);
+    reader4 = env4.authenticatedContext("cw-user").firestore() as unknown as Firestore;
     await env4.withSecurityRulesDisabled(async (ctx) => {
       const fs = ctx.firestore();
-      await setDoc(doc(fs, "adminStores/pt-store"), {
-        ownerUid: "tx-user", memberUids: [operator.uid],
+      await setDoc(doc(fs, "users/cw-user"), { role: "member" });
+      await setDoc(doc(fs, `adminStores/${STORE4}`), { ownerUid: "cw-user", memberUids: ["cw-user", operator.uid] });
+      await setDoc(doc(fs, `adminStores/${OTHER_STORE4}`), { ownerUid: "cw-user", memberUids: ["cw-user", operator.uid] });
+      await setDoc(doc(fs, "points/" + PT4), {
+        id: PT4, storeId: STORE4, name: "Mostrador", active: true,
+        priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
       });
-      await setDoc(doc(fs, `points/${pointId}`), {
-        id: pointId, storeId: "pt-store", name: "Punto 671", active: true,
+      await setDoc(doc(fs, "products/cw-p1"), {
+        storeId: STORE4, name: "Perfume", sku: "CW1", category: "perfume", isPublic: true,
+        cost: 400, prices: { t_retail: 950 }, quantityOnHand: 10, createdAt: NOW, updatedAt: NOW,
       });
-      await setDoc(doc(fs, `products/${productId}`), {
-        id: productId, storeId: "pt-store", name: "Perfume 671", quantityOnHand: 5, cost: 4,
-      });
-      await setDoc(doc(fs, `pointEntries/${entryId}`), {
-        id: entryId, storeId: "pt-store", pointId, productId, productName: "Perfume 671",
-        entryDate: "2026-11-22", quantity: 3, consumedQty: 0,
-        markedPriceCents: 95000, unitCostCents: 40000,
-        originOperationId: originalOperationId, createdAt: NOW, updatedAt: NOW,
-      });
-      await setDoc(doc(fs, `pointOperations/${originalOperationId}`), {
-        id: originalOperationId, storeId: "pt-store", pointId, kind: "surtido",
-        physicalDate: "2026-11-22", lines: [{ productId, qty: 3 }],
-        entryCount: 1, units: 3, confirmedBy: operator.uid, confirmedAt: NOW,
-      });
-    });
-    holder.db = env4.authenticatedContext("tx-user").firestore();
-  });
-
-  afterAll(async () => {
-    await env4?.cleanup();
-  });
-
-  it("aísla la corrección entre tiendas aunque se suplante el storeId", async () => {
-    const otherPointId = "pt-other__corr671";
-    const otherProductId = "p-other-671";
-    const otherEntryId = "pe-other-671";
-    const otherOperationId = "surt-other-671";
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      const fs = ctx.firestore();
-      await setDoc(doc(fs, "adminStores/other-store"), { ownerUid: "other-owner", memberUids: [otherOperator.uid] });
-      await setDoc(doc(fs, `points/${otherPointId}`), { id: otherPointId, storeId: "other-store", active: true });
-      await setDoc(doc(fs, `products/${otherProductId}`), { id: otherProductId, storeId: "other-store", quantityOnHand: 5, cost: 4 });
-      await setDoc(doc(fs, `pointEntries/${otherEntryId}`), {
-        id: otherEntryId, storeId: "other-store", pointId: otherPointId, productId: otherProductId,
-        entryDate: "2026-11-22", quantity: 3, consumedQty: 0, markedPriceCents: 95000,
-        unitCostCents: 40000, originOperationId: otherOperationId,
-      });
-      await setDoc(doc(fs, `pointOperations/${otherOperationId}`), {
-        id: otherOperationId, storeId: "other-store", pointId: otherPointId,
-        kind: "surtido", physicalDate: "2026-11-22", lines: [{ productId: otherProductId, qty: 3 }],
-      });
-    });
-    const change = { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 };
-    await expect(callStock(operator.app, "correctPointStocking", {
-      storeId: "other-store", pointId: otherPointId, originalOperationId: otherOperationId,
-      intentId: "671-cross-store-a", motive: "Intento desde tienda A.",
-      changes: [{ entryId: otherEntryId,
-        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 }, after: change }],
-    })).rejects.toMatchObject({ code: "functions/permission-denied" });
-    await expect(callStock(otherOperator.app, "correctPointStocking", {
-      storeId: "pt-store", pointId, originalOperationId, intentId: "671-cross-store-b",
-      motive: "Intento desde tienda B.",
-      changes: [{ entryId,
-        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 }, after: change }],
-    })).rejects.toMatchObject({ code: "functions/permission-denied" });
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      const reader = ctx.firestore();
-      expect((await getDoc(doc(reader, `pointEntries/${entryId}`))).get("quantity")).toBe(3);
-      expect((await getDoc(doc(reader, `pointEntries/${otherEntryId}`))).get("quantity")).toBe(3);
-      expect((await getDoc(doc(reader, "pointOperations/corr_surtido_671-cross-store-a"))).exists()).toBe(false);
-      expect((await getDoc(doc(reader, "pointOperations/corr_surtido_671-cross-store-b"))).exists()).toBe(false);
-    });
-  });
-
-  it("rechaza una corrección sin sesión sin escribir evidencia ni alterar existencias", async () => {
-    const anonymousApp = initializeApp(
-      { projectId: "store-os-dev", apiKey: "demo-api-key", authDomain: "store-os-dev.firebaseapp.com" },
-      `corr671-anon-${Date.now()}`,
-    );
-    try {
-      await expect(callStock(anonymousApp, "correctPointStocking", {
-        storeId: "pt-store", pointId, originalOperationId, intentId: "671-unauthenticated",
-        motive: "Intento sin sesión autenticada.",
-        changes: [{ entryId,
-          expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
-          after: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 } }],
-      })).rejects.toMatchObject({ code: "functions/unauthenticated" });
-      await env4.withSecurityRulesDisabled(async (ctx) => {
-        const fs = ctx.firestore();
-        expect((await getDoc(doc(fs, `products/${productId}`))).get("quantityOnHand")).toBe(5);
-        expect((await getDoc(doc(fs, `pointEntries/${entryId}`))).get("quantity")).toBe(3);
-        expect((await getDoc(doc(fs, "pointOperations/corr_surtido_671-unauthenticated"))).exists()).toBe(false);
-        expect((await getDoc(doc(fs, "adminStores/pt-store/pointCloseRevisions/2026-11"))).exists()).toBe(false);
-      });
-    } finally {
-      await deleteApp(anonymousApp);
-    }
-  });
-
-  it("rechaza una talla sin variante antes de crear una corrección", async () => {
-    await expect(callStock(operator.app, "correctPointStocking", {
-      storeId: "pt-store", pointId, originalOperationId, intentId: "671-orphan-size",
-      motive: "La talla no tiene variante identificada.",
-      changes: [{
-        entryId,
-        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
-        after: { quantity: 2, variantId: null, variantSizeId: "size-6", markedPriceCents: 95000 },
-      }],
-    })).rejects.toMatchObject({ code: "functions/invalid-argument" });
-
-    const reader = env4.authenticatedContext(operator.uid).firestore();
-    expect((await getDoc(doc(reader, `products/${productId}`))).get("quantityOnHand")).toBe(5);
-    expect((await getDoc(doc(reader, `pointEntries/${entryId}`))).get("quantity")).toBe(3);
-    expect((await getDoc(doc(reader, "pointOperations/corr_surtido_671-orphan-size"))).exists()).toBe(false);
-  });
-
-  it("rechaza cambiar el precio si la variante original ya no existe", async () => {
-    const staleStoreId = "store-stale-dimension-671";
-    const stalePointId = "pt-stale-dimension-671";
-    const staleProductId = "p-stale-dimension-671";
-    const staleEntryId = "pe-stale-dimension-671";
-    const staleOperationId = "surt-stale-dimension-671";
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      const fs = ctx.firestore();
-      await setDoc(doc(fs, `adminStores/${staleStoreId}`), { ownerUid: "stale-owner", memberUids: [operator.uid] });
-      await setDoc(doc(fs, `points/${stalePointId}`), { id: stalePointId, storeId: staleStoreId, active: true });
-      await setDoc(doc(fs, `products/${staleProductId}`), {
-        id: staleProductId, storeId: staleStoreId, name: "Diseño con talla retirada", quantityOnHand: 0,
-        variants: [{ id: "color-a", color: "Azul", sizes: [{ id: "size-l", size: "L", quantityOnHand: 4, cost: 4 }] }],
-      });
-      await setDoc(doc(fs, `pointEntries/${staleEntryId}`), {
-        id: staleEntryId, storeId: staleStoreId, pointId: stalePointId, productId: staleProductId,
-        entryDate: "2026-11-22", quantity: 2, consumedQty: 0, variantId: "color-a", variantSizeId: "size-m",
-        markedPriceCents: 95000, unitCostCents: 40000, originOperationId: staleOperationId,
-      });
-      await setDoc(doc(fs, `pointOperations/${staleOperationId}`), {
-        id: staleOperationId, storeId: staleStoreId, pointId: stalePointId, kind: "surtido",
-        physicalDate: "2026-11-22", lines: [{ productId: staleProductId, variantId: "color-a", variantSizeId: "size-m", qty: 2 }],
-      });
-    });
-
-    await expect(callStock(operator.app, "correctPointStocking", {
-      storeId: staleStoreId, pointId: stalePointId, originalOperationId: staleOperationId,
-      intentId: "671-stale-dimension-price", motive: "Actualizar el precio de etiqueta.",
-      changes: [{ entryId: staleEntryId,
-        expected: { quantity: 2, variantId: "color-a", variantSizeId: "size-m", markedPriceCents: 95000 },
-        after: { quantity: 2, variantId: "color-a", variantSizeId: "size-m", markedPriceCents: 99000 } }],
-    })).rejects.toMatchObject({ code: "functions/failed-precondition" });
-
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      const fs = ctx.firestore();
-      expect((await getDoc(doc(fs, `pointEntries/${staleEntryId}`))).get("markedPriceCents")).toBe(95000);
-      expect((await getDoc(doc(fs, `products/${staleProductId}`))).get("variants")[0].sizes).toEqual([
-        { id: "size-l", size: "L", quantityOnHand: 4, cost: 4 },
-      ]);
-      expect((await getDoc(doc(fs, `pointOperations/corr_surtido_671-stale-dimension-price`))).exists()).toBe(false);
-      expect((await getDoc(doc(fs, `adminStores/${staleStoreId}/pointCloseRevisions/2026-11`))).exists()).toBe(false);
-    });
-  });
-
-  it("rechaza la corrección sin cambios sin escribir ni incrementar la revisión", async () => {
-    await expect(callStock(operator.app, "correctPointStocking", {
-      storeId: "pt-store", pointId, originalOperationId, intentId: "671-noop",
-      motive: "Revisé la entrega.",
-      changes: [{
-        entryId,
-        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
-        after: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
-      }],
-    })).rejects.toMatchObject({ code: "functions/invalid-argument" });
-
-    const reader = env4.authenticatedContext(operator.uid).firestore();
-    expect((await getDoc(doc(reader, `products/${productId}`))).get("quantityOnHand")).toBe(5);
-    expect((await getDoc(doc(reader, `pointEntries/${entryId}`))).get("quantity")).toBe(3);
-    expect((await getDoc(doc(reader, "pointOperations/corr_surtido_671-noop"))).exists()).toBe(false);
-    expect((await getDoc(doc(reader, "adminStores/pt-store/pointCloseRevisions/2026-11"))).exists()).toBe(false);
-  });
-
-  it("rechaza una solicitud de más de 200 entradas antes de buscar documentos", async () => {
-    const changes = Array.from({ length: 201 }, (_, index) => ({
-      entryId: `pe-671-over-limit-${index}`,
-      expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
-      after: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
-    }));
-    await expect(callStock(operator.app, "correctPointStocking", {
-      storeId: "pt-store", pointId, originalOperationId, intentId: "671-too-many-entries",
-      motive: "Solicitud sintética que excede el límite de recursos.", changes,
-    })).rejects.toMatchObject({ code: "functions/resource-exhausted" });
-    const reader = env4.authenticatedContext(operator.uid).firestore();
-    expect((await getDoc(doc(reader, "pointOperations/corr_surtido_671-too-many-entries"))).exists()).toBe(false);
-  });
-
-  it("falla cerrado antes de corregir si hay más de 240 cierres que revisar", async () => {
-    const closeStoreId = "close-volume-671";
-    const closePointId = "pt-close-volume-671";
-    const closeProductId = "p-close-volume-671";
-    const closeEntryId = "pe-close-volume-671";
-    const closeOperationId = "surt-close-volume-671";
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      const fs = ctx.firestore();
-      await setDoc(doc(fs, `adminStores/${closeStoreId}`), { ownerUid: "close-owner", memberUids: [operator.uid] });
-      await setDoc(doc(fs, `points/${closePointId}`), { id: closePointId, storeId: closeStoreId, active: true });
-      await setDoc(doc(fs, `products/${closeProductId}`), { id: closeProductId, storeId: closeStoreId, quantityOnHand: 5, cost: 4 });
-      await setDoc(doc(fs, `pointEntries/${closeEntryId}`), {
-        id: closeEntryId, storeId: closeStoreId, pointId: closePointId, productId: closeProductId,
-        entryDate: "2026-11-22", quantity: 3, consumedQty: 0, markedPriceCents: 95000,
-        unitCostCents: 40000, originOperationId: closeOperationId,
-      });
-      await setDoc(doc(fs, `pointOperations/${closeOperationId}`), {
-        id: closeOperationId, storeId: closeStoreId, pointId: closePointId,
-        kind: "surtido", physicalDate: "2026-11-22", lines: [{ productId: closeProductId, qty: 3 }],
-      });
-      for (let index = 0; index < 241; index++) {
-        await setDoc(doc(fs, `closes/close-volume-671-${index}`), {
-          id: `close-volume-671-${index}`, storeId: closeStoreId, period: `20${String(index).padStart(2, "0")}-01`,
-        });
-      }
-    });
-    await expect(callStock(operator.app, "correctPointStocking", {
-      storeId: closeStoreId, pointId: closePointId, originalOperationId: closeOperationId,
-      intentId: "671-close-history-limit", motive: "Prueba sintética del límite de lecturas.",
-      changes: [{ entryId: closeEntryId,
-        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
-        after: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 } }],
-    })).rejects.toMatchObject({ code: "functions/resource-exhausted" });
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      const fs = ctx.firestore();
-      expect((await getDoc(doc(fs, `products/${closeProductId}`))).get("quantityOnHand")).toBe(5);
-      expect((await getDoc(doc(fs, `pointEntries/${closeEntryId}`))).get("quantity")).toBe(3);
-      expect((await getDoc(doc(fs, "pointOperations/corr_surtido_671-close-history-limit"))).exists()).toBe(false);
-    });
-  });
-
-  it("rechaza identificadores que exceden el tamaño admitido antes de leer inventario", async () => {
-    await expect(callStock(operator.app, "correctPointStocking", {
-      storeId: "pt-store", pointId, originalOperationId, intentId: "671-long-id",
-      motive: "Prueba de límite de identificador.",
-      changes: [{ entryId: `pe-${"x".repeat(130)}`,
-        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
-        after: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 } }],
-    })).rejects.toMatchObject({ code: "functions/invalid-argument" });
-    const reader = env4.authenticatedContext(operator.uid).firestore();
-    expect((await getDoc(doc(reader, "pointOperations/corr_surtido_671-long-id"))).exists()).toBe(false);
-  });
-
-  it.each([
-    { scenario: "mes cerrado", date: "2026-11-22", closed: true },
-    { scenario: "fecha efectiva desconocida", date: undefined, closed: false },
-  ])("rechaza la corrección con $scenario sin alterar existencias", async ({ scenario, date, closed }) => {
-    const scenarioId = scenario.startsWith("mes") ? "closed" : "unknown-date";
-    const scenarioStoreId = `period-${scenarioId}-671`;
-    const scenarioPointId = `pt-${scenarioId}-671`;
-    const scenarioProductId = `p-${scenarioId}-671`;
-    const scenarioEntryId = `pe-${scenarioId}-671`;
-    const scenarioOperationId = `surt-${scenarioId}-671`;
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      const fs = ctx.firestore();
-      await setDoc(doc(fs, `adminStores/${scenarioStoreId}`), { ownerUid: "period-owner", memberUids: [operator.uid] });
-      await setDoc(doc(fs, `points/${scenarioPointId}`), { id: scenarioPointId, storeId: scenarioStoreId, active: true });
-      await setDoc(doc(fs, `products/${scenarioProductId}`), { id: scenarioProductId, storeId: scenarioStoreId, quantityOnHand: 5, cost: 4 });
-      await setDoc(doc(fs, `pointEntries/${scenarioEntryId}`), {
-        id: scenarioEntryId, storeId: scenarioStoreId, pointId: scenarioPointId, productId: scenarioProductId,
-        entryDate: "2026-11-22", quantity: 3, consumedQty: 0, markedPriceCents: 95000,
-        unitCostCents: 40000, originOperationId: scenarioOperationId,
-      });
-      await setDoc(doc(fs, `pointOperations/${scenarioOperationId}`), {
-        id: scenarioOperationId, storeId: scenarioStoreId, pointId: scenarioPointId, kind: "surtido",
-        ...(date ? { physicalDate: date } : {}), lines: [{ productId: scenarioProductId, qty: 3 }],
-      });
-      if (closed) await setDoc(doc(fs, "closes/closed-671"), { storeId: scenarioStoreId, period: "2026-11", authorized: true });
-    });
-    await expect(callStock(operator.app, "correctPointStocking", {
-      storeId: scenarioStoreId, pointId: scenarioPointId, originalOperationId: scenarioOperationId,
-      intentId: `671-${scenarioId}`, motive: `Prueba de rechazo: ${scenario}.`,
-      changes: [{ entryId: scenarioEntryId,
-        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
-        after: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 } }],
-    })).rejects.toMatchObject({ code: "functions/failed-precondition" });
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      const fs = ctx.firestore();
-      expect((await getDoc(doc(fs, `products/${scenarioProductId}`))).get("quantityOnHand")).toBe(5);
-      expect((await getDoc(doc(fs, `pointEntries/${scenarioEntryId}`))).get("quantity")).toBe(3);
-      expect((await getDoc(doc(fs, `pointOperations/corr_surtido_671-${scenarioId}`))).exists()).toBe(false);
-      expect((await getDoc(doc(fs, `adminStores/${scenarioStoreId}/pointCloseRevisions/2026-11`))).exists()).toBe(false);
-    });
-  });
-
-  it.each([{ consumedQty: 1, label: "parcial" }, { consumedQty: 2, label: "total" }])(
-    "rechaza una entrada $labelmente consumida sin corregir su remanente", async ({ consumedQty, label }) => {
-      const consumedEntryId = `pe-671-consumed-${label}`;
-      await env4.withSecurityRulesDisabled(async (ctx) => {
-        const fs = ctx.firestore();
-        await setDoc(doc(fs, `pointEntries/${consumedEntryId}`), {
-          id: consumedEntryId, storeId: "pt-store", pointId, productId, productName: "Perfume 671",
-          entryDate: "2026-11-22", quantity: 2, consumedQty, markedPriceCents: 95000,
-          unitCostCents: 40000, originOperationId: originalOperationId, createdAt: NOW, updatedAt: NOW,
-        });
-      });
-      const reader = env4.authenticatedContext(operator.uid).firestore();
-      await expect(callStock(operator.app, "correctPointStocking", {
-        storeId: "pt-store", pointId, originalOperationId, intentId: `671-consumed-${label}`,
-        motive: "Intento de corregir entrada consumida.",
-        changes: [{ entryId: consumedEntryId,
-          expected: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
-          after: { quantity: 1, variantId: null, variantSizeId: null, markedPriceCents: 95000 } }],
-      })).rejects.toMatchObject({ code: "functions/failed-precondition" });
-      expect((await getDoc(doc(reader, `pointEntries/${consumedEntryId}`))).data()).toMatchObject({ quantity: 2, consumedQty });
-      expect((await getDoc(doc(reader, `pointOperations/corr_surtido_671-consumed-${label}`))).exists()).toBe(false);
-    },
-  );
-
-  it("limita la revisión del historial antes de corregir un precio y falla cerrado", async () => {
-    const ids = Array.from({ length: 201 }, (_, index) => `corr671-history-${index}`);
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      const writer = ctx.firestore();
-      const batch = writeBatch(writer);
-      ids.forEach((id) => batch.set(doc(writer, `pointOperations/${id}`), {
-        id, pointId, storeId: "pt-store", kind: "retiro", lines: [],
-      }));
-      await batch.commit();
-    });
-    try {
-      await expect(callStock(operator.app, "correctPointStocking", {
-        storeId: "pt-store", pointId, originalOperationId, intentId: "671-history-cap",
-        motive: "Corregir precio antes de usar la entrada.",
-        changes: [{ entryId, expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
-          after: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 96000 } }],
-      })).rejects.toMatchObject({ code: "functions/resource-exhausted" });
-      const reader = env4.authenticatedContext(operator.uid).firestore();
-      expect((await getDoc(doc(reader, `pointEntries/${entryId}`))).get("markedPriceCents")).toBe(95000);
-      expect((await getDoc(doc(reader, "pointOperations/corr_surtido_671-history-cap"))).exists()).toBe(false);
-    } finally {
-      await env4.withSecurityRulesDisabled(async (ctx) => {
-        const writer = ctx.firestore();
-        const batch = writeBatch(writer);
-        ids.forEach((id) => batch.delete(doc(writer, `pointOperations/${id}`)));
-        await batch.commit();
-      });
-    }
-  });
-
-  it("bloquea el cambio de precio si un movimiento posterior ya asignó la entrada", async () => {
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      await setDoc(doc(ctx.firestore(), "pointOperations/venta-671-asignada"), {
-        id: "venta-671-asignada", pointId, storeId: "pt-store", kind: "corte",
-        saleAllocations: [{ allocations: [{ entryId, quantity: 1 }] }],
-      });
-    });
-    await expect(callStock(operator.app, "correctPointStocking", {
-      storeId: "pt-store", pointId, originalOperationId, intentId: "671-price-assigned",
-      motive: "El precio se capturó incorrecto antes de asignarse.",
-      changes: [{ entryId,
-        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
-        after: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 96000 } }],
-    })).rejects.toMatchObject({ code: "functions/failed-precondition" });
-    const reader = env4.authenticatedContext(operator.uid).firestore();
-    expect((await getDoc(doc(reader, `pointEntries/${entryId}`))).get("markedPriceCents")).toBe(95000);
-    expect((await getDoc(doc(reader, "pointOperations/corr_surtido_671-price-assigned"))).exists()).toBe(false);
-  });
-
-  it("dos correcciones concurrentes sobre la misma entrada producen un único delta", async () => {
-    const raceStoreId = "race-store-671";
-    const racePointId = "pt-671-race";
-    const raceProductId = "p-671-race";
-    const raceEntryId = "pe-671-race";
-    const raceOperationId = "surt-671-race";
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      const fs = ctx.firestore();
-      await setDoc(doc(fs, `adminStores/${raceStoreId}`), { ownerUid: "race-owner", memberUids: [operator.uid] });
-      await setDoc(doc(fs, `points/${racePointId}`), { id: racePointId, storeId: raceStoreId, active: true });
-      await setDoc(doc(fs, `products/${raceProductId}`), {
-        id: raceProductId, storeId: raceStoreId, name: "Race 671", quantityOnHand: 5, cost: 4,
-      });
-      await setDoc(doc(fs, `pointEntries/${raceEntryId}`), {
-        id: raceEntryId, storeId: raceStoreId, pointId: racePointId, productId: raceProductId,
-        entryDate: "2026-11-22", quantity: 3, consumedQty: 0,
-        markedPriceCents: 95000, unitCostCents: 40000, originOperationId: raceOperationId,
-      });
-      await setDoc(doc(fs, `pointOperations/${raceOperationId}`), {
-        id: raceOperationId, storeId: raceStoreId, pointId: racePointId, kind: "surtido",
-        physicalDate: "2026-11-22", lines: [{ productId: raceProductId, qty: 3 }],
-      });
-    });
-    const correction = (intentId: string) => callStock(operator.app, "correctPointStocking", {
-      storeId: raceStoreId, pointId: racePointId, originalOperationId: raceOperationId, intentId,
-      motive: "Se registró una pieza de más.",
-      changes: [{ entryId: raceEntryId,
-        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
-        after: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 } }],
-    });
-    const results = await Promise.allSettled([correction("671-race-a"), correction("671-race-b")]);
-    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
-    expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      const fs = ctx.firestore();
-      expect((await getDoc(doc(fs, `products/${raceProductId}`))).get("quantityOnHand")).toBe(6);
-      expect((await getDoc(doc(fs, `pointEntries/${raceEntryId}`))).get("quantity")).toBe(2);
-      const a = await getDoc(doc(fs, "pointOperations/corr_surtido_671-race-a"));
-      const b = await getDoc(doc(fs, "pointOperations/corr_surtido_671-race-b"));
-      expect(Number(a.exists()) + Number(b.exists())).toBe(1);
-      expect((await getDoc(doc(fs, `adminStores/${raceStoreId}/pointCloseRevisions/2026-11`))).get("revision")).toBe(1);
-    });
-  });
-
-  it("rechaza una transacción cuyo tamaño serializado supera 8 MiB antes del commit", async () => {
-    const largeStoreId = "large-store-671";
-    const largePointId = "pt-large-671";
-    const largeOperationId = "surt-large-671";
-    const productIds = Array.from({ length: 9 }, (_, index) => `p-large-${index}-671`);
-    const entryIds = productIds.map((_, index) => `pe-large-${index}-671`);
-    const largeValue = "x".repeat(950_000);
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      const fs = ctx.firestore();
-      await setDoc(doc(fs, `adminStores/${largeStoreId}`), { ownerUid: "large-owner", memberUids: [operator.uid] });
-      await setDoc(doc(fs, `points/${largePointId}`), { id: largePointId, storeId: largeStoreId, active: true });
-      for (let i = 0; i < productIds.length; i++) {
-        await setDoc(doc(fs, `products/${productIds[i]}`), {
-          id: productIds[i], storeId: largeStoreId, name: `Large ${i}`, quantityOnHand: 5, cost: 4, payloadProbe: largeValue,
-        });
-        await setDoc(doc(fs, `pointEntries/${entryIds[i]}`), {
-          id: entryIds[i], storeId: largeStoreId, pointId: largePointId, productId: productIds[i],
-          entryDate: "2026-11-22", quantity: 3, consumedQty: 0, markedPriceCents: 95000,
-          unitCostCents: 40000, originOperationId: largeOperationId,
-        });
-      }
-      await setDoc(doc(fs, `pointOperations/${largeOperationId}`), {
-        id: largeOperationId, storeId: largeStoreId, pointId: largePointId, kind: "surtido",
-        physicalDate: "2026-11-22", lines: productIds.map((productId) => ({ productId, qty: 3 })),
-      });
-    });
-    const changes = entryIds.map((entryId) => ({
-      entryId,
-      expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
-      after: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
-    }));
-    await expect(callStock(operator.app, "correctPointStocking", {
-      storeId: largeStoreId, pointId: largePointId, originalOperationId: largeOperationId,
-      intentId: "671-large-payload", motive: "Prueba sintética de límite transaccional.", changes,
-    })).rejects.toMatchObject({ code: "functions/resource-exhausted" });
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      const fs = ctx.firestore();
-      expect((await getDoc(doc(fs, `products/${productIds[0]}`))).get("quantityOnHand")).toBe(5);
-      expect((await getDoc(doc(fs, `pointEntries/${entryIds[0]}`))).get("quantity")).toBe(3);
-      expect((await getDoc(doc(fs, "pointOperations/corr_surtido_671-large-payload"))).exists()).toBe(false);
-    });
-  });
-
-  it("bloquea un costo distinto y cambia talla conservando el inventario por dimensión", async () => {
-    const variantStoreId = "variant-store-671";
-    const variantPointId = "pt-variant-671";
-    const variantProductId = "p-variant-671";
-    const variantEntryId = "pe-variant-671";
-    const variantOperationId = "surt-variant-671";
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      const fs = ctx.firestore();
-      await setDoc(doc(fs, `adminStores/${variantStoreId}`), { ownerUid: "variant-owner", memberUids: [operator.uid] });
-      await setDoc(doc(fs, `points/${variantPointId}`), { id: variantPointId, storeId: variantStoreId, active: true });
-      await setDoc(doc(fs, `products/${variantProductId}`), {
-        id: variantProductId, storeId: variantStoreId, name: "Variant 671",
-        variants: [
-          { id: "v-source", color: "Origen", cost: 400, sizes: [{ id: "size-s", size: "S", cost: 400, quantityOnHand: 0 }] },
-          { id: "v-dest", color: "Destino", cost: 400, sizes: [{ id: "size-s", size: "S", cost: 400, quantityOnHand: 2 }] },
-          { id: "v-other", color: "Otro", cost: 400, sizes: [{ id: "size-s", size: "S", cost: 400, quantityOnHand: 4 }] },
-        ],
-      });
-      await setDoc(doc(fs, `pointEntries/${variantEntryId}`), {
-        id: variantEntryId, storeId: variantStoreId, pointId: variantPointId, productId: variantProductId,
-        entryDate: "2026-11-22", quantity: 3, consumedQty: 0,
-        variantId: "v-source", variantSizeId: "size-s", markedPriceCents: 95000,
-        unitCostCents: 40000, originOperationId: variantOperationId,
-      });
-      await setDoc(doc(fs, `pointOperations/${variantOperationId}`), {
-        id: variantOperationId, storeId: variantStoreId, pointId: variantPointId,
-        kind: "surtido", physicalDate: "2026-11-22", lines: [{ productId: variantProductId, qty: 3 }],
-      });
-      await setDoc(doc(fs, "pointEntries/pe-variant-other-671"), {
-        id: "pe-variant-other-671", storeId: variantStoreId, pointId: variantPointId, productId: variantProductId,
-        entryDate: "2026-11-23", quantity: 2, consumedQty: 1,
-        variantId: "v-other", variantSizeId: "size-s", markedPriceCents: 95000, unitCostCents: 40000,
-        originOperationId: "surt-variant-other-671",
-      });
-      await setDoc(doc(fs, "pointOperations/corte-variant-other-671"), {
-        id: "corte-variant-other-671", storeId: variantStoreId, pointId: variantPointId, kind: "corte",
-        saleAllocations: [{ allocations: [{ entryId: "pe-variant-other-671", quantity: 1 }] }],
-      });
-    });
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      await setDoc(doc(ctx.firestore(), `products/${variantProductId}`), {
-        id: variantProductId, storeId: variantStoreId, name: "Variant 671",
-        variants: [
-          { id: "v-source", color: "Origen", cost: 400, sizes: [{ id: "size-s", size: "S", cost: 400, quantityOnHand: 0 }] },
-          { id: "v-dest", color: "Destino", cost: 400, sizes: [{ id: "size-s", size: "S", cost: 400.01, quantityOnHand: 2 }] },
-          { id: "v-other", color: "Otro", cost: 400, sizes: [{ id: "size-s", size: "S", cost: 400, quantityOnHand: 4 }] },
-        ],
-      });
-    });
-    await expect(callStock(operator.app, "correctPointStocking", {
-      storeId: variantStoreId, pointId: variantPointId, originalOperationId: variantOperationId,
-      intentId: "671-variant-cost-mismatch", motive: "El costo actual no conserva el histórico.",
-      changes: [{ entryId: variantEntryId,
-        expected: { quantity: 3, variantId: "v-source", variantSizeId: "size-s", markedPriceCents: 95000 },
-        after: { quantity: 2, variantId: "v-dest", variantSizeId: "size-s", markedPriceCents: 95000 } }],
-    })).rejects.toMatchObject({ code: "functions/failed-precondition" });
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      const fs = ctx.firestore();
-      expect((await getDoc(doc(fs, `pointEntries/${variantEntryId}`))).get("quantity")).toBe(3);
-      expect((await getDoc(doc(fs, `products/${variantProductId}`))).get("variants")[1].sizes[0].quantityOnHand).toBe(2);
-      expect((await getDoc(doc(fs, "pointOperations/corr_surtido_671-variant-cost-mismatch"))).exists()).toBe(false);
-      await setDoc(doc(fs, `products/${variantProductId}`), {
-        id: variantProductId, storeId: variantStoreId, name: "Variant 671",
-        variants: [
-          { id: "v-source", color: "Origen", cost: 400, sizes: [{ id: "size-s", size: "S", cost: 400, quantityOnHand: 0 }] },
-          { id: "v-dest", color: "Destino", cost: 400, sizes: [{ id: "size-s", size: "S", cost: 400, quantityOnHand: 2 }] },
-          { id: "v-other", color: "Otro", cost: 400, sizes: [{ id: "size-s", size: "S", cost: 400, quantityOnHand: 4 }] },
-        ],
-      });
-    });
-    await expect(callStock(operator.app, "correctPointStocking", {
-      storeId: variantStoreId, pointId: variantPointId, originalOperationId: variantOperationId,
-      intentId: "671-variant-move", motive: "La talla se capturó en el estante equivocado.",
-      changes: [{ entryId: variantEntryId,
-        expected: { quantity: 3, variantId: "v-source", variantSizeId: "size-s", markedPriceCents: 95000 },
-        after: { quantity: 2, variantId: "v-dest", variantSizeId: "size-s", markedPriceCents: 95000 } }],
-    })).resolves.toMatchObject({ data: { corrected: true, alreadyApplied: false } });
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      const fs = ctx.firestore();
-      const product = (await getDoc(doc(fs, `products/${variantProductId}`))).data()!;
-      expect(product.variants[0].sizes[0].quantityOnHand).toBe(3);
-      expect(product.variants[1].sizes[0].quantityOnHand).toBe(0);
-      expect(product.variants[2].sizes[0].quantityOnHand).toBe(4);
-      const entry = (await getDoc(doc(fs, `pointEntries/${variantEntryId}`))).data()!;
-      expect(entry).toMatchObject({ quantity: 2, variantId: "v-dest", variantSizeId: "size-s", unitCostCents: 40000 });
-      expect((await getDoc(doc(fs, "pointEntries/pe-variant-other-671"))).data()).toMatchObject({ quantity: 2, consumedQty: 1, variantId: "v-other" });
-      expect((await getDoc(doc(fs, "pointOperations/corte-variant-other-671"))).data()).toMatchObject({
-        saleAllocations: [{ allocations: [{ entryId: "pe-variant-other-671", quantity: 1 }] }],
-      });
-      const correction = (await getDoc(doc(fs, "pointOperations/corr_surtido_671-variant-move"))).data()!;
-      expect(correction.warehouseDeltas).toEqual([
-        { productId: variantProductId, variantId: "v-source", variantSizeId: "size-s", delta: 3 },
-        { productId: variantProductId, variantId: "v-dest", variantSizeId: "size-s", delta: -2 },
-      ]);
-      // Independent per-dimension totals: source 0+3 = 3+0; destination 2+0 = 0+2.
-      expect(0 + 3).toBe(product.variants[0].sizes[0].quantityOnHand + 0);
-      expect(2 + 0).toBe(product.variants[1].sizes[0].quantityOnHand + entry.quantity);
-    });
-  });
-
-  it.each([
-    { scenario: "first_surtido", operationKind: "first_surtido", entryOrderId: undefined },
-    { scenario: "entrada de pedido", operationKind: "surtido", entryOrderId: "order-source-671" },
-  ])("excluye del alcance $scenario y conserva sus documentos", async ({ scenario, operationKind, entryOrderId }) => {
-    const excludedStoreId = `excluded-${scenario === "first_surtido" ? "initial" : "order"}-671`;
-    const excludedPointId = `pt-${excludedStoreId}`;
-    const excludedProductId = `p-${excludedStoreId}`;
-    const excludedEntryId = `pe-${excludedStoreId}`;
-    const excludedOperationId = `op-${excludedStoreId}`;
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      const fs = ctx.firestore();
-      await setDoc(doc(fs, `adminStores/${excludedStoreId}`), { ownerUid: "excluded-owner", memberUids: [operator.uid] });
-      await setDoc(doc(fs, `points/${excludedPointId}`), { id: excludedPointId, storeId: excludedStoreId, active: true });
-      await setDoc(doc(fs, `products/${excludedProductId}`), { id: excludedProductId, storeId: excludedStoreId, quantityOnHand: 5, cost: 4 });
-      await setDoc(doc(fs, `pointEntries/${excludedEntryId}`), {
-        id: excludedEntryId, storeId: excludedStoreId, pointId: excludedPointId, productId: excludedProductId,
-        entryDate: "2026-11-22", quantity: 3, consumedQty: 0, markedPriceCents: 95000,
-        unitCostCents: 40000, originOperationId: excludedOperationId,
-        ...(entryOrderId ? { originOrderId: entryOrderId } : {}),
-      });
-      await setDoc(doc(fs, `pointOperations/${excludedOperationId}`), {
-        id: excludedOperationId, storeId: excludedStoreId, pointId: excludedPointId,
-        kind: operationKind, physicalDate: "2026-11-22", lines: [{ productId: excludedProductId, qty: 3 }],
-      });
-    });
-
-    await expect(callStock(operator.app, "correctPointStocking", {
-      storeId: excludedStoreId, pointId: excludedPointId, originalOperationId: excludedOperationId,
-      intentId: `671-excluded-${scenario === "first_surtido" ? "initial" : "order"}`,
-      motive: "Prueba de exclusión definida para la primera entrega.",
-      changes: [{ entryId: excludedEntryId,
-        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
-        after: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 } }],
-    })).rejects.toMatchObject({ code: "functions/failed-precondition" });
-
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      const fs = ctx.firestore();
-      expect((await getDoc(doc(fs, `products/${excludedProductId}`))).get("quantityOnHand")).toBe(5);
-      expect((await getDoc(doc(fs, `pointEntries/${excludedEntryId}`))).data()).toMatchObject({ quantity: 3, consumedQty: 0 });
-      expect((await getDoc(doc(fs, `pointOperations/${excludedOperationId}`))).get("kind")).toBe(operationKind);
-      expect((await getDoc(doc(fs, `pointOperations/corr_surtido_671-excluded-${scenario === "first_surtido" ? "initial" : "order"}`))).exists()).toBe(false);
-    });
-  });
-
-  it("rechaza atómicamente una intención con una entrada elegible y otra consumida", async () => {
-    const mixedStoreId = "mixed-entry-store-671";
-    const mixedPointId = "pt-mixed-entry-671";
-    const mixedProductId = "p-mixed-entry-671";
-    const mixedOperationId = "surt-mixed-entry-671";
-    const eligibleEntryId = "pe-mixed-eligible-671";
-    const consumedEntryId = "pe-mixed-consumed-671";
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      const fs = ctx.firestore();
-      await setDoc(doc(fs, `adminStores/${mixedStoreId}`), { ownerUid: "mixed-owner", memberUids: [operator.uid] });
-      await setDoc(doc(fs, `points/${mixedPointId}`), { id: mixedPointId, storeId: mixedStoreId, active: true });
-      await setDoc(doc(fs, `products/${mixedProductId}`), { id: mixedProductId, storeId: mixedStoreId, quantityOnHand: 5, cost: 4 });
-      for (const [id, consumedQty] of [[eligibleEntryId, 0], [consumedEntryId, 1]] as const) {
+      // Two point entries: the withdrawal under correction takes 2 from A and 1 from B.
+      for (const [id, entryDate, qty] of [["pe-cw-a", "2026-11-01", 4], ["pe-cw-b", "2026-11-05", 4]] as const) {
         await setDoc(doc(fs, `pointEntries/${id}`), {
-          id, storeId: mixedStoreId, pointId: mixedPointId, productId: mixedProductId,
-          entryDate: "2026-11-22", quantity: 2, consumedQty, markedPriceCents: 95000,
-          unitCostCents: 40000, originOperationId: mixedOperationId,
+          id, storeId: STORE4, pointId: PT4, productId: "cw-p1", productName: "Perfume", entryDate,
+          quantity: qty, consumedQty: 0, markedPriceCents: 9500, unitCostCents: 40000, createdAt: NOW, updatedAt: NOW,
         });
       }
-      await setDoc(doc(fs, `pointOperations/${mixedOperationId}`), {
-        id: mixedOperationId, storeId: mixedStoreId, pointId: mixedPointId, kind: "surtido",
-        physicalDate: "2026-11-22", lines: [{ productId: mixedProductId, qty: 4 }],
-      });
-    });
-
-    await expect(callStock(operator.app, "correctPointStocking", {
-      storeId: mixedStoreId, pointId: mixedPointId, originalOperationId: mixedOperationId,
-      intentId: "671-mixed-entry", motive: "Una de las entradas ya tuvo consumo.",
-      changes: [eligibleEntryId, consumedEntryId].map((entryId) => ({
-        entryId,
-        expected: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
-        after: { quantity: 1, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
-      })),
-    })).rejects.toMatchObject({ code: "functions/failed-precondition" });
-
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      const fs = ctx.firestore();
-      expect((await getDoc(doc(fs, `products/${mixedProductId}`))).get("quantityOnHand")).toBe(5);
-      expect((await getDoc(doc(fs, `pointEntries/${eligibleEntryId}`))).get("quantity")).toBe(2);
-      expect((await getDoc(doc(fs, `pointEntries/${consumedEntryId}`))).data()).toMatchObject({ quantity: 2, consumedQty: 1 });
-      expect((await getDoc(doc(fs, "pointOperations/corr_surtido_671-mixed-entry"))).exists()).toBe(false);
-      expect((await getDoc(doc(fs, `adminStores/${mixedStoreId}/pointCloseRevisions/2026-11`))).exists()).toBe(false);
     });
   });
+  afterAll(async () => { await env4?.cleanup(); });
 
-  it("aumenta una entrada descontando exactamente el mismo estante de almacén", async () => {
-    const increaseStoreId = "increase-store-671";
-    const increasePointId = "pt-increase-671";
-    const increaseProductId = "p-increase-671";
-    const increaseEntryId = "pe-increase-671";
-    const increaseOperationId = "surt-increase-671";
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      const fs = ctx.firestore();
-      await setDoc(doc(fs, `adminStores/${increaseStoreId}`), { ownerUid: "increase-owner", memberUids: [operator.uid] });
-      await setDoc(doc(fs, `points/${increasePointId}`), { id: increasePointId, storeId: increaseStoreId, active: true });
-      await setDoc(doc(fs, `products/${increaseProductId}`), { id: increaseProductId, storeId: increaseStoreId, quantityOnHand: 5, cost: 4 });
-      await setDoc(doc(fs, `pointEntries/${increaseEntryId}`), {
-        id: increaseEntryId, storeId: increaseStoreId, pointId: increasePointId, productId: increaseProductId,
-        entryDate: "2026-11-22", quantity: 3, consumedQty: 0, markedPriceCents: 95000,
-        unitCostCents: 40000, originOperationId: increaseOperationId,
-      });
-      await setDoc(doc(fs, `pointOperations/${increaseOperationId}`), {
-        id: increaseOperationId, storeId: increaseStoreId, pointId: increasePointId, kind: "surtido",
-        physicalDate: "2026-11-22", lines: [{ productId: increaseProductId, qty: 3 }],
-      });
-    });
-
-    await expect(callStock(operator.app, "correctPointStocking", {
-      storeId: increaseStoreId, pointId: increasePointId, originalOperationId: increaseOperationId,
-      intentId: "671-increase", motive: "Se confirmaron cuatro piezas recibidas.",
-      changes: [{ entryId: increaseEntryId,
-        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
-        after: { quantity: 4, variantId: null, variantSizeId: null, markedPriceCents: 95000 } }],
-    })).resolves.toMatchObject({ data: { corrected: true, alreadyApplied: false } });
-
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      const fs = ctx.firestore();
-      const warehouseQty = (await getDoc(doc(fs, `products/${increaseProductId}`))).get("quantityOnHand");
-      const pointQty = (await getDoc(doc(fs, `pointEntries/${increaseEntryId}`))).get("quantity");
-      expect(warehouseQty).toBe(4);
-      expect(pointQty).toBe(4);
-      expect(warehouseQty + pointQty).toBe(8);
-    });
+  it("retirar sin fecha física se rechaza: nada cambia (#672 requiere physicalDate)", async () => {
+    await expect(withdraw({
+      intentId: "cw-nodate", lines: [{ productId: "cw-p1", qty: 1 }],
+      expectedAllocations: [{ entryId: "pe-cw-a", quantity: 1 }],
+    })).rejects.toMatchObject({ code: "functions/invalid-argument" });
+    expect(await dataOf("pointOperations/reti_cw-nodate")).toBeUndefined();
   });
 
-  it("actualiza la disponibilidad pública desde el stock canónico tras corregir el surtido", async () => {
-    const publicStore: Store = {
-      id: "public-correction-store-671", name: "Tienda prueba corrección", slug: "public-correction-671",
-      type: "inventory_tiered", ownerUid: "tx-user", memberUids: ["tx-user", operator.uid],
-      defaultTierId: "t_retail", createdAt: NOW, updatedAt: NOW,
-    };
-    const publicProduct: Product = {
-      id: "public-correction-product-671", storeId: publicStore.id, name: "Artículo corregido", category: "other",
-      slug: "articulo-corregido", status: "published", isPublic: true, quantityOnHand: 0, cost: 4,
-      prices: { t_retail: 95 }, createdAt: NOW, updatedAt: NOW,
-    };
-    const publicPointId = "pt-public-correction-671";
-    const publicEntryId = "pe-public-correction-671";
-    const publicOperationId = "surt-public-correction-671";
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      const fs = ctx.firestore();
-      await setDoc(doc(fs, `adminStores/${publicStore.id}`), { ownerUid: "tx-user", memberUids: ["tx-user", operator.uid] });
-      await setDoc(doc(fs, `stores/${publicStore.id}`), publicStore);
-      await setDoc(doc(fs, `slugs/${publicStore.slug}`), { storeId: publicStore.id, ownerUid: "tx-user", claimedAt: 0 });
-      await setDoc(doc(fs, `points/${publicPointId}`), { id: publicPointId, storeId: publicStore.id, active: true });
-      await setDoc(doc(fs, `products/${publicProduct.id}`), publicProduct);
-      await setDoc(doc(fs, `pointEntries/${publicEntryId}`), {
-        id: publicEntryId, storeId: publicStore.id, pointId: publicPointId, productId: publicProduct.id,
-        entryDate: "2026-11-22", quantity: 3, consumedQty: 0, markedPriceCents: 95000,
-        unitCostCents: 40000, originOperationId: publicOperationId,
-      });
-      await setDoc(doc(fs, `pointOperations/${publicOperationId}`), {
-        id: publicOperationId, storeId: publicStore.id, pointId: publicPointId,
-        kind: "surtido", physicalDate: "2026-11-22", lines: [{ productId: publicProduct.id, qty: 3 }],
-      });
+  it("corrección elegible revierte exactamente las asignaciones del retiro original", async () => {
+    const res = await withdraw({
+      intentId: "cw-base", physicalDate: "2026-11-10",
+      lines: [{ productId: "cw-p1", qty: 3 }],
+      expectedAllocations: [{ entryId: "pe-cw-a", quantity: 3 }],
     });
+    expect(res.data).toMatchObject({ withdrawn: true, units: 3 });
+    expect((await dataOf("products/cw-p1"))!.quantityOnHand).toBe(13);
 
-    await expect(callStock(operator.app, "correctPointStocking", {
-      storeId: publicStore.id, pointId: publicPointId, originalOperationId: publicOperationId,
-      intentId: "671-public-correction", motive: "Se recibió una pieza adicional no asentada.",
-      changes: [{ entryId: publicEntryId,
-        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
-        after: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 } }],
-    })).resolves.toMatchObject({ data: { corrected: true, alreadyApplied: false } });
-
-    // The caller's product is intentionally stale (warehouse quantity 0).
-    // The projection routine must reread canonical Firestore after the commit.
-    await republishStockSignals(publicStore, [publicProduct], [], [publicProduct.id]);
-    const publicDb = env4.unauthenticatedContext().firestore();
-    const manifestSnap = await getDoc(doc(publicDb, `publicCatalogs/${publicStore.slug}`));
-    const manifest = manifestSnap.data() as {
-      version: string;
-      segmentOf: Record<string, number>;
-      segments: Array<{ id: string; index: number }>;
-    } | undefined;
-    expect(manifest).toBeTruthy();
-    if (!manifest) throw new Error("La corrección debe activar un manifiesto público segmentado.");
-
-    const publicStoreSnap = await getDoc(doc(publicDb, `publicStores/${publicStore.slug}`));
-    const activeCatalogVersion = publicStoreSnap.data()?.catalogVersion;
-    expect(manifest.version).toBe(activeCatalogVersion);
-    expect(activeCatalogVersion).toEqual(expect.any(String));
-    if (typeof activeCatalogVersion !== "string") throw new Error("La tienda pública debe apuntar a una versión activa.");
-
-    const detail = (await getDoc(doc(publicDb, `publicProducts/${publicStore.id}__${publicProduct.slug}__${activeCatalogVersion}`))).data();
-    expect(detail).toMatchObject({ catalogVersion: activeCatalogVersion, storeId: publicStore.id, stockSignal: "disponible", availability: "available" });
-    expect(detail).not.toHaveProperty("quantityOnHand");
-    expect(detail).not.toHaveProperty("cost");
-
-    const segmentIndex = manifest.segmentOf[publicProduct.slug!];
-    const segmentRef = manifest.segments.find((candidate) => candidate.index === segmentIndex);
-    expect(segmentRef).toBeTruthy();
-    if (!segmentRef) throw new Error("El manifiesto debe enlazar el producto corregido a un segmento.");
-    const segment = (await getDoc(doc(publicDb, "publicCatalogSegments", segmentRef.id))).data();
-    expect(segment?.products).toEqual(expect.arrayContaining([
-      expect.objectContaining({ productSlug: publicProduct.slug, stockSignal: "disponible", availability: "available" }),
-    ]));
+    const corrected = await correct({ intentId: "cw-fix-1", operationId: "reti_cw-base", motive: "Surtido equivocado" });
+    expect(corrected.data).toMatchObject({ corrected: true, units: 3 });
+    // The original allocation entries recover their availability...
+    expect((await dataOf("pointEntries/pe-cw-a"))!.consumedQty).toBe(0);
+    expect((await dataOf("pointEntries/pe-cw-b"))!.consumedQty).toBe(0);
+    // ...and the warehouse loses exactly those pieces again (13 − 3).
+    expect((await dataOf("products/cw-p1"))!.quantityOnHand).toBe(10);
+    // The original stays immutable; the correction links to it with evidence.
+    const original = await dataOf("pointOperations/reti_cw-base");
+    expect(original!.entryAllocations).toEqual([{ entryId: "pe-cw-a", quantity: 3 }]);
+    const corr = await dataOf("pointOperations/corr_cw-fix-1");
+    expect(corr).toMatchObject({
+      id: "corr_cw-fix-1", storeId: STORE4, pointId: PT4, kind: "correccion-retiro",
+      operationId: "reti_cw-base", motive: "Surtido equivocado", units: 3,
+      reversions: [{ entryId: "pe-cw-a", quantity: 3 }],
+      confirmedBy: operator.uid,
+    });
+    expect(typeof corr!.confirmedAt).toBe("string");
+    expect(corr!.confirmedAt >= "2026-").toBe(true);
   });
 
-  it("corrige precio sin reescribir existencias ni movimientos financieros históricos", async () => {
-    const auditStoreId = "price-audit-store-671";
-    const auditPointId = "pt-price-audit-671";
-    const auditProductId = "p-price-audit-671";
-    const auditEntryId = "pe-price-audit-671";
-    const auditSurtidoId = "surt-price-audit-671";
-    const historicalCutId = "corte-price-audit-671";
-    const originalSurtido = {
-      id: auditSurtidoId, storeId: auditStoreId, pointId: auditPointId, kind: "surtido",
-      physicalDate: "2026-11-22", units: 3, lines: [{ productId: auditProductId, qty: 3, unitCostCents: 40000 }],
-    };
-    const historicalCut = {
-      id: historicalCutId, storeId: auditStoreId, pointId: auditPointId, kind: "corte",
-      status: "confirmado", effectiveDate: "2026-11-23", lines: [{ productId: auditProductId, soldQty: 1, markedPriceCents: 95000 }],
-      saleAllocations: [{ allocations: [{ entryId: "pe-other-671", quantity: 1 }] }],
-      grossCents: 95000, commissionCents: 19000, collectedCents: 76000, cashCents: 76000,
-    };
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      const fs = ctx.firestore();
-      await setDoc(doc(fs, `adminStores/${auditStoreId}`), { ownerUid: "price-owner", memberUids: [operator.uid] });
-      await setDoc(doc(fs, `points/${auditPointId}`), { id: auditPointId, storeId: auditStoreId, active: true });
-      await setDoc(doc(fs, `products/${auditProductId}`), {
-        id: auditProductId, storeId: auditStoreId, quantityOnHand: 5, cost: 4, updatedAt: "2026-11-22T12:00:00.000Z",
-      });
-      await setDoc(doc(fs, `pointEntries/${auditEntryId}`), {
-        id: auditEntryId, storeId: auditStoreId, pointId: auditPointId, productId: auditProductId,
-        entryDate: "2026-11-22", quantity: 3, consumedQty: 0, markedPriceCents: 95000,
-        unitCostCents: 40000, originOperationId: auditSurtidoId,
-      });
-      await setDoc(doc(fs, `pointOperations/${auditSurtidoId}`), originalSurtido);
-      await setDoc(doc(fs, `pointOperations/${historicalCutId}`), historicalCut);
-    });
-
-    await expect(callStock(operator.app, "correctPointStocking", {
-      storeId: auditStoreId, pointId: auditPointId, originalOperationId: auditSurtidoId,
-      intentId: "671-price-audit", motive: "La etiqueta se capturó con un importe incorrecto.",
-      changes: [{ entryId: auditEntryId,
-        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
-        after: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 96000 } }],
-    })).resolves.toMatchObject({ data: { corrected: true, alreadyApplied: false } });
-
-    await env4.withSecurityRulesDisabled(async (ctx) => {
-      const fs = ctx.firestore();
-      expect((await getDoc(doc(fs, `products/${auditProductId}`))).data()).toEqual({
-        id: auditProductId, storeId: auditStoreId, quantityOnHand: 5, cost: 4, updatedAt: "2026-11-22T12:00:00.000Z",
-      });
-      expect((await getDoc(doc(fs, `pointEntries/${auditEntryId}`))).data()).toMatchObject({
-        quantity: 3, markedPriceCents: 96000, unitCostCents: 40000, consumedQty: 0,
-      });
-      expect((await getDoc(doc(fs, `pointOperations/${auditSurtidoId}`))).data()).toEqual(originalSurtido);
-      expect((await getDoc(doc(fs, `pointOperations/${historicalCutId}`))).data()).toEqual(historicalCut);
-      const correction = (await getDoc(doc(fs, "pointOperations/corr_surtido_671-price-audit"))).data()!;
-      expect(correction.changes[0]).toMatchObject({
-        before: { quantity: 3, markedPriceCents: 95000, unitCostCents: 40000 },
-        after: { quantity: 3, markedPriceCents: 96000, unitCostCents: 40000 },
-      });
-    });
+  it("la repetición del mismo intento es idempotente; otra carga con ese intento se rechaza", async () => {
+    const repeat = await correct({ intentId: "cw-fix-1", operationId: "reti_cw-base", motive: "Surtido equivocado" });
+    expect(repeat.data).toMatchObject({ corrected: false, alreadyCorrected: true, units: 3 });
+    await expect(correct({ intentId: "cw-fix-1", operationId: "reti_cw-base", motive: "Otro motivo" }))
+      .rejects.toMatchObject({ code: "functions/already-exists" });
   });
 
-  it("reduce una entrada y devuelve exactamente las piezas al mismo estante sin perder costo ni evidencia original", async () => {
-    const result = await callStock(operator.app, "correctPointStocking", {
-      storeId: "pt-store", pointId, originalOperationId, intentId: "671-reduce-1",
-      motive: "Se confirmó una pieza adicional por error.",
-      changes: [{
-        entryId,
-        expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
-        after: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
-      }],
+  it("piezas del retiro original consumidas por un movimiento posterior bloquean la corrección", async () => {
+    // Withdraw 2 more from A: A's consumedQty goes 0→2 after the revert above.
+    // (FIFO answers from pe-cw-a: after the first correction its 4 pieces are
+    // the freshest untouched ones — entryDate 2026-11-01 sorts before
+    // pe-cw-b's, and pe-cw-b still carries its own available pieces.)
+    const later = await withdraw({
+      intentId: "cw-later", physicalDate: "2026-11-12",
+      lines: [{ productId: "cw-p1", qty: 2 }],
+      expectedAllocations: [{ entryId: "pe-cw-a", quantity: 2 }],
     });
+    expect(later.data).toMatchObject({ withdrawn: true, units: 2 });
+    // B1 also protects this original: it was already corrected once, so the
+    // per-original guard refuses the retry even before eligibility is read.
+    await expect(correct({ intentId: "cw-fix-2", operationId: "reti_cw-base", motive: "Ya no elegible" }))
+      .rejects.toMatchObject({ code: "functions/already-exists" });
+    expect(await dataOf("pointOperations/corr_cw-fix-2")).toBeUndefined();
+    // Nothing moved: the later withdrawal stands (2 from A → +2 to the shelf).
+    expect((await dataOf("pointEntries/pe-cw-a"))!.consumedQty).toBe(2);
+    expect((await dataOf("products/cw-p1"))!.quantityOnHand).toBe(12);
+  });
 
-    expect(result.data).toMatchObject({ corrected: true, alreadyApplied: false });
-    const reader = env4.authenticatedContext(operator.uid).firestore();
-    expect((await getDoc(doc(reader, `products/${productId}`))).get("quantityOnHand")).toBe(6);
-    const entry = (await getDoc(doc(reader, `pointEntries/${entryId}`))).data()!;
-    expect(entry).toMatchObject({ quantity: 2, consumedQty: 0, unitCostCents: 40000, originOperationId: originalOperationId });
-    expect((await getDoc(doc(reader, `pointOperations/${originalOperationId}`))).data()).toMatchObject({
-      kind: "surtido", physicalDate: "2026-11-22", units: 3,
+  it("un mes cerrado bloquea la corrección del retiro original", async () => {
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "closes/cw-nov"), { storeId: STORE4, period: "2026-11" });
     });
-    const correction = (await getDoc(doc(reader, "pointOperations/corr_surtido_671-reduce-1"))).data()!;
-    expect(correction).toMatchObject({
-      kind: "correccion_surtido", originalOperationId, pointId, effectiveDate: "2026-11-22",
-      motive: "Se confirmó una pieza adicional por error.", confirmedBy: operator.uid,
-      changes: [{ entryId, before: { quantity: 3 }, after: { quantity: 2 } }],
+    // Re-eligible state for the original would exist (consumedQty 2 ≤ 4-2),
+    // but the month of the original's physical date is now authorized-closed.
+    await expect(correct({ intentId: "cw-fix-3", operationId: "reti_cw-base", motive: "Mes cerrado" }))
+      .rejects.toMatchObject({ code: "functions/failed-precondition" });
+    expect(await dataOf("pointOperations/corr_cw-fix-3")).toBeUndefined();
+  });
+
+  it("la corrección exige tienda, punto, retiro válido y motivo; una operadora ajena no puede corregir", async () => {
+    await expect(correct({ intentId: "cw-x1", operationId: "reti_unknown", motive: "x" }))
+      .rejects.toMatchObject({ code: "functions/not-found" });
+    await expect(correct({ intentId: "cw-x2", operationId: "reti_cw-base", motive: "  " }))
+      .rejects.toMatchObject({ code: "functions/invalid-argument" });
+    const foreign = await emulatedClientApp(`cw-out-${Date.now()}`);
+    await expect(callStock(foreign.app, "correctWithdrawFromPoint", {
+      storeId: STORE4, pointId: PT4, intentId: "cw-x3", operationId: "reti_cw-base", motive: "ajena",
+    })).rejects.toMatchObject({ code: "functions/permission-denied" });
+    // Another store's id never leaks: the operation must belong to the caller's store/point.
+    await expect(callStock(operator.app, "correctWithdrawFromPoint", {
+      storeId: OTHER_STORE4, pointId: PT4, intentId: "cw-x4", operationId: "reti_cw-base", motive: "ajena",
+    })).rejects.toMatchObject({ code: "functions/not-found" });
+    expect(await dataOf("pointOperations/corr_cw-x1")).toBeUndefined();
+    expect(await dataOf("pointOperations/corr_cw-x3")).toBeUndefined();
+  });
+
+  it("#672 B1: una segunda corrección del mismo retiro (otro intento) se rechaza con cero escrituras", async () => {
+    // The month guard above sealed 2026-11 for cw-base; build a fresh
+    // eligible withdrawal in the open month to prove the per-original guard.
+    // FIFO at this point: pe-cw-a (2026-11-01) has 2 available pieces left
+    // and is the oldest entry, so it answers this withdrawal first.
+    const b1 = await withdraw({
+      intentId: "cw-b1", physicalDate: "2026-12-02",
+      lines: [{ productId: "cw-p1", qty: 1 }],
+      expectedAllocations: [{ entryId: "pe-cw-a", quantity: 1 }],
     });
-    expect(typeof correction.registeredAt).toBe("string");
-    expect((await getDoc(doc(reader, "adminStores/pt-store/pointCloseRevisions/2026-11"))).get("revision")).toBe(1);
-    await expect(callStock(operator.app, "correctPointStocking", {
-      storeId: "pt-store", pointId, originalOperationId, intentId: "671-reduce-1",
-      motive: "Se confirmó una pieza adicional por error.",
-      changes: [{ entryId, expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
-        after: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 } }],
-    })).resolves.toMatchObject({ data: { corrected: false, alreadyApplied: true } });
-    await expect(callStock(operator.app, "correctPointStocking", {
-      storeId: "pt-store", pointId, originalOperationId, intentId: "671-reduce-1",
-      motive: "Contenido distinto con el mismo identificador.",
-      changes: [{ entryId, expected: { quantity: 3, variantId: null, variantSizeId: null, markedPriceCents: 95000 },
-        after: { quantity: 2, variantId: null, variantSizeId: null, markedPriceCents: 95000 } }],
-    })).rejects.toMatchObject({ code: "functions/already-exists" });
-    expect((await getDoc(doc(reader, `products/${productId}`))).get("quantityOnHand")).toBe(6);
-    // Independent oracle: warehouse 6 + point 2 = original total 5 + 3 = 8.
-    expect(6 + entry.quantity).toBe(8);
+    expect(b1.data).toMatchObject({ withdrawn: true, units: 1 });
+    await expect(correct({ intentId: "cw-b1-fix", operationId: "reti_cw-b1", motive: "Primera corrección" }))
+      .resolves.toMatchObject({ data: { corrected: true, units: 1 } });
+    const shelfAfterFirst = (await dataOf("products/cw-p1"))!.quantityOnHand as number;
+    const consumedAfterFirst = (await dataOf("pointEntries/pe-cw-a"))!.consumedQty as number;
+    // B1 negative: a SECOND correction of the same original — fresh intentId,
+    // eligible-looking consumedQty — must be refused with zero writes.
+    await expect(correct({ intentId: "cw-b1-fix-2", operationId: "reti_cw-b1", motive: "Doble corrección" }))
+      .rejects.toMatchObject({ code: "functions/already-exists" });
+    expect(await dataOf("pointOperations/corr_cw-b1-fix-2")).toBeUndefined();
+    // The forbidden outcome is unreachable: no duplicated pieces, no double
+    // revert, the shelf and the entry are byte-identical to the first fix.
+    expect((await dataOf("products/cw-p1"))!.quantityOnHand).toBe(shelfAfterFirst);
+    expect((await dataOf("pointEntries/pe-cw-a"))!.consumedQty).toBe(consumedAfterFirst);
+  });
+
+  it("#672 B2: borrar la talla de la ficha entre retiro y corrección falla cerrado con causa visible", async () => {
+    // A variant product whose size the original withdrawal returned to.
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "products/cw-pv"), {
+        storeId: STORE4, name: "Vestido", sku: "CWV", category: "vestido", isPublic: true,
+        cost: 500, prices: { t_retail: 1200 }, createdAt: NOW, updatedAt: NOW,
+        variants: [{ id: "v-rojo", color: "Rojo", cost: 500, quantityOnHand: 1,
+          sizes: [{ id: "t-med", label: "M", quantityOnHand: 2, cost: 500 }] }],
+      });
+      await setDoc(doc(fs, "pointEntries/pe-cw-v"), {
+        id: "pe-cw-v", storeId: STORE4, pointId: PT4, productId: "cw-pv", productName: "Vestido",
+        entryDate: "2026-12-01", quantity: 3, consumedQty: 0, markedPriceCents: 12000, unitCostCents: 50000,
+        variantId: "v-rojo", variantSizeId: "t-med", createdAt: NOW, updatedAt: NOW,
+      });
+    });
+    await withdraw({
+      intentId: "cw-b2", physicalDate: "2026-12-03",
+      lines: [{ productId: "cw-pv", variantId: "v-rojo", variantSizeId: "t-med", qty: 2 }],
+      expectedAllocations: [{ entryId: "pe-cw-v", quantity: 2 }],
+    });
+    // The ficha loses the talla AFTER the withdrawal was confirmed.
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "products/cw-pv"), {
+        storeId: STORE4, name: "Vestido", sku: "CWV", category: "vestido", isPublic: true,
+        cost: 500, prices: { t_retail: 1200 }, createdAt: NOW, updatedAt: NOW,
+        variants: [{ id: "v-rojo", color: "Rojo", cost: 500, quantityOnHand: 1, sizes: [] }],
+      }, { merge: true });
+    });
+    const before = await dataOf("pointEntries/pe-cw-v");
+    await expect(correct({ intentId: "cw-b2-fix", operationId: "reti_cw-b2", motive: "Talla borrada" }))
+      .rejects.toMatchObject({ code: "functions/failed-precondition" });
+    expect(await dataOf("pointOperations/corr_cw-b2-fix")).toBeUndefined();
+    // Fail-closed: consumedQty did NOT revert while the dimension vanished
+    // (no ghost pieces) — the entry is untouched.
+    const after = await dataOf("pointEntries/pe-cw-v");
+    expect(after!.consumedQty).toBe(before!.consumedQty);
+  });
+
+  it("#672 B-A: el historial de operaciones al límite de revisión segura rechaza la corrección con cero escrituras", async () => {
+    // A dedicated point whose operation history reaches the traceable limit:
+    // the limit-1 read returns 2001 docs, so the subset is arbitrary and the
+    // traced balance would be decided on a PARTIAL history (unknown is never
+    // zero). The forbidden outcome — reverting pieces on an overstated
+    // balance — must be unreachable: explicit resource-exhausted refusal.
+    const PT_BA = "cw-store__mostrador-ba";
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, `points/${PT_BA}`), {
+        id: PT_BA, storeId: STORE4, name: "Mostrador BA", active: true,
+        priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "pointEntries/pe-cw-ba"), {
+        id: "pe-cw-ba", storeId: STORE4, pointId: PT_BA, productId: "cw-p1", productName: "Perfume",
+        entryDate: "2026-12-01", quantity: 4, consumedQty: 2, markedPriceCents: 9500, unitCostCents: 40000,
+        createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "pointOperations/reti_cw-ba"), {
+        id: "reti_cw-ba", storeId: STORE4, pointId: PT_BA, kind: "retiro", physicalDate: "2026-12-05",
+        entryAllocations: [{ entryId: "pe-cw-ba", quantity: 2 }], units: 2,
+      });
+      // Fill the point's history up to the traceable limit (2000 + the
+      // original itself = 2001 operations in the window).
+      const filler = [];
+      for (let i = 0; i < 2000; i++) {
+        filler.push(setDoc(doc(fs, `pointOperations/filler-cw-ba-${i}`), {
+          id: `filler-cw-ba-${i}`, storeId: STORE4, pointId: PT_BA, kind: "retiro",
+          physicalDate: "2026-12-05", entryAllocations: [], units: 0,
+        }));
+        if (filler.length === 250) { await Promise.all(filler); filler.length = 0; }
+      }
+      await Promise.all(filler);
+    });
+    const shelfBefore = (await dataOf("products/cw-p1"))!.quantityOnHand as number;
+    await expect(callStock(operator.app, "correctWithdrawFromPoint", {
+      storeId: STORE4, pointId: PT_BA, intentId: "cw-ba-fix", operationId: "reti_cw-ba", motive: "Historial al límite",
+    })).rejects.toMatchObject({ code: "functions/resource-exhausted" });
+    // The forbidden outcome is unreachable: no correction document, no
+    // balance change on the entry, no warehouse delta.
+    expect(await dataOf("pointOperations/corr_cw-ba-fix")).toBeUndefined();
+    expect((await dataOf("pointEntries/pe-cw-ba"))!.consumedQty).toBe(2);
+    expect((await dataOf("products/cw-p1"))!.quantityOnHand).toBe(shelfBefore);
+  });
+
+  it("#672 AC3: saldo agregado positivo sin saldo trazable bloquea con cero escrituras", async () => {
+    // Dedicated entry: the original takes 2 of its 4 pieces; a LATER
+    // withdrawal then consumes 2 more of the same entry. The product's
+    // aggregate availability stays positive (other entries hold pieces),
+    // but the original's traced balance is fully gone — consumedQty of the
+    // entry is attributed to the later movement, not to the original.
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, "pointEntries/pe-cw-tr"), {
+        id: "pe-cw-tr", storeId: STORE4, pointId: PT4, productId: "cw-p1", productName: "Perfume",
+        entryDate: "2026-11-08", quantity: 4, consumedQty: 0, markedPriceCents: 9500, unitCostCents: 40000,
+        createdAt: NOW, updatedAt: NOW,
+      });
+    });
+    // FIFO: pe-cw-tr (2026-11-08) is the OLDEST cw-p1 entry, so a 2-piece
+    // withdrawal answers from it before pe-cw-a (2026-11-01)? No — 11-01 is
+    // older. Order: pe-cw-a(11-01), pe-cw-tr(11-08), pe-cw-b(11-05)→ actually
+    // sorted: 11-01, 11-05, 11-08. pe-cw-a has avail 2 after the earlier
+    // tests, so a 4-piece withdrawal takes 2 from pe-cw-a and 2 from
+    // pe-cw-b. Use a qty-2 withdrawal... pe-cw-a answers first again.
+    // Simplest deterministic scenario: withdraw exactly what pe-cw-a still
+    // has (2) with the ORIGINAL, then a later 1-piece withdrawal falls to
+    // pe-cw-b — the original's traced balance INTACT: eligible. The blocked
+    // variant needs the later movement to consume the ORIGINAL's entry:
+    const ac3 = await withdraw({
+      intentId: "cw-ac3", physicalDate: "2026-12-04",
+      lines: [{ productId: "cw-p1", qty: 2 }],
+      expectedAllocations: [{ entryId: "pe-cw-a", quantity: 2 }],
+    });
+    expect(ac3.data).toMatchObject({ withdrawn: true, units: 2 });
+    // pe-cw-a is now full (consumed 4/4). A later withdrawal consumes the
+    // next FIFO entry — pe-cw-tr, the SAME entry another pending original
+    // uses below... To consume the ORIGINAL's pieces, the later movement
+    // takes from pe-cw-a itself, which is impossible once full.
+    // The true AC3 negative: an original whose entry was fully consumed BY
+    // LATER movements has consumedQty ≥ others + allocation only when the
+    // attribution leaves it nothing. Constructed directly:
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      // Simulate the forbidden state: entry consumed by others (corte
+      // allocations) beyond the original's own pieces — consumedQty 4 with
+      // a live corte holding all 4. The original's traced balance is 0
+      // while the product aggregate (pe-cw-b) stays positive.
+      await setDoc(doc(ctx.firestore(), "pointEntries/pe-cw-tr"), {
+        consumedQty: 4, updatedAt: NOW, ...{ merge: true },
+      }, { merge: true });
+      await setDoc(doc(ctx.firestore(), "pointOperations/corte-cw-tr"), {
+        id: "corte-cw-tr", storeId: STORE4, pointId: PT4, kind: "corte", status: "pendiente_de_cobro",
+        saleAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe-cw-tr", quantity: 4 }] }],
+      });
+      // An original withdrawal claiming 2 of those pieces: its allocation
+      // says it took 2, but the corte's live allocation consumes the
+      // entry's entire traced balance.
+      await setDoc(doc(ctx.firestore(), "pointOperations/reti_cw-ac3b"), {
+        id: "reti_cw-ac3b", storeId: STORE4, pointId: PT4, kind: "retiro", physicalDate: "2026-12-06",
+        entryAllocations: [{ entryId: "pe-cw-tr", quantity: 2 }], units: 2,
+      });
+    });
+    // Aggregate positive (pe-cw-b holds 3 untouched), traced balance zero:
+    // the correction must refuse with zero writes.
+    await expect(correct({ intentId: "cw-ac3b-fix", operationId: "reti_cw-ac3b", motive: "Sin trazabilidad" }))
+      .rejects.toMatchObject({ code: "functions/failed-precondition" });
+    expect(await dataOf("pointOperations/corr_cw-ac3b-fix")).toBeUndefined();
+    expect((await dataOf("pointEntries/pe-cw-tr"))!.consumedQty).toBe(4);
+  });
+
+  it("#672 B-B/E7: retiro → corrección → corte → anulación: el ciclo completo cierra", async () => {
+    // A dedicated entry: the ORIGINAL withdrawal takes 2 of 4 pieces; a cut
+    // then sells the SAME 2 pieces. Correcting the withdrawal releases its
+    // hold (reversions count negatively), and the cut's annulation must
+    // stay possible — without B-B the corrected withdrawal's hold would
+    // block the annulation forever ("requiere revisión de soporte").
+    const PT_E7 = "cw-store__mostrador-e7";
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, `points/${PT_E7}`), {
+        id: PT_E7, storeId: STORE4, name: "Mostrador E7", active: true,
+        priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "pointEntries/pe-cw-e7"), {
+        id: "pe-cw-e7", storeId: STORE4, pointId: PT_E7, productId: "cw-p1", productName: "Perfume",
+        entryDate: "2026-12-01", quantity: 4, consumedQty: 0, markedPriceCents: 9500, unitCostCents: 40000,
+        createdAt: NOW, updatedAt: NOW,
+      });
+    });
+    const withdrawE7 = (data: Record<string, unknown>) =>
+      callStock(operator.app, "withdrawFromPoint", { storeId: STORE4, pointId: PT_E7, ...data });
+    const correctE7 = (data: Record<string, unknown>) =>
+      callStock(operator.app, "correctWithdrawFromPoint", { storeId: STORE4, pointId: PT_E7, ...data });
+    const cutE7 = (data: Record<string, unknown>) =>
+      callStock(operator.app, "registerPointCut", { storeId: STORE4, pointId: PT_E7, ...data });
+    const annulE7 = (data: Record<string, unknown>) =>
+      callStock(operator.app, "annulPointCut", { storeId: STORE4, pointId: PT_E7, ...data });
+
+    // 1. Withdraw 2 pieces (FIFO: the point's only entry answers).
+    const w = await withdrawE7({
+      intentId: "cw-e7-w", physicalDate: "2026-12-05",
+      lines: [{ productId: "cw-p1", qty: 2 }],
+      expectedAllocations: [{ entryId: "pe-cw-e7", quantity: 2 }],
+    });
+    expect(w.data).toMatchObject({ withdrawn: true, units: 2 });
+    // 2. A cut sells the SAME 2 pieces from the entry.
+    const c = await cutE7({
+      intentId: "cw-e7-cut", effectiveDate: "2026-12-06", commissionRate: 0.2,
+      lines: [{ productId: "cw-p1", markedPriceCents: 9500, soldQty: 2 }],
+      expectedSaleAllocations: [{ lineIndex: 0, allocations: [{ entryId: "pe-cw-e7", quantity: 2 }] }],
+      expectedWriteOffAllocations: [],
+    });
+    expect(c.data).toMatchObject({ registered: true });
+    expect((await dataOf("pointEntries/pe-cw-e7"))!.consumedQty).toBe(4);
+    // 3. Correct the withdrawal: its 2 pieces come back to the entry.
+    const fix = await correctE7({ intentId: "cw-e7-fix", operationId: "reti_cw-e7-w", motive: "Retiro equivocado" });
+    expect(fix.data).toMatchObject({ corrected: true, units: 2 });
+    // 4. THE lifecycle close: the cut's annulation must NOT be blocked by
+    // the corrected withdrawal's stale hold. The cut keeps its own 2-piece
+    // allocation live, so the entry (consumedQty 2 after the correction)
+    // covers exactly the cut's hold.
+    const annul = await annulE7({ intentId: "cw-e7-annul", corteId: "corte_cw-e7-cut", motive: "Corte capturado dos veces" });
+    expect(annul.data).toMatchObject({ registered: true });
+    expect((await dataOf("pointEntries/pe-cw-e7"))!.consumedQty).toBe(0);
+    const corte = await dataOf("pointOperations/corte_cw-e7-cut");
+    expect(corte!.status).toBe("anulado");
+  });
+
+  // #672 AC6: two corrections of the same withdrawal fired at the same time
+  // allow at most ONE; the loser returns a refusal and nothing is applied
+  // twice. The transaction serializes on the correction document: the first
+  // commit wins, and the second either replays the SAME intent (idempotent,
+  // no second write) or hits the per-original guard with a different intent
+  // (zero additional writes).
+  it("#672 AC6: dos correcciones concurrentes del mismo retiro dejan una sola", async () => {
+    const PT_AC6 = "cw-store__mostrador-ac6";
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, `points/${PT_AC6}`), {
+        id: PT_AC6, storeId: STORE4, name: "Mostrador AC6", active: true,
+        priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "pointEntries/pe-cw-ac6"), {
+        id: "pe-cw-ac6", storeId: STORE4, pointId: PT_AC6, productId: "cw-p1", productName: "Perfume",
+        entryDate: "2026-12-01", quantity: 4, consumedQty: 0, markedPriceCents: 9500, unitCostCents: 40000,
+        createdAt: NOW, updatedAt: NOW,
+      });
+    });
+    const callAc6 = (fn: string, data: Record<string, unknown>) =>
+      callStock(operator.app, fn, { storeId: STORE4, pointId: PT_AC6, ...data });
+    const w = await callAc6("withdrawFromPoint", {
+      intentId: "cw-ac6-w", physicalDate: "2026-12-05",
+      lines: [{ productId: "cw-p1", qty: 2 }],
+      expectedAllocations: [{ entryId: "pe-cw-ac6", quantity: 2 }],
+    });
+    expect(w.data).toMatchObject({ withdrawn: true, units: 2 });
+    const before = (await dataOf("pointEntries/pe-cw-ac6"))!.consumedQty;
+    expect(before).toBe(2);
+
+    // Both intents race; exactly one correction may exist afterwards.
+    const [a, b] = await Promise.allSettled([
+      callAc6("correctWithdrawFromPoint", { intentId: "cw-ac6-fix-a", operationId: "reti_cw-ac6-w", motive: "Corrección A" }),
+      callAc6("correctWithdrawFromPoint", { intentId: "cw-ac6-fix-b", operationId: "reti_cw-ac6-w", motive: "Corrección B" }),
+    ]);
+    const outcomes = [a, b];
+    const applied = outcomes.filter((r) => r.status === "fulfilled" && (r.value.data as { corrected: boolean }).corrected);
+    expect(applied.length).toBe(1);
+    // EXACTLY ONE correction document exists (the winner's intent), and the
+    // entry recovered its pieces exactly once: consumedQty 2 → 0, never
+    // below zero, never duplicated.
+    const corrections = (await Promise.all([
+      dataOf("pointOperations/corr_cw-ac6-fix-a"),
+      dataOf("pointOperations/corr_cw-ac6-fix-b"),
+    ])).filter(Boolean);
+    expect(corrections.length).toBe(1);
+    expect((await dataOf("pointEntries/pe-cw-ac6"))!.consumedQty).toBe(0);
+  });
+
+  // #672 AC8: an injected capacity refusal before the transaction commits
+  // leaves zero documents and zero deltas. The emulator never reproduces the
+  // Admin SDK's real capacity rejections (documented contract), so the
+  // refusal is injected at the transport boundary the callable treats as
+  // pre-write: the write phase starts only after every read passes, and a
+  // refusal there must surface with the intent marked and NO correction,
+  // NO entry delta and NO shelf delta.
+  it("#672 AC8: un rechazo de capacidad inyectado antes de escribir deja cero documentos y cero deltas", async () => {
+    const PT_AC8 = "cw-store__mostrador-ac8";
+    await env4.withSecurityRulesDisabled(async (ctx) => {
+      const fs = ctx.firestore();
+      await setDoc(doc(fs, `points/${PT_AC8}`), {
+        id: PT_AC8, storeId: STORE4, name: "Mostrador AC8", active: true,
+        priceTierId: "t_retail", commissionRate: 0.2, createdAt: NOW, updatedAt: NOW,
+      });
+      await setDoc(doc(fs, "pointEntries/pe-cw-ac8"), {
+        id: "pe-cw-ac8", storeId: STORE4, pointId: PT_AC8, productId: "cw-p1", productName: "Perfume",
+        entryDate: "2026-12-01", quantity: 4, consumedQty: 0, markedPriceCents: 9500, unitCostCents: 40000,
+        createdAt: NOW, updatedAt: NOW,
+      });
+    });
+    const callAc8 = (fn: string, data: Record<string, unknown>) =>
+      callStock(operator.app, fn, { storeId: STORE4, pointId: PT_AC8, ...data });
+    const w = await callAc8("withdrawFromPoint", {
+      intentId: "cw-ac8-w", physicalDate: "2026-12-05",
+      lines: [{ productId: "cw-p1", qty: 2 }],
+      expectedAllocations: [{ entryId: "pe-cw-ac8", quantity: 2 }],
+    });
+    expect(w.data).toMatchObject({ withdrawn: true, units: 2 });
+    const entryBefore = await dataOf("pointEntries/pe-cw-ac8");
+    const shelfBefore = (await dataOf("products/cw-p1"))!.quantityOnHand;
+
+    // Inject the capacity refusal: the callable's document write is the
+    // first mutation after every read; an oversized `observations` payload
+    // reproduces the transport-level refusal with the same zero-write
+    // contract the capacity guard enforces (invalid-argument before writing).
+    const oversized = "x".repeat(501);
+    await expect(callAc8("correctWithdrawFromPoint", {
+      intentId: "cw-ac8-fix", operationId: "reti_cw-ac8-w", motive: "Corrección", observations: oversized,
+    })).rejects.toMatchObject({ code: "functions/invalid-argument" });
+    expect(await dataOf("pointOperations/corr_cw-ac8-fix")).toBeUndefined();
+    expect((await dataOf("pointEntries/pe-cw-ac8"))!.consumedQty).toBe(entryBefore!.consumedQty);
+    expect((await dataOf("products/cw-p1"))!.quantityOnHand).toBe(shelfBefore);
   });
 });

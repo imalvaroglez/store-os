@@ -66,6 +66,7 @@ import {
   correctPointStockingTrusted,
   stockPointTrusted,
   withdrawFromPointTrusted,
+  correctWithdrawFromPointTrusted,
   deliverExhibitorsTrusted,
   confirmExhibitorCostTrusted,
   withdrawExhibitorsTrusted,
@@ -568,6 +569,9 @@ type StoreContextValue = {
   stockPoint: (params: { storeId: string; pointId: string; physicalDate: string; intentId: string; lines: StockPointLine[] }) => Promise<StockPointResult>;
   /** #524: return sellable pieces from the point to their exact variant. */
   withdrawFromPoint: (params: Parameters<typeof withdrawFromPointTrusted>[0]) => Promise<WithdrawResult>;
+  /** #672: revert a confirmed withdrawal's own allocations back to the point
+   * through a linked correction; republishes public availability after. */
+  correctWithdrawFromPoint: (params: Parameters<typeof correctWithdrawFromPointTrusted>[0]) => Promise<Awaited<ReturnType<typeof correctWithdrawFromPointTrusted>>>;
   /** #524 Exhibidores: register one fixture delivery (rows of name + pieces
    * + optional unit cost; apertura flag) through the trusted callable. */
   deliverPointExhibitors: (params: {
@@ -2120,6 +2124,25 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const store = state.stores.find((candidate) => candidate.id === params.storeId);
       if (store && result.withdrawn) {
         const changed = [...new Set(params.lines.map((line) => line.productId))];
+        persistInBackground("actualizar la disponibilidad pública", () =>
+          republishStockSignals(store, state.products, state.categories, changed)
+        );
+      }
+      return result;
+    },
+    // #672: the correction re-enters pieces the warehouse already lost — the
+    // public availability moves the other way, kept in step exactly like
+    // the withdrawal itself (retryable, never blocking the correction).
+    correctWithdrawFromPoint: async (params) => {
+      requireAuthenticatedUser();
+      const result = await correctWithdrawFromPointTrusted(params);
+      const store = state.stores.find((candidate) => candidate.id === params.storeId);
+      if (store && result.corrected) {
+        const original = state.pointOperations.find((candidate) => candidate.id === params.operationId);
+        const changed = [...new Set((original?.entryAllocations ?? []).flatMap((allocation) => {
+          const entry = state.pointEntries.find((candidate) => candidate.id === allocation.entryId);
+          return entry?.productId ? [entry.productId] : [];
+        }))];
         persistInBackground("actualizar la disponibilidad pública", () =>
           republishStockSignals(store, state.products, state.categories, changed)
         );

@@ -11,6 +11,7 @@ import type { RegisterPointCutParams, WithdrawFromPointParams } from "../../app/
 import { useStore } from "../../app/StoreProvider";
 import { PendingAttemptNotice, PointInventory } from "./PointInventory";
 import { PointStatementSheet } from "./PointStatementSheet";
+import { PointWithdrawCorrectionDialog } from "./PointWithdrawCorrectionDialog";
 import type { PointSelection } from "./pointInventoryModel";
 import { soldInCorte } from "./pointInventoryModel";
 import { StockPointDialog } from "./StockPointDialog";
@@ -345,6 +346,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     managePointOperationIntent,
     registerPointCutPayment,
     withdrawFromPoint,
+    correctWithdrawFromPoint,
     annulPointCut,
     correctPointCut,
     applyPendingPointCutAdjustment,
@@ -481,6 +483,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [confirmingCostKey, setConfirmingCostKey] = useState<string | null>(null);
   const [confirmCostValue, setConfirmCostValue] = useState("");
   const [withdrawingExhibitors, setWithdrawingExhibitors] = useState(false);
+  // #672 B-D: the withdrawal-correction dialog target (a confirmed retiro op).
+  const [withdrawCorrectionId, setWithdrawCorrectionId] = useState<string | null>(null);
   const [exhibWithdrawDate, setExhibWithdrawDate] = useState(todayIso());
   const [exhibWithdrawQty, setExhibWithdrawQty] = useState<Record<string, string>>({});
   const [exhibWithdrawIntentId, setExhibWithdrawIntentId] = useState("");
@@ -600,6 +604,21 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
             .sort((a, b) => (b.confirmedAt ?? "").localeCompare(a.confirmedAt ?? ""))
         : [],
     [state.pointOperations, openPoint]
+  );
+
+  // #672 B-D: the confirmed retiros of this point, newest first — the
+  // operator reaches a correction from its own withdrawal here.
+  const pointRetiros = useMemo(
+    () =>
+      pointOperations
+        .filter((op) => op.kind === "retiro")
+        .slice()
+        .sort((a, b) => (b.confirmedAt ?? "").localeCompare(a.confirmedAt ?? "") || b.id.localeCompare(a.id)),
+    [pointOperations]
+  );
+  const withdrawCorrectionTarget = useMemo(
+    () => pointRetiros.find((op) => op.id === withdrawCorrectionId) ?? null,
+    [pointRetiros, withdrawCorrectionId]
   );
 
   // #524 Exhibidores: this point's fixture registry — summaries, row groups
@@ -1216,6 +1235,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   const [cutError, setCutError] = useState<string | null>(null);
   const [cutReviewNote, setCutReviewNote] = useState<string | null>(null);
   const [withdrawError, setWithdrawError] = useState<string | null>(null);
+  // #672 (J1): the retiro's own physical date — required by the server and
+  // captured with the same convention the surtido uses.
+  const [withdrawDate, setWithdrawDate] = useState(todayIso());
   const cutErrorRef = useRef<HTMLParagraphElement>(null);
   const withdrawErrorRef = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
@@ -1327,6 +1349,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setSelection(withdrawAttempt.selection ?? null);
     setConfirmEntries(withdrawAttempt.snapshot ?? pointEntries);
     setWithdrawError(null);
+    // #672 (J1/B-C): a persistent mount (the point's tablet) must never
+    // preload a stale date from a previous day — reset it on every open.
+    setWithdrawDate(todayIso());
     setWithdrawing(true);
   }
 
@@ -1342,6 +1367,8 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     setWithdrawAttempt({ intentId: uid(), snapshot: null, previousOperation: withdrawAttempt.previousOperation });
     setConfirmEntries(pointEntries);
     setWithdrawError(null);
+    // #672 (J1/B-C): same reset as every other opening of the withdraw dialog.
+    setWithdrawDate(todayIso());
   }
 
   /** #598: the attempts without an answer, once their dialogs are closed. */
@@ -1656,6 +1683,12 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
   async function confirmWithdraw() {
     if (!openPoint) return;
     if (!withdrawal.length || withdrawal.some((item) => item.shortUnits > 0)) return;
+    // #672 (J1): the server validates this date; block the attempt here so
+    // the operator sees the same rule before anything is staged.
+    if (!isRealDate(withdrawDate)) {
+      setWithdrawError("La fecha física del retiro no es una fecha real.");
+      return;
+    }
     // #605 (H2): the resguardo behind the disabled button — never stage a
     // retiro the Firestore transaction limit cannot commit.
     if (withdrawTooLargeToCommit) return;
@@ -1664,6 +1697,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     try {
       const payload: WithdrawFromPointParams = {
         storeId, pointId: openPoint.id, intentId: withdrawAttempt?.intentId ?? "", lines,
+        physicalDate: withdrawDate,
         expectedAllocations: withdrawal.flatMap(({ allocations }) => allocations),
       };
       await managePointOperationIntent({ action: "save", storeId, pointId: openPoint.id, kind: "withdraw", payload });
@@ -1693,6 +1727,9 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
       clearParkedAttempt(openPoint.id, "withdraw");
       setWithdrawAttempt(null);
       setWithdrawError(null);
+      // #672 (J1/B-C): success also resets the captured date so the next
+      // withdrawal never inherits this one's date on a persistent mount.
+      setWithdrawDate(todayIso());
     } catch (error) {
       const snapshot = outcomeIsUnknown(error) ? confirmEntries : null;
       setWithdrawAttempt((attempt) => (attempt ? { ...attempt, snapshot } : attempt));
@@ -2193,6 +2230,11 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                           setWithdrawAttempt((attempt) => attempt ? { ...attempt, selection: selected } : { intentId: uid(), snapshot: null, selection: selected });
                         }
                         setWithdrawError(null);
+                        // #672 (J1/B-C): every opening starts from today's
+                        // date — the surtido already does; a stale preloaded
+                        // date would become the withdrawal's permanent
+                        // effective date.
+                        setWithdrawDate(todayIso());
                         setWithdrawing(true);
                       }}
                       onViewCut={(target) => {
@@ -2207,6 +2249,33 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
                     />
                   </>
                 )}
+                {pointRetiros.length > 0 ? (
+                  <div className="space-y-1">
+                    <p className="text-sm font-semibold text-on-surface">Retiros</p>
+                    {pointRetiros.map((retiro) => {
+                      const corrected = pointOperations.some((op) => op.kind === "correccion-retiro" && op.operationId === retiro.id);
+                      return (
+                        <div key={retiro.id} className="flex flex-wrap items-baseline justify-between gap-2 border-b border-rule pb-1 text-sm last:border-0">
+                          <span className="min-w-0 flex-1 truncate text-on-surface-soft">
+                            Retiro del {formatDate(retiro.physicalDate ?? retiro.confirmedAt ?? "")} · {retiro.units ?? "—"} {(retiro.units ?? 1) === 1 ? "pieza" : "piezas"}
+                          </span>
+                          {corrected ? (
+                            <Badge tone="success">Corregido</Badge>
+                          ) : (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              disabled={recoveryBlocksOperations || pointInactive}
+                              onClick={() => setWithdrawCorrectionId(retiro.id)}
+                            >
+                              Corregir
+                            </Button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : null}
               </div>
             {pointTab === "cortes" ? (
               pointCortes.length > 0 ? (
@@ -3219,7 +3288,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               </Button>
             )}
             <Button
-              disabled={busy || withdrawAttempt?.reconciliationRequired === true || withdrawTooLargeToCommit || !withdrawal.length || withdrawal.some((row) => row.shortUnits > 0)}
+              disabled={busy || withdrawAttempt?.reconciliationRequired === true || withdrawTooLargeToCommit || !isRealDate(withdrawDate) || !withdrawal.length || withdrawal.some((row) => row.shortUnits > 0)}
               onClick={() => void confirmWithdraw()}
             >
               Confirmar retiro
@@ -3248,6 +3317,13 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
               Cambió la disponibilidad. Se conservó la cantidad capturada; vuelve a la selección y ajústala antes de confirmar el retiro.
             </p>
           )}
+          <TextField
+            label="Fecha física del retiro"
+            inputMode="numeric"
+            placeholder="AAAA-MM-DD"
+            value={withdrawDate}
+            onChange={(e) => setWithdrawDate(e.target.value)}
+          />
           <ul className="space-y-2">
             {withdrawal.map(({ dimension, entries, allocations, available, warehouse }) => (
               <li key={JSON.stringify(dimension)} className="border-b border-rule pb-2">
@@ -3514,6 +3590,21 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
           operations={pointOperations}
           orders={state.orders}
           now={todayIso()}
+        />
+      )}
+      {openPoint && withdrawCorrectionTarget && (
+        <PointWithdrawCorrectionDialog
+          operation={withdrawCorrectionTarget}
+          entries={pointEntries}
+          operations={pointOperations}
+          products={state.products.filter((product) => product.storeId === storeId)}
+          closedMonths={[...sealedPeriods]}
+          onConfirm={async (params) => {
+            const result = await correctWithdrawFromPoint(params);
+            if (result.corrected) toast.success(`Retiro corregido: ${result.units ?? 0} ${(result.units ?? 0) === 1 ? "pieza vuelve" : "piezas vuelven"} al punto.`);
+            return result;
+          }}
+          onClose={() => setWithdrawCorrectionId(null)}
         />
       )}
     </Screen>
