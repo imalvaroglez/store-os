@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Badge, Button, Card, Screen, ScreenHeader, Sheet, TextField } from "../../design-system";
+import { Badge, Button, Card, HelpTip, Screen, ScreenHeader, Sheet, TextField } from "../../design-system";
 import { navigate } from "../../lib/router";
 import {
   adoptCostBase,
@@ -1058,14 +1058,25 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           <p className={`serif-display tnum text-4xl leading-tight mt-1 ${resultTone === "success" ? "text-success" : resultTone === "danger" ? "text-danger" : "text-ink"}`}>
             {(loading && !sealedCloseResultAvailable) || sealedCloseResultUnavailable ? "—" : signedMoney(displayedResultCents)}
           </p>
+          {/* #865: ONE brief state phrase next to the figure; the policy
+              detail lives in contextual help, never repeated as narrative. */}
           <p className="text-sm text-on-surface-soft mt-2">
             {sealedCloseReadFailed
               ? "No se mostró el resultado porque no se pudo verificar la versión sellada."
               : sealedCloseResultUnavailable
                 ? "No se mostró el resultado porque la versión sellada está incompleta."
               : existingClose
-              ? "Importe de la versión sellada; los cambios posteriores generan una versión nueva."
-              : "Este monto todavía no está autorizado para reparto."}
+              ? "Importe de la versión sellada."
+              : "Este monto todavía no está autorizado para reparto."}{" "}
+            <HelpTip label="Ayuda: cómo leer este resultado">
+              {existingClose
+                ? "Los cambios posteriores a la versión sellada generan una versión nueva (#202); este importe no se edita."
+                : close.settlement
+                  // #865 QA: the base-de-cálculo line above already states the
+                  // settlement rule; the tip adds only what it doesn't say.
+                  ? "Costo y gastos en su fecha efectiva. Cerrar fija una versión; no autoriza reparto."
+                  : "Ventas según la política de reconocimiento de la tienda, cobros en su fecha real y gastos contados una sola vez. Cerrar fija una versión; no autoriza reparto."}
+            </HelpTip>
           </p>
           {!existingClose && !loading && (close.settlement || isCurrentMonth) && <p className="mt-1 text-xs text-on-surface-soft">
             {close.settlement ? "Base de cálculo: ventas reconocidas al liquidar totalmente el pedido y cortes de puntos." : isCurrentMonth ? "Vista preliminar del mes en curso." : null}
@@ -1304,8 +1315,13 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             {loading ? "—" : paymentsFailed ? "no disponibles" : formatMoneyExact(close.collectionsCents / 100)}
           </p>
           <p className="text-sm text-on-surface-soft mt-2">
-            Incluye pagos registrados en {MONTH_NAMES[month.month - 1]}, aunque correspondan a ventas de otros meses o anticipos.
-            No representa una ganancia adicional.
+            Incluye anticipos y pagos de otros meses: no representa una ganancia adicional.{" "}
+            <HelpTip label="Ayuda: cobros del periodo">
+              Incluye pagos registrados en {MONTH_NAMES[month.month - 1]}, aunque correspondan a ventas de otros meses o anticipos.
+              {close.settlement
+                ? "La venta se reconoce al liquidar totalmente el pedido; el cobro se registra en su fecha real."
+                : "La venta se reconoce según la política de reconocimiento vigente; el cobro se registra en su fecha real."}
+            </HelpTip>
           </p>
           {/* #456: groups reconcile the origin of the money; the sales≠collections
               gap is a DATES difference, never an invented profit or loss. */}
@@ -1320,9 +1336,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                 </div>
               ))}
               <p className="text-xs text-on-surface-soft mt-2">
-                {close.settlement
-                  ? "La venta se reconoce cuando el pedido queda liquidado por completo; el cobro se registra en su fecha real."
-                  : "Ventas y cobros se agrupan por sus fechas efectivas. La diferencia entre ambas cifras no es una ganancia ni un faltante."}
+                Ventas y cobros se agrupan por sus fechas efectivas: la diferencia entre ambas cifras no es una ganancia ni un faltante.
               </p>
             </div>
           )}
@@ -1353,7 +1367,10 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             {canPrepareReconciliation && <Button size="sm" variant="secondary" onClick={() => setReviewing(!reviewing)}>{reviewing ? "Ocultar captura" : "Revisar conciliación"}</Button>}
             {(reviewing || !canPrepareReconciliation) && <section aria-label="Detalle de conciliación" className="mt-3 border-t border-rule pt-3">
             <p className="text-xs text-on-surface-soft mt-0.5">
-              Contrasta lo registrado con lo que observaste en tu estado de cuenta o arqueo, por medio. Una diferencia queda pendiente: no se clasifica sola.
+              Contrasta lo registrado con lo observado, por medio.{" "}
+              <HelpTip label="Ayuda: conciliación de cobros">
+                Compara contra tu estado de cuenta o arqueo. Una diferencia queda pendiente: no se clasifica sola.
+              </HelpTip>
             </p>
             {reconError && <p role="alert" className="text-sm text-danger mt-2">No se pudo cargar la conciliación del periodo.</p>}
             <div className="mt-2 space-y-2">
@@ -1434,7 +1451,10 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
 
                 <p className="pt-2 text-sm font-semibold text-ink">Estado de la tarjeta compartida</p>
                 <p className="text-xs text-on-surface-soft">
-                  Captura el total compartido y la parte identificada como negocio. Lo restante sigue «sin clasificar»: no se considera deuda de la tienda ni gasto personal.
+                  Total compartido y parte de negocio.{" "}
+                  <HelpTip label="Ayuda: estado de la tarjeta compartida">
+                    Lo restante sigue «sin clasificar»: no se considera deuda de la tienda ni gasto personal.
+                  </HelpTip>
                 </p>
                 <div className="max-w-xs">
                   <TextField
@@ -1661,12 +1681,13 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
               {close.estimatedLegacyDeliveries.rows.length === 1
                 ? "1 pedido entregado antes de la evidencia de entregas"
                 : `${close.estimatedLegacyDeliveries.rows.length} pedidos entregados antes de la evidencia de entregas`}
-              {" con fecha prometida en este mes."}
-              {close.settlement
-                ? " El importe superior es una referencia de entrega: no se reconoce como venta ni determina el mes comercial; la venta se reconoce al liquidarse totalmente el pedido."
-                : " El importe superior es una venta estimada, fuera del resultado verificado; la evidencia real determina su tratamiento según la política vigente."}
-              {" Costo estimado: "}
-              {close.estimatedLegacyDeliveries.costCents === null ? "pendiente de costo" : signedMoney(close.estimatedLegacyDeliveries.costCents)}.
+              {" con fecha prometida en este mes · Costo estimado: "}
+              {close.estimatedLegacyDeliveries.costCents === null ? "pendiente de costo" : signedMoney(close.estimatedLegacyDeliveries.costCents)}.{" "}
+              <HelpTip label="Ayuda: pedidos heredados">
+                {close.settlement
+                  ? "El importe es una referencia de entrega: no se reconoce como venta ni determina el mes comercial; la venta se reconoce al liquidarse totalmente el pedido."
+                  : "El importe es una venta estimada, fuera del resultado verificado; la evidencia real determina su tratamiento según la política vigente."}
+              </HelpTip>
             </p>
           </Card>
         )}
