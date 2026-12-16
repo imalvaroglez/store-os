@@ -6,15 +6,20 @@
 // loses or duplicates counts when two materials share one supply lot.
 import type { LooseExpense, Order, StorePackaging, SupplyConsumption } from "../types";
 import { supplyAvailableQuantity, supplyAverageUnitCostCents } from "./expenses";
+import { moneyToCents } from "./money";
 
 /** Commercial estimate rounded to cents. Real consumption still distributes
  * each remaining cent through supplyChargeCents, preserving the exact outlay. */
 export function supplyEstimateCents(expense: LooseExpense): number | null {
+  // B1 (devolución Testing 13-dic): a NON-finite or negative amount is an
+  // unreadable cost, never $0.00 — unknown is never zero.
+  const raw = expense.amount;
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0) return null;
   const quantity = expense.supply?.quantityInitial;
   if (!Number.isSafeInteger(quantity) || (quantity ?? 0) <= 0) return null;
   try {
     const average = supplyAverageUnitCostCents(expense);
-    return Number.isSafeInteger(average) ? average : null;
+    return Number.isSafeInteger(average) && average >= 0 ? average : null;
   } catch {
     return null;
   }
@@ -117,6 +122,13 @@ export type PackagingPrepLine = PackagingSuggestionLine & {
   unitEstimateCents: number | null;
   /** The material's supply link resolves to a visible expense of this store. */
   linked: boolean;
+  /** B2: no supply link configured — planning-only by design (never charges). */
+  planningOnly: boolean;
+  /** B3: this order already consumed this material on a DIFFERENT supply lot
+   * than the currently linked one — the unit estimate and availability shown
+   * describe the new lot only, so the charge-relevant cost is not verifiable
+   * from a single lot («unknown is never zero»). */
+  rotatedLot: boolean;
 };
 
 export type PackagingPrepView = {
@@ -124,6 +136,9 @@ export type PackagingPrepView = {
   status: "none" | "pending" | "partial" | "registered";
   /** Planning-only total in pesos of the still-pending units. */
   estimatedPendingTotal: number;
+  /** B2 (devolución 13-dic): the SAME total in integer cents — consumers
+   * must subtract profit in cents, never round a pesos round-trip. */
+  estimatedPendingTotalCents: number;
   /** False when any pending line lacks a verifiable unit cost (F3: unknown ≠ 0). */
   estimatedPendingTotalKnown: boolean;
 };
@@ -162,16 +177,79 @@ export function packagingPrepView(input: {
     if (legacy > 0) legacyByExpense.set(expenseId, legacy);
   }
   const lines: PackagingPrepLine[] = [];
-  let pendingTotal = 0;
+  let pendingTotalCents = 0;
   // F3: an unverifiable unit cost never sums as zero — the pending estimate is
   // flagged unknown instead («unknown is never zero»).
   let pendingEstimateUnknown = false;
   let consumedCount = 0;
   let pendingCount = 0;
+  // B3 (devolución Testing 13-dic): consumption evidence is collected across
+  // EVERY expense of this store, not only the lot each line is currently
+  // linked to — rotating a material to a new lot («Cambiar lote») must never
+  // make the units already consumed on the previous lot vanish (and thereby
+  // re-invite a double consumption of the same material).
+  const consumedByMaterial = new Map<string, { units: number; lots: Set<string> }>();
+  for (const expense of expenses) {
+    if (expense.storeId !== order.storeId || !expense.supply) continue;
+    for (const consumption of expense.supply.consumptions ?? []) {
+      if (consumption.orderId !== order.id || !consumption.materialId) continue;
+      const entry = consumedByMaterial.get(consumption.materialId) ?? { units: 0, lots: new Set<string>() };
+      entry.units += qty(consumption);
+      entry.lots.add(expense.id);
+      consumedByMaterial.set(consumption.materialId, entry);
+    }
+  }
+  const materialHasMultiLotConsumption = (materialId: string) =>
+    (consumedByMaterial.get(materialId)?.lots.size ?? 0) > 1;
+  // N4 (devolución Testing 13-dic): LEGACY consumptions carry no materialId —
+  // index them per LOT so a lot with legacy history keeps its attribution:
+  // the order's legacy units on a material's OTHER lots count as cross-lot
+  // evidence, so a rotated link with legacy history is never re-offered.
+  const legacyByLot = new Map<string, number>();
+  for (const [expenseId, list] of byExpense) {
+    for (const consumption of list) {
+      if (consumption.materialId) continue;
+      legacyByLot.set(expenseId, (legacyByLot.get(expenseId) ?? 0) + qty(consumption));
+    }
+  }
+  // B3: the order consumed this material on a lot OTHER than the one the
+  // material is currently linked to — i.e. the link rotated after (or while)
+  // consumption started. Historical evidence must not vanish, and the pending
+  // cost is not verifiable from the new lot alone.
+  const materialConsumedOffLinkedLot = (materialId: string, linkedLot: string) => {
+    const entry = consumedByMaterial.get(materialId);
+    if (!entry || entry.lots.size === 0) return false;
+    return ![...entry.lots].every((lot) => lot === linkedLot);
+  };
   for (const line of suggestion.lines) {
+    // Mayor (devolución 13-dic): a material whose supply link was REMOVED but
+    // that keeps this order's consumption history must not fall back to
+    // already = 0 (which would re-offer and double-charge the same units) —
+    // the historical evidence still counts.
     let already = (byExpense.get(line.supplyExpenseId ?? "") ?? [])
       .filter((c) => c.materialId === line.materialId)
       .reduce((sum, c) => sum + qty(c), 0);
+    if (line.supplyExpenseId == null) {
+      already = Math.max(already, consumedByMaterial.get(line.materialId)?.units ?? 0);
+    }
+    // N4: this order's LEGACY units consumed on lots OTHER than the currently
+    // linked one — cross-lot evidence even when no consumption carries the
+    // materialId, so rotation with legacy history behaves exactly like the
+    // materialId case (B3): units preserved, cost unverifiable, no capture.
+    const legacyOffLot = [...legacyByLot.entries()]
+      .filter(([lot]) => lot !== (line.supplyExpenseId ?? ""))
+      .reduce((sum, [, units]) => sum + units, 0);
+    const legacyOnLinkedLot = legacyByLot.get(line.supplyExpenseId ?? "") ?? 0;
+    const rotatedLot = line.supplyExpenseId != null
+      && (materialConsumedOffLinkedLot(line.materialId, line.supplyExpenseId)
+        || (legacyOffLot > 0 && legacyOnLinkedLot === 0));
+    if (rotatedLot || materialHasMultiLotConsumption(line.materialId)) {
+      // The suggestion line carries one lot, but the order consumed this
+      // material elsewhere: count the cross-lot total so the view never
+      // re-offers units the order already consumed (B3 double-count).
+      const crossLot = (consumedByMaterial.get(line.materialId)?.units ?? 0) + (legacyOffLot > 0 ? legacyOffLot : 0);
+      already = Math.max(already, crossLot);
+    }
     // Legacy units of this lot feed the first suggestion line that references it.
     const legacy = legacyByExpense.get(line.supplyExpenseId ?? "") ?? 0;
     if (legacy > 0) {
@@ -185,14 +263,39 @@ export function packagingPrepView(input: {
       ? expenses.find((e) => e.id === line.supplyExpenseId && e.storeId === order.storeId && e.supply)
       : undefined;
     const pendingUnits = Math.max(0, line.units - already);
-    const unitEstimateCents = expense
+    // B2 (devolución 13-dic): a BROKEN link (supplyExpenseId set but the
+    // expense is missing/foreign) reads as UNKNOWN — never the plan figure.
+    // A material with NO supply link is planning-only by design: it never
+    // charges, so its plan estimate cannot make the real cost unknown.
+    const planningOnly = !line.supplyExpenseId;
+    // B3: the pending units would be charged on the NEW lot — its unit cost
+    // says nothing about the cost already charged on the previous one, so the
+    // line-level estimate is unverifiable when the link rotated.
+    // Mayor (devolución 13-dic): a non-finite/negative plan estimate is an
+    // UNREADABLE figure (never charged as $0) — moneyToCents throws on it.
+    const planEstimateCents = () => {
+      if (line.estimatedCost === undefined) return null;
+      if (typeof line.estimatedCost !== "number" || !Number.isFinite(line.estimatedCost) || line.estimatedCost < 0) return null;
+      return moneyToCents(line.estimatedCost);
+    };
+    const unitEstimateCents = rotatedLot ? null : expense
       ? supplyEstimateCents(expense)
-      : line.estimatedCost !== undefined ? Math.round(line.estimatedCost * 100) : null;
+      : planningOnly ? planEstimateCents() : null;
+    // B2 (devolución 13-dic): the WHOLE preparation's charge-relevant cost is
+    // unverifiable once any line rotated lots or lost its cost — the total
+    // stops being presented as complete money («unknown is never zero»).
+    if (rotatedLot) pendingEstimateUnknown = true;
     if (already > 0) consumedCount += 1;
     if (pendingUnits > 0) {
       pendingCount += 1;
-      if (unitEstimateCents === null) pendingEstimateUnknown = true;
-      pendingTotal += pendingUnits * (unitEstimateCents !== null ? unitEstimateCents / 100 : 0);
+      // Unknown when the charge-relevant cost is unverifiable: a broken link,
+      // an unreadable lot, a rotated lot (the new lot's cost says nothing
+      // about the cost already charged on the previous one), or even the
+      // planning figure being absent — never $0.00.
+      const unknownCost = rotatedLot
+        || (unitEstimateCents === null && (!planningOnly || line.estimatedCost === undefined));
+      if (unknownCost) pendingEstimateUnknown = true;
+      if (!rotatedLot) pendingTotalCents += pendingUnits * (unitEstimateCents ?? 0);
     }
     lines.push({
       ...line,
@@ -201,6 +304,8 @@ export function packagingPrepView(input: {
       available: expense ? supplyAvailableQuantity(expense) : null,
       unitEstimateCents,
       linked: Boolean(expense),
+      planningOnly,
+      rotatedLot,
     });
   }
   const status = lines.length === 0
@@ -210,7 +315,13 @@ export function packagingPrepView(input: {
       : consumedCount > 0
         ? "partial"
         : "pending";
-  return { lines, status, estimatedPendingTotal: pendingTotal, estimatedPendingTotalKnown: !pendingEstimateUnknown };
+  return {
+    lines,
+    status,
+    estimatedPendingTotal: pendingTotalCents / 100,
+    estimatedPendingTotalCents: pendingTotalCents,
+    estimatedPendingTotalKnown: !pendingEstimateUnknown,
+  };
 }
 
 /** #427 — stable consumption id: order + material + attempt index. Retrying

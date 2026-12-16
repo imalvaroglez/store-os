@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Button, TextField } from "../../design-system";
+import { setReturnOrigin } from "../../lib/returnOrigin";
 import { navigate } from "../../lib/router";
 import { formatDate } from "../../lib/dates";
 import { formatMoneyExact } from "../../lib/money";
@@ -88,12 +89,13 @@ export function SalesBreakdown({ rows, subtitle }: { rows: SalesBreakdownRow[]; 
   const cuts = rows.filter((row) => isPointCut(row.reference)).length;
   const clients = groups.filter((group) => group.name !== POINTS && group.name !== NO_CLIENT).length;
   return (
-    <div>
+    <div className="flex min-h-0 flex-col">
       <p className="text-xs text-on-surface-soft">{subtitle}</p>
-      <div className="mt-3 sm:max-w-md">
+      <div className="mt-3">
         <TextField label="Buscar por folio, clienta o concepto" value={query} onChange={(event) => setQuery(event.target.value)} />
       </div>
-      <div className="mt-2 md:columns-2 md:gap-8">
+      <div role="region" aria-label="Ventas del periodo" tabIndex={0} className="mt-2 min-h-0 overflow-y-auto overscroll-contain">
+        <div className="md:columns-2 md:gap-8 [overflow-wrap:anywhere]">
         {shown.map((group) => (
           <section key={group.key} aria-label={group.name} className="mb-4 break-inside-avoid">
             <div className="flex items-baseline justify-between gap-3 min-h-10 border-b border-rule/70">
@@ -118,7 +120,10 @@ export function SalesBreakdown({ rows, subtitle }: { rows: SalesBreakdownRow[]; 
                     {row.orderId && (
                       <Button size="sm" variant="ghost" className="px-2!"
                         aria-label={`Ver pedido ${row.reference}${client}`}
-                        onClick={() => navigate(`/pedidos/${encodeURIComponent(row.orderId!)}/ver`)}>
+                        onClick={() => {
+                          setReturnOrigin(row.orderId!, "/productos/cierre");
+                          navigate(`/pedidos/${encodeURIComponent(row.orderId!)}/ver`);
+                        }}>
                         Ver pedido
                       </Button>
                     )}
@@ -130,15 +135,20 @@ export function SalesBreakdown({ rows, subtitle }: { rows: SalesBreakdownRow[]; 
         ))}
         {shown.length === 0 && <p className="text-sm text-on-surface-soft py-3">Sin ventas con esos criterios.</p>}
       </div>
+      </div>
       {/* Stays in view while the list scrolls: the exact sum of what is on screen. */}
-      <div className="sticky bottom-0 -mx-5 mt-2 px-5 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))] bg-paper border-t border-rule">
+      <div className="mt-2 pt-3 border-t border-rule">
         <div className="flex items-baseline justify-between gap-3 text-sm font-semibold">
           <span>{needle ? "Suma de los resultados" : "Suma del detalle"}</span>
           <span className="tnum text-ink">{money(shownCents)}</span>
         </div>
+        {needle && <div className="flex justify-between text-sm">
+          <span>Suma del detalle</span>
+          <span className="tnum">{money(rows.reduce((total, row) => total + row.amountCents, 0))}</span>
+        </div>}
         <p className="text-xs text-on-surface-soft mt-1">
           {needle
-            ? `${shownRows} de ${rows.length} ventas mostradas — limpia la búsqueda para ver el total del periodo.`
+            ? `${shownRows} de ${rows.length} ventas mostradas.`
             : `${rows.length} ${rows.length === 1 ? "venta" : "ventas"}${clients ? ` · ${clients} ${clients === 1 ? "clienta" : "clientas"}` : ""}${cuts ? ` · ${cuts} ${cuts === 1 ? "corte" : "cortes"} de punto de venta` : ""} — cuadra con la cifra del panel.`}
         </p>
       </div>

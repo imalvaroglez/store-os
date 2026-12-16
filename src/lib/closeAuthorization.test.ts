@@ -162,7 +162,7 @@ describe("#524 M2 — costo de punto pendiente impide el cierre", () => {
     const status = closeStatus({ month: NOV, today: "2026-12-02", close });
     expect(status.state).toBe("en_revision");
     expect(status.canClose).toBe(false);
-    expect(status.impediments.some((i) => /costo de punto|cortes de puntos/i.test(i.reason) && i.queue === "costo")).toBe(true);
+    expect(status.impediments.some((i) => /costo de punto|cortes de puntos/i.test(i.reason) && i.queue === "cortes")).toBe(true);
   });
 
   it("una fecha de gasto ilegible bloquea el cierre sin inventar su periodo", () => {
@@ -245,4 +245,109 @@ it("allows the operating close despite cash-only verification, never despite mat
   expect(closeStatus({ ...inputs, sourcesIssue: "No se pudo leer la fuente" }).canClose).toBe(false);
   close.coverage.unreadableData.push({ orderId: "b", reference: "#B", reason: "Liquidación no acreditada" });
   expect(closeStatus(inputs).canClose).toBe(false);
+});
+
+// #633 B2 (devolución Testing 13-dic): the reconciliation invariants are
+// enforced at the DOMAIN BOUNDARY — buildCloseSnapshot refuses to seal an
+// incoherent reconciliation instead of trusting a caller-supplied `cuadra`.
+describe("#633 B2 — invariantes de conciliación en buildCloseSnapshot", () => {
+  const coherentRows = (close: MonthlyClose) => [
+    { medium: "cash" as const, label: "Efectivo", registeredCents: close.collectionsByMedium.cashCents, observedCents: close.collectionsByMedium.cashCents, differenceCents: 0, attributedCents: 0, status: "cuadra" as const },
+    { medium: "transfer" as const, label: "Transferencia", registeredCents: close.collectionsByMedium.transferCents, observedCents: close.collectionsByMedium.transferCents, differenceCents: 0, attributedCents: 0, status: "cuadra" as const },
+  ];
+  const build = (close: MonthlyClose, media: ReturnType<typeof coherentRows>) => () =>
+    buildCloseSnapshot({ storeId: "s", close, uid: "owner", now: "2026-12-01", version: 1, reconciliation: { current: true, media } });
+
+  it("una conciliación coherente se sella sin reconciliationPending", () => {
+    const close = baseClose({ settlement: {
+      advanceCents: 0, receivablesCents: 0, refundExposureCents: 0,
+      equipmentCents: 0, packagingPurchasesCents: 0, pendingExpensesCents: 0,
+    } });
+    const snapshot = buildCloseSnapshot({ storeId: "s", close, uid: "owner", now: "2026-12-01", version: 1, reconciliation: { current: true, media: coherentRows(close) } });
+    expect(snapshot.reconciliationPending).toBe(false);
+  });
+
+  it("rechaza un medio duplicado", () => {
+    const close = baseClose();
+    const rows = coherentRows(close);
+    expect(build(close, [...rows, { ...rows[0] }])).toThrow(/aparece 2 veces/);
+  });
+
+  it("rechaza un registrado que no coincide con el cierre", () => {
+    const close = baseClose();
+    const rows = coherentRows(close);
+    rows[0] = { ...rows[0], registeredCents: rows[0].registeredCents + 1 };
+    expect(build(close, rows)).toThrow(/no coincide con el cierre/);
+  });
+
+  it("rechaza una diferencia que no es observado − registrado", () => {
+    const close = baseClose({ collectionsByMedium: { cashCents: 35000, transferCents: 0, undatedCents: 0, adjustmentsCents: 0 } });
+    const rows = coherentRows(close);
+    rows[1] = { ...rows[1], observedCents: 5000, differenceCents: 0, status: "diferencia_pendiente" as never };
+    expect(build(close, rows)).toThrow(/observado − registrado/);
+  });
+
+  it("rechaza cuadra con diferencia distinta de cero y diferencia cero sin cuadrar", () => {
+    const close = baseClose();
+    const rows = coherentRows(close);
+    rows[0] = { ...rows[0], observedCents: 34000, differenceCents: -1000, status: "cuadra" as never };
+    expect(build(close, rows)).toThrow(/cuadra con diferencia/);
+    const rows2 = coherentRows(close);
+    rows2[0] = { ...rows2[0], differenceCents: 0, status: "diferencia_pendiente" as never };
+    expect(build(close, rows2)).toThrow(/diferencia cero no está cuadrado/);
+  });
+
+  // #633 MY-1 (devolución Testing 13-dic): #631 defines «cuadra por
+  // atribución exacta» — the whole transfer difference is attributed to
+  // resolved prior distributions. Sealing that legitimate state must not
+  // throw; the invariant accepts difference 0 OR exact coverage.
+  it("sella la cuadra por atribución exacta de la diferencia de transferencia (#631)", () => {
+    const close = baseClose({ settlement: {
+      advanceCents: 0, receivablesCents: 0, refundExposureCents: 0,
+      equipmentCents: 0, packagingPurchasesCents: 0, pendingExpensesCents: 0,
+    } });
+    const rows = coherentRows(close);
+    rows[1] = { ...rows[1], observedCents: rows[1].registeredCents + 5000, differenceCents: 5000, attributedCents: 5000, status: "cuadra" as never };
+    const snapshot = buildCloseSnapshot({ storeId: "s", close, uid: "owner", now: "2026-12-01", version: 1, reconciliation: { current: true, media: rows } });
+    expect(snapshot.reconciliationPending).toBe(false);
+  });
+
+  it("rechaza cuadra con atribución que no cubre exactamente la diferencia", () => {
+    const close = baseClose({ settlement: {
+      advanceCents: 0, receivablesCents: 0, refundExposureCents: 0,
+      equipmentCents: 0, packagingPurchasesCents: 0, pendingExpensesCents: 0,
+    } });
+    const rows = coherentRows(close);
+    rows[1] = { ...rows[1], observedCents: rows[1].registeredCents + 5000, differenceCents: 5000, attributedCents: 4000, status: "cuadra" as never };
+    expect(build(close, rows)).toThrow(/cuadra con diferencia/);
+    // la cobertura exacta declarada como pendiente sigue siendo coherente
+    const rows2 = coherentRows(close);
+    rows2[1] = { ...rows2[1], observedCents: rows2[1].registeredCents + 5000, differenceCents: 5000, attributedCents: 5000, status: "diferencia_pendiente" as never };
+    const snapshot2 = buildCloseSnapshot({ storeId: "s", close, uid: "owner", now: "2026-12-01", version: 1, reconciliation: { current: true, media: rows2 } });
+    expect(snapshot2.reconciliationPending).toBe(true);
+  });
+
+  it("rechaza atribución en efectivo y atribución que excede la diferencia en transferencia", () => {
+    const close = baseClose();
+    const rows = coherentRows(close);
+    rows[0] = { ...rows[0], attributedCents: 100 };
+    expect(build(close, rows)).toThrow(/sólo aplica a transferencias/);
+    const rows2 = coherentRows(close);
+    rows2[1] = { ...rows2[1], observedCents: 5000, differenceCents: 5000, attributedCents: 6000, status: "diferencia_pendiente" as never };
+    expect(build(close, rows2)).toThrow(/excede la diferencia/);
+  });
+
+  it("rechaza cobros sin fecha y ajustes sin medio (distintos de cero)", () => {
+    const undated = baseClose({ collectionsByMedium: { cashCents: 35000, transferCents: 0, undatedCents: 100, adjustmentsCents: 0 } });
+    expect(build(undated, coherentRows(undated))).toThrow(/sin fecha/);
+    const adjusted = baseClose({ collectionsByMedium: { cashCents: 35000, transferCents: 0, undatedCents: 0, adjustmentsCents: 100 } });
+    expect(build(adjusted, coherentRows(adjusted))).toThrow(/ajustes sin medio/);
+  });
+
+  it("rechaza cotejar sin observado que se declara cuadra", () => {
+    const close = baseClose();
+    const rows = coherentRows(close);
+    rows[1] = { ...rows[1], observedCents: null, differenceCents: null, status: "cuadra" } as unknown as typeof rows[1];
+    expect(build(close, rows)).toThrow(/sin observado no puede estar cuadrado/);
+  });
 });

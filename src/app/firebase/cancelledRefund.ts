@@ -19,3 +19,13 @@ export async function refundCancelledOrderTrusted(params: CancelledRefundParams)
   );
   await call(params);
 }
+
+/** A separate physical confirmation, never part of a money request. */
+export async function releaseCancelledReservation(params: {
+  storeId: string;
+  orderId: string;
+  revision: number;
+  confirmed: Array<{ productId: string; variantId?: string; variantSizeId?: string; quantity: number; before?: number }>;
+}): Promise<void> {
+  await httpsCallable(functionsInstance(), "refundCancelledOrder")({ ...params, action: "releaseReservation" });
+}
