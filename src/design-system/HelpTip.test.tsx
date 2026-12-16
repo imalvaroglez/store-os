@@ -253,6 +253,20 @@ describe("HelpTip · colocación contra el scrollport contenedor (dictamen QA r3
     expect(screen.getByText(/guardar como pdf/i).className).toContain("top-full");
   });
 
+  it("#865 QA: la burbuja móvil queda por encima de BottomNav, no tapada", () => {
+    vi.stubGlobal("innerHeight", 844);
+    render(<HelpTip label="Ayuda: ganancia del periodo">{TIP}</HelpTip>);
+    const trigger = screen.getByRole("button", { name: /ganancia del periodo/i });
+    act(() => trigger.focus());
+    const bubble = screen.getByText(/guardar como pdf/i);
+    // Mobile: fixed inset-x bubble offset by the measured BottomNav height
+    // (default 4.75rem) plus 0.75rem gap — BottomNav (z-30, mounted after
+    // <main>) no longer covers the bubble's last lines at 390px.
+    expect(bubble.className).toContain("max-md:fixed");
+    expect(bubble.className).toContain("max-md:inset-x-4");
+    expect(bubble.className).toContain("max-md:bottom-[calc(var(--bottom-nav-height,4.75rem)_+_0.75rem)]");
+  });
+
   it("sin ancestro con scroll sigue decidiendo contra el viewport", () => {
     vi.stubGlobal("innerHeight", 844);
     render(<HelpTip label="Ayuda: imprimir y guardar PDF">{TIP}</HelpTip>);
