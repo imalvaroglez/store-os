@@ -82,7 +82,9 @@ test("receiving a newly created product with an uploaded photo increments stock"
   for (let index = 0; index < productNames.length; index++) {
     await ticketProducts.nth(index).fill(productNames[index]);
     await page.getByLabel("Cantidad", { exact: true }).nth(index).fill("6");
-    await page.getByLabel("Costo unitario", { exact: true }).nth(index).fill("20");
+    // 980f6917 (a11y) aligned the line field labels with their visible text:
+    // the cost field is "Costo por pieza", not "Costo unitario".
+    await page.getByLabel("Costo por pieza", { exact: true }).nth(index).fill("20");
     const linkedProduct = page.getByRole("combobox", { name: "Producto en Store OS" }).nth(index);
     await linkedProduct.fill(productNames[index]);
     await expect(page.getByRole("listbox").getByRole("option")).toHaveCount(1);
