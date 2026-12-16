@@ -580,6 +580,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       settlementEvidence: resultOf(reads?.settlement),
       paymentsByOrder: resultOf(reads?.payments) ?? {},
       expenses: core?.expenses ?? [], customers: state.customers ?? [],
+      purchases: core?.purchases,
       pointOperations: core?.pointOperations, points: core?.points, products: core?.products,
       adoptedCostBases: (resultOf(reads?.bases) ?? []).map((base) => ({ ...base, variantId: base.variantId ?? undefined })),
     });
@@ -749,6 +750,20 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       explanation: `Quedaron fuera del cálculo; revisa Gastos antes de cerrar.${expenseIds.length ? ` Registro${expenseIds.length === 1 ? "" : "s"}: ${expenseIds.map((id) => `#${id.slice(0, 6).toUpperCase()}`).join(", ")}.` : ""}`,
       actionLabel: "Abrir Gastos",
       onOpen: () => navigate("/productos/gastos"),
+    });
+  }
+
+  // #655: purchase tickets without a payment method are INFORMATIONAL for the
+  // close — the outlay is real regardless of method; only its classification
+  // (card debt / own money / third party) is pending. It never blocks the
+  // official close nor invents a figure.
+  if (c.purchaseTicketsWithoutMethod.length > 0) {
+    pendings.push({
+      count: c.purchaseTicketsWithoutMethod.length,
+      label: c.purchaseTicketsWithoutMethod.length === 1 ? "ticket de compra pendiente de forma de pago" : "tickets de compra pendientes de forma de pago",
+      explanation: "El desembolso es real; falta clasificar cómo se pagó (tarjeta, cuenta, efectivo o adelanto) para la posición financiera.",
+      actionLabel: "Abrir Compras",
+      onOpen: () => navigate("/productos/compras"),
     });
   }
 

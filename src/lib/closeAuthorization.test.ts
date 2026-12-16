@@ -17,7 +17,7 @@ const baseClose = (over: Partial<MonthlyClose> = {}): MonthlyClose => ({
     deliveredWithoutLine: [], unreadableData: [],
     linesWithInheritedCost: [],
     unreadableExpenses: [],
-    pointCortesWithoutCost: [], pendingPointAdjustments: [], complete: true,
+    pointCortesWithoutCost: [], pendingPointAdjustments: [], purchaseTicketsWithoutMethod: [], complete: true,
   },
   details: { sales: [], costs: [], expenses: [], collections: [], excludedCollections: [] },
   collectionGroups: [], costCoverage: { partialByMissingCost: false },
@@ -154,7 +154,7 @@ describe("#524 M2 — costo de punto pendiente impide el cierre", () => {
         linesWithInheritedCost: [],
         unreadableExpenses: [],
         pointCortesWithoutCost: [{ corteId: "corte_x", pointName: "Mostrador centro", pendingUnits: 3 }],
-        pendingPointAdjustments: [],
+        purchaseTicketsWithoutMethod: [], pendingPointAdjustments: [],
         complete: false,
       },
       costCoverage: { partialByMissingCost: true },
@@ -173,7 +173,7 @@ describe("#524 M2 — costo de punto pendiente impide el cierre", () => {
         linesWithInheritedCost: [],
         unreadableExpenses: [{ expenseId: "sup_consumido", reason: "fecha no interpretable" }],
         pointCortesWithoutCost: [], complete: false,
-        pendingPointAdjustments: [],
+        purchaseTicketsWithoutMethod: [], pendingPointAdjustments: [],
       },
     });
     const status = closeStatus({ month: NOV, today: "2026-12-02", close });
