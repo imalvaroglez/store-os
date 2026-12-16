@@ -10,6 +10,9 @@ export const paper: Theme = {
   name: "Paper Ledger",
   blurb: "Cálido y tranquilo. Como una libreta.",
   vars: {
+    "--flow-margin": "var(--forest)",
+    "--flow-cost": "var(--terracotta)",
+    "--flow-expense": "var(--rose)",
     "--color-scheme": "light",
     "--paper": "#f6f1e7",
     "--paper-2": "#efe7d6",
