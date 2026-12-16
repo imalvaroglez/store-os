@@ -71,7 +71,9 @@ test("receiving a newly created product with an uploaded photo increments stock"
   await page.getByRole("button", { name: "+ Nueva compra" }).click();
   await page.getByLabel("Folio del ticket").fill(`QA-FOTO-${Date.now()}`);
   await page.getByLabel("Forma de pago").selectOption("cash");
-  const ticketProducts = page.getByLabel("Producto", { exact: true });
+  // #795: 980f6917 (a11y) renamed the purchase line field to match its
+  // visible label — the exact "Producto" locator no longer resolves here.
+  const ticketProducts = page.getByLabel("Producto del ticket", { exact: true });
   while (await ticketProducts.count() < productNames.length) {
     // #795/#582: real taps only — the sticky action bar now clears the bottom
     // nav via the measured --bottom-nav-height, so hit-testing must pass.
