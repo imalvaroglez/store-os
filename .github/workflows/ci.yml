@@ -484,8 +484,10 @@ jobs:
           # a bare --only functions tries to DELETE anything absent from this
           # branch's source and aborts non-interactively — blocking rules deploys
           # on unrelated work. Listing the exact callables never deletes others.
-          # #681: the retained legacy importPurchasePdf service is outside
-          # both lists. A bare deploy could delete it with --force.
+          # #860: the legacy importPurchasePdf service was removed on
+          # 15-dic-2026 (authorized controlled retirement). A bare --force
+          # deploy stays forbidden: it would delete anything absent from
+          # this branch's source.
           # Every callable the client trusts must be listed here AND in the
           # verification loop below: #583 shipped correctPointCut in neither.
           firebase deploy --only functions:applyCredit,functions:releaseCredit,functions:refundCancelledOrder,functions:convertOrderToFirstSurtido,functions:savePointIdentity,functions:authorizeProfitDistribution,functions:stockPointFromWarehouse,functions:withdrawFromPoint,functions:correctPointStocking,functions:registerPointCut,functions:registerPointCutPayment,functions:annulPointCut,functions:correctPointCut,functions:deliverPointExhibitors,functions:confirmPointExhibitorCost,functions:withdrawPointExhibitors,functions:applyOrderIncidentFinancialEvent,functions:ensureOrderIncidentCommitmentSnapshot,functions:releaseIncidentCreditReservation,functions:managePointOperationIntent,functions:refundPointCutCredit,functions:applyPointCutCredit,functions:applyPendingPointCutAdjustment,functions:configurePoint \

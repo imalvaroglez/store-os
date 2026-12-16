@@ -5,7 +5,6 @@ import { fileURLToPath } from "node:url";
 // Keep these expected resources aligned with CI. The live list adds any
 // environment-specific function; retained functions stay visible if that read fails.
 const ACTIVE = ["applyCredit", "releaseCredit", "convertOrderToFirstSurtido", "savePointIdentity", "stockPointFromWarehouse", "withdrawFromPoint", "registerPointCut", "registerPointCutPayment", "annulPointCut", "correctPointCut", "deliverPointExhibitors", "confirmPointExhibitorCost", "withdrawPointExhibitors"];
-const RETAINED = ["importPurchasePdf"];
 const PROJECTS = new Set(["store-os-dev", "store-os-f7cf8"]);
 const CANDIDATE_VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
@@ -49,10 +48,10 @@ function summarizeFunctions(observed, previousObserved, candidateSha, previousSh
     .filter((item) => typeof item?.name === "string")
     .map((item) => [`${item.name}|${item.region || ""}`, item]));
   const liveNames = new Set(live.map((item) => item.name));
-  const missingExpected = [...ACTIVE.map((name) => [name, "activa"]), ...RETAINED.map((name) => [name, "retenida"])]
+  const missingExpected = ACTIVE.map((name) => [name, "activa"])
     .filter(([name]) => !liveNames.has(name))
     .map(([name, kind]) => ({ name, kind, expectedMissing: true }));
-  const resources = [...live.map((item) => ({ ...item, kind: RETAINED.includes(item.name) ? "retenida" : "activa" })), ...missingExpected]
+  const resources = [...live.map((item) => ({ ...item, kind: "activa" })), ...missingExpected]
     .sort((a, b) => `${a.name}|${a.region || ""}`.localeCompare(`${b.name}|${b.region || ""}`));
   return resources.map((item) => {
     const { name, region } = item;
