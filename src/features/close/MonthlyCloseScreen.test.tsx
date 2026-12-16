@@ -33,6 +33,8 @@ const mocks = vi.hoisted(() => ({
   loadCloseReconciliation: vi.fn(async () => null as unknown),
   loadStoreProfitDistributions: vi.fn(async () => [] as unknown),
   saveCloseReconciliation: vi.fn(async (doc_: unknown) => doc_),
+  // #866 QA: inert by default — cases replace it to capture the callback.
+  watchCloseEvidence: vi.fn((_storeId: string, _period: string, _onExternalChange: () => void) => () => {}),
   authorizeMonthlyClose: vi.fn(),
 }));
 vi.mock("../../app/StoreProvider", () => ({ useStore: () => ({ state: mocks.state, activeStore: mocks.activeStore, stateStatus: "ready", draftOwnerId: mocks.draftOwnerId ?? "u_owner" }) }));
@@ -51,6 +53,10 @@ vi.mock("../../app/firebase/firestoreData", () => ({
   loadCloseReconciliation: mocks.loadCloseReconciliation,
   saveCloseReconciliation: mocks.saveCloseReconciliation,
   loadStoreProfitDistributions: mocks.loadStoreProfitDistributions,
+  // #866 QA: delegates at CALL time so individual cases can replace
+  // mocks.watchCloseEvidence to capture the external-change callback.
+  watchCloseEvidence: (...args: Parameters<NonNullable<typeof mocks.watchCloseEvidence>>) =>
+    mocks.watchCloseEvidence(...args),
 }));
 
 // The CURRENT CDMX month is dynamic; fixtures are built relative to it so the
@@ -120,6 +126,7 @@ beforeEach(() => {
   mocks.loadCloseReconciliation.mockReset().mockResolvedValue(null);
   mocks.loadStoreProfitDistributions.mockReset().mockResolvedValue([]);
   mocks.saveCloseReconciliation.mockReset().mockImplementation(async (doc_: unknown) => doc_),
+  mocks.watchCloseEvidence.mockReset().mockReturnValue(() => {});
   mocks.authorizeMonthlyClose.mockReset().mockResolvedValue({ id: "x", version: 1 });
 });
 
@@ -147,6 +154,7 @@ describe("MonthlyCloseScreen (vista previa, solo lectura)", () => {
     expect(screen.queryByText(/Todavía no hay entregas verificadas en este periodo/)).toBeNull();
     expect(screen.getByText(/ventas reconocidas al liquidar totalmente el pedido/)).toBeTruthy();
     expect(screen.getByText("REFERENCIA ESTIMADA DE PEDIDOS HEREDADOS")).toBeTruthy();
+    openHelp("Ayuda: pedidos heredados");
     expect(screen.getByText(/no se reconoce como venta ni determina el mes comercial/)).toBeTruthy();
     expect(screen.queryByText(/la venta cuenta al entregarse|ventas al confirmar entrega/i)).toBeNull();
   });
@@ -163,11 +171,13 @@ describe("MonthlyCloseScreen (vista previa, solo lectura)", () => {
     expect(screen.getAllByText("$350.00").length).toBeGreaterThanOrEqual(1); // cifra + grupo de origen
     // Cobros como sección independiente con su chip y su párrafo siempre visible.
     expect(screen.getByText("Por fecha de cobro")).toBeTruthy();
-    expect(screen.getByText(/No representa una ganancia adicional/)).toBeTruthy();
+    expect(screen.getByText(/no representa una ganancia adicional/i)).toBeTruthy();
     // El héroe del resultado lleva su aviso de no autorización.
     expect(screen.getByText("GANANCIA OPERATIVA ESTIMADA")).toBeTruthy();
     expect(screen.getByText(/todavía no está autorizado para reparto/)).toBeTruthy();
-    expect(screen.getAllByText(/Vista preliminar/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/Vista preliminar del mes en curso/)).toBeTruthy();
+    openHelp("Ayuda: cómo leer este resultado");
+    expect(screen.getByText(/Cerrar fija una versión; no autoriza reparto/)).toBeTruthy();
   });
 
   it("si falla la carga de cobros, lo explica y marca los cobros como no disponibles (nunca $0 engañoso)", async () => {
@@ -406,6 +416,11 @@ describe("#455 estados del contrato", () => {
     expect(screen.queryByText(/Hay información pendiente/)).toBeNull();
   });
 });
+
+// #865: policy detail lives in contextual help — open it by keyboard focus.
+function openHelp(label: string): void {
+  fireEvent.focus(screen.getByRole("button", { name: label }));
+}
 
 describe("#456 — drilldowns trazables", () => {
   it("resume el cotejo sin formulario y separa el subtotal filtrado de la suma íntegra", async () => {
@@ -1054,7 +1069,8 @@ describe("#629 — preparación del mes y referencia estimada", () => {
     await waitFor(() => expect(screen.getByText(/IMPACTO ESTIMADO DE PEDIDOS HEREDADOS/i)).toBeTruthy());
     expect(screen.getByText("$300.00")).toBeTruthy();
     expect(screen.getByText(/Referencia: fecha prometida/i)).toBeTruthy();
-    expect(screen.getByText(/El importe superior es una venta estimada, fuera del resultado verificado/i)).toBeTruthy();
+    openHelp("Ayuda: pedidos heredados");
+    expect(screen.getByText(/venta estimada, fuera del resultado verificado/i)).toBeTruthy();
     expect(screen.getByText("Todavía no hay entregas verificadas en este periodo.")).toBeTruthy();
   });
 
@@ -1627,5 +1643,82 @@ describe("#630 r2 — la base adoptada se sella y congela", () => {
     expect(screen.queryByText(/−\$100\.00/)).toBeNull();
     // Nada nuevo que sellar.
     expect(mocks.adoptCostBase).not.toHaveBeenCalled();
+  });
+});
+
+describe("#866 — caché segura entre periodos", () => {
+  it("volver a un periodo ya cargado muestra su resultado sin repetir las consultas", async () => {
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await screen.findByText("Ventas de productos entregados");
+    expect(mocks.loadCloseCore).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Mes anterior" }));
+    await screen.findByText(/Vista preliminar|Cierre registrado|Cerrado/);
+    expect(mocks.loadCloseCore).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole("button", { name: "Mes siguiente" }));
+    // The revisit renders the SAME figures from the period cache — no third query round.
+    await screen.findByText("$500.00");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(mocks.loadCloseCore).toHaveBeenCalledTimes(2);
+    expect(mocks.loadOrderPaymentsDocs).toHaveBeenCalledTimes(2);
+  });
+
+  it("un cambio en las fuentes invalida la clave y revalida el periodo", async () => {
+    const view = render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await screen.findByText("$500.00");
+    expect(mocks.loadCloseCore).toHaveBeenCalledTimes(1);
+    // A write to this store's data changes the request identity → refetch.
+    mocks.state.orders = [...mocks.state.orders, { ...contractOrder, id: "o2", items: [{ lineId: "l2", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 100, subtotal: 100, cost: 40 }], deliveries: [{ ...contractOrder.deliveries![0], id: "d2", orderId: "o2" }] }];
+    view.rerender(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await waitFor(() => expect(mocks.loadCloseCore).toHaveBeenCalledTimes(2));
+    await screen.findByText("$600.00");
+  });
+
+  it("#866 QA: la conciliación guardada sobrevive navegar A→B→A (la caché sirve el posguardado)", async () => {
+    (mocks.activeStore as { ownerUid?: string }).ownerUid = "u_owner";
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Revisar conciliación" }));
+    await waitFor(() => expect(screen.getByText("Conciliación de cobros")).toBeTruthy());
+    fireEvent.change(screen.getByLabelText("Observado (efectivo)"), { target: { value: "300" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar conciliación" }));
+    await waitFor(() => expect(mocks.saveCloseReconciliation).toHaveBeenCalledTimes(1));
+    // Navigate away and back: the revisited period serves the SAVED
+    // reconciliation, not the pre-save read (the bug showed «Cotejo
+    // pendiente» and empty fields for a just-saved cotejo).
+    fireEvent.click(screen.getByRole("button", { name: "Mes anterior" }));
+    await screen.findByText(/Vista preliminar|Cierre registrado|Cerrado/);
+    fireEvent.click(screen.getByRole("button", { name: "Mes siguiente" }));
+    await screen.findByText("$500.00");
+    fireEvent.click(await screen.findByRole("button", { name: "Revisar conciliación" }));
+    await waitFor(() => expect(screen.getByText("Conciliación de cobros")).toBeTruthy());
+    await waitFor(() => expect((screen.getByLabelText("Observado (efectivo)") as HTMLInputElement).value).toBe("300"));
+    await waitFor(() => expect(screen.getByText(/diferencia −\$50\.00/i)).toBeTruthy());
+    delete (mocks.activeStore as { ownerUid?: string }).ownerUid;
+  });
+
+  it("#866 QA: una escritura externa del periodo invalida la caché montada", async () => {
+    let externalChange: (() => void) | undefined;
+    mocks.watchCloseEvidence = vi.fn((_storeId: string, _period: string, onChange: () => void) => {
+      externalChange = onChange;
+      return () => {};
+    });
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await screen.findByText("$500.00");
+    expect(mocks.loadCloseCore).toHaveBeenCalledTimes(1);
+    // Another session seals this period (or saves its reconciliation) while
+    // the screen stays mounted: the evidence watcher fires and the period is
+    // revalidated with a fresh server-directed query round.
+    expect(externalChange).toBeInstanceOf(Function);
+    externalChange!();
+    await waitFor(() => expect(mocks.loadCloseCore).toHaveBeenCalledTimes(2));
+  });
+
+  it("el cambio de tienda nunca reutiliza lecturas de otra tienda", async () => {
+    const view = render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await screen.findByText("$500.00");
+    mocks.activeStore = { ...mocks.activeStore, id: "s2" };
+    view.rerender(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    // The other store is a fresh, store-scoped query round.
+    await waitFor(() => expect(mocks.loadCloseCore).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(mocks.loadCloseCore).toHaveBeenLastCalledWith("s2"));
   });
 });

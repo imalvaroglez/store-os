@@ -247,3 +247,40 @@ describe("#279 QA (MAYOR-2/3) — la forma de pago mostrada es la que se guarda"
     expect(mocks.saveExpense.mock.calls[0][0].paymentMethod).toBe("cash");
   });
 });
+
+// #655 — a ticket/expense captured without its payment method is pending
+// classification: the screen exposes the queue and its next action instead of
+// leaving the debt invisible until the close.
+describe("#655 — cola de pendientes de forma de pago", () => {
+  it("muestra el gasto sin clasificar con importe y acción, y clasificar desde la cola actualiza el origen sin segunda captura", async () => {
+    mocks.state!.expenses = [expense({ id: "exp-655", amount: 50, date: "2026-12-02", description: "Gasolina" })];
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    const queue = await screen.findByText("Pendientes de forma de pago");
+    expect(queue).toBeTruthy();
+    // Exact figure from the original record — never a re-derived total.
+    expect(screen.getAllByText(/50\.00/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/1 registro/)).toBeTruthy();
+    // The queue's action opens the SAME record's classification (origin edit,
+    // not a second expense).
+    fireEvent.click(screen.getAllByRole("button", { name: "Clasificar" })[0]);
+    const select = screen.getByLabelText("Forma de pago") as HTMLSelectElement;
+    expect(select.value).toBe("");
+    fireEvent.change(select, { target: { value: "cash" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar gasto" }));
+    expect(await screen.findByText("Gasto actualizado.")).toBeTruthy();
+    const saved = mocks.saveExpense.mock.calls[0][0] as LooseExpense;
+    expect(saved.id).toBe("exp-655");
+    expect(saved.paymentMethod).toBe("cash");
+  });
+
+  it("sin pendientes no muestra la sección", () => {
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    expect(screen.queryByText("Pendientes de forma de pago")).toBeNull();
+  });
+
+  it("un gasto ya clasificado no aparece en la cola", () => {
+    mocks.state!.expenses = [expense({ id: "exp-ok", amount: 20, date: "2026-12-03", paymentMethod: "credit_card" })];
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    expect(screen.queryByText("Pendientes de forma de pago")).toBeNull();
+  });
+});
