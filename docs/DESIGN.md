@@ -53,6 +53,17 @@ Ejemplo: en compras, conservar el código original del proveedor, reconocer prod
 
 ## Referencias concretas de composición
 
+### Composición financiera canónica · Sankey
+
+Ratificación del PO del 16 de diciembre de 2026, [#525](https://github.com/imalvaroglez/store-os/issues/525) y [#880](https://github.com/imalvaroglez/store-os/issues/880). Esta es la referencia de las pantallas financieras. Una desviación significativa bloquea la entrega. Comparar con la composición aprobada en [escritorio](design/financial/desktop.png), [móvil](design/financial/mobile.png), [Lujo](design/financial/luxury.png) y [periodo incompleto](design/financial/incomplete.png). Las imágenes son del prototipo sintético ratificado.
+
+- **Jerarquía.** Mantén navegación, periodo, estado y versión visibles. El resultado lleva la cifra dominante en tipografía display. En escritorio la lectura avanza de izquierda a derecha, con costos y gastos debajo. En móvil usa dos bifurcaciones de arriba abajo, sin encoger la versión horizontal. Preparación y cobros ocupan columnas independientes que se apilan cuando falta espacio. La edición del cotejo dispone de todo el ancho.
+- **Contrato.** Usa [FinancialFlow](../src/design-system/FinancialFlow.tsx) desde el barrel para relaciones aditivas verificadas. Ventas se dividen en costo y margen. El margen se divide en gasto y resultado. Todos los anchos comparten escala lineal sobre centavos originales. Los porcentajes sobre ventas redondean al punto básico más cercano, con mitades hacia arriba, solo al presentar. Cero tiene grosor cero. El origen procede de los canales acreditados del mismo periodo y versión. Nunca reconstruyas un sello con fuentes actuales. Cobros, anticipos y reparto permanecen separados.
+- **Significado.** Una banda lisa distingue el resultado y las tramas opuestas distinguen las deducciones. Usa los tokens de margen, costo y gasto del tema. En Lujo se reserva el oro para el resultado, con salvia, cobre y rosa para los otros conceptos. Conserva etiquetas completas, signos e importes tabulares aun sin color.
+- **Excepciones.** Antes de dibujar exige cobertura y fuentes completas además de la conservación aritmética. Para pérdida, importes negativos incompatibles, falta de evidencia, errores o base nula usa importes firmados y estados explícitos. No presentes un subtotal parcial como definitivo. Conserva acceso a la evidencia y el impedimento accionable sin cambiar permisos.
+- **Interacción.** Cada concepto con evidencia navegable abre su hoja mediante teclado o toque. Mantén concepto, periodo, búsqueda, filtros aplicables, referencias originales, lista desplazable y pie estable. Distingue subtotal filtrado, suma parcial y total. Restituye foco y periodo al volver. Verifica 320, 390 y 1280 px en claro y oscuro, con la navegación real, detalles y excepciones, también en el lote integrado.
+
+
 Usa estos casos como patrones reutilizables al modificar modales y flujos financieros; no sustituyen los criterios de aceptación de sus historias.
 
 ### Pedidos entregados sin fecha — #629
