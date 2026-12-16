@@ -205,22 +205,62 @@ export async function writeEmulatorDocAsOwner(
 
 // Wipe Auth + Firestore in the emulator (same endpoints as firebase-global-setup).
 // The explicit fixture login below always starts from this deterministic state.
+// #877: an unreachable emulator used to be swallowed here, hiding an
+// initialization failure until an unrelated test failed flakily. Fail closed
+// with the endpoint in the message instead.
 export async function wipeEmulator(): Promise<void> {
-  try {
-    await fetch(`http://${AUTH_HOST}/emulator/v1/projects/${PROJECT}/accounts`, {
-      method: "DELETE",
-    });
-    await fetch(
-      `http://${FIRESTORE_HOST}/emulator/v1/projects/${PROJECT}/databases/(default)/documents`,
-      { method: "DELETE" }
-    );
-    // The Firestore emulator's bulk DELETE can return before the deletion is fully
-    // durable; a brief settle avoids a follow-up fixture seed seeing stale
-    // stores and skipping (leaving the new admin with no products).
-    await new Promise((r) => setTimeout(r, 400));
-  } catch {
-    // Emulator not reachable — tests will fail loudly downstream.
+  // Marker written BEFORE the bulk delete: its disappearance is the exact
+  // condition that proves the wipe is visible to subsequent reads.
+  const marker = `${FIRESTORE_REST}/wipeProbeStoreOs877/marker`;
+  const seed = await fetch(marker, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer owner" },
+    body: JSON.stringify({ fields: { at: { stringValue: new Date().toISOString() } } }),
+  });
+  if (!seed.ok) {
+    throw new Error(`wipeEmulator: firestore marker write failed (${seed.status}): ${await seed.text()}`);
   }
+  const accounts = await fetch(`http://${AUTH_HOST}/emulator/v1/projects/${PROJECT}/accounts`, {
+    method: "DELETE",
+  });
+  const documents = await fetch(
+    `http://${FIRESTORE_HOST}/emulator/v1/projects/${PROJECT}/databases/(default)/documents`,
+    { method: "DELETE" }
+  );
+  for (const [name, response] of [["auth", accounts], ["firestore", documents]] as const) {
+    if (!response.ok) {
+      throw new Error(`wipeEmulator: ${name} emulator wipe failed (${response.status}): ${await response.text()}`);
+    }
+  }
+  // The Firestore emulator's bulk DELETE can return before the deletion is fully
+  // durable; poll until the pre-wipe marker is GONE instead of trusting a fixed
+  // sleep (a store visible mid-delete made the fixture seed skip and left the
+  // new admin without products).
+  const deadline = Date.now() + 5_000;
+  do {
+    const check = await fetch(marker, { headers: { Authorization: "Bearer owner" } });
+    if (check.status === 404) return;
+    await new Promise((r) => setTimeout(r, 100));
+  } while (Date.now() < deadline);
+  throw new Error("wipeEmulator: pre-wipe marker still readable 5s after the wipe");
+}
+
+// #877: deterministic precondition barrier for documents the test does not
+// write itself. Public projections (publicStores/{slug}…) land through the
+// app's fire-and-forget first-snapshot migration, so a REST read racing that
+// background write failed intermittently on a freshly started emulator
+// (specimen: reservation-release int.1, both widths). Poll the exact document
+// until it exists — the caller's assertions stay untouched.
+export async function waitForRestDoc(path: string, timeoutMs = 20_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let lastStatus = 0;
+  while (Date.now() < deadline) {
+    const response = await fetch(`${FIRESTORE_REST}/${path}`, { headers: { Authorization: "Bearer owner" } });
+    lastStatus = response.status;
+    if (response.ok) return;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  throw new Error(`waitForRestDoc: ${path} not readable (${lastStatus}) after ${timeoutMs}ms`);
 }
 
 export async function gotoClean(page: Page, path = "/") {

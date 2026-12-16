@@ -752,10 +752,16 @@ test("customer price level applies to new order lines", async ({ sharedPage: pag
   // Clear the restored draft's customer query so the FULL customer list shows
   // (the dropdown filters by the current text), then pick the freshly created
   // customer by partial match — the option's accessible name carries the
-  // customer's phone as detail. The auto-waited click also absorbs any delay
-  // of the cloud sync delivering the new customer.
+  // customer's phone as detail.
   await page.getByLabel("Cliente").fill("");
-  await page.getByRole("option", { name: new RegExp(name) }).click();
+  // #877: after the reload the editor's options come from the freshly
+  // subscribed customers collection. On a cold emulator that initial snapshot
+  // can exceed the 10s action budget (specimen: tren 49533062725), so make the
+  // sync an explicit precondition of the click — a missing option fails here,
+  // with the sync named as the cause, instead of inside a bare locator.click.
+  const customerOption = page.getByRole("option", { name: new RegExp(name) });
+  await expect(customerOption).toBeAttached({ timeout: 20_000 });
+  await customerOption.click();
   // A restored draft of another customer turns this first switch into the
   // confirmation dialog; applying the new customer's prices is the point.
   const switchDialog = page.getByRole("dialog", { name: "Cambiar cliente" });
