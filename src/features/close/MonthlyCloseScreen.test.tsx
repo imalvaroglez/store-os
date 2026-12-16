@@ -33,6 +33,8 @@ const mocks = vi.hoisted(() => ({
   loadCloseReconciliation: vi.fn(async () => null as unknown),
   loadStoreProfitDistributions: vi.fn(async () => [] as unknown),
   saveCloseReconciliation: vi.fn(async (doc_: unknown) => doc_),
+  // #866 QA: inert by default — cases replace it to capture the callback.
+  watchCloseEvidence: vi.fn(() => () => {}) as typeof import("../../app/firebase/firestoreData").watchCloseEvidence,
   authorizeMonthlyClose: vi.fn(),
 }));
 vi.mock("../../app/StoreProvider", () => ({ useStore: () => ({ state: mocks.state, activeStore: mocks.activeStore, stateStatus: "ready", draftOwnerId: mocks.draftOwnerId ?? "u_owner" }) }));
@@ -51,6 +53,10 @@ vi.mock("../../app/firebase/firestoreData", () => ({
   loadCloseReconciliation: mocks.loadCloseReconciliation,
   saveCloseReconciliation: mocks.saveCloseReconciliation,
   loadStoreProfitDistributions: mocks.loadStoreProfitDistributions,
+  // #866 QA: delegates at CALL time so individual cases can replace
+  // mocks.watchCloseEvidence to capture the external-change callback.
+  watchCloseEvidence: (...args: Parameters<NonNullable<typeof mocks.watchCloseEvidence>>) =>
+    mocks.watchCloseEvidence(...args),
 }));
 
 // The CURRENT CDMX month is dynamic; fixtures are built relative to it so the
@@ -120,6 +126,7 @@ beforeEach(() => {
   mocks.loadCloseReconciliation.mockReset().mockResolvedValue(null);
   mocks.loadStoreProfitDistributions.mockReset().mockResolvedValue([]);
   mocks.saveCloseReconciliation.mockReset().mockImplementation(async (doc_: unknown) => doc_),
+  mocks.watchCloseEvidence.mockReset().mockReturnValue(() => {});
   mocks.authorizeMonthlyClose.mockReset().mockResolvedValue({ id: "x", version: 1 });
 });
 
@@ -1664,6 +1671,45 @@ describe("#866 — caché segura entre periodos", () => {
     view.rerender(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     await waitFor(() => expect(mocks.loadCloseCore).toHaveBeenCalledTimes(2));
     await screen.findByText("$600.00");
+  });
+
+  it("#866 QA: la conciliación guardada sobrevive navegar A→B→A (la caché sirve el posguardado)", async () => {
+    (mocks.activeStore as { ownerUid?: string }).ownerUid = "u_owner";
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Revisar conciliación" }));
+    await waitFor(() => expect(screen.getByText("Conciliación de cobros")).toBeTruthy());
+    fireEvent.change(screen.getByLabelText("Observado (efectivo)"), { target: { value: "300" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar conciliación" }));
+    await waitFor(() => expect(mocks.saveCloseReconciliation).toHaveBeenCalledTimes(1));
+    // Navigate away and back: the revisited period serves the SAVED
+    // reconciliation, not the pre-save read (the bug showed «Cotejo
+    // pendiente» and empty fields for a just-saved cotejo).
+    fireEvent.click(screen.getByRole("button", { name: "Mes anterior" }));
+    await screen.findByText(/Vista preliminar|Cierre registrado|Cerrado/);
+    fireEvent.click(screen.getByRole("button", { name: "Mes siguiente" }));
+    await screen.findByText("$500.00");
+    fireEvent.click(await screen.findByRole("button", { name: "Revisar conciliación" }));
+    await waitFor(() => expect(screen.getByText("Conciliación de cobros")).toBeTruthy());
+    await waitFor(() => expect((screen.getByLabelText("Observado (efectivo)") as HTMLInputElement).value).toBe("300"));
+    await waitFor(() => expect(screen.getByText(/diferencia −\$50\.00/i)).toBeTruthy());
+    delete (mocks.activeStore as { ownerUid?: string }).ownerUid;
+  });
+
+  it("#866 QA: una escritura externa del periodo invalida la caché montada", async () => {
+    let externalChange: (() => void) | undefined;
+    mocks.watchCloseEvidence = vi.fn((_storeId: string, _period: string, onChange: () => void) => {
+      externalChange = onChange;
+      return () => {};
+    });
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await screen.findByText("$500.00");
+    expect(mocks.loadCloseCore).toHaveBeenCalledTimes(1);
+    // Another session seals this period (or saves its reconciliation) while
+    // the screen stays mounted: the evidence watcher fires and the period is
+    // revalidated with a fresh server-directed query round.
+    expect(externalChange).toBeInstanceOf(Function);
+    externalChange!();
+    await waitFor(() => expect(mocks.loadCloseCore).toHaveBeenCalledTimes(2));
   });
 
   it("el cambio de tienda nunca reutiliza lecturas de otra tienda", async () => {
