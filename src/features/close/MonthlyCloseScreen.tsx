@@ -14,6 +14,7 @@ import {
   loadStoreProfitDistributions,
   loadLatestClose,
   loadOrderPaymentsDocs,
+  watchCloseEvidence,
   confirmUndatedPaymentDate,
   saveCloseReconciliation,
 } from "../../app/firebase/firestoreData";
@@ -419,6 +420,30 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     });
     return () => { alive = false; };
   }, [request, requestKey]);
+  // #866 QA: a saved reconciliation must travel INTO the cache entry and the
+  // loaded sources — otherwise revisiting the period (A→B→A) serves the
+  // pre-save read and the just-saved cotejo renders empty / «Cotejo
+  // pendiente» again.
+  const recordSavedReconciliation = (saved: CloseReconciliationDoc) => {
+    const showingThisPeriod = loaded?.request === request;
+    const reads = showingThisPeriod ? loaded.sources : closeCache.current.get(requestKey)?.reads;
+    if (!reads) return;
+    const next: CloseSourceReads = { ...reads, reconciliation: { status: "fulfilled", value: saved } };
+    const entry = closeCache.current.get(requestKey);
+    if (entry) entry.reads = next;
+    if (showingThisPeriod) setLoaded({ request, sources: next });
+  };
+  // #866 QA: EXTERNAL writes (another session sealing this period or saving
+  // its reconciliation) invalidate the session cache while the screen stays
+  // mounted — a sealed period must stop rendering as a preliminary estimate.
+  // Bounded listeners (one doc + one per-period query), unsubscribed on
+  // store/period change or unmount; our own acknowledged saves may cost one
+  // redundant server-directed reload, never a stale figure.
+  useEffect(() => {
+    if (!request.activeStoreId || request.stateStatus !== "ready") return;
+    return watchCloseEvidence(request.activeStoreId, request.periodKey, () =>
+      setRetry((attempt) => attempt + 1));
+  }, [request.activeStoreId, request.stateStatus, request.periodKey]);
   const financial = resultOf(sources?.financial);
   const storeOrders = financial?.orders ?? [];
   const existingClose = resultOf(sources?.existing);
@@ -895,6 +920,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         updatedAt: savedAt,
       });
       setReconciliation(saved);
+      recordSavedReconciliation(saved);
 
       setReconLoadedId(request);
       setDueDateChangeReason("");
@@ -937,6 +963,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         updatedAt: retiredAt,
       });
       setReconciliation(saved);
+      recordSavedReconciliation(saved);
       setCardStatementText("");
       setSharedCardStatementText("");
       setStatementRetirementOpen(false);
@@ -1083,7 +1110,9 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
               {existingClose
                 ? "Los cambios posteriores a la versión sellada generan una versión nueva (#202); este importe no se edita."
                 : close.settlement
-                  ? "Ventas reconocidas al liquidar totalmente el pedido; costo y gastos en su fecha efectiva. Cerrar fija una versión; no autoriza reparto."
+                  // #865 QA: the base-de-cálculo line above already states the
+                  // settlement rule; the tip adds only what it doesn't say.
+                  ? "Costo y gastos en su fecha efectiva. Cerrar fija una versión; no autoriza reparto."
                   : "Ventas según la política de reconocimiento de la tienda, cobros en su fecha real y gastos contados una sola vez. Cerrar fija una versión; no autoriza reparto."}
             </HelpTip>
           </p>
@@ -1327,7 +1356,9 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             Incluye anticipos y pagos de otros meses: no representa una ganancia adicional.{" "}
             <HelpTip label="Ayuda: cobros del periodo">
               Incluye pagos registrados en {MONTH_NAMES[month.month - 1]}, aunque correspondan a ventas de otros meses o anticipos.
-              La venta se reconoce al liquidar totalmente el pedido; el cobro se registra en su fecha real.
+              {close.settlement
+                ? "La venta se reconoce al liquidar totalmente el pedido; el cobro se registra en su fecha real."
+                : "La venta se reconoce según la política de reconocimiento vigente; el cobro se registra en su fecha real."}
             </HelpTip>
           </p>
           {/* #456: groups reconcile the origin of the money; the sales≠collections
@@ -1734,7 +1765,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
 
       {/* #456 drilldowns — the same-task detail for every figure. */}
       <Sheet
-        className="flex flex-col overflow-hidden!" contentClassName="flex min-h-0 flex-col w-full"
+        className="flex flex-col overflow-hidden!" contentClassName="flex min-h-0 flex-col w-full max-w-2xl"
         open={detail === "sales"} onClose={() => setDetail(null)}
         title={`¿De dónde salen estas ${formatMoneyExact(close.salesCents / 100)}?`}
       >
@@ -1745,7 +1776,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       </Sheet>
       <BreakdownSheet
         open={detail === "costs"} onClose={() => setDetail(null)}
-        title={`¿De dónde salen estos ${formatMoneyExact(close.costCents / 100)}?`}
+        title={`¿De dónde salen estos ${signedMoney(-close.costCents)}?`}
         concept="Costo de los productos vendidos" period={monthName}
         rows={close.details.costs} groupBy="customer" rowNoun="costo" rowNounPlural="costos"
         verText="Ver pedido"
@@ -1759,7 +1790,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       />
       <BreakdownSheet
         open={detail === "expenses"} onClose={() => setDetail(null)}
-        title={`¿De dónde salen estos ${formatMoneyExact(close.expensesCents / 100)}?`}
+        title={`¿De dónde salen estos ${signedMoney(-close.expensesCents)}?`}
         concept="Gastos operativos del mes" period={monthName}
         rows={close.details.expenses} rowNoun="gasto" rowNounPlural="gastos"
       />
