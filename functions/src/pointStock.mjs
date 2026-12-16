@@ -625,265 +625,265 @@ export const withdrawFromPoint = onCall(
     }
   );
 
-  /**
-   * #672 — correct a confirmed withdrawal through a linked adjustment. The
-   * original withdrawal keeps every allocation, responsible operator and
-   * confirmation date untouched; the correction reverts the ORIGINAL's own
-   * allocations: each entry it consumed recovers exactly that availability and
-   * the warehouse shelf loses those pieces from the exact combination they
-   * returned to (at the entry's historical cost as evidence — the shelf's
-   * running average is never recomputed, mirroring the original withdrawal).
-   * Eligibility is per allocation, not per aggregate: every piece of each
-   * entry allocation must still be traceable at the point — an entry consumed
-   * FURTHER by a later movement (another withdrawal, a cut) is no longer the
-   * same pieces and blocks the whole correction with zero writes. The month of
-   * the original's physical date must still be open (an authorized close is
-   * never recomputed). Idempotent per intentId: a retry of the SAME load
-   * answers already-applied; the same intentId with a different load is
-   * refused. Fail-closed: any rejection leaves every document untouched.
-   * data: { storeId, pointId, intentId, operationId, motive, observations? }
-   */
-  export const correctWithdrawFromPoint = onCall(
-    { region: "us-east1", maxInstances: 3, retry: false, memory: "256MiB", timeoutSeconds: 30, minInstances: 0 },
-    async (req) => {
-      const { storeId, pointId, intentId, operationId, motive, observations } = req.data ?? {};
-      if (typeof storeId !== "string" || !storeId) throw new HttpsError("invalid-argument", "Falta la tienda.");
-      if (typeof pointId !== "string" || !pointId) throw new HttpsError("invalid-argument", "Falta el punto de venta.");
-      if (typeof intentId !== "string" || !intentId) throw new HttpsError("invalid-argument", "Falta el identificador de intento.");
-      if (typeof operationId !== "string" || !operationId) throw new HttpsError("invalid-argument", "Falta el retiro a corregir.");
-      if (typeof motive !== "string" || !motive.trim()) throw new HttpsError("invalid-argument", "La corrección necesita su motivo.");
-      if (observations !== undefined && (typeof observations !== "string" || observations.length > 500)) {
-        throw new HttpsError("invalid-argument", "Las observaciones admiten hasta 500 caracteres.");
-      }
-
-      const db = getFirestore();
-      const corrOpId = `corr_${intentId}`;
-      const corrPayload = JSON.stringify({ operationId, motive, observations: observations ?? null });
-
-      try {
-      return await db.runTransaction(async (tx) => {
-        await requireOperator(tx, db, storeId, req.auth);
-        await readPoint(tx, db, storeId, pointId);
-
-        // Idempotent retry: same store, point AND load answers already-applied.
-        const corrRef = db.collection("pointOperations").doc(corrOpId);
-        const savedCorrection = await tx.get(corrRef);
-        if (savedCorrection.exists) {
-          if (savedCorrection.get("storeId") !== storeId || savedCorrection.get("pointId") !== pointId) {
-            throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
-          }
-          const storedPayload = savedCorrection.get("intentPayload");
-          if (storedPayload !== undefined && storedPayload !== corrPayload) {
-            throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
-          }
-          return { corrected: false, alreadyCorrected: true, units: savedCorrection.get("units") };
-        }
-
-        // The original must be THIS store/point's confirmed retiro.
-        const originalRef = db.collection("pointOperations").doc(operationId);
-        const original = await tx.get(originalRef);
-        if (
-          !original.exists || original.get("kind") !== "retiro" ||
-          original.get("storeId") !== storeId || original.get("pointId") !== pointId
-        ) {
-          throw new HttpsError("not-found", "No se encontró el retiro confirmado de esta tienda y punto.");
-        }
-        // An authorized close is never recomputed: the month of the original's
-        // physical date must still be open for the correction to book.
-        const physicalDate = original.get("physicalDate");
-        if (!isRealDate(physicalDate)) {
-          throw new HttpsError("failed-precondition", "El retiro original no conserva su fecha física; requiere revisión antes de corregirlo.");
-        }
-        const sealed = await sealedPeriods(tx, db, storeId, MAX_CLOSED_PERIODS_TO_REVIEW);
-        assertOpenPeriod(sealed, physicalDate, "corregir retiros de un mes cerrado");
-
-        // #672 B1: one correction per original withdrawal. A second attempt —
-        // even with a fresh intentId — fails with zero writes: the pieces were
-        // already returned once and a new correction would duplicate them.
-        const priorCorrections = await tx.get(
-          db.collection("pointOperations").where("kind", "==", "correccion-retiro").where("operationId", "==", operationId).limit(1)
-        );
-        if (!priorCorrections.empty) {
-          throw new HttpsError("already-exists", "Este retiro ya tiene una corrección registrada; revisa su historial antes de corregirlo de nuevo.");
-        }
-
-        const allocations = original.get("entryAllocations") ?? [];
-        if (!Array.isArray(allocations) || allocations.length === 0) {
-          throw new HttpsError("failed-precondition", "El retiro original no conserva sus asignaciones; requiere revisión antes de corregirlo.");
-        }
-        // READ PHASE — every consumed entry before any write.
-        const entries = new Map();
-        for (const allocation of allocations) {
-          if (typeof allocation?.entryId !== "string" || !Number.isSafeInteger(allocation.quantity) || allocation.quantity <= 0) {
-            throw new HttpsError("failed-precondition", "Las asignaciones del retiro original requieren revisión antes de corregirlo.");
-          }
-          const entryRef = db.collection("pointEntries").doc(allocation.entryId);
-          const snap = await tx.get(entryRef);
-          if (!snap.exists || snap.get("storeId") !== storeId || snap.get("pointId") !== pointId) {
-            throw new HttpsError("failed-precondition", "Una entrega del retiro original ya no está disponible; no se puede corregir.");
-          }
-          entries.set(allocation.entryId, snap);
-        }
-        // #672 AC3: eligibility is TRACED, never aggregated. The traced
-        // balance of the original's allocation on each entry is
-        // consumedQty MINUS every OTHER live movement's allocation on that
-        // same entry (later withdrawals, and cuts that are not annulled).
-        // consumedQty >= allocation alone proves nothing: a later withdrawal
-        // of the same pieces keeps the aggregate high while the original's
-        // traced balance is gone. A non-integer balance is unknown, not zero.
-        // #672 B-A: the limit would silently drop the point's OLDEST
-        // operations from an arbitrary, unordered subset — movements outside
-        // the window would read as nonexistent and overstate the traced
-        // balance (ghost availability, authorizing a revert of pieces a
-        // later movement already consumed). Unknown is never zero: refuse
-        // the correction explicitly instead of deciding on a partial
-        // history, mirroring the sealed-periods and price-correction
-        // overflow guards.
-        const TRACEABLE_OPERATION_LIMIT = 2000;
-        const otherOps = await tx.get(
-          db.collection("pointOperations").where("pointId", "==", pointId).limit(TRACEABLE_OPERATION_LIMIT + 1)
-        );
-        if (otherOps.size > TRACEABLE_OPERATION_LIMIT) {
-          throw new HttpsError(
-            "resource-exhausted",
-            "El historial de operaciones del punto excede el límite de revisión segura; contacta a soporte antes de corregir este retiro."
-          );
-        }
-        const heldByOthers = new Map();
-        for (const op of otherOps.docs) {
-          if (op.id === operationId) continue;
-          const kind = op.get("kind");
-          if (kind === "correccion-retiro") {
-            // A prior correction of ANOTHER withdrawal releases that
-            // withdrawal's hold: its reversions count NEGATIVELY, otherwise
-            // the corrected original would keep blocking entries forever.
-            for (const other of op.get("reversions") ?? []) {
-              if (typeof other?.entryId !== "string" || !Number.isSafeInteger(other.quantity)) continue;
-              heldByOthers.set(other.entryId, (heldByOthers.get(other.entryId) ?? 0) - other.quantity);
-            }
-            continue;
-          }
-          const opAllocations =
-            kind === "retiro"
-              ? op.get("entryAllocations")
-              : kind === "corte" && op.get("status") !== "anulado"
-                ? [...(op.get("saleAllocations") ?? []), ...(op.get("writeOffAllocations") ?? [])].flatMap((group) => group.allocations ?? [])
-                : [];
-          for (const other of opAllocations) {
-            if (typeof other?.entryId !== "string" || !Number.isSafeInteger(other.quantity)) continue;
-            heldByOthers.set(other.entryId, (heldByOthers.get(other.entryId) ?? 0) + other.quantity);
-          }
-        }
-        for (const allocation of allocations) {
-          const snap = entries.get(allocation.entryId);
-          const consumedQty = snap.get("consumedQty") ?? 0;
-          const traced = consumedQty - (heldByOthers.get(allocation.entryId) ?? 0);
-          if (!Number.isSafeInteger(consumedQty) || traced < allocation.quantity) {
-            throw new HttpsError(
-              "failed-precondition",
-              "Las piezas retiradas ya fueron usadas en movimientos posteriores; no se puede corregir este retiro."
-            );
-          }
-        }
-
-        // Reversions return to the EXACT combination each entry carries (#461);
-        // aggregate per product doc — one write per entry and per product doc.
-        const reversions = allocations.map(({ entryId, quantity }) => ({ entryId, quantity }));
-        const restores = new Map(); // `${productId}:${variantId ?? ""}:${sizeId ?? ""}` → qty
-        const productSnaps = new Map();
-        for (const { entryId } of reversions) {
-          const snap = entries.get(entryId);
-          const productId = snap.get("productId");
-          if (!productSnaps.has(productId)) {
-            const productSnap = await tx.get(db.collection("products").doc(productId));
-            if (!productSnap.exists || (productSnap.get("storeId") ?? "") !== storeId) {
-              throw new HttpsError("failed-precondition", "El producto de una entrega ya no existe en el catálogo.");
-            }
-            productSnaps.set(productId, productSnap);
-          }
-          const key = `${productId}:${snap.get("variantId") ?? ""}:${snap.get("variantSizeId") ?? ""}`;
-          const revertQty = reversions.find((r) => r.entryId === entryId)?.quantity ?? 0;
-          restores.set(key, (restores.get(key) ?? 0) + revertQty);
-        }
-        if (withdrawTooLarge(new Set([...restores.keys()].map((key) => key.split(":")[0])).size, reversions.length)) {
-          throw new HttpsError(
-            "invalid-argument",
-            "Esta corrección toca demasiadas entregas y productos distintos para una sola operación. Corrígela en partes más pequeñas."
-          );
-        }
-
-        const at = isoNow();
-        const by = req.auth.uid;
-        let units = 0;
-        // WRITE PHASE — one product-doc write per distinct product, mirroring
-        // the original withdrawal's restore shape but with NEGATIVE deltas.
-        // #672 B2: shelfOf fails closed if the ficha no longer carries the
-        // entry's exact color/talla — the correction is refused with a visible
-        // cause instead of silently skipping the dimension (ghost pieces).
-        const restoredDocs = new Set();
-        for (const [restoreKey] of restores) {
-          const [productId] = restoreKey.split(":");
-          if (restoredDocs.has(productId)) continue;
-          restoredDocs.add(productId);
-          const snap = productSnaps.get(productId);
-          const data = snap.data();
-          let nextData = { ...data };
-          for (const [key, qty] of restores) {
-            const [pid, variantId, sizeId] = key.split(":");
-            if (pid !== productId || !qty) continue;
-            const shelf = shelfOf(data, variantId || undefined, sizeId || undefined);
-            const nextQty = shelf.available - qty;
-            if (nextQty < 0) {
-              throw new HttpsError("failed-precondition", "El almacén ya no tiene las piezas exactas que regresaban del retiro; revisa el historial antes de corregir.");
-            }
-            if (shelf.kind === "size") {
-              nextData.variants = nextData.variants.map((v) => v.id !== variantId ? v : {
-                ...v, sizes: v.sizes.map((sx) => sx.id === sizeId ? { ...sx, quantityOnHand: nextQty, updatedAt: at } : sx), updatedAt: at,
-              });
-            } else if (shelf.kind === "variant") {
-              nextData.variants = nextData.variants.map((v) => v.id === variantId ? { ...v, quantityOnHand: nextQty, updatedAt: at } : v);
-            } else {
-              nextData.quantityOnHand = nextQty;
-            }
-          }
-          tx.update(snap.ref, { ...nextData, updatedAt: at });
-        }
-        for (const { entryId, quantity } of reversions) {
-          const snap = entries.get(entryId);
-          tx.update(snap.ref, { consumedQty: FieldValue.increment(-quantity), updatedAt: at });
-          units += quantity;
-        }
-        // #672: the correction moves public availability — stamp the point's
-        // shared revision exactly once (#670) and keep the original period's
-        // close revision warm, like every trusted point operation.
-        stampPointRevision(tx, db, pointId);
-        bumpPointCloseRevision(tx, db, storeId, physicalDate);
-        tx.set(corrRef, {
-          id: corrOpId,
-          storeId,
-          pointId,
-          kind: "correccion-retiro",
-          intentionId: intentId,
-          operationId,
-          motive,
-          ...(observations !== undefined ? { observations } : {}),
-          intentPayload: corrPayload,
-          reversions,
-          units,
-          confirmedBy: by,
-          confirmedAt: at,
-        });
-        return { corrected: true, units };
-      });
-    } catch (error) {
-      // #672: refusals mark the intent like every other point operation, so
-      // a blocked attempt stays visible in the intent history.
-      if (NO_WRITE_CODES.has(error?.code)) {
-        await markPointOperationIntentRefused({ uid: req.auth?.uid, storeId, pointId, kind: "withdrawCorrection", intentId });
-      }
-      throw error;
+/**
+ * #672 — correct a confirmed withdrawal through a linked adjustment. The
+ * original withdrawal keeps every allocation, responsible operator and
+ * confirmation date untouched; the correction reverts the ORIGINAL's own
+ * allocations: each entry it consumed recovers exactly that availability and
+ * the warehouse shelf loses those pieces from the exact combination they
+ * returned to (at the entry's historical cost as evidence — the shelf's
+ * running average is never recomputed, mirroring the original withdrawal).
+ * Eligibility is per allocation, not per aggregate: every piece of each
+ * entry allocation must still be traceable at the point — an entry consumed
+ * FURTHER by a later movement (another withdrawal, a cut) is no longer the
+ * same pieces and blocks the whole correction with zero writes. The month of
+ * the original's physical date must still be open (an authorized close is
+ * never recomputed). Idempotent per intentId: a retry of the SAME load
+ * answers already-applied; the same intentId with a different load is
+ * refused. Fail-closed: any rejection leaves every document untouched.
+ * data: { storeId, pointId, intentId, operationId, motive, observations? }
+ */
+export const correctWithdrawFromPoint = onCall(
+  { region: "us-east1", maxInstances: 3, retry: false, memory: "256MiB", timeoutSeconds: 30, minInstances: 0 },
+  async (req) => {
+    const { storeId, pointId, intentId, operationId, motive, observations } = req.data ?? {};
+    if (typeof storeId !== "string" || !storeId) throw new HttpsError("invalid-argument", "Falta la tienda.");
+    if (typeof pointId !== "string" || !pointId) throw new HttpsError("invalid-argument", "Falta el punto de venta.");
+    if (typeof intentId !== "string" || !intentId) throw new HttpsError("invalid-argument", "Falta el identificador de intento.");
+    if (typeof operationId !== "string" || !operationId) throw new HttpsError("invalid-argument", "Falta el retiro a corregir.");
+    if (typeof motive !== "string" || !motive.trim()) throw new HttpsError("invalid-argument", "La corrección necesita su motivo.");
+    if (observations !== undefined && (typeof observations !== "string" || observations.length > 500)) {
+      throw new HttpsError("invalid-argument", "Las observaciones admiten hasta 500 caracteres.");
     }
+
+    const db = getFirestore();
+    const corrOpId = `corr_${intentId}`;
+    const corrPayload = JSON.stringify({ operationId, motive, observations: observations ?? null });
+
+    try {
+    return await db.runTransaction(async (tx) => {
+      await requireOperator(tx, db, storeId, req.auth);
+      await readPoint(tx, db, storeId, pointId);
+
+      // Idempotent retry: same store, point AND load answers already-applied.
+      const corrRef = db.collection("pointOperations").doc(corrOpId);
+      const savedCorrection = await tx.get(corrRef);
+      if (savedCorrection.exists) {
+        if (savedCorrection.get("storeId") !== storeId || savedCorrection.get("pointId") !== pointId) {
+          throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
+        }
+        const storedPayload = savedCorrection.get("intentPayload");
+        if (storedPayload !== undefined && storedPayload !== corrPayload) {
+          throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
+        }
+        return { corrected: false, alreadyCorrected: true, units: savedCorrection.get("units") };
+      }
+
+      // The original must be THIS store/point's confirmed retiro.
+      const originalRef = db.collection("pointOperations").doc(operationId);
+      const original = await tx.get(originalRef);
+      if (
+        !original.exists || original.get("kind") !== "retiro" ||
+        original.get("storeId") !== storeId || original.get("pointId") !== pointId
+      ) {
+        throw new HttpsError("not-found", "No se encontró el retiro confirmado de esta tienda y punto.");
+      }
+      // An authorized close is never recomputed: the month of the original's
+      // physical date must still be open for the correction to book.
+      const physicalDate = original.get("physicalDate");
+      if (!isRealDate(physicalDate)) {
+        throw new HttpsError("failed-precondition", "El retiro original no conserva su fecha física; requiere revisión antes de corregirlo.");
+      }
+      const sealed = await sealedPeriods(tx, db, storeId, MAX_CLOSED_PERIODS_TO_REVIEW);
+      assertOpenPeriod(sealed, physicalDate, "corregir retiros de un mes cerrado");
+
+      // #672 B1: one correction per original withdrawal. A second attempt —
+      // even with a fresh intentId — fails with zero writes: the pieces were
+      // already returned once and a new correction would duplicate them.
+      const priorCorrections = await tx.get(
+        db.collection("pointOperations").where("kind", "==", "correccion-retiro").where("operationId", "==", operationId).limit(1)
+      );
+      if (!priorCorrections.empty) {
+        throw new HttpsError("already-exists", "Este retiro ya tiene una corrección registrada; revisa su historial antes de corregirlo de nuevo.");
+      }
+
+      const allocations = original.get("entryAllocations") ?? [];
+      if (!Array.isArray(allocations) || allocations.length === 0) {
+        throw new HttpsError("failed-precondition", "El retiro original no conserva sus asignaciones; requiere revisión antes de corregirlo.");
+      }
+      // READ PHASE — every consumed entry before any write.
+      const entries = new Map();
+      for (const allocation of allocations) {
+        if (typeof allocation?.entryId !== "string" || !Number.isSafeInteger(allocation.quantity) || allocation.quantity <= 0) {
+          throw new HttpsError("failed-precondition", "Las asignaciones del retiro original requieren revisión antes de corregirlo.");
+        }
+        const entryRef = db.collection("pointEntries").doc(allocation.entryId);
+        const snap = await tx.get(entryRef);
+        if (!snap.exists || snap.get("storeId") !== storeId || snap.get("pointId") !== pointId) {
+          throw new HttpsError("failed-precondition", "Una entrega del retiro original ya no está disponible; no se puede corregir.");
+        }
+        entries.set(allocation.entryId, snap);
+      }
+      // #672 AC3: eligibility is TRACED, never aggregated. The traced
+      // balance of the original's allocation on each entry is
+      // consumedQty MINUS every OTHER live movement's allocation on that
+      // same entry (later withdrawals, and cuts that are not annulled).
+      // consumedQty >= allocation alone proves nothing: a later withdrawal
+      // of the same pieces keeps the aggregate high while the original's
+      // traced balance is gone. A non-integer balance is unknown, not zero.
+      // #672 B-A: the limit would silently drop the point's OLDEST
+      // operations from an arbitrary, unordered subset — movements outside
+      // the window would read as nonexistent and overstate the traced
+      // balance (ghost availability, authorizing a revert of pieces a
+      // later movement already consumed). Unknown is never zero: refuse
+      // the correction explicitly instead of deciding on a partial
+      // history, mirroring the sealed-periods and price-correction
+      // overflow guards.
+      const TRACEABLE_OPERATION_LIMIT = 2000;
+      const otherOps = await tx.get(
+        db.collection("pointOperations").where("pointId", "==", pointId).limit(TRACEABLE_OPERATION_LIMIT + 1)
+      );
+      if (otherOps.size > TRACEABLE_OPERATION_LIMIT) {
+        throw new HttpsError(
+          "resource-exhausted",
+          "El historial de operaciones del punto excede el límite de revisión segura; contacta a soporte antes de corregir este retiro."
+        );
+      }
+      const heldByOthers = new Map();
+      for (const op of otherOps.docs) {
+        if (op.id === operationId) continue;
+        const kind = op.get("kind");
+        if (kind === "correccion-retiro") {
+          // A prior correction of ANOTHER withdrawal releases that
+          // withdrawal's hold: its reversions count NEGATIVELY, otherwise
+          // the corrected original would keep blocking entries forever.
+          for (const other of op.get("reversions") ?? []) {
+            if (typeof other?.entryId !== "string" || !Number.isSafeInteger(other.quantity)) continue;
+            heldByOthers.set(other.entryId, (heldByOthers.get(other.entryId) ?? 0) - other.quantity);
+          }
+          continue;
+        }
+        const opAllocations =
+          kind === "retiro"
+            ? op.get("entryAllocations")
+            : kind === "corte" && op.get("status") !== "anulado"
+              ? [...(op.get("saleAllocations") ?? []), ...(op.get("writeOffAllocations") ?? [])].flatMap((group) => group.allocations ?? [])
+              : [];
+        for (const other of opAllocations) {
+          if (typeof other?.entryId !== "string" || !Number.isSafeInteger(other.quantity)) continue;
+          heldByOthers.set(other.entryId, (heldByOthers.get(other.entryId) ?? 0) + other.quantity);
+        }
+      }
+      for (const allocation of allocations) {
+        const snap = entries.get(allocation.entryId);
+        const consumedQty = snap.get("consumedQty") ?? 0;
+        const traced = consumedQty - (heldByOthers.get(allocation.entryId) ?? 0);
+        if (!Number.isSafeInteger(consumedQty) || traced < allocation.quantity) {
+          throw new HttpsError(
+            "failed-precondition",
+            "Las piezas retiradas ya fueron usadas en movimientos posteriores; no se puede corregir este retiro."
+          );
+        }
+      }
+
+      // Reversions return to the EXACT combination each entry carries (#461);
+      // aggregate per product doc — one write per entry and per product doc.
+      const reversions = allocations.map(({ entryId, quantity }) => ({ entryId, quantity }));
+      const restores = new Map(); // `${productId}:${variantId ?? ""}:${sizeId ?? ""}` → qty
+      const productSnaps = new Map();
+      for (const { entryId } of reversions) {
+        const snap = entries.get(entryId);
+        const productId = snap.get("productId");
+        if (!productSnaps.has(productId)) {
+          const productSnap = await tx.get(db.collection("products").doc(productId));
+          if (!productSnap.exists || (productSnap.get("storeId") ?? "") !== storeId) {
+            throw new HttpsError("failed-precondition", "El producto de una entrega ya no existe en el catálogo.");
+          }
+          productSnaps.set(productId, productSnap);
+        }
+        const key = `${productId}:${snap.get("variantId") ?? ""}:${snap.get("variantSizeId") ?? ""}`;
+        const revertQty = reversions.find((r) => r.entryId === entryId)?.quantity ?? 0;
+        restores.set(key, (restores.get(key) ?? 0) + revertQty);
+      }
+      if (withdrawTooLarge(new Set([...restores.keys()].map((key) => key.split(":")[0])).size, reversions.length)) {
+        throw new HttpsError(
+          "invalid-argument",
+          "Esta corrección toca demasiadas entregas y productos distintos para una sola operación. Corrígela en partes más pequeñas."
+        );
+      }
+
+      const at = isoNow();
+      const by = req.auth.uid;
+      let units = 0;
+      // WRITE PHASE — one product-doc write per distinct product, mirroring
+      // the original withdrawal's restore shape but with NEGATIVE deltas.
+      // #672 B2: shelfOf fails closed if the ficha no longer carries the
+      // entry's exact color/talla — the correction is refused with a visible
+      // cause instead of silently skipping the dimension (ghost pieces).
+      const restoredDocs = new Set();
+      for (const [restoreKey] of restores) {
+        const [productId] = restoreKey.split(":");
+        if (restoredDocs.has(productId)) continue;
+        restoredDocs.add(productId);
+        const snap = productSnaps.get(productId);
+        const data = snap.data();
+        let nextData = { ...data };
+        for (const [key, qty] of restores) {
+          const [pid, variantId, sizeId] = key.split(":");
+          if (pid !== productId || !qty) continue;
+          const shelf = shelfOf(data, variantId || undefined, sizeId || undefined);
+          const nextQty = shelf.available - qty;
+          if (nextQty < 0) {
+            throw new HttpsError("failed-precondition", "El almacén ya no tiene las piezas exactas que regresaban del retiro; revisa el historial antes de corregir.");
+          }
+          if (shelf.kind === "size") {
+            nextData.variants = nextData.variants.map((v) => v.id !== variantId ? v : {
+              ...v, sizes: v.sizes.map((sx) => sx.id === sizeId ? { ...sx, quantityOnHand: nextQty, updatedAt: at } : sx), updatedAt: at,
+            });
+          } else if (shelf.kind === "variant") {
+            nextData.variants = nextData.variants.map((v) => v.id === variantId ? { ...v, quantityOnHand: nextQty, updatedAt: at } : v);
+          } else {
+            nextData.quantityOnHand = nextQty;
+          }
+        }
+        tx.update(snap.ref, { ...nextData, updatedAt: at });
+      }
+      for (const { entryId, quantity } of reversions) {
+        const snap = entries.get(entryId);
+        tx.update(snap.ref, { consumedQty: FieldValue.increment(-quantity), updatedAt: at });
+        units += quantity;
+      }
+      // #672: the correction moves public availability — stamp the point's
+      // shared revision exactly once (#670) and keep the original period's
+      // close revision warm, like every trusted point operation.
+      stampPointRevision(tx, db, pointId);
+      bumpPointCloseRevision(tx, db, storeId, physicalDate);
+      tx.set(corrRef, {
+        id: corrOpId,
+        storeId,
+        pointId,
+        kind: "correccion-retiro",
+        intentionId: intentId,
+        operationId,
+        motive,
+        ...(observations !== undefined ? { observations } : {}),
+        intentPayload: corrPayload,
+        reversions,
+        units,
+        confirmedBy: by,
+        confirmedAt: at,
+      });
+      return { corrected: true, units };
+    });
+  } catch (error) {
+    // #672: refusals mark the intent like every other point operation, so
+    // a blocked attempt stays visible in the intent history.
+    if (NO_WRITE_CODES.has(error?.code)) {
+      await markPointOperationIntentRefused({ uid: req.auth?.uid, storeId, pointId, kind: "withdrawCorrection", intentId });
+    }
+    throw error;
   }
+}
 );
 
 /** Corrects an unconsumed warehouse-to-point receipt without rewriting its
