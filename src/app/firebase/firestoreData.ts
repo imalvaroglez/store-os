@@ -1,5 +1,6 @@
 import { publicAvailabilitySignal, publicAvailabilityValue } from "../../lib/publicAvailability";
 import { closeReconciliationDocId, type CloseReconciliationDoc } from "../../lib/collectionReconciliation";
+import { canDeleteImport, type StatementImportDoc } from "../../lib/statementImportStore";
 import {
   arrayRemove,
   arrayUnion,
@@ -5365,6 +5366,49 @@ export async function loadCloseReconciliations(
     query(collection(db, "closeReconciliations"), where("storeId", "==", storeId))
   );
   return snap.docs.map((d) => ({ ...(d.data() as CloseReconciliationDoc), id: d.id }));
+}
+
+/** #654: save the statement-import draft/confirmation built by the pure
+ * model. The doc id is deterministic (store + file fingerprint), so a
+ * re-import of the same file lands on the same document — structural
+ * dedupe, no retries duplicating evidence. */
+export async function saveStatementImport(doc_: StatementImportDoc): Promise<StatementImportDoc> {
+  const { db } = getFirebase();
+  const ref = doc(db, "statementImports", doc_.id);
+  const current = await getDoc(ref);
+  // A confirmed import is immutable evidence: a retry after confirmation is
+  // rejected instead of rewriting (append-only, like every money record).
+  if (current.exists() && current.get("status") === "confirmada") {
+    throw new Error("Ese estado ya fue confirmado; la evidencia confirmada no se reescribe.");
+  }
+  // The rules seal the transition borrador → confirmada as two writes: a
+  // draft create, then the owner-signed confirmation update. A single create
+  // of a `confirmada` doc would bypass that signature contract.
+  const { confirmedBy: _sealed, ...draftRest } = doc_;
+  await setDoc(ref, { ...draftRest, status: "borrador" } as unknown as Record<string, unknown>);
+  await setDoc(ref, doc_ as unknown as Record<string, unknown>, { merge: true });
+  return doc_;
+}
+
+/** #654: the store's statement imports (drafts + confirmed evidence). */
+export async function loadStatementImports(
+  storeId: string,
+): Promise<Array<StatementImportDoc>> {
+  const { db } = getFirebase();
+  const snap = await getDocs(
+    query(collection(db, "statementImports"), where("storeId", "==", storeId))
+  );
+  return snap.docs.map((d) => ({ ...(d.data() as StatementImportDoc), id: d.id }));
+}
+
+/** #654: discard a temporary draft (retention). Confirmed evidence is never
+ * deleted; the model already refuses non-drafts. */
+export async function deleteStatementImportDraft(doc_: StatementImportDoc): Promise<void> {
+  if (!canDeleteImport(doc_)) {
+    throw new Error("Sólo un borrador se puede descartar; la evidencia confirmada se conserva.");
+  }
+  const { db } = getFirebase();
+  await deleteDoc(doc(db, "statementImports", doc_.id));
 }
 
 /** #866 QA: signature of the period's close EVIDENCE — the reconciliation's

@@ -33,6 +33,7 @@ const mocks = vi.hoisted(() => ({
   loadCloseReconciliation: vi.fn(async () => null as unknown),
   loadStoreProfitDistributions: vi.fn(async () => [] as unknown),
   saveCloseReconciliation: vi.fn(async (doc_: unknown) => doc_),
+  saveStatementImport: vi.fn(async (doc_: unknown) => doc_),
   // #866 QA: inert by default — cases replace it to capture the callback.
   watchCloseEvidence: vi.fn((_storeId: string, _period: string, _onExternalChange: () => void) => () => {}),
   authorizeMonthlyClose: vi.fn(),
@@ -52,6 +53,7 @@ vi.mock("../../app/firebase/firestoreData", () => ({
   adoptCostBase: mocks.adoptCostBase,
   loadCloseReconciliation: mocks.loadCloseReconciliation,
   saveCloseReconciliation: mocks.saveCloseReconciliation,
+  saveStatementImport: mocks.saveStatementImport,
   loadStoreProfitDistributions: mocks.loadStoreProfitDistributions,
   // #866 QA: delegates at CALL time so individual cases can replace
   // mocks.watchCloseEvidence to capture the external-change callback.
@@ -123,6 +125,7 @@ beforeEach(() => {
   mocks.loadCloseAdjustmentsForStore.mockReset().mockResolvedValue([]);
   mocks.loadAdoptedCostBases.mockReset().mockResolvedValue([]);
   mocks.adoptCostBase.mockReset().mockImplementation(async (base: unknown) => base);
+  mocks.saveStatementImport.mockReset().mockImplementation(async (doc_: unknown) => doc_);
   mocks.loadCloseReconciliation.mockReset().mockResolvedValue(null);
   mocks.loadStoreProfitDistributions.mockReset().mockResolvedValue([]);
   mocks.saveCloseReconciliation.mockReset().mockImplementation(async (doc_: unknown) => doc_),
@@ -1647,6 +1650,99 @@ describe("#630 r2 — la base adoptada se sella y congela", () => {
     expect(screen.queryByText(/−\$100\.00/)).toBeNull();
     // Nada nuevo que sellar.
     expect(mocks.adoptCostBase).not.toHaveBeenCalled();
+  });
+});
+
+describe("#654 — importación opcional de estado de cuenta", () => {
+  beforeEach(() => {
+    (mocks.activeStore as { ownerUid?: string }).ownerUid = "u_owner";
+  });
+
+  function currentPeriodKey(): string {
+    const now = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Mexico_City", year: "numeric", month: "2-digit" }).format(new Date());
+    const [year, month] = now.split("-").map(Number);
+    return `${year}-${String(month).padStart(2, "0")}`;
+  }
+
+  function currentPeriodCsvDay(day: number): string {
+    return `${currentPeriodKey()}-${String(day).padStart(2, "0")}`;
+  }
+
+  it("la dueña ve el botón de importar en la conciliación; una no-integrante no", async () => {
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    // #866 moved the reconciliation detail behind its review toggle: open it first.
+    fireEvent.click(await screen.findByRole("button", { name: "Revisar conciliación" }));
+    await waitFor(() => expect(screen.getByText(/Contrasta lo registrado/)).toBeTruthy());
+    expect(screen.getByRole("button", { name: /Importar estado de cuenta/ })).toBeTruthy();
+    cleanup();
+    (mocks.activeStore as { ownerUid?: string }).ownerUid = "otra_persona";
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    // Non-members see the detail directly (no review toggle).
+    await waitFor(() => expect(screen.getByText(/Contrasta lo registrado/)).toBeTruthy());
+    expect(screen.queryByRole("button", { name: /Importar estado de cuenta/ })).toBeNull();
+  });
+
+  it("un CSV legible muestra la vista previa exacta y confirmar sella la evidencia una sola vez", async () => {
+    const csv = new File(
+      [
+        [
+          "fecha,descripcion,referencia,monto",
+          `${currentPeriodCsvDay(2)},Venta terminal,REF-1,1500.00`,
+          `${currentPeriodCsvDay(5)},Comisión banco,REF-2,-58.30`,
+        ].join("\n"),
+      ],
+      "dic.csv",
+      { type: "text/csv" },
+    );
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Revisar conciliación" }));
+    await waitFor(() => expect(screen.getByText(/Contrasta lo registrado/)).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /Importar estado de cuenta/ }));
+    const fileInput = document.querySelector<HTMLInputElement>("input[type=file]");
+    expect(fileInput).toBeTruthy();
+    fireEvent.change(fileInput!, { target: { files: [csv] } });
+    await waitFor(() => expect(screen.getByText(/Vista previa/)).toBeTruthy());
+    // #654 inc.4: la vista previa y la revisión de propuestas coexisten —
+    // el mismo importe exacto puede aparecer en ambas secciones.
+    expect(screen.getAllByText("$58.30").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("$1,500.00").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("$1,441.70")).toBeTruthy();
+    expect(screen.getByText(/2 movimientos leídos/)).toBeTruthy();
+    // #654 inc.4: la sección de propuestas de coincidencia es visible y de
+    // sólo revisión — sin coincidencias, todo queda «sin coincidencia».
+    expect(screen.getByText(/Coincidencias con tus registros/)).toBeTruthy();
+    expect(screen.getByText(/no se aplican ni clasifican solas/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Confirmar importación/ }));
+    await waitFor(() => expect(mocks.saveStatementImport).toHaveBeenCalledTimes(1));
+    const saved = mocks.saveStatementImport.mock.calls[0][0] as { status: string; confirmedBy: string; totals: { netCents: number } };
+    expect(saved.status).toBe("confirmada");
+    expect(saved.confirmedBy).toBe("u_owner");
+    expect(saved.totals.netCents).toBe(144170);
+    // El diálogo se cierra tras confirmar: sin doble sellado en pantalla.
+    await waitFor(() => expect(screen.queryByText(/Vista previa/)).toBeNull());
+  });
+
+  it("un archivo ilegible queda sin confirmar con sus errores visibles y sin botón de confirmar", async () => {
+    const csv = new File(
+      [
+        [
+          "fecha,descripcion,referencia,monto",
+          `${currentPeriodCsvDay(2)},Venta terminal,REF-1,1500.00`,
+          "2020-01-30,Fuera de periodo,REF-2,-58.30",
+        ].join("\n"),
+      ],
+      "roto.csv",
+      { type: "text/csv" },
+    );
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: "Revisar conciliación" }));
+    await waitFor(() => expect(screen.getByText(/Contrasta lo registrado/)).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /Importar estado de cuenta/ }));
+    const fileInput = document.querySelector<HTMLInputElement>("input[type=file]");
+    fireEvent.change(fileInput!, { target: { files: [csv] } });
+    await waitFor(() => expect(screen.getByText(/no se pudo leer completo/)).toBeTruthy());
+    expect(screen.queryByRole("button", { name: /Confirmar importación/ })).toBeNull();
+    expect(mocks.saveStatementImport).not.toHaveBeenCalled();
   });
 });
 

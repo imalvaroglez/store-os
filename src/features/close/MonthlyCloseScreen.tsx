@@ -17,7 +17,9 @@ import {
   watchCloseEvidence,
   confirmUndatedPaymentDate,
   saveCloseReconciliation,
+  saveStatementImport,
 } from "../../app/firebase/firestoreData";
+import { StatementImportDialog } from "./StatementImportDialog";
 import {
   closeReconciliationDocId,
   reconcileCollections,
@@ -482,6 +484,8 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   const [dueDateChangeReason, setDueDateChangeReason] = useState("");
   const [statementRetirementOpen, setStatementRetirementOpen] = useState(false);
   const [statementRetirementReason, setStatementRetirementReason] = useState("");
+  // #654: optional statement import (private temporary area per store).
+  const [statementImportOpen, setStatementImportOpen] = useState(false);
   // Track the request object whose source read completed; this prevents stale
   // reconciliation drafts from crossing store or period changes.
   const [reconLoadedId, setReconLoadedId] = useState<typeof request | null>(null);
@@ -540,6 +544,16 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     });
   };
   const close = computeClose(sources);
+  // #654: existing period records the match engine may propose against —
+  // review-only; the proposal view never applies or classifies anything.
+  const matchCandidates = useMemo(() => close.details.collections
+    .filter((row) => /^\d{4}-\d{2}-\d{2}$/.test(row.date))
+    .map((row) => ({
+      id: row.sourceId ?? row.reference,
+      kind: "cobro" as const,
+      date: row.date,
+      amountCents: Math.abs(row.amountCents),
+    })), [close]);
   const paymentDateConfirmations = resultOf(sources?.paymentDateConfirmations) ?? [];
   const loading = !sources || !financial || sources.bases.status === "rejected" || sources.settlement.status === "rejected"
     || sources.paymentDateConfirmations.status === "rejected";
@@ -1373,7 +1387,14 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             medium. A difference STAYS a difference; personal card charges and
             prior-distribution transfers annotate without inventing moves. */}
         <Card>
-            <h3 className="text-sm font-semibold text-ink">Conciliación de cobros</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-ink">Conciliación de cobros</h3>
+              {canPrepareReconciliation && (
+                <Button size="sm" variant="secondary" disabled={savingRecon} onClick={() => setStatementImportOpen(true)}>
+                  Importar estado de cuenta
+                </Button>
+              )}
+            </div>
             {!reviewing && canPrepareReconciliation && <div className="mt-2 divide-y divide-rule text-xs">
               {savedView.media.map((row) => (
                 <div key={row.medium} className="grid grid-cols-2 gap-2 py-2 text-sm">
@@ -1585,6 +1606,16 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           <p className="text-sm text-on-surface">La fecha se quitará al guardar la conciliación. La obligación y el importe reservado no cambian.</p>
           <TextField label="Motivo del retiro" value={dueDateRemovalReason} onChange={(event) => setDueDateRemovalReason(event.target.value)} />
         </Dialog>
+
+        <StatementImportDialog
+          open={statementImportOpen}
+          period={periodKey}
+          storeId={activeStoreId ?? ""}
+          uidValue={draftOwnerId ?? ""}
+          onClose={() => setStatementImportOpen(false)}
+          onConfirmed={async (confirmedDoc) => { await saveStatementImport(confirmedDoc); }}
+          candidates={matchCandidates}
+        />
 
         <Dialog
           open={statementRetirementOpen}
