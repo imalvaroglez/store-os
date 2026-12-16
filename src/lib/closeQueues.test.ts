@@ -181,7 +181,7 @@ describe("#633 B3 — colas propias de evidencia y cortes", () => {
         unreadableData: [{ orderId: "o1", reference: "#A", reason: "Liquidación histórica pendiente de acreditar" }],
         deliveredWithoutLine: [{ orderId: "o2", reference: "#B", quantity: 3 }],
         linesWithInheritedCost: [], unreadableExpenses: [],
-        pointCortesWithoutCost: [], pendingPointAdjustments: [], complete: false,
+        pointCortesWithoutCost: [], pendingPointAdjustments: [], purchaseTicketsWithoutMethod: [], complete: false,
       },
       orders: [], customers: [],
     };
@@ -202,7 +202,7 @@ describe("#633 B3 — colas propias de evidencia y cortes", () => {
           { corteId: "corte-1", pointName: "Plaza", pendingUnits: 2 },
           { corteId: "corte-2", pendingUnits: 5 },
         ],
-        pendingPointAdjustments: [], complete: false,
+        pendingPointAdjustments: [], purchaseTicketsWithoutMethod: [], complete: false,
       },
       orders: [], customers: [],
     };
