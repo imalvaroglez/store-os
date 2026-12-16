@@ -83,7 +83,10 @@ export function ExpensesScreen() {
     const needle = filters.search.trim().toLowerCase();
     const rows = expenses.filter((expense) => {
       if (filters.category && expense.category !== filters.category) return false;
-      if (filters.method && (expense.paymentMethod ?? "") !== filters.method) return false;
+      // #868 QA: the "__none" sentinel means unclassified — unassigned methods
+      // are stored as undefined/empty, not as the sentinel itself.
+      const methodNeedle = filters.method === "__none" ? "" : filters.method;
+      if (filters.method && (expense.paymentMethod ?? "") !== methodNeedle) return false;
       if (!needle) return true;
       // #868 QA: the SAME derivation the close shows (monthlyClose.ts) — one
       // visible identifier, one canonical function.

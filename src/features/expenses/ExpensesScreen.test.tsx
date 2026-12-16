@@ -330,6 +330,17 @@ describe("#868 — toolbar de Gastos con patrón de Productos", () => {
     expect(screen.getByText(/3 gastos sueltos/)).toBeTruthy();
   });
 
+  it("#868 QA: «Sin clasificar» encuentra los gastos sin forma de pago", () => {
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    fireEvent.change(screen.getByLabelText(/Filtrar por forma de pago/i), { target: { value: "__none" } });
+    // The unassigned expense (exp_ghi789, no paymentMethod) is the only match.
+    expect(screen.getByText(/1 de 3 gastos/)).toBeTruthy();
+    const list = screen.getByRole("list", { name: "Lista de gastos" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Limpiar filtros" }));
+    expect(screen.getByText(/3 gastos sueltos/)).toBeTruthy();
+  });
+
   it("ordena por importe y fecha con dirección estable, sin consultar por tecla", () => {
     render(<ToastProvider><ExpensesScreen /></ToastProvider>);
     fireEvent.change(screen.getByLabelText(/Ordenar por/i), { target: { value: "amount" } });
