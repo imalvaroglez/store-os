@@ -163,7 +163,7 @@ jobs:
           distribution: temurin
           java-version: "21"
       - name: Install Firebase CLI
-        run: npm i -g firebase-tools
+        run: npm i -g firebase-tools@15.37.0
       - name: Cache Firestore emulator
         uses: actions/cache@v4
         with:
@@ -562,7 +562,7 @@ jobs:
           SNAPSHOT="$(node scripts/release-components-report.mjs --snapshot-rules)"
           echo "snapshot=$SNAPSHOT" >> "$GITHUB_OUTPUT"
       - name: Install Firebase CLI
-        run: npm i -g firebase-tools
+        run: npm i -g firebase-tools@15.37.0
       - name: Deploy rules to the selected Firebase project
         # FIREBASE_TOKEN: repo-level secret created with `firebase login:ci`
         # (repo Settings → Secrets and variables → Actions).

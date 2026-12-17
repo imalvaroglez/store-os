@@ -20,7 +20,9 @@ export async function refundCancelledOrderTrusted(params: CancelledRefundParams)
   await call(params);
 }
 
-/** A separate physical confirmation, never part of a money request. */
+/** A separate physical confirmation, never part of a money request.
+ * #883: releases only the still-PENDING units, without waiting for the
+ * refund; deliveries are never touched. */
 export async function releaseCancelledReservation(params: {
   storeId: string;
   orderId: string;

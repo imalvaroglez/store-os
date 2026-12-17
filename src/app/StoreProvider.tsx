@@ -35,7 +35,8 @@ import { projectionProbeMarker } from "../lib/projectionProbe";
 import { migrateCatalog } from "../lib/catalog";
 import { uid } from "../lib/ids";
 import { nowIso, todayIso } from "../lib/dates";
-import { reservationDeltasForOrderChange } from "../lib/inventory";
+import { pendingDeliveryLines, reservationDeltasForOrderChange } from "../lib/inventory";
+import { releaseCancelledReservation } from "./firebase/cancelledRefund";
 import { stockCorrectionChangesStock, stockCorrectionResultNeedsRepublish } from "../lib/pointOfSale";
 import { receivedProductsFromStockUpdates } from "../lib/purchases";
 import { ruleChangeEvent } from "../lib/priceDiagnostics";
@@ -1792,6 +1793,43 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (result.order.orderStatus === "cancelled" && prev && prev.orderStatus !== "cancelled") {
         persistInBackground("restituir el saldo a favor", () =>
           releaseCustomerCreditTx({ orderId: order.id, storeId: order.storeId, by: currentUser.uid }));
+        // #883 (PO 2026-12-16): a money-backed cancellation releases its
+        // pending pieces AUTOMATICALLY through the trusted callable, so the
+        // one-time witness guards the shelf (the save transaction keeps the
+        // hold; the callable is the only release path). Best-effort like the
+        // credit restitution: on failure the pieces stay visibly committed in
+        // Cobros, ready for the manual "Revisar piezas" retry.
+        const pending = pendingDeliveryLines(result.order);
+        if (result.order.installmentsReservedAt && !result.order.reservationRelease && pending.length > 0) {
+          const shelves = new Map(reservedProducts.map((p) => [p.id, p]));
+          const confirmed = pending.flatMap((line) => {
+            const product = shelves.get(line.productId) ?? state.products.find((p) => p.id === line.productId);
+            if (!product) return [];
+            const variant = line.variantId ? product.variants?.find((v) => v.id === line.variantId) : undefined;
+            const size = line.variantSizeId ? variant?.sizes?.find((sz) => sz.id === line.variantSizeId) : undefined;
+            const shelf = line.variantSizeId ? size : line.variantId ? variant : product;
+            const before = shelf?.quantityOnHand;
+            return Number.isSafeInteger(before)
+              ? [{ productId: line.productId, ...(line.variantId && { variantId: line.variantId }),
+                   ...(line.variantSizeId && { variantSizeId: line.variantSizeId }),
+                   quantity: line.quantity, before }]
+              : [];
+          });
+          if (confirmed.length === pending.length) {
+            const store = state.stores.find((st) => st.id === order.storeId);
+            persistInBackground("liberar las piezas del pedido cancelado", async () => {
+              await releaseCancelledReservation({
+                storeId: order.storeId, orderId: order.id, revision: result.order.revision ?? 0, confirmed,
+              });
+              if (store) {
+                await republishStockSignals(store, reservedProducts.length
+                  ? state.products.map((p) => reservedProducts.find((r) => r.id === p.id) ?? p)
+                  : state.products,
+                  state.categories, [...new Set(confirmed.map((l) => l.productId))]);
+              }
+            });
+          }
+        }
       }
       return result.order;
     },

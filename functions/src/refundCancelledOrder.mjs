@@ -258,6 +258,11 @@ export const refundCancelledOrder = onCall(
 
 // Separate, explicit intent on the existing authenticated cancellation endpoint.
 // Never inferred from a refund. The order is the single-use idempotency key.
+// #883 (PO 2026-12-16): the physical release no longer waits for the money
+// refund — the pending refund is a ledger obligation, not an inventory hold.
+// Deliveries are never touched: only the still-PENDING units return; a
+// registered delivery that never physically happened is recovered through a
+// separate, explicitly authorized operation, not by this action.
 async function releaseReservation(data, uid, admin) {
   const { storeId, orderId, revision, confirmed } = data;
   const validId = id => typeof id === "string" && !!id && !id.includes("/");
@@ -276,16 +281,13 @@ async function releaseReservation(data, uid, admin) {
     if (order.reservationRelease) return order.reservationRelease;
     check(typeof order.installmentsReservedAt === "string" && order.installmentsReservedAt
       && Number.isSafeInteger(revision) && revision > 0 && revision === order.revision
-      && Number.isSafeInteger(revision + 1) && order.paymentsReceivedCents === 0
-      && (order.deposit === 0 || order.inheritedDepositMaterialized === true)
+      && Number.isSafeInteger(revision + 1)
       && (order.creditAppliedCents ?? 0) === 0 && (order.creditConsumedCents ?? 0) === 0
       && (order.incidentRefundCommittedCents ?? 0) === 0 && !order.incidents?.length
       && !order.incidentEvents?.length && Array.isArray(order.items));
-    const paymentId = order.lastPaymentId;
-    check(validId(paymentId));
-    const refund = (await tx.get(ref.collection("payments").doc(paymentId))).data();
-    check(refund?.storeId === storeId && refund.orderId === orderId && refund.kind === "adjustment"
-      && Number.isSafeInteger(refund.amountCents) && refund.amountCents < 0);
+    // #883: money preconditions (zero receipts, materialized deposit, refund
+    // receipt) are no longer required to release the pieces — only the
+    // credit/incident entanglements above still block, as reviewable exceptions.
 
     const pending = new Map();
     function add(line, sign) {
@@ -338,7 +340,12 @@ async function releaseReservation(data, uid, admin) {
       tx.update(db.collection("products").doc(id), { updatedAt: at, ...(product.variants?.length
         ? { variants: product.variants } : { quantityOnHand: product.quantityOnHand }) });
     }
-    const reservationRelease = { by: uid, at, reason: "cancelled_pending_in_store", revision, paymentId, lines };
+    const reservationRelease = {
+      by: uid, at, reason: "cancelled_pending_in_store", revision, lines,
+      // #883: the release no longer requires a refund receipt; keep the link
+      // only when the last payment still exists as evidence.
+      ...(validId(order.lastPaymentId) ? { paymentId: order.lastPaymentId } : {}),
+    };
     tx.update(ref, { reservationRelease, revision: revision + 1, updatedAt: at });
     return reservationRelease;
   });

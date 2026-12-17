@@ -448,7 +448,8 @@ export type Order = {
     at: string;
     by: string;
     revision: number;
-    paymentId: string;
+    /** #883: optional — the physical release no longer requires a refund receipt. */
+    paymentId?: string;
     reason: "cancelled_pending_in_store";
     lines: Array<{ productId: string; variantId?: string; variantSizeId?: string; quantity: number; before: number; after: number }>;
   };

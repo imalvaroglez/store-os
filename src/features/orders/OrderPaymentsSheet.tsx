@@ -24,7 +24,7 @@ import { PriorDebtsPanel } from "./PriorDebtsPanel";
 import { INSTALLMENT_FREQUENCY_LABELS, installmentPlanView } from "./installments";
 
 import { releaseCancelledReservation } from "../../app/firebase/cancelledRefund";
-import { committedBreakdownForProduct } from "../../lib/inventory";
+import { pendingDeliveryLines } from "../../lib/inventory";
 import { republishStockSignals } from "../../app/firebase/firestoreData";
 
 function ReservationRelease({ order, onClose }: { order: Order; onClose: () => void }) {
@@ -34,19 +34,21 @@ function ReservationRelease({ order, onClose }: { order: Order; onClose: () => v
   const [review, setReview] = useState("");
   const store = state.stores.find(s => s.id === order.storeId);
   const ids = [...new Set(order.items.map(item => item.productId).filter((id): id is string => !!id))];
-  const lines = ids.flatMap(productId => {
-    const product = state.products.find(p => p.id === productId && p.storeId === order.storeId);
-    return committedBreakdownForProduct([order], order.storeId, productId).rows.flatMap(row => row.lines.map(line => {
-      const variant = product?.variants?.find(v => v.id === line.variantId);
-      const size = variant?.sizes?.find(s => s.id === line.variantSizeId);
-      const before = (line.variantSizeId ? size : line.variantId ? variant : product)?.quantityOnHand;
-      return { productId, ...line, before, name: product?.name };
-    }));
+  // #883: the release preview is computed directly from items minus delivery
+  // evidence (same shared helper the automatic release uses). Deliveries are
+  // never touched — only still-pending units are offered for release.
+  const lines = pendingDeliveryLines(order).flatMap(line => {
+    const product = state.products.find(p => p.id === line.productId && p.storeId === order.storeId);
+    const item = order.items.find(i => i.productId === line.productId && i.variantId === line.variantId && i.variantSizeId === line.variantSizeId);
+    const variant = product?.variants?.find(v => v.id === line.variantId);
+    const size = variant?.sizes?.find(s => s.id === line.variantSizeId);
+    const before = (line.variantSizeId ? size : line.variantId ? variant : product)?.quantityOnHand;
+    return [{ ...line, variantColor: item?.variantColor, variantSize: item?.variantSize, before, name: product?.name }];
   });
   if (!lines.length) return null;
   if (!store || !order.revision || lines.some(l => !Number.isSafeInteger(l.before) || !l.name) || order.incidents?.length
     || order.creditAppliedCents || order.creditConsumedCents || order.incidentRefundCommittedCents) {
-    return <p>Reserva pendiente. Revisa existencias, créditos e incidencias antes de liberarla.</p>;
+    return <p>Piezas de este pedido cancelado aún no regresan al disponible. Revisa existencias, créditos e incidencias antes de liberarlas.</p>;
   }
   const revision = order.revision;
   const snapshot = JSON.stringify([order.id, revision, lines]);
@@ -66,15 +68,15 @@ function ReservationRelease({ order, onClose }: { order: Order; onClose: () => v
     }
     try {
       await republishStockSignals(store, state.products, state.categories, ids);
-      toast.success("Reserva liberada");
+      toast.success("Piezas liberadas al disponible");
     } catch {
-      toast.error("Reserva liberada. Quedó pendiente actualizar el catálogo público.");
+      toast.error("Piezas liberadas. Quedó pendiente actualizar el catálogo público.");
     }
     onClose();
     retryStateLoad();
   }
   return <section className="grid gap-2">
-    <strong>Reserva pendiente</strong>
+    <strong>Piezas retenidas por este pedido cancelado</strong>
     {lines.map((l, index) => <p key={index}>
       {[l.name, l.variantColor, l.variantSize].filter(Boolean).join(" · ")} × {l.quantity}
       {" · "}Disponibles {l.before} → {l.before! + l.quantity}
@@ -83,7 +85,7 @@ function ReservationRelease({ order, onClose }: { order: Order; onClose: () => v
       <p>Confirma que estas piezas no se entregaron, están en tienda y no se sumaron antes por ajuste. El dinero no cambia.</p>
       <Button disabled={busy} onClick={release}>Confirmar y liberar</Button>
       <Button disabled={busy} variant="ghost" onClick={() => setReview("")}>Volver</Button>
-    </> : <Button variant="secondary" onClick={() => setReview(snapshot)}>Revisar reserva</Button>}
+    </> : <Button variant="secondary" onClick={() => setReview(snapshot)}>Revisar piezas</Button>}
   </section>;
 }
 
@@ -403,7 +405,7 @@ export function OrderPaymentsSheet({
 
         {cancelled && order.reservationRelease && <p>Reserva liberada · {formatDateLabel(todayIsoMexicoCity(new Date(order.reservationRelease.at)))}</p>}
         {cancelled && !converted && order.installmentsReservedAt && !order.reservationRelease
-          && isOwnerOrAdmin && !refundBreakdownUnavailable && !saving && order.paymentsReceivedCents === 0 && summary.receivedCents === 0
+          && isOwnerOrAdmin && !refundBreakdownUnavailable && !saving
           && <ReservationRelease key={order.id} order={order} onClose={onClose} />}
 
         {/* #559: how much of this saldo is TODAY's order and how much comes

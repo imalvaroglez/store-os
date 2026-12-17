@@ -139,26 +139,51 @@ describe("committedForProduct", () => {
     };
     expect(committedForProduct([plan], "s1", "p1")).toBe(2);
   });
-  it("keeps counting money-backed pieces after cancellation; delivered leaves the count", () => {
+  it("#883: la cancelación con dinero retiene hasta el testigo del callable automático; sin dinero libera al cancelar", () => {
     const backed = (orderStatus: Order["orderStatus"]): Order => ({
       id: "backed", storeId: "s1", customerId: "c1", deposit: 0,
       items: [{ lineId: "l1", productId: "p1", productName: "X", quantity: 2, unitPrice: 10, subtotal: 20 }],
       orderStatus, paymentStatus: "unpaid", createdAt: "", updatedAt: "",
       installments: { count: 2, frequency: "monthly", firstDueDate: "2026-11-15", agreedAt: "", agreedBy: "u1" },
       installmentsReservedAt: "2026-11-02T10:00:00.000Z",
+      paymentsReceivedCents: 500,
     });
-    expect(committedForProduct([backed("cancelled")], "s1", "p1")).toBe(2); // dinero las sostiene
-    const pending = { ...backed("cancelled"), paymentsReceivedCents: 0 };
-    const released: Order = { ...pending, reservationRelease: {
-      at: "2026-12-14T20:00:00Z", by: "owner", revision: 2, paymentId: "refund", reason: "cancelled_pending_in_store",
+    // Con dinero, la cancelación retiene: el callable automático (#883) libera
+    // con testigo único — sin doble devolución posible.
+    expect(committedForProduct([backed("cancelled")], "s1", "p1")).toBe(2);
+    expect(reservationDeltasForOrderChange(backed("confirmed"), backed("cancelled"))).toEqual(new Map());
+    expect(reservationDeltasForOrderChange(backed("cancelled"), backed("cancelled"))).toEqual(new Map());
+    // Sin dinero, la cancelación libera directamente en la transacción.
+    const plain = { ...backed("confirmed"), installmentsReservedAt: undefined, paymentsReceivedCents: 0 };
+    expect(reservationDeltasForOrderChange(plain, { ...plain, orderStatus: "cancelled" })).toEqual(new Map([["p1", 2]]));
+    const released: Order = { ...backed("cancelled"), reservationRelease: {
+      at: "2026-12-14T20:00:00Z", by: "owner", revision: 2, reason: "cancelled_pending_in_store",
       lines: [{ productId: "p1", quantity: 2, before: 7, after: 9 }],
     } };
-    expect(committedForProduct([pending], "s1", "p1")).toBe(2);
     expect(committedForProduct([released], "s1", "p1")).toBe(0);
-    expect(reservationDeltasForOrderChange(pending, released)).toEqual(new Map([["p1", 2]]));
     expect(reservationDeltasForOrderChange(released, released)).toEqual(new Map());
     expect(committedForProduct([backed("delivered")], "s1", "p1")).toBe(0); // ya consumidas
   });
+
+  it("#883: cancelación con entrega parcial retiene lo pendiente (lo libera el callable con testigo)", () => {
+    const base: Order = {
+      id: "part", storeId: "s1", customerId: "c1", deposit: 0,
+      items: [{ lineId: "l1", productId: "p1", productName: "X", quantity: 3, unitPrice: 10, subtotal: 30 }],
+      orderStatus: "confirmed", paymentStatus: "unpaid", createdAt: "", updatedAt: "",
+      installmentsReservedAt: "2026-11-02T10:00:00.000Z", paymentsReceivedCents: 500,
+      deliveries: [{ id: "d1", orderId: "part", storeId: "s1", at: "2026-11-05T10:00:00Z", by: "u1",
+        lines: [{ productId: "p1", quantity: 1 }] }],
+    } as unknown as Order;
+    const cancelled = { ...base, orderStatus: "cancelled" } as Order;
+    expect(reservationDeltasForOrderChange(base, cancelled)).toEqual(new Map());
+    expect(committedForProduct([cancelled], "s1", "p1")).toBe(2);
+    const released = { ...cancelled, reservationRelease: { at: "2026-12-16T20:00:00Z", by: "owner", revision: 6,
+      reason: "cancelled_pending_in_store" as const, lines: [{ productId: "p1", quantity: 2, before: 0, after: 2 }] } };
+    expect(committedForProduct([released], "s1", "p1")).toBe(0);
+    expect(reservationDeltasForOrderChange(cancelled, released)).toEqual(new Map([["p1", 2]]));
+  });
+
+;
 });
 
 describe("committedBreakdownForProduct (#463)", () => {
@@ -238,7 +263,7 @@ describe("committedBreakdownForProduct (#463)", () => {
     ]);
   });
 
-  it("una cancelación que liberó las piezas sale del desglose; la respaldada por dinero queda marcada", () => {
+  it("una cancelación sin dinero sale del desglose; la respaldada por dinero queda marcada hasta su testigo", () => {
     const freed = order({ id: "ord-ccc333", orderStatus: "cancelled", items: [line({ quantity: 2 })] });
     const backed = order({
       id: "ord-ddd444", orderStatus: "cancelled", items: [line({ quantity: 2 })],
@@ -413,14 +438,15 @@ describe("installment-order stock holding (#165)", () => {
     expect(reservationDeltasForOrderChange(planOrder(), { ...planOrder(), orderStatus: "cancelled" })).toEqual(new Map([["p1", 2]]));
   });
 
-  it("money-backed pieces stay held — even on cancellation (witness or accumulator)", () => {
+  it("#883: money-backed pieces stay held while open/delivered; cancellation releases the pending ones", () => {
     const reserved = planOrder({ installmentsReservedAt: "2026-11-02T10:00:00.000Z" });
-    // Cancelling must not release stock by inference: money was received.
+    // #883: money-backed cancellations hold until the trusted callable
+    // stamps the release witness (auto-invoked after the save).
     expect(reservationDeltasForOrderChange(reserved, { ...reserved, orderStatus: "cancelled" })).toEqual(new Map());
     expect(reservationDeltasForOrderChange(reserved, { ...reserved, orderStatus: "delivered" })).toEqual(new Map());
     // Item changes while held still apply the difference.
     expect(reservationDeltasForOrderChange(reserved, planOrder({ installmentsReservedAt: "2026-11-02T10:00:00.000Z", items: [item("p1", 3)] }))).toEqual(new Map([["p1", -1]]));
-    // Money in the accumulator holds the pieces even without the witness.
+    // Money in the accumulator behaves the same as the witness.
     const paid = planOrder({ paymentsReceivedCents: 10000 });
     expect(reservationDeltasForOrderChange(paid, { ...paid, orderStatus: "cancelled" })).toEqual(new Map());
   });
@@ -451,7 +477,7 @@ describe("installment reservation visibility and identity (#171 C3)", () => {
     ], "s1", "p1")).toBe(2);
   });
   it("removing the plan keeps the reservation's identity and quantity", () => {
-    const previous = make({ installmentsReservedAt: "2026-11-02", orderStatus: "cancelled" });
+    const previous = make({ installmentsReservedAt: "2026-11-02", orderStatus: "asked" });
     const next = { ...previous, installments: undefined };
     expect(reservationDeltasForOrderChange(previous, next).size).toBe(0);
     expect(committedForProduct([next], "s1", "p1")).toBe(2);
