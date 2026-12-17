@@ -96,32 +96,5 @@
     "memory": "256MiB",
     "timeoutSeconds": 30,
     "minInstances": 0
-  },
-  "preflightRequiredApis": [
-    "cloudfunctions.googleapis.com",
-    "run.googleapis.com",
-    "cloudbuild.googleapis.com",
-    "artifactregistry.googleapis.com",
-    "serviceusage.googleapis.com"
-  ],
-  "deployerRequiredPermissions": [
-    "cloudbuild.builds.get",
-    "cloudbuild.builds.list",
-    "cloudbuild.operations.get",
-    "cloudbuild.operations.list",
-    "cloudbuild.locations.get",
-    "cloudbuild.locations.list",
-    "cloudfunctions.functions.create",
-    "cloudfunctions.functions.get",
-    "cloudfunctions.functions.list",
-    "cloudfunctions.functions.update",
-    "cloudfunctions.operations.get",
-    "cloudfunctions.operations.list",
-    "run.services.create",
-    "run.services.update",
-    "run.services.get",
-    "run.services.setIamPolicy",
-    "eventarc.triggers.create",
-    "serviceusage.services.use"
-  ]
+  }
 }
