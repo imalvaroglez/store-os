@@ -5,10 +5,12 @@ export function evaluateCiRequiredGates(input) {
   let gateState = "required";
   if (!input || input.envSelect !== "success") errors.push(`env-select=${input?.envSelect ?? "missing"}`);
 
+  // #885: tree reuse (sev1ReuseTree, a non-empty accredited SHA) joins the
+  // exact-SHA reuse modes; an empty input means no reuse was requested.
   const reuseCi =
     input?.event === "workflow_dispatch" &&
     input.releaseProduction === "true" &&
-    (input.sev1Reuse === "true" || input.releaseReuse === "true");
+    (input.sev1Reuse === "true" || input.releaseReuse === "true" || (input.sev1ReuseTree ?? "") !== "");
   if (input?.appChanged === "true") {
     if (reuseCi) {
       if (input.releaseCiVerify !== "success") errors.push(`release-ci-verify=${input.releaseCiVerify ?? "missing"}`);
@@ -44,6 +46,7 @@ export function evaluateCiRequiredGates(input) {
     `- build-test=${input?.buildTest ?? "missing"}`,
     `- rules-and-e2e=${input?.rulesAndE2e ?? "missing"}`,
     ...(reuseCi ? [`- release-ci-verify=${input?.releaseCiVerify ?? "missing"}`] : []),
+    ...(input?.sev1ReuseTree ? [`- Sev-1 tree reuse (SHA acreditado): ${input.sev1ReuseTree}`] : []),
     ...(errors.length ? ["", "Blocking results:", ...errors.map((error) => `- ${error}`)] : []),
   ].join("\n");
   return { status, gateState, errors, summary };
@@ -63,6 +66,7 @@ if (process.argv[1] && process.argv[1].endsWith("ci-required-gates.mjs")) {
     releaseCiVerify: process.env.CI_RELEASE_CI_VERIFY,
     releaseProduction: process.env.CI_RELEASE_PRODUCTION,
     sev1Reuse: process.env.CI_SEV1_REUSE,
+    sev1ReuseTree: process.env.CI_SEV1_REUSE_TREE,
     releaseReuse: process.env.CI_RELEASE_REUSE,
   });
   console.log(result.summary);

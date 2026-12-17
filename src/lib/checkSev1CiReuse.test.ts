@@ -174,6 +174,46 @@ describe("#885 reuso de evidencia Sev-1 por identidad completa de árbol (decisi
     expect(reuse({ accreditedSha: "xyz" }).ok).toBe(false);
   });
 });
+
+describe("#885 clavos de integración en ci.yml (despacho Sev-1 por árbol)", () => {
+  it("declara el input sev1_reuse_tree como cadena opcional", () => {
+    expect(CI_WORKFLOW).toMatch(/sev1_reuse_tree:\n\s+description: /);
+    expect(CI_WORKFLOW).toContain("type: string");
+  });
+
+  it("release-ci-verify pasa el SHA acreditado al verificador con --tree-of", () => {
+    expect(CI_WORKFLOW).toContain("--tree-of");
+    expect(CI_WORKFLOW).toContain("check-sev1-ci-reuse.cjs --repo");
+  });
+
+  it("release-ci-verify también corre en modo árbol y sólo en dispatch de producción sobre main", () => {
+    expect(CI_WORKFLOW).toContain("inputs.sev1_reuse_tree != ''");
+    expect(CI_WORKFLOW).toContain("inputs.sev1_reuse_ci == true");
+    expect(CI_WORKFLOW).toContain("inputs.release_reuse_ci == true");
+  });
+
+  it("build-test y rules-and-e2e se saltan también con reuso por árbol, sólo en dispatch de producción", () => {
+    const skipCount = (CI_WORKFLOW.match(/inputs\.sev1_reuse_tree != ''/g) ?? []).length;
+    // One occurrence in release-ci-verify's if, one in each suite job's skip
+    // condition, and one in the ambiguity guard inside the verify step.
+    expect(skipCount).toBeGreaterThanOrEqual(3);
+    const buildIdx = CI_WORKFLOW.indexOf("  build-test:");
+    const rulesIdx = CI_WORKFLOW.indexOf("  rules-and-e2e:");
+    const buildBlock = CI_WORKFLOW.slice(buildIdx, rulesIdx);
+    expect(buildBlock).toContain("inputs.sev1_reuse_tree != ''");
+    expect(buildBlock).toContain("inputs.release_production == true");
+  });
+
+  it("modos de reuso ambiguos fallan cerrado dentro del paso de verificación", () => {
+    const verifyStep = CI_WORKFLOW.slice(CI_WORKFLOW.indexOf("id: verify"));
+    expect(verifyStep).toContain("Modo ambiguo");
+  });
+
+  it("ci-required recibe el input de árbol para su decisión pura", () => {
+    expect(CI_WORKFLOW).toContain("CI_SEV1_REUSE_TREE: ${{ inputs.sev1_reuse_tree }}");
+  });
+});
+
 describe("veredicto exact-SHA previo sigue intacto (regresión del extractor)", () => {
   it("camino verde, procedencia PR y SHA no-punta se comportan como en #227/#317", () => {
     expect(
