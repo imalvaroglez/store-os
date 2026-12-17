@@ -383,11 +383,16 @@ export function deliveredByDimension(order: Order): Map<string, number> {
 }
 
 function holdsPieces(o: Order): boolean {
-  if (o.reservationRelease && effectiveOrderStatus(o) === "cancelled") return false;
+  const status = effectiveOrderStatus(o);
+  // #883 (PO 2026-12-16): a definitive cancellation releases the still-pending
+  // pieces automatically — the pending refund is a ledger obligation, not an
+  // inventory hold. Delivered pieces stay consumed (heldOrderItems caps at the
+  // delivery evidence); a delivery that never physically happened is corrected
+  // through the linked release witness (reason "cancelled_delivered_not_performed").
+  if (status === "cancelled") return false;
   if (o.installmentsReservedAt || (o.installments && (o.paymentsReceivedCents ?? 0) > 0)) {
     return true;
   }
-  const status = effectiveOrderStatus(o);
   return orderStatusIsOpen(status) || status === "delivered";
 }
 
@@ -404,7 +409,8 @@ export function reservationDeltasForOrderChange(previous: Order | undefined, nex
 
 /** What an order still HOLDS on the shelf — the shared truth of both
  * reservation-delta functions (#333: a cancelled order with delivery evidence
- * keeps ONLY its delivered pieces consumed; money-backed holds R9 untouched). */
+ * keeps ONLY its delivered pieces consumed; #883: cancellation releases the
+ * pending pieces, money or not). */
 function heldOrderItems(order: Order | undefined): OrderItem[] {
   {
     if (!order) return [];
@@ -412,10 +418,20 @@ function heldOrderItems(order: Order | undefined): OrderItem[] {
     // #333: cancelling an order with delivery evidence returns only the
     // STILL-PENDING pieces to the shelf; delivered pieces stay consumed (the
     // clienta keeps them — cancelling the remainder is not a full return).
-    // Money-backed holds (#165 R9) are untouched: their pieces stay held.
+    // #883: an operator-confirmed delivery that never physically happened is
+    // corrected through the linked release witness — those units were already
+    // returned to the shelf by the correction, so they are not consumed here.
     if (effectiveOrderStatus(order) === "cancelled" && !holdsPieces(order)) {
       if ((order.deliveries ?? []).length === 0) return [];
       const remaining = new Map(deliveredByDimension(order));
+      const correction = order.reservationRelease?.reason === "cancelled_delivered_not_performed"
+        ? order.reservationRelease.lines ?? []
+        : [];
+      for (const line of correction) {
+        if (!Number.isSafeInteger(line.quantity) || line.quantity <= 0 || !line.productId) continue;
+        const key = stockDimensionKey(line.productId, line.variantId, line.variantSizeId);
+        remaining.set(key, Math.max(0, (remaining.get(key) ?? 0) - line.quantity));
+      }
       return items.map((item) => {
         if (!item.productId) return { ...item, quantity: 0 };
         const key = stockDimensionKey(item.productId, item.variantId, item.variantSizeId);

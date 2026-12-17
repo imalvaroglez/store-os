@@ -258,13 +258,20 @@ export const refundCancelledOrder = onCall(
 
 // Separate, explicit intent on the existing authenticated cancellation endpoint.
 // Never inferred from a refund. The order is the single-use idempotency key.
+// #883 (PO 2026-12-16): the physical release no longer waits for the money
+// refund — the pending refund is a ledger obligation, not an inventory hold.
+// `deliveredNotPerformed: true` is the operator-confirmed exception for a
+// cancelled order whose registered deliveries never physically happened
+// (Fer's confirmation): the WHOLE order is released, with a distinct witness
+// reason so the correction stays traceable to this decision.
 async function releaseReservation(data, uid, admin) {
-  const { storeId, orderId, revision, confirmed } = data;
+  const { storeId, orderId, revision, confirmed, deliveredNotPerformed } = data;
   const validId = id => typeof id === "string" && !!id && !id.includes("/");
   function check(ok) {
     if (!ok) throw new HttpsError("failed-precondition", "No se pudo verificar la reserva. Actualiza el pedido y revisa cobros, entregas y existencias.");
   }
-  check(validId(storeId) && validId(orderId) && Array.isArray(confirmed) && confirmed.length > 0 && confirmed.length <= 100);
+  check(validId(storeId) && validId(orderId) && Array.isArray(confirmed) && confirmed.length > 0 && confirmed.length <= 100
+    && (deliveredNotPerformed === undefined || typeof deliveredNotPerformed === "boolean"));
   const db = getFirestore();
   const ref = db.collection("orders").doc(orderId);
   return db.runTransaction(async tx => {
@@ -276,16 +283,13 @@ async function releaseReservation(data, uid, admin) {
     if (order.reservationRelease) return order.reservationRelease;
     check(typeof order.installmentsReservedAt === "string" && order.installmentsReservedAt
       && Number.isSafeInteger(revision) && revision > 0 && revision === order.revision
-      && Number.isSafeInteger(revision + 1) && order.paymentsReceivedCents === 0
-      && (order.deposit === 0 || order.inheritedDepositMaterialized === true)
+      && Number.isSafeInteger(revision + 1)
       && (order.creditAppliedCents ?? 0) === 0 && (order.creditConsumedCents ?? 0) === 0
       && (order.incidentRefundCommittedCents ?? 0) === 0 && !order.incidents?.length
       && !order.incidentEvents?.length && Array.isArray(order.items));
-    const paymentId = order.lastPaymentId;
-    check(validId(paymentId));
-    const refund = (await tx.get(ref.collection("payments").doc(paymentId))).data();
-    check(refund?.storeId === storeId && refund.orderId === orderId && refund.kind === "adjustment"
-      && Number.isSafeInteger(refund.amountCents) && refund.amountCents < 0);
+    // #883: money preconditions (zero receipts, materialized deposit, refund
+    // receipt) are no longer required to release the pieces — only the
+    // credit/incident entanglements above still block, as reviewable exceptions.
 
     const pending = new Map();
     function add(line, sign) {
@@ -300,9 +304,17 @@ async function releaseReservation(data, uid, admin) {
       else pending.delete(key);
     }
     for (const item of order.items) add(item, 1);
-    for (const event of order.deliveries ?? []) {
-      check(event.orderId === orderId && event.storeId === storeId && Array.isArray(event.lines));
-      for (const line of event.lines) add(line, -1);
+    if (deliveredNotPerformed) {
+      // Exception path: the delivery evidence itself is wrong — nothing was
+      // physically handed over, so the delivered units return too. Require
+      // the confirmation to be explicit, not inferred from the flag alone:
+      // there must be deliveries to contradict.
+      check((order.deliveries ?? []).length > 0);
+    } else {
+      for (const event of order.deliveries ?? []) {
+        check(event.orderId === orderId && event.storeId === storeId && Array.isArray(event.lines));
+        for (const line of event.lines) add(line, -1);
+      }
     }
     check(confirmed.length === pending.size);
     const products = new Map();
@@ -338,7 +350,14 @@ async function releaseReservation(data, uid, admin) {
       tx.update(db.collection("products").doc(id), { updatedAt: at, ...(product.variants?.length
         ? { variants: product.variants } : { quantityOnHand: product.quantityOnHand }) });
     }
-    const reservationRelease = { by: uid, at, reason: "cancelled_pending_in_store", revision, paymentId, lines };
+    const reservationRelease = {
+      by: uid, at,
+      reason: deliveredNotPerformed ? "cancelled_delivered_not_performed" : "cancelled_pending_in_store",
+      revision, lines,
+      // #883: the release no longer requires a refund receipt; keep the link
+      // only when the last payment still exists as evidence.
+      ...(validId(order.lastPaymentId) ? { paymentId: order.lastPaymentId } : {}),
+    };
     tx.update(ref, { reservationRelease, revision: revision + 1, updatedAt: at });
     return reservationRelease;
   });

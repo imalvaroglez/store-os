@@ -448,8 +448,12 @@ export type Order = {
     at: string;
     by: string;
     revision: number;
-    paymentId: string;
-    reason: "cancelled_pending_in_store";
+    /** #883: optional — the physical release no longer requires a refund receipt. */
+    paymentId?: string;
+    /** #883: "cancelled_delivered_not_performed" is the operator-confirmed
+     * exception for a cancelled order whose registered deliveries never
+     * physically happened — those units return to the shelf once, traceably. */
+    reason: "cancelled_pending_in_store" | "cancelled_delivered_not_performed";
     lines: Array<{ productId: string; variantId?: string; variantSizeId?: string; quantity: number; before: number; after: number }>;
   };
   /** Replaced plans, oldest first — evidence, never rewritten. */
