@@ -1,4 +1,4 @@
-import type { InstallmentFrequency, Order, OrderCommercialDateEdit, OrderCreditLedgerEntry, OrderDelivery, OrderDeliveryLine, OrderIncident, OrderIncidentEvent, OrderItem, OrderSaleExpense, OrderStatus, PaymentStatus, PriceTierDef } from "../types";
+import type { CancelDeliveryConfirmation, CancelDeliveryConfirmationLine, InstallmentFrequency, Order, OrderCommercialDateEdit, OrderCreditLedgerEntry, OrderDelivery, OrderDeliveryLine, OrderIncident, OrderIncidentEvent, OrderItem, OrderSaleExpense, OrderStatus, PaymentStatus, PriceTierDef } from "../types";
 import { CURRENT_ORDER_SCHEMA_VERSION } from "../types";
 import { incidentsRefundCommittedCents, incidentsSaleAdjustmentCents } from "./orderMoney";
 import { formatMoney } from "./money";
@@ -381,6 +381,24 @@ function isWellFormedDelivery(entry: unknown): entry is OrderDelivery {
     });
 }
 
+/** #886: a well-formed cancellation delivery confirmation — carried verbatim
+ * only when intact (append-only evidence, like the deliveries above). */
+function isWellFormedCancelDeliveryConfirmation(entry: unknown): entry is CancelDeliveryConfirmation {
+  const record = entry as Partial<CancelDeliveryConfirmation> & Record<string, unknown>;
+  return typeof record.id === "string" && !!record.id
+    && typeof record.at === "string" && !!record.at
+    && typeof record.by === "string" && !!record.by
+    && typeof record.discrepancyAcknowledged === "boolean"
+    && Array.isArray(record.lines)
+    && record.lines.every((line) => {
+      const candidate = line as Partial<CancelDeliveryConfirmationLine>;
+      return typeof candidate.productId === "string" && !!candidate.productId
+        && Number.isInteger(candidate.confirmed) && (candidate.confirmed as number) >= 0
+        && Number.isInteger(candidate.recorded) && (candidate.recorded as number) >= 0
+        && Number.isInteger(candidate.pending) && (candidate.pending as number) >= 0;
+    });
+}
+
 export function migrateOrder(rawOrder: unknown, now = new Date().toISOString()): Order {
   const raw = (rawOrder ?? {}) as Partial<Order> & Record<string, unknown>;
   const id = String(raw.id ?? "");
@@ -469,6 +487,11 @@ export function migrateOrder(rawOrder: unknown, now = new Date().toISOString()):
     // a legacy paymentStatus used to erase them on every cloud load).
     ...(Array.isArray(raw.deliveries) && raw.deliveries.some(isWellFormedDelivery)
       ? { deliveries: raw.deliveries.filter(isWellFormedDelivery) } : {}),
+    // #886: the cancellation delivery confirmations are evidence — carried
+    // verbatim when well-formed, never rebuilt or dropped.
+    ...(Array.isArray(raw.cancelDeliveryConfirmations)
+      && raw.cancelDeliveryConfirmations.some(isWellFormedCancelDeliveryConfirmation)
+      ? { cancelDeliveryConfirmations: raw.cancelDeliveryConfirmations.filter(isWellFormedCancelDeliveryConfirmation) } : {}),
     ...(typeof raw.deliveredWithBalanceCents === "number" ? { deliveredWithBalanceCents: raw.deliveredWithBalanceCents } : {}),
     ...(typeof raw.deliveredWithBalanceConfirmedAt === "string" ? { deliveredWithBalanceConfirmedAt: raw.deliveredWithBalanceConfirmedAt } : {}),
     ...(typeof raw.deliveredWithBalanceConfirmedBy === "string" ? { deliveredWithBalanceConfirmedBy: raw.deliveredWithBalanceConfirmedBy } : {}),
