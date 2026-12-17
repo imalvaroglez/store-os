@@ -15,7 +15,7 @@
 import type { InstallmentFrequency, Order, OrderInstallmentPlan } from "../../types";
 import { parseAmount } from "../../lib/money";
 import { orderAmountCents } from "../../lib/orderMoney";
-import { orderItems } from "../../lib/orders";
+import { effectiveOrderStatus, orderItems } from "../../lib/orders";
 import { incidentsSaleAdjustmentCents } from "../../lib/orderMoney";
 import { docReceivedCents } from "./payments";
 
@@ -207,7 +207,9 @@ export function installmentPlanView(
     totalCents,
     receivedCents,
     balanceCents,
-    reserved: !!order.installmentsReservedAt && !order.reservationRelease,
+    // #883: a cancelled order no longer holds the pieces — no "Apartado".
+    reserved: !!order.installmentsReservedAt && !order.reservationRelease
+      && effectiveOrderStatus(order) !== "cancelled",
     deliveryBlocked: balanceCents > 0,
   };
 }

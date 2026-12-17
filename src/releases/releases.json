@@ -13,6 +13,15 @@
     ]
   },
   {
+    "version": "1.38.1",
+    "date": "2026.12.16",
+    "title": "Las cancelaciones devuelven las piezas al inventario",
+    "notes": [
+      "Al cancelar un pedido, las piezas no entregadas regresan automáticamente al disponible, aunque falte registrar el reembolso: el dinero y la mercancía se administran por separado.",
+      "Los pedidos cancelados anteriores se pueden liberar pieza por pieza desde Cobros, con revisión de cantidades y variantes antes de confirmar."
+    ]
+  },
+  {
     "version": "1.38.0",
     "date": "2026.12.16",
     "title": "Deuda de tickets visible y cierre más claro y navegable",
@@ -48,7 +57,8 @@
       "Cuando un pedido cancelado recibió su reembolso completo, sus piezas reservadas se liberan desde el propio pedido con una confirmación en dos pasos que muestra las existencias antes y después.",
       "La liberación no procede si falta el reembolso, hay créditos o incidencias pendientes, o la verificación física no coincide: la app lo dice con un mensaje claro y no mueve existencias.",
       "Reintentar una liberación no duplica resultados, y la fecha de liberación queda visible al reabrir el pedido.",
-      "La guía para revisar pedidos históricos queda en la app, sin barridos manuales de inventario."    ]
+      "La guía para revisar pedidos históricos queda en la app, sin barridos manuales de inventario."
+    ]
   },
   {
     "version": "1.36.0",

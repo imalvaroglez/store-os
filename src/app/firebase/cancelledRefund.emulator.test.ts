@@ -164,7 +164,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("devoluciones de pedidos c
     });
   }, 30000);
 
-  it("#859 releases only after physical confirmation, once across concurrent retries", async () => {
+  it("#883 la cancelación con dinero retiene hasta el testigo; el callable libera una vez y el dinero no cambia", async () => {
     const storeId = "refund-store", orderId = baseOrderId + "-hold", productId = orderId + "-ring";
     const product = doc(owner.db, "products", productId);
     const ref = doc(owner.db, "orders", orderId);
@@ -188,27 +188,60 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("devoluciones de pedidos c
     await registerOrderPaymentTx({ ...refund("abono", 100), orderId, kind: "payment", amount: 100 });
     const paid = await check(8, 1);
     expect(paid.installmentsReservedAt).toBeTruthy();
+    // #883 witness-first: cancelling KEEPS the hold — only the trusted
+    // callable (auto-invoked by the app after the save) releases, exactly once.
     await saveOrderWithStockTx(user as any, { ...created.order, orderStatus: "cancelled" }, paid.revision!, "cancel");
     const cancelled = await check(8, 1);
-    const release = () => httpsCallable(functionsInstance(), "refundCancelledOrder")({ action: "releaseReservation",
-      storeId, orderId, revision: cancelled.revision, confirmed: [{ productId, quantity: 1, before: 8 }],
-    });
-    await expect(release()).rejects.toMatchObject({ code: "functions/failed-precondition" });
+    expect(cancelled.installmentsReservedAt).toBe(paid.installmentsReservedAt);
+    expect(cancelled.paymentsReceivedCents).toBe(10000);
     await expect(updateDoc(ref, { reservationRelease: { by: owner.uid } })).rejects.toThrow();
-    await callRefund({ storeId, orderId, paymentId: "refund", amountCents: 10000, method: "cash", date: todayInMexico(), note: "Cancelación total" });
-    expect((await check(8, 1)).paymentsReceivedCents).toBe(0);
+    const release = () => callRefund({ action: "releaseReservation", storeId, orderId, revision: cancelled.revision,
+      confirmed: [{ productId, quantity: 1, before: 8 }] });
     await signInWithEmailAndPassword(getAuth(owner.app), member.email, "password123");
     try {
       await expect(release()).rejects.toMatchObject({ code: "functions/permission-denied" });
     } finally {
       await signInWithEmailAndPassword(getAuth(owner.app), owner.email, "password123");
     }
-    await check(8, 1);
     await Promise.all([release(), release()]);
     const done = await check(9, 0);
-    expect(done.installmentsReservedAt).toBe(paid.installmentsReservedAt);
-    expect(done.paymentsReceivedCents).toBe(0);
+    expect(done.reservationRelease).toMatchObject({ by: owner.uid, reason: "cancelled_pending_in_store" });
+    expect(done.paymentsReceivedCents).toBe(10000);
+    // The money refund path is unaffected by the physical release.
+    await callRefund({ storeId, orderId, paymentId: "refund", amountCents: 10000, method: "cash", date: todayInMexico(), note: "Cancelación total" });
+    expect((await check(9, 0)).paymentsReceivedCents).toBe(0);
+    // The release is terminal: rules deny reopening a released order, so no
+    // cancel→release→reopen→release double-count cycle exists.
+    await expect(saveOrderWithStockTx(user as any, { ...done, orderStatus: "asked" } as Order, done.revision!, "save"))
+      .rejects.toThrow();
     await expect(updateDoc(ref, { reservationRelease: null })).rejects.toThrow();
+  }, 30000);
+
+  it("#883 libera la reserva histórica con dinero aún recibido, sin tocar los cobros", async () => {
+    const storeId = "refund-store", orderId = baseOrderId + "-hist", productId = orderId + "-ring";
+    const ref = doc(owner.db, "orders", orderId);
+    const product = doc(owner.db, "products", productId);
+    const at = new Date().toISOString();
+    await env.withSecurityRulesDisabled(async ctx => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, "products", productId), { storeId, quantityOnHand: 7 });
+      await setDoc(doc(db, "orders", orderId), {
+        storeId, revision: 3, orderStatus: "cancelled", installmentsReservedAt: at, deposit: 0,
+        items: [{ productId, quantity: 2 }], paymentsReceivedCents: 5000, lastPaymentId: "abono",
+      });
+      await setDoc(doc(db, "orders", orderId, "payments", "abono"), {
+        orderId, storeId, kind: "payment", amountCents: 5000,
+      });
+    });
+    const release = () => callRefund({ action: "releaseReservation", storeId, orderId, revision: 3,
+      confirmed: [{ productId, quantity: 2, before: 7 }] });
+    const done = await release();
+    expect(done.data).toMatchObject({ reason: "cancelled_pending_in_store", lines: [{ productId, quantity: 2, before: 7, after: 9 }] });
+    expect((await getDoc(product)).get("quantityOnHand")).toBe(9);
+    expect((await getDoc(ref)).get("paymentsReceivedCents")).toBe(5000);
+    // Idempotent: a second call returns the same witness without moving stock.
+    await release();
+    expect((await getDoc(product)).get("quantityOnHand")).toBe(9);
   }, 30000);
   it("blocks an owner SDK batch that bypasses the incident and consumed-credit ceiling", async () => {
     const payment = refund("raw-owner-refund", 100);

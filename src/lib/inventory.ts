@@ -383,6 +383,12 @@ export function deliveredByDimension(order: Order): Map<string, number> {
 }
 
 function holdsPieces(o: Order): boolean {
+  // #883 (PO 2026-12-16): a money-backed cancellation still holds its pending
+  // pieces HERE — the automatic release happens through the trusted callable
+  // (auto-invoked right after the cancellation saves), so the one-time witness
+  // guards the shelf. A plain cancellation (no money) keeps releasing directly
+  // in the save transaction, as it always has. A delivery that never happened
+  // is corrected through a "cancelled_delivered_not_performed" witness.
   if (o.reservationRelease && effectiveOrderStatus(o) === "cancelled") return false;
   if (o.installmentsReservedAt || (o.installments && (o.paymentsReceivedCents ?? 0) > 0)) {
     return true;
@@ -404,7 +410,8 @@ export function reservationDeltasForOrderChange(previous: Order | undefined, nex
 
 /** What an order still HOLDS on the shelf — the shared truth of both
  * reservation-delta functions (#333: a cancelled order with delivery evidence
- * keeps ONLY its delivered pieces consumed; money-backed holds R9 untouched). */
+ * keeps ONLY its delivered pieces consumed; #883: cancellation releases the
+ * pending pieces, money or not). */
 function heldOrderItems(order: Order | undefined): OrderItem[] {
   {
     if (!order) return [];
@@ -412,7 +419,9 @@ function heldOrderItems(order: Order | undefined): OrderItem[] {
     // #333: cancelling an order with delivery evidence returns only the
     // STILL-PENDING pieces to the shelf; delivered pieces stay consumed (the
     // clienta keeps them — cancelling the remainder is not a full return).
-    // Money-backed holds (#165 R9) are untouched: their pieces stay held.
+    // #883: an operator-confirmed delivery that never physically happened is
+    // corrected through the linked release witness — those units were already
+    // returned to the shelf by the correction, so they are not consumed here.
     if (effectiveOrderStatus(order) === "cancelled" && !holdsPieces(order)) {
       if ((order.deliveries ?? []).length === 0) return [];
       const remaining = new Map(deliveredByDimension(order));
@@ -437,6 +446,39 @@ function heldOrderItems(order: Order | undefined): OrderItem[] {
 export function stockDimensionKey(productId: string, variantId?: string, sizeId?: string): string {
   if (sizeId) return `${productId}:${variantId}:${sizeId}`;
   return variantId ? `${productId}:${variantId}` : productId;
+}
+
+/** #883: the still-pending (undelivered) units of an order, merged per stock
+ * dimension — the shared truth of the release preview and the automatic
+ * post-cancellation release. Delivery evidence from another order or store is
+ * ignored (the callable rejects it fail-closed; the preview must match). */
+export function pendingDeliveryLines(order: Order): Array<{
+  productId: string; variantId?: string; variantSizeId?: string; quantity: number;
+}> {
+  const pending = new Map<string, { productId: string; variantId?: string; variantSizeId?: string; quantity: number }>();
+  const delivered = new Map<string, number>();
+  for (const event of order.deliveries ?? []) {
+    if (event.orderId !== order.id || event.storeId !== order.storeId) continue;
+    for (const line of event.lines ?? []) {
+      if (!Number.isInteger(line.quantity) || line.quantity <= 0 || !line.productId) continue;
+      const key = stockDimensionKey(line.productId, line.variantId, line.variantSizeId);
+      delivered.set(key, (delivered.get(key) ?? 0) + line.quantity);
+    }
+  }
+  for (const item of orderItems(order)) {
+    if (!item.productId) continue;
+    const key = stockDimensionKey(item.productId, item.variantId, item.variantSizeId);
+    const left = Math.max(0, (delivered.get(key) ?? 0));
+    const take = Math.min(item.quantity, left);
+    delivered.set(key, left - take);
+    const quantity = item.quantity - take;
+    if (quantity <= 0) continue;
+    const existing = pending.get(key);
+    if (existing) existing.quantity += quantity;
+    else pending.set(key, { productId: item.productId, ...(item.variantId ? { variantId: item.variantId } : {}),
+      ...(item.variantSizeId ? { variantSizeId: item.variantSizeId } : {}), quantity });
+  }
+  return [...pending.values()];
 }
 
 export type DimensionShortage = {
