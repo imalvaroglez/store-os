@@ -290,6 +290,11 @@
       "file": "src/app/firebase/distributionHolders.emulator.test.ts",
       "runner": "firestore",
       "required": true
+    },
+    {
+      "file": "src/app/firebase/cancelDeliveryConfirmation.emulator.test.ts",
+      "runner": "functions",
+      "required": true
     }
   ]
 }
