@@ -1461,3 +1461,45 @@ describe("#880 shipping evidence", () => {
     expect(result).toMatchObject({ collectionsCents:39000, costCents:10000, expensesCents:0, coverage:{complete:false, linesWithoutCost:[{orderId:"o1",lineId:"fee"}]} });
   });
 });
+
+describe("#880 confirmed customer-paid shipping", () => {
+  const shipping = { lineId: "fee", productName: "Uber Moto", quantity: 1, unitPrice: 90, subtotal: 90 };
+  const proof = { storeId: "s1", lineId: "fee", description: "Uber Moto", quantity: 1,
+    amountCents: 9000, orderCents: 39000, sourceRef: "#880 PO" };
+  function calculate(evidence = proof, line = shipping) {
+    return monthlyClose(inputs({
+      orders: [order({id:"o1", orderStatus:"ready", paymentStatus:"paid", items:[
+        { ...shipping, lineId:"piece", productName:"Pieza", unitPrice:300, subtotal:300, cost:100 }, line,
+      ]})],
+      paymentsByOrder:{o1:[payment("a",390,"2026-12-10")]},
+      settlementEvidence:{startsIn:"2026-12", orders:{}, retainedCosts:{}, expenses:{}, customerPaidShipping:{o1:evidence}},
+    }));
+  }
+  it("excludes only the service from merchandise costs without a zero-cost posting", () => {
+    const result = calculate();
+    expect(result.coverage.linesWithoutCost).toEqual([]);
+    expect(result.coverage.customerPaidShipping).toEqual([{ orderId:"o1", lineId:"fee", reference:expect.any(String), productName:"Uber Moto", amountCents:9000 }]);
+    expect(result.coverage.complete).toBe(false);
+    expect(result.coverage.unreadableData[0].reason).toContain("conciliar");
+    expect(result.details.costs).toHaveLength(1);
+    expect(result).toMatchObject({salesCents:39000, collectionsCents:39000, costCents:10000, expensesCents:0});
+  });
+  it("a documented direct shipment outside the charged amount needs no cost or classification", () => {
+    const result = monthlyClose(inputs({
+      orders:[order({id:"o1", orderStatus:"ready", paymentStatus:"paid", items:[
+        { ...shipping, lineId:"piece", productName:"Pieza", unitPrice:300, subtotal:300, cost:100 },
+        { ...shipping, unitPrice:0, subtotal:0 },
+      ]})],
+      paymentsByOrder:{o1:[payment("a",300,"2026-12-10")]},
+      settlementEvidence:{startsIn:"2026-12",orders:{},retainedCosts:{},expenses:{},
+        customerPaidShipping:{o1:{...proof,amountCents:0,orderCents:30000}}},
+    }));
+    expect(result).toMatchObject({salesCents:30000, collectionsCents:30000, costCents:10000,
+      expensesCents:0, operatingResultCents:20000, coverage:{complete:true,linesWithoutCost:[]}});
+    expect(result.details.costs).toHaveLength(1);
+  });
+  it.each([{storeId:"other"}, {lineId:"piece"}, {description:"Otro"}, {quantity:2}, {amountCents:8999},
+    {orderCents:39001}, {sourceRef:" "}])("rejects unmatched evidence %o", change => {
+    expect(calculate({...proof,...change}).coverage.complete).toBe(false);
+  });
+});

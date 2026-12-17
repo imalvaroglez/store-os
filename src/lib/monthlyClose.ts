@@ -26,12 +26,13 @@ export type MonthlyCloseCoverage = {
   deliveredWithoutDate: Array<{ orderId: string; reference: string }>;
   /** Líneas vendidas sin costo conocido: la venta cuenta, el costo no se inventa. */
   linesWithoutCost: Array<{ unclassified?: boolean; lineId?: string; orderId: string; reference: string; productName: string; quantity: number }>;
+  customerPaidShipping?: Array<{ orderId: string; lineId: string; reference: string; productName: string; amountCents: number }>;
   /** Cobros sin fecha verificable («Fecha por confirmar»), fuera del total. */
   unconfirmedCollections: Array<{ orderId: string; reference: string; paymentId: string; amountCents: number; convertedOrder?: boolean }>;
   /** #129 r2: delivered pieces whose line left the order (evidence kept) and
    *  data too corrupt to interpret — BOTH visible, never silent. */
   deliveredWithoutLine: Array<{ orderId: string; reference: string; quantity: number }>;
-  unreadableData: Array<{ unresolvedLegacyCents?: number; orderId: string; reference: string; reason: string }>;
+  unreadableData: Array<{ shippingChargeCents?: number; unresolvedLegacyCents?: number; orderId: string; reference: string; reason: string }>;
   /** Expenses with an invalid stored date stay outside the period and block
    *  authorization until their source record can be reviewed. */
   unreadableExpenses: Array<{ expenseId: string; reason: string }>;
@@ -441,10 +442,29 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
           const key = incident.lineId;
           if (key) returned.set(key, (returned.get(key) ?? 0) + incident.quantity);
         }
+        const shipping = settlementEvidence?.customerPaidShipping?.[order.id];
         for (const item of items) {
           const quantity = Math.max(0, item.quantity - (item.lineId ? returned.get(item.lineId) ?? 0 : 0));
           if (quantity === 0) continue;
           const productName = item.productName;
+          // Identity and frozen facts must all agree. Never infer a service
+          // from a description, missing product, missing cost or payment alone.
+          if (shipping && shipping.storeId === storeId && item.lineId && shipping.lineId === item.lineId
+            && !item.productId && !item.convertedFromProductId && !item.variantId && !item.variantSizeId && item.cost === undefined
+            && quantity === item.quantity && quantity === shipping.quantity
+            && shipping.description === productName && items.filter(row => row.lineId === item.lineId).length === 1
+            && Number.isSafeInteger(shipping.amountCents) && shipping.amountCents === orderAmountCents(item.unitPrice, quantity)
+            && Number.isSafeInteger(shipping.orderCents) && shipping.orderCents === orderRecognition.grossCents
+            && typeof shipping.sourceRef === "string" && shipping.sourceRef.trim()) {
+            (coverage.customerPaidShipping ??= []).push({
+              orderId: order.id, lineId: item.lineId, reference, productName, amountCents: shipping.amountCents,
+            });
+            if (shipping.amountCents > 0) {
+              coverage.unreadableData.push({ orderId: order.id, reference, shippingChargeCents: shipping.amountCents,
+                reason: "Envío pagado por la clienta · falta conciliar el importe incluido en la venta" });
+            }
+            continue;
+          }
           const frozenCost = typeof item.cost === "number" && Number.isFinite(item.cost) && item.cost >= 0 ? item.cost : undefined;
           const inherited = !item.productId ? undefined
             : transitionCostBaseOf(inputs.products, inputs.adoptedCostBases, storeId, item.productId, item.variantId);

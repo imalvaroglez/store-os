@@ -199,6 +199,12 @@ export type CloseExpenseProof = {
 export type SettlementCloseEvidence = {
   startsIn: string;
   orders: Record<string, SettlementProof>;
+  /** Immutable PO evidence by order. Payment by a customer alone does not
+   * prove that a positive service charge is retained store revenue. */
+  customerPaidShipping?: Record<string, {
+    storeId: string; lineId: string; description: string; quantity: number;
+    amountCents: number; orderCents: number; sourceRef: string;
+  }>;
   retainedCosts: Record<string, { productName: string; costCents: number; orderCents: number }>;
   expenses: Record<string, CloseExpenseProof>;
   pending?: Array<{ period: string; reference: string; reason: string; scope?: "collections" | "result" }>;

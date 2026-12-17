@@ -122,7 +122,7 @@ export function pendingQueues(inputs: QueueInputs): {
     customerName: nameOf(customers, byId.get(entry.orderId)?.customerId),
     concept: entry.unresolvedLegacyCents ? "Liquidación sin fecha comprobada · importe heredado sin acreditar. La fecha comercial no acredita el cobro." : entry.reason,
     settlementPending: entry.reason === "Liquidación histórica pendiente de acreditar",
-    amountCents: entry.unresolvedLegacyCents,
+    amountCents: entry.unresolvedLegacyCents ?? entry.shippingChargeCents,
     status: "pendiente" as const,
     affectsMonth: "desconocido" as const,
     linkPath: `/pedidos/${entry.orderId}/ver`,

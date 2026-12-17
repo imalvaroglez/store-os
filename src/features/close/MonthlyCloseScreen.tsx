@@ -655,7 +655,8 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   if (evidenceCount) {
     pendings.push({
       count: evidenceCount,
-      label: c.unreadableData.every(item => item.unresolvedLegacyCents) ? "liquidación sin fecha comprobada" : close.settlement
+      label: c.unreadableData.every(item => item.shippingChargeCents) ? "envío pagado por clienta incluido en ventas"
+        : c.unreadableData.every(item => item.unresolvedLegacyCents) ? "liquidación sin fecha comprobada" : close.settlement
         ? c.unreadableData.length === 1 ? "partida pendiente de verificar" : "partidas pendientes de verificar"
         : c.unreadableData.length === 1 ? "pedido con datos no interpretables" : "pedidos con datos no interpretables",
       actionLabel: "Revisar evidencia",
@@ -1094,8 +1095,13 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   const salesLabel = close.settlement ? "Ventas de pedidos liquidados y puntos" : "Ventas de productos entregados";
   const salesPending = loading || !!(paymentsFailed && close.settlement) || !!(sourcesIssue && !paymentsFailed) || sources?.adjustments.status === "rejected"
     || !!(c.unreadableData.length || c.pendingPointAdjustments.length || c.deliveredWithoutLine.length || c.deliveredWithoutDate.length);
-  const costPending = salesPending || close.costCoverage.partialByMissingCost;
-  const expensesPending = loading || !!(sourcesIssue && !paymentsFailed) || !!(c.unreadableExpenses.length || c.pendingPointAdjustments.length || c.unreadableData.length);
+  const shippingInReceipts = c.unreadableData.some(item => item.shippingChargeCents !== undefined);
+  const otherGaps = c.unreadableData.some(item => item.shippingChargeCents === undefined);
+  const costPending = close.costCoverage.partialByMissingCost || (salesPending && (
+    !shippingInReceipts || otherGaps || !!sourcesIssue || loading || !!c.pendingPointAdjustments.length
+    || !!c.deliveredWithoutLine.length || !!c.deliveredWithoutDate.length));
+  const marginPending = salesPending || costPending;
+  const expensesPending = loading || !!(sourcesIssue && !paymentsFailed) || !!(c.unreadableExpenses.length || c.pendingPointAdjustments.length || otherGaps);
   const progress = !sourcesIssue && !existingClose && !loading && !sealedCloseResultUnavailable && incomplete && !!financial;
   const channels = close.salesByChannel.filter(channel => channel.totalCents > 0);
   const knownSales = progress && close.salesCents > 0 && channels.reduce((sum, channel) => sum + channel.totalCents, 0) === close.salesCents;
@@ -1140,7 +1146,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
               onOpen={sealed ? undefined : setDetail} />
           ) : knownSales ? (
             <Button variant="ghost" full className="flex justify-between! items-baseline gap-x-3 gap-y-1 text-left px-0! flex-wrap" onClick={() => setDetail("sales")}>
-              <span>{salesPending ? "Ventas acreditadas · parcial" : salesLabel}</span>
+              <span>{shippingInReceipts ? "Ventas registradas · por conciliar" : salesPending ? "Ventas acreditadas · parcial" : salesLabel}</span>
               <strong className="serif-display text-ink tnum text-3xl md:text-5xl">{signedMoney(close.salesCents)}</strong>
             </Button>
           ) : (
@@ -1166,7 +1172,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             <div className="my-2">
               {!knownSales && <FormulaRow label={salesLabel} cents={salesPending ? null : close.salesCents} onOpen={() => setDetail("sales")} />}
               <FormulaRow label={partialCost ? "Costo acreditado · parcial" : "Costo de venta"} cents={costPending && !partialCost ? null : -close.costCents} signed onOpen={() => setDetail("costs")} />
-              <FormulaRow label="Margen bruto" cents={costPending ? null : close.grossMarginCents} strong onOpen={() => setDetail("margin")} />
+              <FormulaRow label="Margen bruto" cents={marginPending ? null : close.grossMarginCents} strong onOpen={() => setDetail("margin")} />
               <FormulaRow label={partialExpenses ? "Gastos acreditados · parcial" : "Gastos operativos"} cents={expensesPending && !partialExpenses ? null : -close.expensesCents} signed onOpen={() => setDetail("expenses")} />
               {knownSales && <p className="mt-2 text-xs text-on-surface-soft">{missingResult}</p>}
               <FormulaRow label="Resultado operativo" cents={incomplete ? null : close.operatingResultCents} strong onOpen={() => setDetail("result")} />
@@ -1824,13 +1830,15 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       <BreakdownSheet
         open={detail === "costs"} partial={costPending} onClose={() => setDetail(null)}
         title={costPending ? "Costo de venta · Incompleto" : "Costo de venta"}
-        concept="Costo de los productos vendidos" period={monthName}
+        concept={c.customerPaidShipping?.length
+          ? "Costo de los productos vendidos · excluye envíos pagados por la clienta"
+          : "Costo de los productos vendidos"} period={monthName}
         rows={close.details.costs} groupBy="customer" rowNoun="costo" rowNounPlural="costos"
         verText="Ver pedido"
       />
       <BreakdownSheet
-        open={detail === "margin"} partial={costPending} onClose={() => setDetail(null)}
-        title={costPending ? "Margen bruto · Incompleto" : "Margen bruto"}
+        open={detail === "margin"} partial={marginPending} onClose={() => setDetail(null)}
+        title={marginPending ? "Margen bruto · Incompleto" : "Margen bruto"}
         concept="Ganancia antes de gastos (ventas − costo)" period={monthName}
         rows={[...close.details.sales, ...close.details.costs]} kindFilter groupBy="kind"
         rowNoun="movimiento" rowNounPlural="movimientos"
