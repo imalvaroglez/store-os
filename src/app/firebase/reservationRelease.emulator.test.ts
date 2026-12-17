@@ -7,7 +7,7 @@ import { httpsCallable } from "firebase/functions";
 import { readFileSync } from "node:fs";
 import type { Order, Product, Store } from "../../types";
 import { committedForProduct } from "../../lib/inventory";
-import { registerDeliveryTx, registerOrderPaymentTx, saveOrderWithStockTx } from "./firestoreData";
+import { registerDeliveryTx, registerOrderPaymentTx, republishStockSignals, saveOrderWithStockTx } from "./firestoreData";
 import { functionsInstance } from "./functions";
 
 const holder = vi.hoisted(() => ({ db: null as any, app: null as any, auth: null as any }));
@@ -444,5 +444,75 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#887 liberación de reser
     expect(witnessA).toMatchObject({ lines: [{ productId, quantity: 3, before: 0, after: 3 }] });
     const witnessB = (await getDoc(doc(owner.db, "orders", orderB))).data()?.reservationRelease;
     expect(witnessB).toMatchObject({ lines: [{ productId, quantity: 2, before: 3, after: 5 }] });
+  }, 30000);
+
+  // ── D4: cancellation-release → initial public availability. The trusted
+  // release writes ONLY the private shelf and the order witness — the server
+  // intentionally writes NO public docs (no trigger exists, and adding one
+  // needs its own authorization). The initial public sync of a release is the
+  // CLIENT projection (StoreProvider calls republishStockSignals right after
+  // releaseCancelledReservation); this test pins that flow end to end and
+  // documents the residual server-side gap explicitly.
+  it("tras la liberación, la señal pública refleja la disponibilidad restaurada", async () => {
+    const suffix = `public-${Date.now()}`;
+    const orderId = `public-${suffix}`;
+    const productId = `public-piece-${suffix}`;
+    const slug = `pieza-${productId}`;
+    const detailPath = `publicProducts/${storeId}__${slug}`;
+    // Four pieces, all committed by the reservation → the shelf (and any
+    // honest projection) reads unavailable.
+    await seedProduct(productId, 4);
+    // Stale public plane still showing «Agotado» from the committed window.
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, "publicProducts", `${storeId}__${slug}`), {
+        storeId, storeSlug: storeId, productSlug: slug, price: 80, stockSignal: "agotado",
+      });
+      await setDoc(doc(db, "publicCatalogs", storeId), {
+        storeId, storeSlug: storeId,
+        products: [{ productSlug: slug, price: 80, stockSignal: "agotado" }],
+      });
+    });
+    await seedMoneyCancelledOrder(orderId, productId, 4);
+    await checkOracle([orderId], productId, 0, 4, 4);
+
+    // Release through the callable (preview first, same flow as the sheet).
+    const preview = previewShape((await callRefund({ action: "previewReservation", storeId, orderId })).data);
+    expect(preview.plan).toEqual([{ productId, quantity: 4, before: 0, after: 4 }]);
+    await callRefund({
+      action: "releaseReservation", storeId, orderId,
+      revision: preview.revision, confirmed: releaseLines(preview.plan),
+    });
+    await checkOracle([orderId], productId, 4, 0, 4);
+
+    // THE SERVER-SIDE GAP, asserted precisely: the release wrote no public
+    // docs — the signal stays stale until the client projection runs. This is
+    // the documented finding for the issue report: functions/src/
+    // refundCancelledOrder.mjs writes products/{id} and the order witness
+    // only; publicProducts/publicCatalogs receive the release's availability
+    // solely through republishStockSignals. If that background call fails
+    // (the sync-error banner retry covers it), the public signal stays stale —
+    // no server trigger exists without explicit authorization.
+    expect((await getDoc(doc(owner.db, detailPath))).data()).toMatchObject({ stockSignal: "agotado" });
+
+    // The client flow after releaseCancelledReservation (StoreProvider):
+    // republishStockSignals with the touched product ids. The in-memory copy
+    // may be stale (quantityOnHand 0) — selection only; the patch reads
+    // canonical fresh stock.
+    const staleInMemory = {
+      id: productId, storeId, name: "Pieza de prueba", category: "other", slug,
+      status: "published", isPublic: true, quantityOnHand: 0, cost: 20,
+      prices: { t_retail: 80 }, createdAt: "", updatedAt: "",
+    } satisfies Product;
+    await republishStockSignals(store, [staleInMemory], [], [productId]);
+
+    // The public plane ends correct: restored availability everywhere.
+    expect((await getDoc(doc(owner.db, detailPath))).data()).toMatchObject({
+      price: 80, stockSignal: "disponible", availability: "available",
+    });
+    const catalog = (await getDoc(doc(owner.db, "publicCatalogs", storeId))).data();
+    expect(catalog?.products).toEqual([
+      expect.objectContaining({ productSlug: slug, stockSignal: "disponible", availability: "available" }),
+    ]);
   }, 30000);
 });
