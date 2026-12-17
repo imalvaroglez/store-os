@@ -390,4 +390,59 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#887 liberación de reser
     // never simulated with a raw stock edit here.
     expect((await getDoc(doc(owner.db, "products", productId))).data()?.quantityOnHand).toBe(8);
   }, 30000);
+
+  // ── D3: the demonstrated "stale common calc base" failure class. TWO
+  // money-backed cancelled orders share ONE product dimension; each release
+  // must read its confirmed[].before against the FRESH shelf inside its own
+  // transaction — the second release uses before=3, never a cached 0.
+  it("dos cancelados comparten el anaquel: cada liberación usa su base fresca y el físico se conserva", async () => {
+    const suffix = `shared-${Date.now()}`;
+    const orderA = `shared-a-${suffix}`;
+    const orderB = `shared-b-${suffix}`;
+    const productId = `shared-piece-${suffix}`;
+    await seedProduct(productId, 5); // 5/0/5
+    await seedMoneyCancelledOrder(orderA, productId, 3);
+    await seedMoneyCancelledOrder(orderB, productId, 2);
+    // 0/5/5 — both holds live side by side on the same shelf.
+    await checkOracle([orderA, orderB], productId, 0, 5, 5);
+
+    // First release: the fresh shelf reads 0 → projects 3.
+    const previewA = previewShape((await callRefund({ action: "previewReservation", storeId, orderId: orderA })).data);
+    expect(previewA.plan).toEqual([{ productId, quantity: 3, before: 0, after: 3 }]);
+    const releasedA = await callRefund({
+      action: "releaseReservation", storeId, orderId: orderA,
+      revision: previewA.revision, confirmed: releaseLines(previewA.plan),
+    });
+    expect(releasedA.data).toMatchObject({ lines: [{ productId, quantity: 3, before: 0, after: 3 }] });
+    await checkOracle([orderA, orderB], productId, 3, 2, 5);
+
+    // Second release: ITS OWN fresh read — before 3 (never the stale 0 the
+    // first release saw), after 5. The witness records ITS delta only.
+    const previewB = previewShape((await callRefund({ action: "previewReservation", storeId, orderId: orderB })).data);
+    expect(previewB.plan).toEqual([{ productId, quantity: 2, before: 3, after: 5 }]);
+    const releasedB = await callRefund({
+      action: "releaseReservation", storeId, orderId: orderB,
+      revision: previewB.revision, confirmed: releaseLines(previewB.plan),
+    });
+    expect(releasedB.data).toMatchObject({ lines: [{ productId, quantity: 2, before: 3, after: 5 }] });
+
+    // Total físico conserved (5), both holds released, nothing double-counted.
+    await checkOracle([orderA, orderB], productId, 5, 0, 5);
+    expect((await getDoc(doc(owner.db, "products", productId))).data()?.quantityOnHand).toBe(5);
+
+    // Idempotent re-call of EACH release is a no-op: same witness, no delta.
+    await callRefund({
+      action: "releaseReservation", storeId, orderId: orderA,
+      revision: previewA.revision, confirmed: releaseLines(previewA.plan),
+    });
+    await callRefund({
+      action: "releaseReservation", storeId, orderId: orderB,
+      revision: previewB.revision, confirmed: releaseLines(previewB.plan),
+    });
+    await checkOracle([orderA, orderB], productId, 5, 0, 5);
+    const witnessA = (await getDoc(doc(owner.db, "orders", orderA))).data()?.reservationRelease;
+    expect(witnessA).toMatchObject({ lines: [{ productId, quantity: 3, before: 0, after: 3 }] });
+    const witnessB = (await getDoc(doc(owner.db, "orders", orderB))).data()?.reservationRelease;
+    expect(witnessB).toMatchObject({ lines: [{ productId, quantity: 2, before: 3, after: 5 }] });
+  }, 30000);
 });
