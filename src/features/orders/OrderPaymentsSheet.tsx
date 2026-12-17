@@ -25,7 +25,7 @@ import { PriorDebtsPanel } from "./PriorDebtsPanel";
 import { INSTALLMENT_FREQUENCY_LABELS, installmentPlanView } from "./installments";
 
 import { releaseCancelledReservation } from "../../app/firebase/cancelledRefund";
-import { deliveredByDimension, stockDimensionKey } from "../../lib/inventory";
+import { pendingDeliveryLines } from "../../lib/inventory";
 import { republishStockSignals } from "../../app/firebase/firestoreData";
 
 function ReservationRelease({ order, onClose }: { order: Order; onClose: () => void }) {
@@ -39,35 +39,27 @@ function ReservationRelease({ order, onClose }: { order: Order; onClose: () => v
   const store = state.stores.find(s => s.id === order.storeId);
   const ids = [...new Set(order.items.map(item => item.productId).filter((id): id is string => !!id))];
   const hasDeliveries = (order.deliveries ?? []).some(event => event.lines?.length);
-  // #883: the cancelled order no longer appears in the committed breakdown
-  // (cancellation frees the pending pieces), so the release preview is
-  // computed directly from items minus delivery evidence — or the full items
-  // when the operator confirms the deliveries never happened.
-  const pendingByDimension = new Map<string, number>();
-  for (const item of order.items) {
-    if (!item.productId) continue;
-    const key = stockDimensionKey(item.productId, item.variantId, item.variantSizeId);
-    pendingByDimension.set(key, (pendingByDimension.get(key) ?? 0) + item.quantity);
-  }
-  if (!neverDelivered) {
-    for (const [key, delivered] of deliveredByDimension(order)) {
-      pendingByDimension.set(key, Math.max(0, (pendingByDimension.get(key) ?? 0) - delivered));
-    }
-  }
-  const lines = order.items.flatMap(item => {
-    if (!item.productId) return [];
-    const key = stockDimensionKey(item.productId, item.variantId, item.variantSizeId);
-    const quantity = pendingByDimension.get(key) ?? 0;
-    pendingByDimension.delete(key);
-    if (quantity <= 0) return [];
-    const product = state.products.find(p => p.id === item.productId && p.storeId === order.storeId);
-    const variant = product?.variants?.find(v => v.id === item.variantId);
-    const size = variant?.sizes?.find(s => s.id === item.variantSizeId);
-    const before = (item.variantSizeId ? size : item.variantId ? variant : product)?.quantityOnHand;
-    return [{ productId: item.productId, ...(item.variantId && { variantId: item.variantId }),
-      ...(item.variantSizeId && { variantSizeId: item.variantSizeId }),
-      variantColor: item.variantColor, variantSize: item.variantSize,
-      quantity, before, name: product?.name }];
+  // #883: the release preview is computed directly from items minus delivery
+  // evidence (same shared helper the automatic release uses) — or the full
+  // items when the operator confirms the deliveries never happened.
+  const pending = pendingDeliveryLines(order);
+  const lines = (neverDelivered
+    ? order.items.reduce<typeof pending>((acc, item) => {
+        if (!item.productId) return acc;
+        const existing = acc.find(l => l.productId === item.productId && l.variantId === item.variantId && l.variantSizeId === item.variantSizeId);
+        if (existing) existing.quantity += item.quantity;
+        else acc.push({ productId: item.productId, ...(item.variantId && { variantId: item.variantId }),
+          ...(item.variantSizeId && { variantSizeId: item.variantSizeId }), quantity: item.quantity });
+        return acc;
+      }, [])
+    : pending
+  ).flatMap(line => {
+    const product = state.products.find(p => p.id === line.productId && p.storeId === order.storeId);
+    const item = order.items.find(i => i.productId === line.productId && i.variantId === line.variantId && i.variantSizeId === line.variantSizeId);
+    const variant = product?.variants?.find(v => v.id === line.variantId);
+    const size = variant?.sizes?.find(s => s.id === line.variantSizeId);
+    const before = (line.variantSizeId ? size : line.variantId ? variant : product)?.quantityOnHand;
+    return [{ ...line, variantColor: item?.variantColor, variantSize: item?.variantSize, before, name: product?.name }];
   });
   if (!lines.length) return null;
   if (!store || !order.revision || lines.some(l => !Number.isSafeInteger(l.before) || !l.name) || order.incidents?.length

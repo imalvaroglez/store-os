@@ -306,9 +306,12 @@ async function releaseReservation(data, uid, admin) {
     for (const item of order.items) add(item, 1);
     if (deliveredNotPerformed) {
       // Exception path: the delivery evidence itself is wrong — nothing was
-      // physically handed over, so the delivered units return too. Require
-      // the confirmation to be explicit, not inferred from the flag alone:
-      // there must be deliveries to contradict.
+      // physically handed over, so the delivered units return too. The
+      // evidence must be well-formed (same shape checks as the normal path)
+      // and there must be deliveries to contradict.
+      for (const event of order.deliveries ?? []) {
+        check(event.orderId === orderId && event.storeId === storeId && Array.isArray(event.lines));
+      }
       check((order.deliveries ?? []).length > 0);
     } else {
       for (const event of order.deliveries ?? []) {

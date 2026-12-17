@@ -164,7 +164,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("devoluciones de pedidos c
     });
   }, 30000);
 
-  it("#883 la cancelación libera lo pendiente automáticamente; reabrir vuelve a tomarlo y el dinero no cambia", async () => {
+  it("#883 la cancelación con dinero retiene hasta el testigo; el callable libera una vez y el dinero no cambia", async () => {
     const storeId = "refund-store", orderId = baseOrderId + "-hold", productId = orderId + "-ring";
     const product = doc(owner.db, "products", productId);
     const ref = doc(owner.db, "orders", orderId);
@@ -188,22 +188,32 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("devoluciones de pedidos c
     await registerOrderPaymentTx({ ...refund("abono", 100), orderId, kind: "payment", amount: 100 });
     const paid = await check(8, 1);
     expect(paid.installmentsReservedAt).toBeTruthy();
-    // #883: cancelling frees the pending piece in the same trusted transaction,
-    // even with received money — the refund is a ledger matter.
+    // #883 witness-first: cancelling KEEPS the hold — only the trusted
+    // callable (auto-invoked by the app after the save) releases, exactly once.
     await saveOrderWithStockTx(user as any, { ...created.order, orderStatus: "cancelled" }, paid.revision!, "cancel");
-    const cancelled = await check(9, 0);
+    const cancelled = await check(8, 1);
     expect(cancelled.installmentsReservedAt).toBe(paid.installmentsReservedAt);
     expect(cancelled.paymentsReceivedCents).toBe(10000);
     await expect(updateDoc(ref, { reservationRelease: { by: owner.uid } })).rejects.toThrow();
+    const release = () => callRefund({ action: "releaseReservation", storeId, orderId, revision: cancelled.revision,
+      confirmed: [{ productId, quantity: 1, before: 8 }] });
+    await signInWithEmailAndPassword(getAuth(owner.app), member.email, "password123");
+    try {
+      await expect(release()).rejects.toMatchObject({ code: "functions/permission-denied" });
+    } finally {
+      await signInWithEmailAndPassword(getAuth(owner.app), owner.email, "password123");
+    }
+    await Promise.all([release(), release()]);
+    const done = await check(9, 0);
+    expect(done.reservationRelease).toMatchObject({ by: owner.uid, reason: "cancelled_pending_in_store" });
+    expect(done.paymentsReceivedCents).toBe(10000);
     // The money refund path is unaffected by the physical release.
     await callRefund({ storeId, orderId, paymentId: "refund", amountCents: 10000, method: "cash", date: todayInMexico(), note: "Cancelación total" });
-    const refunded = await check(9, 0);
-    expect(refunded.paymentsReceivedCents).toBe(0);
-    // Reopening retakes the piece; cancelling again returns it (no double release).
-    await saveOrderWithStockTx(user as any, { ...refunded, orderStatus: "asked" } as Order, refunded.revision!, "save");
-    await check(8, 1);
-    await saveOrderWithStockTx(user as any, { ...refunded, orderStatus: "cancelled" } as Order, (await check(8, 1)).revision!, "cancel");
-    await check(9, 0);
+    expect((await check(9, 0)).paymentsReceivedCents).toBe(0);
+    // The release is terminal: rules deny reopening a released order, so no
+    // cancel→release→reopen→release double-count cycle exists.
+    await expect(saveOrderWithStockTx(user as any, { ...done, orderStatus: "asked" } as Order, done.revision!, "save"))
+      .rejects.toThrow();
     await expect(updateDoc(ref, { reservationRelease: null })).rejects.toThrow();
   }, 30000);
 
