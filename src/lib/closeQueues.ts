@@ -124,7 +124,7 @@ export function pendingQueues(inputs: QueueInputs): {
     settlementPending: entry.reason === "Liquidación histórica pendiente de acreditar",
     amountCents: entry.unresolvedLegacyCents ?? entry.shippingChargeCents,
     status: "pendiente" as const,
-    affectsMonth: "desconocido" as const,
+    affectsMonth: entry.shippingChargeCents !== undefined ? "si" as const : "desconocido" as const,
     linkPath: `/pedidos/${entry.orderId}/ver`,
   }));
   const sinLinea: QueueRow[] = coverage.deliveredWithoutLine.filter((entry) => inStore(entry.orderId)).map((entry) => ({
