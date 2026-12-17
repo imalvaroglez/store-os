@@ -25,6 +25,14 @@ import { variantEffectivePrice } from "../../lib/variantPrice";
 import { formatMoney, moneyToCents, parseAmount, sanitizeDecimalInput, sanitizeIntegerInput } from "../../lib/money";
 import { effectiveOrderStatus, orderFolioLabel, orderItems, orderTotals, paymentStatusForOrder, tierWarning } from "../../lib/orders";
 import { attributeProjectedShortageToLines, orderWillHoldPieces, stockDimensionKey } from "../../lib/inventory";
+import {
+  cancelDeliveryConfirmationRequired,
+  cancelDeliveryExceptionNote,
+  cancelDeliveryRows,
+  resolveCancelDeliveryConfirmation,
+  type CancelDeliveryDimensionRow,
+  type CancelDeliveryIntent,
+} from "../../lib/cancelDeliveryConfirmation";
 import { formatOrderUnitPrice, orderAmountCents } from "../../lib/orderMoney";
 import { itemsProfitBreakdown } from "../../lib/saleProfit";
 import { uid } from "../../lib/ids";
@@ -32,6 +40,7 @@ import { CreditCoverageError, CreditCustomerChangeError, DeliveryWithBalanceErro
 import { IncidentEvidenceError, incidentClosedNoChange } from "./incidents";
 import { DeliveryEvidenceError, deliveredByDimension, deliveryEvidenceError, pendingDeliveries } from "../../lib/deliveries";
 import { orderDraftKey, loadOrderDraft, saveOrderDraft, clearOrderDraft, type OrderDraftSnapshot } from "./orderDraft";
+import { cdmxToday } from "../../lib/monthlyClose";
 import { createIncidentContext, isDevelopmentIncidentCaptureEnabled, reportOperationalEvents, safeIncidentErrorCode, type OperationalEvent } from "../../app/firebase/incidentDiagnostics";
 import { groupOrderLines } from "./orderGrouping";
 import { ORDER_STATUS_LABELS } from "./orderStatus";
@@ -262,6 +271,16 @@ export function OrderForm({
   // read-only dialog so the operator can review it WITHOUT losing her
   // capture (the form below stays open and editable).
   const [savedVersion, setSavedVersion] = useState<{ order: Order; kind: "already-saved" | "stale" } | null>(null);
+  // #886: the delivery confirmation at cancellation — the drafted save waits
+  // here while the operator says what actually left the shelf (default 0).
+  // `armed` is the explicit second step that acknowledges a discrepancy
+  // against the recorded evidence (same arm-to-confirm discipline as #474).
+  const [cancelConfirm, setCancelConfirm] = useState<null | {
+    rows: CancelDeliveryDimensionRow[];
+    values: Record<string, string>;
+    armed: boolean;
+  }>(null);
+  const cancelSaveRef = useRef<Order | null>(null);
   const pendingOrderRef = useRef<Order | null>(null);
   // #271: the delivery-with-balance retry replays the SAME save — the deposit
   // correction motive must survive it.
@@ -1008,12 +1027,24 @@ export function OrderForm({
       ...(JSON.parse(snapshotDraft()) as Omit<OrderDraftSnapshot, "savedAt">),
       savedAt: new Date().toISOString(),
     });
+    // #886 (PO mandate): cancelling an order that holds pieces or carries
+    // delivery evidence first asks «¿Qué piezas sí se entregaron a la
+    // clienta?» — default 0, everything registered. The drafted save resumes
+    // from the dialog's confirm; plain orders and background paths keep
+    // today's single save (the #883 automatic release stays untouched).
+    if (cancelDeliveryConfirmationRequired(order, orderStatus)) {
+      cancelSaveRef.current = next;
+      const rows = cancelDeliveryRows({ ...next, deliveries: order.deliveries });
+      setCancelConfirm({ rows, values: Object.fromEntries(rows.map((row) => [row.key, "0"])), armed: false });
+      return;
+    }
     await persist(next, false, loweringWithEvidence ? depositCorrectionNote.trim() : undefined);
   }
 
   /** Shared persistence tail: one place for the success path and the
-   * delivery-with-balance confirmation (PO 2026-11-03 R9). */
-  async function persist(next: Order, confirmDeliveredWithBalance = false, depositCorrectionNote?: string) {
+   * delivery-with-balance confirmation (PO 2026-11-03 R9). The #886
+   * cancellation delivery confirmation rides the same save. */
+  async function persist(next: Order, confirmDeliveredWithBalance = false, depositCorrectionNote?: string, cancelDeliveryConfirmation?: CancelDeliveryIntent) {
     try {
       savingRef.current = true;
       setSaving(true);
@@ -1026,6 +1057,7 @@ export function OrderForm({
         mutationId: mutationId.current,
         ...(confirmDeliveredWithBalance ? { confirmDeliveredWithBalance: true } : {}),
         ...(depositCorrectionNote ? { depositCorrectionNote } : {}),
+        ...(cancelDeliveryConfirmation ? { cancelDeliveryConfirmation } : {}),
         diagnosticContext: operationalContext.current,
       });
       const cleared = clearOrderDraft(draftKey);
@@ -1152,6 +1184,62 @@ export function OrderForm({
       savingRef.current = false;
       setSaving(false);
     }
+  }
+
+  /** #886: live derivation for the cancellation dialog — per-row confirmed
+   * values, the discrepancy against recorded evidence, and the resulting
+   * preview (what returns to the shelf vs what stays delivered). */
+  const cancelConfirmView = (() => {
+    if (!cancelConfirm) return null;
+    const perRow = cancelConfirm.rows.map((row) => ({
+      row,
+      confirmed: parseAmount(cancelConfirm.values[row.key] ?? "") ?? 0,
+    }));
+    const discrepancyRows = perRow.filter(({ row, confirmed }) => row.recorded > 0 && confirmed !== row.recorded);
+    return {
+      ...cancelConfirm,
+      perRow,
+      discrepancyRows,
+      allZero: perRow.every(({ confirmed }) => confirmed === 0),
+      releaseTotal: perRow.reduce((sum, { row, confirmed }) => sum + Math.max(0, row.pending - Math.max(0, confirmed - row.recorded)), 0),
+      deliveredTotal: perRow.reduce((sum, { row, confirmed }) => sum + Math.max(confirmed, row.recorded), 0),
+    };
+  })();
+
+  /** #886: the dialog's confirm — resolve the operator's quantities into the
+   * save intent and resume the drafted cancellation. The preview resolution
+   * fails closed HERE (exact Spanish reason); the transaction re-validates
+   * against the fresh doc as the final authority. */
+  function confirmCancelDelivery() {
+    const draft = cancelSaveRef.current;
+    const state = cancelConfirm;
+    if (!draft || !state) return;
+    const lines: CancelDeliveryIntent["lines"] = state.rows.flatMap((row) => {
+      const quantity = parseAmount(state.values[row.key] ?? "");
+      if (!quantity || !Number.isInteger(quantity) || quantity <= 0) return [];
+      return [{
+        productId: row.productId,
+        ...(row.variantId ? { variantId: row.variantId } : {}),
+        ...(row.variantSizeId ? { variantSizeId: row.variantSizeId } : {}),
+        quantity,
+      }];
+    });
+    const intent: CancelDeliveryIntent = { lines, discrepancyAcknowledged: state.armed };
+    const preview = resolveCancelDeliveryConfirmation({
+      order: { ...draft, deliveries: order.deliveries },
+      intent,
+      by: draftOwnerId,
+      confirmationId: `${mutationId.current}-cancel-delivery`,
+      recordedAt: new Date().toISOString(),
+      deliveredAt: cdmxToday(),
+    });
+    if (preview.error) {
+      toast.error(preview.error);
+      return;
+    }
+    setCancelConfirm(null);
+    cancelSaveRef.current = null;
+    void persist(draft, false, undefined, intent);
   }
 
   return (
@@ -1563,6 +1651,16 @@ export function OrderForm({
           <TextField label="Fecha comercial (opcional)" type="date" value={commercialDate} onChange={(event) => setCommercialDate(event.target.value)} hint="La fecha con la que operó la venta, si se capturó después." />
         )}
       </div>
+      {/* #886: a delivery discrepancy recorded at cancellation stays visible
+          on the order until a linked, authorized correction reconciles it —
+          the recorded evidence is never rewritten silently. */}
+      {(order.cancelDeliveryConfirmations ?? []).map((record) => ({ record, note: cancelDeliveryExceptionNote(record) }))
+        .filter((entry) => entry.note)
+        .map(({ record, note }) => (
+          <div key={record.id} className="rounded-xl bg-surface p-3 ring-1 ring-edge" role="status">
+            <p className="text-xs text-on-surface-soft">{note}</p>
+          </div>
+        ))}
       {hasPaymentEvidence &&
         order.inheritedDepositMaterialized !== true &&
         numberFromText(deposit) < (order.deposit ?? 0) && (
@@ -1696,6 +1794,97 @@ export function OrderForm({
             >
               Entregar con saldo
             </Button>
+          </div>
+        </Dialog>
+      )}
+      {/* #886 (PO): the cancellation delivery confirmation — default 0 per
+          piece, the usual no-delivery route is ONE confirmation for the whole
+          order, and a contradiction of the recorded evidence demands the
+          explicit second step before the save resumes. */}
+      {cancelConfirmView && (
+        <Dialog
+          open
+          title="¿Qué piezas sí se entregaron a la clienta?"
+          tone="danger"
+          onClose={() => { setCancelConfirm(null); cancelSaveRef.current = null; }}
+          pinnedFooter
+          pinnedNotice={cancelConfirmView.armed && cancelConfirmView.discrepancyRows.length > 0 ? (
+            <div className="rounded-lg bg-warning/10 p-2 text-xs space-y-1">
+              <p className="font-medium text-ink">Tu confirmación no coincide con las entregas registradas</p>
+              {cancelConfirmView.discrepancyRows.map(({ row, confirmed }) => (
+                <p key={row.key} className="text-on-surface-soft">
+                  {row.productName}{row.variantColor ? ` · ${row.variantColor}` : ""}{row.variantSize ? ` · talla ${row.variantSize}` : ""}: registradas {row.recorded}, confirmadas {confirmed}.
+                </p>
+              ))}
+              <p className="text-on-surface-soft">La evidencia registrada se conserva; una diferencia solo se corrige con una corrección vinculada autorizada.</p>
+            </div>
+          ) : undefined}
+          footer={
+            <div className="flex w-full gap-2">
+              <Button variant="secondary" full disabled={saving} onClick={() => { setCancelConfirm(null); cancelSaveRef.current = null; }}>Volver</Button>
+              <Button
+                full
+                variant={cancelConfirmView.armed ? "danger" : "primary"}
+                disabled={saving}
+                onClick={() => {
+                  // The second step exists ONLY to acknowledge a discrepancy
+                  // against recorded evidence; any value edit disarms.
+                  if (cancelConfirmView.discrepancyRows.length > 0 && !cancelConfirmView.armed) {
+                    setCancelConfirm({ rows: cancelConfirmView.rows, values: cancelConfirmView.values, armed: true });
+                    return;
+                  }
+                  confirmCancelDelivery();
+                }}
+              >
+                {cancelConfirmView.armed
+                  ? "Confirmar discrepancia y cancelar"
+                  : cancelConfirmView.allZero && cancelConfirmView.discrepancyRows.length === 0
+                    ? "Ninguna pieza entregada — Confirmar cancelación"
+                    : "Confirmar cancelación"}
+              </Button>
+            </div>
+          }
+        >
+          <div className="space-y-3">
+            <p className="text-sm text-on-surface-soft">
+              Por defecto se registra que ninguna pieza se entregó. Confirma solo lo que la clienta se llevó: lo confirmado queda como entregado y el resto vuelve al disponible.
+            </p>
+            <div className="space-y-2">
+              {cancelConfirmView.perRow.map(({ row, confirmed }) => (
+                <div key={row.key} className="flex items-center justify-between gap-3 border-b border-rule pb-2">
+                  <div className="min-w-0">
+                    <p className="text-sm text-ink truncate">
+                      {row.productName}{row.variantColor ? ` · ${row.variantColor}` : ""}{row.variantSize ? ` · talla ${row.variantSize}` : ""}
+                    </p>
+                    <p className="text-xs text-on-surface-soft">
+                      Pendientes: {row.pending}{row.recorded > 0 ? ` · Registradas: ${row.recorded}` : ""}
+                      {row.recorded > 0 && confirmed !== row.recorded ? " · Difiere del registro" : ""}
+                    </p>
+                  </div>
+                  <div className="w-24 shrink-0">
+                    <TextField
+                      label="Entregadas"
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      value={cancelConfirmView.values[row.key] ?? "0"}
+                      onChange={(event) => setCancelConfirm({
+                        rows: cancelConfirmView.rows,
+                        values: { ...cancelConfirmView.values, [row.key]: sanitizeIntegerInput(event.target.value) },
+                        armed: false,
+                      })}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="rounded-xl bg-surface p-3">
+              <StatRow label="Vuelven al disponible">{cancelConfirmView.releaseTotal} pzas</StatRow>
+              <StatRow label="Quedan como entregadas">{cancelConfirmView.deliveredTotal} pzas</StatRow>
+              <p className="text-xs text-on-surface-soft mt-1">
+                El dinero del pedido no cambia: cancelar no crea devoluciones automáticas.
+              </p>
+            </div>
           </div>
         </Dialog>
       )}
