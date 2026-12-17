@@ -425,28 +425,6 @@ function heldOrderItems(order: Order | undefined): OrderItem[] {
     if (effectiveOrderStatus(order) === "cancelled" && !holdsPieces(order)) {
       if ((order.deliveries ?? []).length === 0) return [];
       const remaining = new Map(deliveredByDimension(order));
-      // #883 review H2: the correction only contradicts delivery evidence that
-      // existed BEFORE the witness was stamped — deliveries registered later
-      // are real and stay consumed.
-      const release = order.reservationRelease?.reason === "cancelled_delivered_not_performed"
-        ? order.reservationRelease
-        : undefined;
-      if (release) {
-        const deliveredBefore = new Map<string, number>();
-        for (const event of order.deliveries ?? []) {
-          if ((event.recordedAt ?? event.deliveredAt) > release.at) continue;
-          for (const line of event.lines ?? []) {
-            if (!Number.isInteger(line.quantity) || line.quantity <= 0) continue;
-            const key = stockDimensionKey(line.productId, line.variantId, line.variantSizeId);
-            deliveredBefore.set(key, (deliveredBefore.get(key) ?? 0) + line.quantity);
-          }
-        }
-        for (const line of release.lines ?? []) {
-          if (!Number.isSafeInteger(line.quantity) || line.quantity <= 0 || !line.productId) continue;
-          const key = stockDimensionKey(line.productId, line.variantId, line.variantSizeId);
-          remaining.set(key, Math.max(0, (remaining.get(key) ?? 0) - Math.min(line.quantity, deliveredBefore.get(key) ?? 0)));
-        }
-      }
       return items.map((item) => {
         if (!item.productId) return { ...item, quantity: 0 };
         const key = stockDimensionKey(item.productId, item.variantId, item.variantSizeId);

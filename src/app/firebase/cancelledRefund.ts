@@ -21,13 +21,12 @@ export async function refundCancelledOrderTrusted(params: CancelledRefundParams)
 }
 
 /** A separate physical confirmation, never part of a money request.
- * #883: `deliveredNotPerformed` is the operator-confirmed exception for a
- * cancelled order whose registered deliveries never physically happened. */
+ * #883: releases only the still-PENDING units, without waiting for the
+ * refund; deliveries are never touched. */
 export async function releaseCancelledReservation(params: {
   storeId: string;
   orderId: string;
   revision: number;
-  deliveredNotPerformed?: boolean;
   confirmed: Array<{ productId: string; variantId?: string; variantSizeId?: string; quantity: number; before?: number }>;
 }): Promise<void> {
   await httpsCallable(functionsInstance(), "refundCancelledOrder")({ ...params, action: "releaseReservation" });

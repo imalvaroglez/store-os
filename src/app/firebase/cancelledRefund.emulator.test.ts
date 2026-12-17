@@ -243,48 +243,6 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("devoluciones de pedidos c
     await release();
     expect((await getDoc(product)).get("quantityOnHand")).toBe(9);
   }, 30000);
-
-  it("#883 entregas registradas que no ocurrieron: excepción confirmada libera también lo entregado, una vez", async () => {
-    const storeId = "refund-store", orderId = baseOrderId + "-never", productId = orderId + "-ring";
-    const ref = doc(owner.db, "orders", orderId);
-    const product = doc(owner.db, "products", productId);
-    const at = new Date().toISOString();
-    await env.withSecurityRulesDisabled(async ctx => {
-      const db = ctx.firestore();
-      await setDoc(doc(db, "products", productId), { storeId, quantityOnHand: 0 });
-      await setDoc(doc(db, "orders", orderId), {
-        storeId, revision: 5, orderStatus: "cancelled", installmentsReservedAt: at, deposit: 0,
-        items: [{ productId, quantity: 2 }], paymentsReceivedCents: 0,
-        deliveries: [{ storeId, orderId, lines: [{ productId, quantity: 2 }] }],
-      });
-    });
-    const release = (never: boolean) => callRefund({ action: "releaseReservation", storeId, orderId, revision: 5,
-      ...(never && { deliveredNotPerformed: true }),
-      confirmed: [{ productId, quantity: 2, before: 0 }] });
-    // Default path: everything is "delivered", nothing pending — no release.
-    await expect(release(false)).rejects.toMatchObject({ code: "functions/failed-precondition" });
-    expect((await getDoc(product)).get("quantityOnHand")).toBe(0);
-    const done = await release(true);
-    expect(done.data).toMatchObject({ reason: "cancelled_delivered_not_performed", lines: [{ productId, quantity: 2, before: 0, after: 2 }] });
-    expect((await getDoc(product)).get("quantityOnHand")).toBe(2);
-    // The delivery evidence stays (append-only) and the release is idempotent.
-    expect((await getDoc(ref)).get("deliveries")).toHaveLength(1);
-    await release(true);
-    expect((await getDoc(product)).get("quantityOnHand")).toBe(2);
-    // The exception cannot be invented on an order without deliveries.
-    const noDeliveryId = orderId + "-clean";
-    await env.withSecurityRulesDisabled(async ctx => {
-      const db = ctx.firestore();
-      await setDoc(doc(db, "products", productId + "-2"), { storeId, quantityOnHand: 3 });
-      await setDoc(doc(db, "orders", noDeliveryId), {
-        storeId, revision: 2, orderStatus: "cancelled", installmentsReservedAt: at, deposit: 0,
-        items: [{ productId: productId + "-2", quantity: 1 }], paymentsReceivedCents: 0,
-      });
-    });
-    await expect(callRefund({ action: "releaseReservation", storeId, orderId: noDeliveryId, revision: 2,
-      deliveredNotPerformed: true, confirmed: [{ productId: productId + "-2", quantity: 1, before: 3 }] }))
-      .rejects.toMatchObject({ code: "functions/failed-precondition" });
-  }, 30000);
   it("blocks an owner SDK batch that bypasses the incident and consumed-credit ceiling", async () => {
     const payment = refund("raw-owner-refund", 100);
     const orderRef = doc(owner.db, `orders/${baseOrderId}`);

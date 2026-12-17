@@ -3,7 +3,6 @@ import { useStore } from "../../app/StoreProvider";
 import {
   Badge,
   Button,
-  CheckboxField,
   Money,
   SelectField,
   Sheet,
@@ -33,27 +32,12 @@ function ReservationRelease({ order, onClose }: { order: Order; onClose: () => v
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [review, setReview] = useState("");
-  // #883: exception path — the operator confirms the registered deliveries
-  // never physically happened, so the delivered units return too.
-  const [neverDelivered, setNeverDelivered] = useState(false);
   const store = state.stores.find(s => s.id === order.storeId);
   const ids = [...new Set(order.items.map(item => item.productId).filter((id): id is string => !!id))];
-  const hasDeliveries = (order.deliveries ?? []).some(event => event.lines?.length);
   // #883: the release preview is computed directly from items minus delivery
-  // evidence (same shared helper the automatic release uses) — or the full
-  // items when the operator confirms the deliveries never happened.
-  const pending = pendingDeliveryLines(order);
-  const lines = (neverDelivered
-    ? order.items.reduce<typeof pending>((acc, item) => {
-        if (!item.productId) return acc;
-        const existing = acc.find(l => l.productId === item.productId && l.variantId === item.variantId && l.variantSizeId === item.variantSizeId);
-        if (existing) existing.quantity += item.quantity;
-        else acc.push({ productId: item.productId, ...(item.variantId && { variantId: item.variantId }),
-          ...(item.variantSizeId && { variantSizeId: item.variantSizeId }), quantity: item.quantity });
-        return acc;
-      }, [])
-    : pending
-  ).flatMap(line => {
+  // evidence (same shared helper the automatic release uses). Deliveries are
+  // never touched — only still-pending units are offered for release.
+  const lines = pendingDeliveryLines(order).flatMap(line => {
     const product = state.products.find(p => p.id === line.productId && p.storeId === order.storeId);
     const item = order.items.find(i => i.productId === line.productId && i.variantId === line.variantId && i.variantSizeId === line.variantSizeId);
     const variant = product?.variants?.find(v => v.id === line.variantId);
@@ -67,14 +51,13 @@ function ReservationRelease({ order, onClose }: { order: Order; onClose: () => v
     return <p>Piezas de este pedido cancelado aún no regresan al disponible. Revisa existencias, créditos e incidencias antes de liberarlas.</p>;
   }
   const revision = order.revision;
-  const snapshot = JSON.stringify([order.id, revision, lines, neverDelivered]);
+  const snapshot = JSON.stringify([order.id, revision, lines]);
   async function release() {
     if (!store || busy) return;
     setBusy(true);
     try {
       await releaseCancelledReservation({
         storeId: order.storeId, orderId: order.id, revision,
-        ...(neverDelivered && { deliveredNotPerformed: true }),
         confirmed: lines.map(({ productId, variantId, variantSizeId, quantity, before }) =>
           ({ productId, ...(variantId && { variantId }), ...(variantSizeId && { variantSizeId }), quantity, before })),
       });
@@ -98,11 +81,6 @@ function ReservationRelease({ order, onClose }: { order: Order; onClose: () => v
       {[l.name, l.variantColor, l.variantSize].filter(Boolean).join(" · ")} × {l.quantity}
       {" · "}Disponibles {l.before} → {l.before! + l.quantity}
     </p>)}
-    {hasDeliveries && <CheckboxField
-      label="Las entregas registradas no ocurrieron: nada se entregó físicamente"
-      checked={neverDelivered}
-      onChange={setNeverDelivered}
-    />}
     {review === snapshot ? <>
       <p>Confirma que estas piezas no se entregaron, están en tienda y no se sumaron antes por ajuste. El dinero no cambia.</p>
       <Button disabled={busy} onClick={release}>Confirmar y liberar</Button>

@@ -6,7 +6,7 @@ Desde la versión 1.38.1 (#883), **cancelar un pedido devuelve automáticamente 
 
 Los pedidos cancelados ANTES de esa versión pueden seguir reteniendo piezas. Para liberarlos, en la tienda correcta abre **Pedidos → Cancelados → Cobros** del folio. Ya no es necesario registrar primero la devolución total: la dueña puede elegir **Revisar piezas** en cualquier momento.
 
-**Excepción — entregas registradas que no ocurrieron:** si el historial del pedido cancelado muestra entregas que físicamente no sucedieron (confirmado por la operación), la dueña marca «Las entregas registradas no ocurrieron» y confirma: esas piezas también regresan una sola vez, con un testigo distinto (`cancelled_delivered_not_performed`) que conserva el historial intacto.
+**Confirmar y liberar devuelve únicamente las piezas pendientes** — las entregas registradas nunca se modifican. Si el historial muestra una entrega que físicamente no sucedió, no la liberes aquí: repórtala; su recuperación se hace en una operación aparte, autorizada y trazada.
 
 Compara las cantidades y la variante con las piezas que permanecen en tienda sin entregar. Si alguien ya ajustó el inventario por esas piezas, si hubo una devolución física o si la cuenta no coincide, detente. No registres otra entrada. **Confirmar y liberar** devuelve al disponible únicamente lo pendiente. Con 8 disponibles y una pieza apartada, el resultado es 9 disponibles y 0 comprometidas. Las 9 físicas no cambian.
 

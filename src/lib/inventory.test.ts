@@ -183,25 +183,7 @@ describe("committedForProduct", () => {
     expect(reservationDeltasForOrderChange(cancelled, released)).toEqual(new Map([["p1", 2]]));
   });
 
-  it("#883: corrección never_delivered devuelve también lo entregado aparente, una sola vez", () => {
-    const withDeliveries: Order = {
-      id: "nd", storeId: "s1", customerId: "c1", deposit: 0,
-      items: [{ lineId: "l1", productId: "p1", productName: "X", quantity: 2, unitPrice: 10, subtotal: 20 }],
-      orderStatus: "cancelled", paymentStatus: "unpaid", createdAt: "", updatedAt: "",
-      installmentsReservedAt: "2026-11-02T10:00:00.000Z", paymentsReceivedCents: 0,
-      deliveries: [{ id: "d1", orderId: "nd", storeId: "s1", at: "2026-11-05T10:00:00Z", by: "u1",
-        lines: [{ productId: "p1", quantity: 2 }] }],
-    } as unknown as Order;
-    // Sin testigo de corrección, las piezas entregadas siguen consumidas.
-    expect(reservationDeltasForOrderChange(withDeliveries, withDeliveries)).toEqual(new Map());
-    const corrected: Order = { ...withDeliveries, reservationRelease: {
-      at: "2026-12-16T20:00:00Z", by: "owner", revision: 4, reason: "cancelled_delivered_not_performed",
-      lines: [{ productId: "p1", quantity: 2, before: 0, after: 2 }],
-    } };
-    expect(committedForProduct([corrected], "s1", "p1")).toBe(0);
-    expect(reservationDeltasForOrderChange(withDeliveries, corrected)).toEqual(new Map([["p1", 2]]));
-    expect(reservationDeltasForOrderChange(corrected, corrected)).toEqual(new Map());
-  });
+;
 });
 
 describe("committedBreakdownForProduct (#463)", () => {

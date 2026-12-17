@@ -5,8 +5,7 @@
     "title": "Las cancelaciones devuelven las piezas al inventario",
     "notes": [
       "Al cancelar un pedido, las piezas no entregadas regresan automáticamente al disponible, aunque falte registrar el reembolso: el dinero y la mercancía se administran por separado.",
-      "Los pedidos cancelados anteriores se pueden liberar pieza por pieza desde Cobros, con revisión de cantidades y variantes antes de confirmar.",
-      "Cuando un pedido cancelado tiene entregas registradas que no ocurrieron, la dueña puede marcarlo como excepción para devolver esas piezas una sola vez, conservando el historial."
+      "Los pedidos cancelados anteriores se pueden liberar pieza por pieza desde Cobros, con revisión de cantidades y variantes antes de confirmar."
     ]
   },
   {
