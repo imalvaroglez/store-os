@@ -8,8 +8,7 @@
       "Puedes importar tu estado de cuenta en CSV desde el cierre: la app propone solo coincidencias exactas por importe, fecha y referencia; lo dudoso queda para que tú lo decidas, y lo desconocido se queda visible, nunca en cero.",
       "Las líneas sin coincidencia las marcas tú como negocio o personal; cada clasificación queda trazada con su folio.",
       "En Gastos, la búsqueda y los filtros funcionan como en Productos: busca por folio, concepto o monto, y filtra por categoría, forma de pago y estado.",
-      "En el punto de venta, un retiro confirmado que haya que corregir se corrige con una operación enlazada: el retiro original queda intacto y cada pieza regresa exactamente de donde salió, con su costo histórico.",
-      "Mantenimiento interno del sistema (verificaciones de despliegue más estrictas); sin cambios en tus fórmulas ni en tus datos."
+      "En el punto de venta, un retiro confirmado que haya que corregir se corrige con una operación enlazada: el retiro original queda intacto y cada pieza regresa exactamente de donde salió, con su costo histórico."
     ]
   },
   {
