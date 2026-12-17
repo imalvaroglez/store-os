@@ -93,8 +93,9 @@ No reintentes ni despliegues desde una estación.
 | Producción no sirve la versión tras el deploy | La ventana falla en verificación. NO reintentar a ciegas: revisar el deploy en Vercel y el log del run; recuperar por despacho manual tras entender la causa. |
 
 Ninguna recuperación salta pruebas: siempre reusa el camino completo del
-dispatch (la única excepción Sev-1 con `sev1_reuse_ci` sigue siendo exclusiva
-del runbook Sev-1).
+dispatch (las únicas excepciones Sev-1 — `sev1_reuse_ci` y `sev1_reuse_tree`
+por identidad completa de árbol, #885 — siguen siendo exclusivas del runbook
+Sev-1).
 
 ## Qué NO hace la ventana
 

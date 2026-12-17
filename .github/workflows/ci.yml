@@ -30,6 +30,11 @@ on:
         required: false
         default: false
         type: boolean
+      sev1_reuse_tree:
+        description: "Sev 1: SHA acreditado (40 hex) cuyo árbol COMPLETO es idéntico al de esta punta de main; reusa su CI verificado (falla cerrado)"
+        required: false
+        default: ""
+        type: string
       release_reuse_ci:
         description: "Reusar CI exitoso del SHA exacto para la ventana diaria (verificación estricta)"
         required: false
@@ -105,8 +110,9 @@ jobs:
   build-test:
     needs: env-select
     # Skip only after release-ci-verify proves this exact SHA passed both suites
-    # on a push to main (ordinary window reuse or the Sev-1 path).
-    if: needs.env-select.outputs.app-changed == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.release_production == true && github.ref_name == 'main' && (inputs.sev1_reuse_ci == true || inputs.release_reuse_ci == true))
+    # on a push to main, or (#885) the dispatched tip's COMPLETE tree is
+    # identical to an accredited candidate's tree (verifier decides, fail-closed).
+    if: needs.env-select.outputs.app-changed == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.release_production == true && github.ref_name == 'main' && (inputs.sev1_reuse_ci == true || inputs.release_reuse_ci == true || inputs.sev1_reuse_tree != ''))
     runs-on: ubuntu-latest
     concurrency:
       group: ${{ github.workflow }}-build-test-${{ github.event.pull_request.head.ref || github.ref_name }}
@@ -141,8 +147,8 @@ jobs:
 
   rules-and-e2e:
     needs: env-select
-    # The same verified same-SHA reuse condition as build-test.
-    if: needs.env-select.outputs.app-changed == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.release_production == true && github.ref_name == 'main' && (inputs.sev1_reuse_ci == true || inputs.release_reuse_ci == true))
+    # The same verified reuse condition as build-test (same-SHA or #885 tree identity).
+    if: needs.env-select.outputs.app-changed == 'true' && !(github.event_name == 'workflow_dispatch' && inputs.release_production == true && github.ref_name == 'main' && (inputs.sev1_reuse_ci == true || inputs.release_reuse_ci == true || inputs.sev1_reuse_tree != ''))
     runs-on: ubuntu-latest
     concurrency:
       group: ${{ github.workflow }}-rules-and-e2e-${{ github.event.pull_request.head.ref || github.ref_name }}
@@ -250,6 +256,7 @@ jobs:
           CI_RELEASE_CI_VERIFY: ${{ needs.release-ci-verify.result }}
           CI_RELEASE_PRODUCTION: ${{ inputs.release_production }}
           CI_SEV1_REUSE: ${{ inputs.sev1_reuse_ci }}
+          CI_SEV1_REUSE_TREE: ${{ inputs.sev1_reuse_tree }}
           CI_RELEASE_REUSE: ${{ inputs.release_reuse_ci }}
         run: node scripts/ci-required-gates.mjs "$GITHUB_STEP_SUMMARY"
 
@@ -372,16 +379,18 @@ jobs:
           echo "Deployed to: $URL"
           echo "url=$URL" >> "$GITHUB_OUTPUT"
 
-  # ───────────────────── release-ci-verify (#227, #317) ───────────────
+  # ───────────────────── release-ci-verify (#227, #317, #885) ───────────────
   # For the daily window and the separate Sev-1 path, skip the suites ONLY
-  # after proving this exact commit already passed on a push to main.
+  # after proving this exact commit already passed on a push to main, or
+  # (#885) the dispatched tip's COMPLETE tree is identical to an accredited
+  # candidate's tree with correct provenance and qualifying evidence.
   # Documentary-only pushes without the suite jobs never qualify. Fails closed.
   release-ci-verify:
     needs: env-select
     if: >-
       github.event_name == 'workflow_dispatch' &&
       inputs.release_production == true &&
-      (inputs.sev1_reuse_ci == true || inputs.release_reuse_ci == true) &&
+      (inputs.sev1_reuse_ci == true || inputs.release_reuse_ci == true || inputs.sev1_reuse_tree != '') &&
       github.ref_name == 'main'
     runs-on: ubuntu-latest
     permissions:
@@ -393,12 +402,25 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Verificar CI verde del mismo SHA en main (falla cerrado)
+      - name: Verificar evidencia CI acreditada (falla cerrado)
         id: verify
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SEV1_REUSE_CI: ${{ inputs.sev1_reuse_ci }}
+          SEV1_REUSE_TREE: ${{ inputs.sev1_reuse_tree }}
+          RELEASE_REUSE_CI: ${{ inputs.release_reuse_ci }}
         run: |
-          node scripts/check-sev1-ci-reuse.cjs --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA"
+          if [ -n "$SEV1_REUSE_TREE" ]; then
+            if [ "$SEV1_REUSE_CI" = "true" ] || [ "$RELEASE_REUSE_CI" = "true" ]; then
+              echo "::error::Modo ambiguo: un despacho usa UN solo mecanismo de reuso (sev1_reuse_ci, release_reuse_ci o sev1_reuse_tree)"
+              exit 1
+            fi
+            # #885: tree-identity reuse. The verifier resolves every git fact
+            # server-side (tree ids, ancestry, tip of main) and fails closed.
+            node scripts/check-sev1-ci-reuse.cjs --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --tree-of "$SEV1_REUSE_TREE"
+          else
+            node scripts/check-sev1-ci-reuse.cjs --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA"
+          fi
           echo "reused=true" >> "$GITHUB_OUTPUT"
 
   # ─────────────── deploy-functions (#380): callables BEFORE rules ───────────────
