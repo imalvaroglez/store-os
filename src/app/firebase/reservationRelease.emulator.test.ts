@@ -7,7 +7,7 @@ import { httpsCallable } from "firebase/functions";
 import { readFileSync } from "node:fs";
 import type { Order, Product, Store } from "../../types";
 import { committedForProduct } from "../../lib/inventory";
-import { registerOrderPaymentTx, saveOrderWithStockTx } from "./firestoreData";
+import { registerDeliveryTx, registerOrderPaymentTx, saveOrderWithStockTx } from "./firestoreData";
 import { functionsInstance } from "./functions";
 
 const holder = vi.hoisted(() => ({ db: null as any, app: null as any, auth: null as any }));
@@ -169,6 +169,11 @@ async function checkOracle(orderIds: string[], productId: string, available: num
   return orders;
 }
 
+/** Fresh canonical order document as an Order. */
+async function freshOrder(orderId: string): Promise<Order> {
+  return { ...((await getDoc(doc(owner.db, "orders", orderId))).data() ?? {}), id: orderId } as Order;
+}
+
 describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#887 liberación de reservas de pedidos cancelados (oráculo de inventario)", () => {
   beforeAll(async () => {
     env = await initializeTestEnvironment({
@@ -300,5 +305,89 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#887 liberación de reser
     } finally {
       await signInWithEmailAndPassword(getAuth(owner.app), owner.email, "password123");
     }
+  }, 30000);
+
+  // ── D2: the issue's synthetic oracle as a permanent invariant walk. Every
+  // figure below is a hand-computed literal over disponible/comprometido/
+  // físico, computed from the business rules — never from the code under
+  // test. físico = disponible + comprometido holds at every step because the
+  // ordinary tracked-and-vendible case satisfies it.
+  it("oráculo del ciclo completo: 10/0/10 → 6/4/10 → 6/2/8 → 8/0/8", async () => {
+    const suffix = `walk-${Date.now()}`;
+    const orderId = `oracle-${suffix}`;
+    const productId = `oracle-piece-${suffix}`;
+    await seedProduct(productId, 10);
+    const user = { uid: owner.uid, role: "member" } as never;
+    const at = new Date().toISOString();
+
+    // 10/0/10 — the seeded shelf, nothing committed.
+    await checkOracle([orderId], productId, 10, 0, 10);
+
+    // Reserve 4 at creation (the reservation happens on the order's own save).
+    await saveOrderWithStockTx(user, {
+      id: orderId, storeId, customerId: "c", deposit: 0, orderStatus: "asked", paymentStatus: "unpaid", schemaVersion: 2,
+      createdAt: at, updatedAt: at,
+      installments: { count: 2, frequency: "monthly", firstDueDate: todayInMexico(), agreedAt: at, agreedBy: owner.uid },
+      items: [{ lineId: `line-${orderId}`, productId, productName: "Pieza de prueba", quantity: 4, unitPrice: 200, subtotal: 800 }],
+    }, null, "create");
+    await checkOracle([orderId], productId, 6, 4, 10);
+
+    // Money-back the reservation: the first confirmed abono stamps
+    // installmentsReservedAt. Money alone NEVER moves these quantities.
+    const paid = await registerOrderPaymentTx({
+      id: `abono-${orderId}`, orderId, storeId, date: todayInMexico(), method: "cash",
+      kind: "payment", amount: 100, note: "Primer abono", createdAt: new Date().toISOString(), createdBy: owner.uid,
+    } as never);
+    expect(paid.order.installmentsReservedAt).toBeTruthy();
+    await checkOracle([orderId], productId, 6, 4, 10);
+
+    // Deliver 2 through the REAL delivery path (append-only evidence). The
+    // event never touches stock: físico drops 10 → 8 because the delivered
+    // pieces stop being committed (entrega real disminuye físico una vez —
+    // through the committed→consumed transition, exactly once).
+    await registerDeliveryTx({
+      orderId,
+      storeId,
+      delivery: {
+        id: `del-${orderId}`, orderId, storeId, deliveredAt: todayInMexico(),
+        recordedAt: new Date().toISOString(), by: owner.uid,
+        lines: [{ productId, quantity: 2 }],
+      },
+    });
+    await checkOracle([orderId], productId, 6, 2, 8);
+
+    // Cancel the remaining 2 — witness-first: the money-backed hold survives
+    // the cancellation; only the trusted callable releases it.
+    const beforeCancel = await freshOrder(orderId);
+    await saveOrderWithStockTx(user, { ...beforeCancel, orderStatus: "cancelled" }, beforeCancel.revision!, "cancel");
+    await checkOracle([orderId], productId, 6, 2, 8);
+
+    // Preview first (D1), then release via the callable → 8/0/8.
+    const preview = previewShape((await callRefund({ action: "previewReservation", storeId, orderId })).data);
+    expect(preview.eligible).toBe(true);
+    expect(preview.revision).toBe(beforeCancel.revision! + 1); // the delivery bumped it
+    expect(preview.plan).toEqual([{ productId, quantity: 2, before: 6, after: 8 }]);
+    const result = await callRefund({
+      action: "releaseReservation", storeId, orderId,
+      revision: preview.revision, confirmed: releaseLines(preview.plan),
+    });
+    expect(result.data).toMatchObject({ lines: preview.plan });
+    await checkOracle([orderId], productId, 8, 0, 8);
+
+    // Retry of the release is a no-op; the walk stays 8/0/8.
+    await callRefund({
+      action: "releaseReservation", storeId, orderId,
+      revision: preview.revision, confirmed: releaseLines(preview.plan),
+    });
+    await checkOracle([orderId], productId, 8, 0, 8);
+
+    // GAP (documented, NOT invented here): the final step of the issue's
+    // oracle — recibir físicamente 1 de las entregadas en estado vendible
+    // (9/0/9, and a second reception attempt stays 9/0/9) — has NO code path
+    // yet: neither the client nor the functions return a DELIVERED piece to
+    // the shelf. Physical return reception belongs to #886 (increment 2) /
+    // this #887 gap; this regression must be extended when reception lands,
+    // never simulated with a raw stock edit here.
+    expect((await getDoc(doc(owner.db, "products", productId))).data()?.quantityOnHand).toBe(8);
   }, 30000);
 });
