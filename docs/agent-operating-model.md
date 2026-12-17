@@ -117,11 +117,11 @@ Todas las sesiones de Store OS, independientemente del agente utilizado, utiliza
 - **No trasladar al PO la coordinación rutinaria** entre sesiones.
 - La memoria **complementa** al tablero y a GitHub: no sustituye sus registros ni compromete la independencia de Testing (las reflexiones del implementador siguen sin pasarse al QA independiente).
 
-Si la memoria no está disponible, la coordinación degradada se documenta en las issues/PRs correspondientes y no bloquea el trabajo; al recuperarse, se registran las asignaciones vigentes.
+El [contrato de memoria](MEMORY.md) concentra la recuperación por rol y el procedimiento de transición. El piloto v2 sigue aislado. Si falta memoria, documenta la coordinación degradada en issue/PR y continúa las tareas independientes. Sin exclusividad acreditada, limita el ámbito incompatible a diagnóstico de lectura. Al recuperarse, reconcilia las asignaciones vigentes.
 
 ## Memoria técnica y reflexiones editoriales (acuerdo del PO, 2026-11-18)
 
-El MCP `store-os-memory` de Codex/ZCode sirve ante todo para **continuidad y aprendizaje técnico**. Como uso secundario, las reflexiones pueden aportar material a una bitácora profesional **personal** del PO en X (Twitter). No es una tarea de marketing, ni un requisito adicional para dar por terminada una issue.
+La memoria `store-os-memory` de Codex/ZCode sirve ante todo para **continuidad y aprendizaje técnico**. Como uso secundario, las reflexiones pueden aportar material a una bitácora profesional **personal** del PO en X (Twitter). No es una tarea de marketing, ni un requisito adicional para dar por terminada una issue.
 
 - **Cuándo registrar:** solo si surge una decisión de arquitectura con alternativas reales, un experimento, un error corregido, un incidente con lección transferible, una mejora de calidad/UX o una hipótesis refutada. Evitar notas repetitivas, logros triviales y conclusiones prematuras.
 - **Qué registrar:** fecha, proyecto y rol que observó el hecho; contexto/problema, opciones consideradas, decisión y motivo, evidencia verificable (issue/PR/test/commit cuando corresponda), resultado efectivamente observado, incertidumbres y aprendizaje reutilizable. Separar hechos comprobados de expectativas. Puede identificarse como `candidato editorial — pendiente de revisión`, usando texto o etiquetas compatibles con el servidor, sin suponer un esquema o API que no exista.
