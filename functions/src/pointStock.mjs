@@ -371,17 +371,22 @@ export const stockPointFromWarehouse = onCall(
  * stays in the operation). #461: entries with a talla return to THAT talla;
  * a talla deleted from the ficha fails closed — the pieces stay at the point
  * until Fer restores the talla or handles the shelf by hand.
- * data: { storeId, pointId, intentId,
+ * #672: every withdrawal now carries its own physical date (YYYY-MM-DD,
+ * server-validated) with the same convention the surtidos use — a confirmed
+ * withdrawal needs its effective physical date to stay correctable later.
+ * data: { storeId, pointId, intentId, physicalDate,
  *         lines: [{productId, variantId?, variantSizeId?, qty}] }
  */
 export const withdrawFromPoint = onCall(
   { region: "us-east1", maxInstances: 3, retry: false, memory: "256MiB", timeoutSeconds: 30, minInstances: 0 },
   async (req) => {
-    const { storeId, pointId, intentId, expectedAllocations } = req.data ?? {};
+    const { storeId, pointId, intentId, physicalDate, expectedAllocations } = req.data ?? {};
     const lines = Array.isArray(req.data?.lines) ? req.data.lines : [];
     if (typeof storeId !== "string" || !storeId) throw new HttpsError("invalid-argument", "Falta la tienda.");
     if (typeof pointId !== "string" || !pointId) throw new HttpsError("invalid-argument", "Falta el punto de venta.");
     if (typeof intentId !== "string" || !intentId) throw new HttpsError("invalid-argument", "Falta el identificador de intento.");
+    // #672: the withdrawal's own physical date — same rule as the surtido.
+    if (!isRealDate(physicalDate)) throw new HttpsError("invalid-argument", "La fecha física no es una fecha real.");
     if (lines.length === 0) throw new HttpsError("invalid-argument", "El retiro no tiene piezas.");
     for (const line of lines) {
       if (typeof line?.productId !== "string" || !line.productId) {
@@ -417,206 +422,468 @@ export const withdrawFromPoint = onCall(
     const opId = `reti_${intentId}`;
     try {
       return await db.runTransaction(async (tx) => {
-      await requireOperator(tx, db, storeId, req.auth);
-      const opRef = db.collection("pointOperations").doc(opId);
-      const saved = await tx.get(opRef);
-      if (saved.exists) {
-        if (saved.get("storeId") !== storeId || saved.get("pointId") !== pointId) {
-          throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
+        await requireOperator(tx, db, storeId, req.auth);
+        const opRef = db.collection("pointOperations").doc(opId);
+        const saved = await tx.get(opRef);
+        if (saved.exists) {
+          if (saved.get("storeId") !== storeId || saved.get("pointId") !== pointId) {
+            throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
+          }
+          const storedIntent = saved.get("intentPayload");
+          if (savedWithdrawIntentPayload(saved) !== intentPayload && storedIntent !== withdrawPayload) {
+            return {
+              withdrawn: false,
+              alreadyWithdrawn: false,
+              intentMismatch: true,
+              existingOperation: { id: opId, units: saved.get("units") },
+            };
+          }
+          return { withdrawn: false, alreadyWithdrawn: true, units: saved.get("units") };
         }
-        const storedIntent = saved.get("intentPayload");
-        if (savedWithdrawIntentPayload(saved) !== intentPayload && storedIntent !== withdrawPayload) {
-          return {
-            withdrawn: false,
-            alreadyWithdrawn: false,
-            intentMismatch: true,
-            existingOperation: { id: opId, units: saved.get("units") },
-          };
+        await readPoint(tx, db, storeId, pointId);
+
+        // Fresh entries; FIFO allocation per dimension (any price — a return
+        // is not a sale). #461: the dimension includes the talla, so entries
+        // of sibling tallas (or «sin talla» pieces) never answer for a line.
+        const entriesSnap = await tx.get(db.collection("pointEntries").where("pointId", "==", pointId));
+        const entries = entriesSnap.docs
+          .filter((docSnap) => docSnap.get("storeId") === storeId)
+          .map((docSnap) => ({ ...docSnap.data(), id: docSnap.id, ref: docSnap.ref }));
+        const fifoSorted = entries
+          .filter((entry) => entry.productId)
+          .sort((a, b) =>
+            [a.entryDate, a.createdAt ?? "", a.id].join("|").localeCompare([b.entryDate, b.createdAt ?? "", b.id].join("|"))
+          );
+        const state = new Map(entries.map((entry) => [entry.id, Math.max(0, (entry.quantity ?? 0) - (entry.consumedQty ?? 0))]));
+        function consume(productId, variantId, sizeId, qty) {
+          const allocations = [];
+          let need = qty;
+          for (const entry of fifoSorted) {
+            if (need <= 0) break;
+            if (entry.productId !== productId) continue;
+            if ((entry.variantId ?? "") !== (variantId ?? "") || (entry.variantSizeId ?? "") !== (sizeId ?? "")) continue;
+            const left = state.get(entry.id) ?? 0;
+            if (left <= 0) continue;
+            const take = Math.min(left, need);
+            state.set(entry.id, left - take);
+            allocations.push({ entryId: entry.id, quantity: take });
+            need -= take;
+          }
+          return { allocations, short: need };
         }
-        return { withdrawn: false, alreadyWithdrawn: true, units: saved.get("units") };
+
+        const at = isoNow();
+        const by = req.auth.uid;
+        const consumption = new Map();
+        const restores = new Map(); // `${productId}:${variantId ?? ""}:${sizeId ?? ""}` → qty
+        let units = 0;
+        // READ PHASE — allocation math is local; products load before writes.
+        const productSnaps = new Map();
+        for (const line of lines) {
+          if (productSnaps.has(line.productId)) continue;
+          const snap = await tx.get(db.collection("products").doc(line.productId));
+          if (!snap.exists || (snap.get("storeId") ?? "") !== storeId) {
+            throw new HttpsError("failed-precondition", "El producto de una línea ya no existe en el catálogo.");
+          }
+          productSnaps.set(line.productId, snap);
+        }
+        // WRITE PHASE.
+        for (const line of lines) {
+          const { allocations, short } = consume(line.productId, line.variantId, line.variantSizeId, line.qty);
+          if (short > 0) {
+            throw new HttpsError(
+              "failed-precondition",
+              `No hay suficientes piezas en el punto para retirar ${line.qty}: faltan ${short}.`
+            );
+          }
+          for (const allocation of allocations) {
+            consumption.set(allocation.entryId, (consumption.get(allocation.entryId) ?? 0) + allocation.quantity);
+          }
+          const snap = productSnaps.get(line.productId);
+          const variants = Array.isArray(snap.get("variants")) ? snap.get("variants") : [];
+          if (variants.length > 0 && !variants.some((v) => v?.id === line.variantId)) {
+            throw new HttpsError("failed-precondition", "La línea no indica un color existente del diseño.");
+          }
+          // #524 QA r2 (mayor): a variant entry whose design NO LONGER sells per
+          // color cannot return to the shelf automatically — restoring to the
+          // design level would move pieces across dimensions silently (the
+          // accumulator regression even dropped them: increment(0)). Fail closed
+          // with the incompatibility named; the whole transaction aborts.
+          if (variants.length === 0 && line.variantId) {
+            const name = snap.get("name") ?? "Una pieza";
+            throw new HttpsError(
+              "failed-precondition",
+              `${name} dejó de venderse por color y la entrada del punto es de una variante. Aclara la ficha (reactiva el color o ajusta la existencia) antes de reingresar estas piezas.`
+            );
+          }
+          // #461: a talla the ficha no longer carries cannot receive pieces
+          // either — same fail-closed rule, one dimension deeper.
+          if (line.variantSizeId) {
+            const variant = variants.find((v) => v?.id === line.variantId);
+            const sizes = Array.isArray(variant?.sizes) ? variant.sizes : [];
+            if (!sizes.some((s) => s?.id === line.variantSizeId)) {
+              const name = snap.get("name") ?? "Una pieza";
+              throw new HttpsError(
+                "failed-precondition",
+                `${name} ya no tiene esa talla en su ficha. Restaura la talla (o ajusta la existencia a mano) antes de reingresar estas piezas.`
+              );
+            }
+          }
+          // #524 QA (crítico): ACCUMULATE the warehouse restores per dimension —
+          // the per-line variants rebuild used the ORIGINAL snapshot and the
+          // second line of the same design erased the first's restore.
+          const restoreKey = `${line.productId}:${line.variantId ?? ""}:${line.variantSizeId ?? ""}`;
+          restores.set(restoreKey, (restores.get(restoreKey) ?? 0) + line.qty);
+          units += line.qty;
+        }
+        // #598: the preview travels as the allocations the operator reviewed.
+        // Same entries as the FIFO computed (no repeated or missing one: the
+        // distinct ids must cover the whole consumption), each with the
+        // quantity the operator reviewed.
+        if (new Set(expectedAllocations.map((allocation) => allocation.entryId)).size !== consumption.size ||
+          expectedAllocations.some((allocation) => consumption.get(allocation.entryId) !== allocation.quantity)) {
+          throw new HttpsError("failed-precondition", "Cambiaron las entradas del retiro. Vuelve a la selección y revisa las piezas.");
+        }
+        // #605 (H2): the whole retiro is ONE transaction — one write per
+        // distinct product doc, one per consumed entry, the operation doc.
+        // Firestore aborts anything past MAX_TRANSACTION_WRITES; refuse here,
+        // in Spanish, before a single write is staged.
+        if (withdrawTooLarge(new Set([...restores.keys()].map((key) => key.split(":")[0])).size, consumption.size)) {
+          throw new HttpsError(
+            "invalid-argument",
+            "Este retiro toca demasiadas entregas y productos distintos para una sola operación. Retíralo en partes más pequeñas."
+          );
+        }
+        // Write phase: ONE shared-revision stamp for the whole retiro (#670) —
+        // never one per product, so the budget stays WITHDRAW_FIXED_WRITES.
+        stampPointRevision(tx, db, pointId);
+        const restoredDocs = new Set();
+        for (const [restoreKey] of restores) {
+          const [productId] = restoreKey.split(":");
+          if (restoredDocs.has(productId)) continue; // one write per doc below
+          restoredDocs.add(productId);
+          const snap = productSnaps.get(productId);
+          const variants = Array.isArray(snap.get("variants")) ? snap.get("variants") : [];
+          const patch = { updatedAt: at };
+          if (variants.length > 0) {
+            patch.variants = variants.map((v) => {
+              // This variant's restores: per-talla plus its «sin talla» shelf.
+              const sizeRestores = new Map();
+              let loose = 0;
+              for (const [key, qty] of restores) {
+                const [pid, variantId, sizeId] = key.split(":");
+                if (pid !== productId || variantId !== v.id) continue;
+                if (sizeId) sizeRestores.set(sizeId, (sizeRestores.get(sizeId) ?? 0) + qty);
+                else loose += qty;
+              }
+              if (sizeRestores.size === 0 && loose === 0) return v;
+              const next = { ...v, updatedAt: at };
+              if (sizeRestores.size > 0) {
+                next.sizes = (Array.isArray(v.sizes) ? v.sizes : []).map((s) =>
+                  sizeRestores.has(s.id)
+                    ? { ...s, quantityOnHand: (typeof s.quantityOnHand === "number" ? s.quantityOnHand : 0) + sizeRestores.get(s.id), updatedAt: at }
+                    : s
+                );
+              }
+              if (loose !== 0) {
+                next.quantityOnHand = (typeof v.quantityOnHand === "number" ? v.quantityOnHand : 0) + loose;
+              }
+              return next;
+            });
+          } else {
+            const plain = restores.get(`${productId}::`) ?? 0;
+            patch.quantityOnHand = FieldValue.increment(plain);
+          }
+          tx.update(snap.ref, patch);
+        }
+        for (const [entryId, quantity] of consumption) {
+          const entry = entries.find((candidate) => candidate.id === entryId);
+          tx.update(entry.ref, { consumedQty: FieldValue.increment(quantity), updatedAt: at });
+        }
+        tx.set(opRef, {
+          id: opId,
+          storeId,
+          pointId,
+          kind: "retiro",
+          intentionId: intentId,
+          physicalDate,
+          lines,
+          intentPayload,
+          entryAllocations: [...consumption.entries()].map(([entryId, quantity]) => ({ entryId, quantity })),
+          units,
+          confirmedBy: by,
+          confirmedAt: at,
+        });
+          return { withdrawn: true, units };
+        });
+      } catch (error) {
+        if (NO_WRITE_CODES.has(error?.code)) {
+          await markPointOperationIntentRefused({ uid: req.auth?.uid, storeId, pointId, kind: "withdraw", intentId });
+        }
+        throw error;
       }
+    }
+  );
+
+/**
+ * #672 — correct a confirmed withdrawal through a linked adjustment. The
+ * original withdrawal keeps every allocation, responsible operator and
+ * confirmation date untouched; the correction reverts the ORIGINAL's own
+ * allocations: each entry it consumed recovers exactly that availability and
+ * the warehouse shelf loses those pieces from the exact combination they
+ * returned to (at the entry's historical cost as evidence — the shelf's
+ * running average is never recomputed, mirroring the original withdrawal).
+ * Eligibility is per allocation, not per aggregate: every piece of each
+ * entry allocation must still be traceable at the point — an entry consumed
+ * FURTHER by a later movement (another withdrawal, a cut) is no longer the
+ * same pieces and blocks the whole correction with zero writes. The month of
+ * the original's physical date must still be open (an authorized close is
+ * never recomputed). Idempotent per intentId: a retry of the SAME load
+ * answers already-applied; the same intentId with a different load is
+ * refused. Fail-closed: any rejection leaves every document untouched.
+ * data: { storeId, pointId, intentId, operationId, motive, observations? }
+ */
+export const correctWithdrawFromPoint = onCall(
+  { region: "us-east1", maxInstances: 3, retry: false, memory: "256MiB", timeoutSeconds: 30, minInstances: 0 },
+  async (req) => {
+    const { storeId, pointId, intentId, operationId, motive, observations } = req.data ?? {};
+    if (typeof storeId !== "string" || !storeId) throw new HttpsError("invalid-argument", "Falta la tienda.");
+    if (typeof pointId !== "string" || !pointId) throw new HttpsError("invalid-argument", "Falta el punto de venta.");
+    if (typeof intentId !== "string" || !intentId) throw new HttpsError("invalid-argument", "Falta el identificador de intento.");
+    if (typeof operationId !== "string" || !operationId) throw new HttpsError("invalid-argument", "Falta el retiro a corregir.");
+    if (typeof motive !== "string" || !motive.trim()) throw new HttpsError("invalid-argument", "La corrección necesita su motivo.");
+    if (observations !== undefined && (typeof observations !== "string" || observations.length > 500)) {
+      throw new HttpsError("invalid-argument", "Las observaciones admiten hasta 500 caracteres.");
+    }
+
+    const db = getFirestore();
+    const corrOpId = `corr_${intentId}`;
+    const corrPayload = JSON.stringify({ operationId, motive, observations: observations ?? null });
+
+    try {
+    return await db.runTransaction(async (tx) => {
+      await requireOperator(tx, db, storeId, req.auth);
       await readPoint(tx, db, storeId, pointId);
 
-      // Fresh entries; FIFO allocation per dimension (any price — a return
-      // is not a sale). #461: the dimension includes the talla, so entries
-      // of sibling tallas (or «sin talla» pieces) never answer for a line.
-      const entriesSnap = await tx.get(db.collection("pointEntries").where("pointId", "==", pointId));
-      const entries = entriesSnap.docs
-        .filter((docSnap) => docSnap.get("storeId") === storeId)
-        .map((docSnap) => ({ ...docSnap.data(), id: docSnap.id, ref: docSnap.ref }));
-      const fifoSorted = entries
-        .filter((entry) => entry.productId)
-        .sort((a, b) =>
-          [a.entryDate, a.createdAt ?? "", a.id].join("|").localeCompare([b.entryDate, b.createdAt ?? "", b.id].join("|"))
-        );
-      const state = new Map(entries.map((entry) => [entry.id, Math.max(0, (entry.quantity ?? 0) - (entry.consumedQty ?? 0))]));
-      function consume(productId, variantId, sizeId, qty) {
-        const allocations = [];
-        let need = qty;
-        for (const entry of fifoSorted) {
-          if (need <= 0) break;
-          if (entry.productId !== productId) continue;
-          if ((entry.variantId ?? "") !== (variantId ?? "") || (entry.variantSizeId ?? "") !== (sizeId ?? "")) continue;
-          const left = state.get(entry.id) ?? 0;
-          if (left <= 0) continue;
-          const take = Math.min(left, need);
-          state.set(entry.id, left - take);
-          allocations.push({ entryId: entry.id, quantity: take });
-          need -= take;
+      // Idempotent retry: same store, point AND load answers already-applied.
+      const corrRef = db.collection("pointOperations").doc(corrOpId);
+      const savedCorrection = await tx.get(corrRef);
+      if (savedCorrection.exists) {
+        if (savedCorrection.get("storeId") !== storeId || savedCorrection.get("pointId") !== pointId) {
+          throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
         }
-        return { allocations, short: need };
+        const storedPayload = savedCorrection.get("intentPayload");
+        if (storedPayload !== undefined && storedPayload !== corrPayload) {
+          throw new HttpsError("already-exists", "Esta intención corresponde a otro movimiento.");
+        }
+        return { corrected: false, alreadyCorrected: true, units: savedCorrection.get("units") };
+      }
+
+      // The original must be THIS store/point's confirmed retiro.
+      const originalRef = db.collection("pointOperations").doc(operationId);
+      const original = await tx.get(originalRef);
+      if (
+        !original.exists || original.get("kind") !== "retiro" ||
+        original.get("storeId") !== storeId || original.get("pointId") !== pointId
+      ) {
+        throw new HttpsError("not-found", "No se encontró el retiro confirmado de esta tienda y punto.");
+      }
+      // An authorized close is never recomputed: the month of the original's
+      // physical date must still be open for the correction to book.
+      const physicalDate = original.get("physicalDate");
+      if (!isRealDate(physicalDate)) {
+        throw new HttpsError("failed-precondition", "El retiro original no conserva su fecha física; requiere revisión antes de corregirlo.");
+      }
+      const sealed = await sealedPeriods(tx, db, storeId, MAX_CLOSED_PERIODS_TO_REVIEW);
+      assertOpenPeriod(sealed, physicalDate, "corregir retiros de un mes cerrado");
+
+      // #672 B1: one correction per original withdrawal. A second attempt —
+      // even with a fresh intentId — fails with zero writes: the pieces were
+      // already returned once and a new correction would duplicate them.
+      const priorCorrections = await tx.get(
+        db.collection("pointOperations").where("kind", "==", "correccion-retiro").where("operationId", "==", operationId).limit(1)
+      );
+      if (!priorCorrections.empty) {
+        throw new HttpsError("already-exists", "Este retiro ya tiene una corrección registrada; revisa su historial antes de corregirlo de nuevo.");
+      }
+
+      const allocations = original.get("entryAllocations") ?? [];
+      if (!Array.isArray(allocations) || allocations.length === 0) {
+        throw new HttpsError("failed-precondition", "El retiro original no conserva sus asignaciones; requiere revisión antes de corregirlo.");
+      }
+      // READ PHASE — every consumed entry before any write.
+      const entries = new Map();
+      for (const allocation of allocations) {
+        if (typeof allocation?.entryId !== "string" || !Number.isSafeInteger(allocation.quantity) || allocation.quantity <= 0) {
+          throw new HttpsError("failed-precondition", "Las asignaciones del retiro original requieren revisión antes de corregirlo.");
+        }
+        const entryRef = db.collection("pointEntries").doc(allocation.entryId);
+        const snap = await tx.get(entryRef);
+        if (!snap.exists || snap.get("storeId") !== storeId || snap.get("pointId") !== pointId) {
+          throw new HttpsError("failed-precondition", "Una entrega del retiro original ya no está disponible; no se puede corregir.");
+        }
+        entries.set(allocation.entryId, snap);
+      }
+      // #672 AC3: eligibility is TRACED, never aggregated. The traced
+      // balance of the original's allocation on each entry is
+      // consumedQty MINUS every OTHER live movement's allocation on that
+      // same entry (later withdrawals, and cuts that are not annulled).
+      // consumedQty >= allocation alone proves nothing: a later withdrawal
+      // of the same pieces keeps the aggregate high while the original's
+      // traced balance is gone. A non-integer balance is unknown, not zero.
+      // #672 B-A: the limit would silently drop the point's OLDEST
+      // operations from an arbitrary, unordered subset — movements outside
+      // the window would read as nonexistent and overstate the traced
+      // balance (ghost availability, authorizing a revert of pieces a
+      // later movement already consumed). Unknown is never zero: refuse
+      // the correction explicitly instead of deciding on a partial
+      // history, mirroring the sealed-periods and price-correction
+      // overflow guards.
+      const TRACEABLE_OPERATION_LIMIT = 2000;
+      const otherOps = await tx.get(
+        db.collection("pointOperations").where("pointId", "==", pointId).limit(TRACEABLE_OPERATION_LIMIT + 1)
+      );
+      if (otherOps.size > TRACEABLE_OPERATION_LIMIT) {
+        throw new HttpsError(
+          "resource-exhausted",
+          "El historial de operaciones del punto excede el límite de revisión segura; contacta a soporte antes de corregir este retiro."
+        );
+      }
+      const heldByOthers = new Map();
+      for (const op of otherOps.docs) {
+        if (op.id === operationId) continue;
+        const kind = op.get("kind");
+        if (kind === "correccion-retiro") {
+          // A prior correction of ANOTHER withdrawal releases that
+          // withdrawal's hold: its reversions count NEGATIVELY, otherwise
+          // the corrected original would keep blocking entries forever.
+          for (const other of op.get("reversions") ?? []) {
+            if (typeof other?.entryId !== "string" || !Number.isSafeInteger(other.quantity)) continue;
+            heldByOthers.set(other.entryId, (heldByOthers.get(other.entryId) ?? 0) - other.quantity);
+          }
+          continue;
+        }
+        const opAllocations =
+          kind === "retiro"
+            ? op.get("entryAllocations")
+            : kind === "corte" && op.get("status") !== "anulado"
+              ? [...(op.get("saleAllocations") ?? []), ...(op.get("writeOffAllocations") ?? [])].flatMap((group) => group.allocations ?? [])
+              : [];
+        for (const other of opAllocations) {
+          if (typeof other?.entryId !== "string" || !Number.isSafeInteger(other.quantity)) continue;
+          heldByOthers.set(other.entryId, (heldByOthers.get(other.entryId) ?? 0) + other.quantity);
+        }
+      }
+      for (const allocation of allocations) {
+        const snap = entries.get(allocation.entryId);
+        const consumedQty = snap.get("consumedQty") ?? 0;
+        const traced = consumedQty - (heldByOthers.get(allocation.entryId) ?? 0);
+        if (!Number.isSafeInteger(consumedQty) || traced < allocation.quantity) {
+          throw new HttpsError(
+            "failed-precondition",
+            "Las piezas retiradas ya fueron usadas en movimientos posteriores; no se puede corregir este retiro."
+          );
+        }
+      }
+
+      // Reversions return to the EXACT combination each entry carries (#461);
+      // aggregate per product doc — one write per entry and per product doc.
+      const reversions = allocations.map(({ entryId, quantity }) => ({ entryId, quantity }));
+      const restores = new Map(); // `${productId}:${variantId ?? ""}:${sizeId ?? ""}` → qty
+      const productSnaps = new Map();
+      for (const { entryId } of reversions) {
+        const snap = entries.get(entryId);
+        const productId = snap.get("productId");
+        if (!productSnaps.has(productId)) {
+          const productSnap = await tx.get(db.collection("products").doc(productId));
+          if (!productSnap.exists || (productSnap.get("storeId") ?? "") !== storeId) {
+            throw new HttpsError("failed-precondition", "El producto de una entrega ya no existe en el catálogo.");
+          }
+          productSnaps.set(productId, productSnap);
+        }
+        const key = `${productId}:${snap.get("variantId") ?? ""}:${snap.get("variantSizeId") ?? ""}`;
+        const revertQty = reversions.find((r) => r.entryId === entryId)?.quantity ?? 0;
+        restores.set(key, (restores.get(key) ?? 0) + revertQty);
+      }
+      if (withdrawTooLarge(new Set([...restores.keys()].map((key) => key.split(":")[0])).size, reversions.length)) {
+        throw new HttpsError(
+          "invalid-argument",
+          "Esta corrección toca demasiadas entregas y productos distintos para una sola operación. Corrígela en partes más pequeñas."
+        );
       }
 
       const at = isoNow();
       const by = req.auth.uid;
-      const consumption = new Map();
-      const restores = new Map(); // `${productId}:${variantId ?? ""}:${sizeId ?? ""}` → qty
       let units = 0;
-      // READ PHASE — allocation math is local; products load before writes.
-      const productSnaps = new Map();
-      for (const line of lines) {
-        if (productSnaps.has(line.productId)) continue;
-        const snap = await tx.get(db.collection("products").doc(line.productId));
-        if (!snap.exists || (snap.get("storeId") ?? "") !== storeId) {
-          throw new HttpsError("failed-precondition", "El producto de una línea ya no existe en el catálogo.");
-        }
-        productSnaps.set(line.productId, snap);
-      }
-      // WRITE PHASE.
-      for (const line of lines) {
-        const { allocations, short } = consume(line.productId, line.variantId, line.variantSizeId, line.qty);
-        if (short > 0) {
-          throw new HttpsError(
-            "failed-precondition",
-            `No hay suficientes piezas en el punto para retirar ${line.qty}: faltan ${short}.`
-          );
-        }
-        for (const allocation of allocations) {
-          consumption.set(allocation.entryId, (consumption.get(allocation.entryId) ?? 0) + allocation.quantity);
-        }
-        const snap = productSnaps.get(line.productId);
-        const variants = Array.isArray(snap.get("variants")) ? snap.get("variants") : [];
-        if (variants.length > 0 && !variants.some((v) => v?.id === line.variantId)) {
-          throw new HttpsError("failed-precondition", "La línea no indica un color existente del diseño.");
-        }
-        // #524 QA r2 (mayor): a variant entry whose design NO LONGER sells per
-        // color cannot return to the shelf automatically — restoring to the
-        // design level would move pieces across dimensions silently (the
-        // accumulator regression even dropped them: increment(0)). Fail closed
-        // with the incompatibility named; the whole transaction aborts.
-        if (variants.length === 0 && line.variantId) {
-          const name = snap.get("name") ?? "Una pieza";
-          throw new HttpsError(
-            "failed-precondition",
-            `${name} dejó de venderse por color y la entrada del punto es de una variante. Aclara la ficha (reactiva el color o ajusta la existencia) antes de reingresar estas piezas.`
-          );
-        }
-        // #461: a talla the ficha no longer carries cannot receive pieces
-        // either — same fail-closed rule, one dimension deeper.
-        if (line.variantSizeId) {
-          const variant = variants.find((v) => v?.id === line.variantId);
-          const sizes = Array.isArray(variant?.sizes) ? variant.sizes : [];
-          if (!sizes.some((s) => s?.id === line.variantSizeId)) {
-            const name = snap.get("name") ?? "Una pieza";
-            throw new HttpsError(
-              "failed-precondition",
-              `${name} ya no tiene esa talla en su ficha. Restaura la talla (o ajusta la existencia a mano) antes de reingresar estas piezas.`
-            );
-          }
-        }
-        // #524 QA (crítico): ACCUMULATE the warehouse restores per dimension —
-        // the per-line variants rebuild used the ORIGINAL snapshot and the
-        // second line of the same design erased the first's restore.
-        const restoreKey = `${line.productId}:${line.variantId ?? ""}:${line.variantSizeId ?? ""}`;
-        restores.set(restoreKey, (restores.get(restoreKey) ?? 0) + line.qty);
-        units += line.qty;
-      }
-      // #598: the preview travels as the allocations the operator reviewed.
-      // Same entries as the FIFO computed (no repeated or missing one: the
-      // distinct ids must cover the whole consumption), each with the
-      // quantity the operator reviewed.
-      if (new Set(expectedAllocations.map((allocation) => allocation.entryId)).size !== consumption.size ||
-        expectedAllocations.some((allocation) => consumption.get(allocation.entryId) !== allocation.quantity)) {
-        throw new HttpsError("failed-precondition", "Cambiaron las entradas del retiro. Vuelve a la selección y revisa las piezas.");
-      }
-      // #605 (H2): the whole retiro is ONE transaction — one write per
-      // distinct product doc, one per consumed entry, the operation doc.
-      // Firestore aborts anything past MAX_TRANSACTION_WRITES; refuse here,
-      // in Spanish, before a single write is staged.
-      if (withdrawTooLarge(new Set([...restores.keys()].map((key) => key.split(":")[0])).size, consumption.size)) {
-        throw new HttpsError(
-          "invalid-argument",
-          "Este retiro toca demasiadas entregas y productos distintos para una sola operación. Retíralo en partes más pequeñas."
-        );
-      }
-      // Write phase: ONE shared-revision stamp for the whole retiro (#670) —
-      // never one per product, so the budget stays WITHDRAW_FIXED_WRITES.
-      stampPointRevision(tx, db, pointId);
+      // WRITE PHASE — one product-doc write per distinct product, mirroring
+      // the original withdrawal's restore shape but with NEGATIVE deltas.
+      // #672 B2: shelfOf fails closed if the ficha no longer carries the
+      // entry's exact color/talla — the correction is refused with a visible
+      // cause instead of silently skipping the dimension (ghost pieces).
       const restoredDocs = new Set();
       for (const [restoreKey] of restores) {
         const [productId] = restoreKey.split(":");
-        if (restoredDocs.has(productId)) continue; // one write per doc below
+        if (restoredDocs.has(productId)) continue;
         restoredDocs.add(productId);
         const snap = productSnaps.get(productId);
-        const variants = Array.isArray(snap.get("variants")) ? snap.get("variants") : [];
-        const patch = { updatedAt: at };
-        if (variants.length > 0) {
-          patch.variants = variants.map((v) => {
-            // This variant's restores: per-talla plus its «sin talla» shelf.
-            const sizeRestores = new Map();
-            let loose = 0;
-            for (const [key, qty] of restores) {
-              const [pid, variantId, sizeId] = key.split(":");
-              if (pid !== productId || variantId !== v.id) continue;
-              if (sizeId) sizeRestores.set(sizeId, (sizeRestores.get(sizeId) ?? 0) + qty);
-              else loose += qty;
-            }
-            if (sizeRestores.size === 0 && loose === 0) return v;
-            const next = { ...v, updatedAt: at };
-            if (sizeRestores.size > 0) {
-              next.sizes = (Array.isArray(v.sizes) ? v.sizes : []).map((s) =>
-                sizeRestores.has(s.id)
-                  ? { ...s, quantityOnHand: (typeof s.quantityOnHand === "number" ? s.quantityOnHand : 0) + sizeRestores.get(s.id), updatedAt: at }
-                  : s
-              );
-            }
-            if (loose !== 0) {
-              next.quantityOnHand = (typeof v.quantityOnHand === "number" ? v.quantityOnHand : 0) + loose;
-            }
-            return next;
-          });
-        } else {
-          const plain = restores.get(`${productId}::`) ?? 0;
-          patch.quantityOnHand = FieldValue.increment(plain);
+        const data = snap.data();
+        let nextData = { ...data };
+        for (const [key, qty] of restores) {
+          const [pid, variantId, sizeId] = key.split(":");
+          if (pid !== productId || !qty) continue;
+          const shelf = shelfOf(data, variantId || undefined, sizeId || undefined);
+          const nextQty = shelf.available - qty;
+          if (nextQty < 0) {
+            throw new HttpsError("failed-precondition", "El almacén ya no tiene las piezas exactas que regresaban del retiro; revisa el historial antes de corregir.");
+          }
+          if (shelf.kind === "size") {
+            nextData.variants = nextData.variants.map((v) => v.id !== variantId ? v : {
+              ...v, sizes: v.sizes.map((sx) => sx.id === sizeId ? { ...sx, quantityOnHand: nextQty, updatedAt: at } : sx), updatedAt: at,
+            });
+          } else if (shelf.kind === "variant") {
+            nextData.variants = nextData.variants.map((v) => v.id === variantId ? { ...v, quantityOnHand: nextQty, updatedAt: at } : v);
+          } else {
+            nextData.quantityOnHand = nextQty;
+          }
         }
-        tx.update(snap.ref, patch);
+        tx.update(snap.ref, { ...nextData, updatedAt: at });
       }
-      for (const [entryId, quantity] of consumption) {
-        const entry = entries.find((candidate) => candidate.id === entryId);
-        tx.update(entry.ref, { consumedQty: FieldValue.increment(quantity), updatedAt: at });
+      for (const { entryId, quantity } of reversions) {
+        const snap = entries.get(entryId);
+        tx.update(snap.ref, { consumedQty: FieldValue.increment(-quantity), updatedAt: at });
+        units += quantity;
       }
-      tx.set(opRef, {
-        id: opId,
+      // #672: the correction moves public availability — stamp the point's
+      // shared revision exactly once (#670) and keep the original period's
+      // close revision warm, like every trusted point operation.
+      stampPointRevision(tx, db, pointId);
+      bumpPointCloseRevision(tx, db, storeId, physicalDate);
+      tx.set(corrRef, {
+        id: corrOpId,
         storeId,
         pointId,
-        kind: "retiro",
+        kind: "correccion-retiro",
         intentionId: intentId,
-        lines,
-        intentPayload,
-        entryAllocations: [...consumption.entries()].map(([entryId, quantity]) => ({ entryId, quantity })),
+        operationId,
+        motive,
+        ...(observations !== undefined ? { observations } : {}),
+        intentPayload: corrPayload,
+        reversions,
         units,
         confirmedBy: by,
         confirmedAt: at,
       });
-        return { withdrawn: true, units };
-      });
-    } catch (error) {
-      if (NO_WRITE_CODES.has(error?.code)) {
-        await markPointOperationIntentRefused({ uid: req.auth?.uid, storeId, pointId, kind: "withdraw", intentId });
-      }
-      throw error;
+      return { corrected: true, units };
+    });
+  } catch (error) {
+    // #672: refusals mark the intent like every other point operation, so
+    // a blocked attempt stays visible in the intent history.
+    if (NO_WRITE_CODES.has(error?.code)) {
+      await markPointOperationIntentRefused({ uid: req.auth?.uid, storeId, pointId, kind: "withdrawCorrection", intentId });
     }
+    throw error;
   }
+}
 );
 
 /** Corrects an unconsumed warehouse-to-point receipt without rewriting its
@@ -847,3 +1114,4 @@ export const correctPointStocking = onCall(
   { region: "us-east1", maxInstances: 3, retry: false, memory: "256MiB", timeoutSeconds: 30, minInstances: 0 },
   createCorrectPointStockingHandler(),
 );
+

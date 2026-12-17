@@ -67,6 +67,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 exhibidores: entrega
     });
     operator = await emulatedClientApp(`pex-op-${Date.now()}`);
     outsider = await emulatedClientApp(`pex-out-${Date.now()}`);
+    // #672: the emulator Firestore is shared across suites in one sequential
+    // run — clear it so a previous suite's pt-store evidence cannot answer
+    // this suite's structural-zero assertions (same pattern as close suites).
+    await env.clearFirestore();
     await env.withSecurityRulesDisabled(async (ctx) => {
       const fs = ctx.firestore();
       await setDoc(doc(fs, "users/tx-user"), { role: "member" });

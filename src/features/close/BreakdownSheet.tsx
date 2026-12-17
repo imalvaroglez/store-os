@@ -50,6 +50,8 @@ export type BreakdownFooterStats = {
 };
 
 export type BreakdownListProps = {
+  partial?: boolean;
+  summaryGroups?: readonly {group:string;label:string;count:number;totalCents:number}[];
   rows: BreakdownRow[];
   /** Group by clienta/corte or kind when it adds value; flat otherwise. */
   groupBy?: "none" | "customer" | "kind";
@@ -89,7 +91,7 @@ export type BreakdownListProps = {
  * NEXT TO the figure's original total. Pure presentation: it never recomputes
  * a figure, and an empty/error state is never a $0. */
 export function BreakdownList({
-  rows, groupBy = "none", kindFilter = false,
+  summaryGroups, partial, rows, groupBy = "none", kindFilter = false,
   excluded, rowNoun = "movimiento", rowNounPlural = "movimientos",
   verText = "Ver", verLabel, onVer, groupName, sortGroups, groupCount, footerSummary, shownWord = "mostrados", listLabel, subtitle, hideDate,
 }: BreakdownListProps) {
@@ -146,7 +148,13 @@ export function BreakdownList({
         )}
       </div>
       <div role="region" aria-label={listLabel ?? "Movimientos"} tabIndex={0} className="mt-3 min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <div className={groupBy === "customer" ? "md:columns-2 md:gap-8 [overflow-wrap:anywhere]" : undefined}>
+        {!searching && summaryGroups?.map(group => (
+          <div key={group.group} className="flex justify-between gap-3 py-1 text-sm">
+            <span>{group.label} ({group.count})</span>
+            <span className="tnum">{money(group.totalCents)}</span>
+          </div>
+        ))}
+        <div className="[overflow-wrap:anywhere]">
           {groups.map((group) => (
             <section key={group.key} aria-label={group.name || undefined} className={group.name ? "mb-4 break-inside-avoid" : "mb-3"}>
               {group.name && (
@@ -167,7 +175,7 @@ export function BreakdownList({
                     {/* Signed tabular amount — a $0 row stays visible evidence. */}
                     <span className="tnum text-sm text-ink">{money(row.amountCents)}</span>
                     {row.orderId && (
-                      <Button size="sm" variant="ghost" className="px-2! py-0! min-h-0! text-xs!"
+                      <Button size="sm" variant="ghost" className="px-2! min-h-10 text-sm!"
                         aria-label={verLabel ? verLabel(row) : `Ver pedido ${row.reference}`}
                         onClick={() => (onVer ? onVer(row) : defaultVer(row))}>
                         {verText}
@@ -198,11 +206,11 @@ export function BreakdownList({
           </div>
         )}
         <div className="flex items-baseline justify-between gap-3 text-sm font-semibold">
-          <span>Suma del detalle</span>
-          <span className="tnum text-ink">{money(totalCents)}</span>
+          <span>{partial ? "Suma parcial" : "Suma del detalle"}</span>
+          <span className="tnum text-ink">{partial && !rows.length ? "Pendiente" : money(totalCents)}</span>
         </div>
         <p className="text-xs text-on-surface-soft mt-1">
-          {searching
+          {partial ? "Falta evidencia. El importe del periodo sigue pendiente." : searching
             ? `${filtered.length} de ${rows.length} ${rowNounPlural} ${shownWord} — limpia la búsqueda para ver el total del periodo.`
             : footerSummary
               ? footerSummary(stats)
@@ -237,7 +245,7 @@ export function BreakdownSheet({
   period: string;
 } & BreakdownListProps) {
   return (
-    <Sheet open={open} onClose={onClose} title={title} className="flex flex-col overflow-hidden!" contentClassName="flex min-h-0 flex-col w-full max-w-2xl">
+    <Sheet open={open} onClose={onClose} title={title} className="flex flex-col overflow-hidden! md:max-w-[35rem]!" contentClassName="flex min-h-0 flex-col w-full">
       <BreakdownList subtitle={`${concept} · ${period} · hora Centro de México`} {...list} />
     </Sheet>
   );

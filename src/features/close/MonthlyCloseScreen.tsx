@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Badge, Button, Card, HelpTip, Screen, ScreenHeader, Sheet, TextField } from "../../design-system";
+import { Badge, Button, Card, HelpTip, Screen, FinancialFlow, supportsFinancialFlow, Sheet, TextField } from "../../design-system";
 import { navigate } from "../../lib/router";
 import {
   adoptCostBase,
@@ -17,7 +17,9 @@ import {
   watchCloseEvidence,
   confirmUndatedPaymentDate,
   saveCloseReconciliation,
+  saveStatementImport,
 } from "../../app/firebase/firestoreData";
+import { StatementImportDialog } from "./StatementImportDialog";
 import {
   closeReconciliationDocId,
   reconcileCollections,
@@ -41,7 +43,7 @@ import { SalesBreakdown } from "./SalesBreakdown";
 // #864: the ONE drilldown pattern for every figure of the close.
 import { BreakdownSheet } from "./BreakdownSheet";
 // #869: the compact waterfall of the SAME formula figures.
-import { ResultWaterfall, waterfallSteps } from "./ResultWaterfall";
+
 import { orderFolioLabel } from "../../lib/orders";
 
 const hasSubCentFraction = (text: string): boolean => {
@@ -109,7 +111,7 @@ function FormulaRow({
   onOpen?: () => void;
   openLabel?: string;
 }) {
-  const text = cents === null ? "—" : signed ? signedMoney(cents) : formatMoneyExact(cents / 100);
+  const text = cents === null ? "Pendiente" : signed ? signedMoney(cents) : formatMoneyExact(cents / 100);
   const body = (
     <>
       <span className={strong ? "text-ink" : "text-on-surface-soft"}>{label}</span>
@@ -123,8 +125,8 @@ function FormulaRow({
     <Button
       variant="ghost"
       onClick={onOpen}
-      aria-label={openLabel ?? `Ver de dónde salen estos ${text}`}
-      className={`px-1! py-1! min-h-0! w-full flex justify-between! gap-3 rounded! text-left tracking-normal! ${strong ? "font-semibold! border-t! border-rule!" : "font-normal!"}`}
+      aria-label={openLabel ?? `${label} · ${text}`}
+      className={`px-1! py-1! min-h-10 w-full flex justify-between! gap-3 rounded! text-left tracking-normal! ${strong ? "font-semibold! border-t! border-rule!" : "font-normal!"}`}
     >
       {body}
     </Button>
@@ -355,7 +357,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   const { state, activeStore, stateStatus, draftOwnerId } = useStore();
   const [offset, setOffset] = useState(restoredMonthOffset);
   // #456: which figure's drilldown sheet is open (null = none).
-  const [detail, setDetail] = useState<null | "sales" | "costs" | "expenses" | "margin" | "result" | "collections">(null);
+  const [detail, setDetail] = useState<null | "sales" | "costs" | "expenses" | "margin" | "result" | "collections" | "checks">(null);
   // #457: which review QUEUE is open (null = none).
   const [reviewing, setReviewing] = useState(false);
   const [queue, setQueue] = useState<null | "pedidos" | "cobros" | "costo" | "evidencia" | "cortes">(null);
@@ -482,6 +484,8 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   const [dueDateChangeReason, setDueDateChangeReason] = useState("");
   const [statementRetirementOpen, setStatementRetirementOpen] = useState(false);
   const [statementRetirementReason, setStatementRetirementReason] = useState("");
+  // #654: optional statement import (private temporary area per store).
+  const [statementImportOpen, setStatementImportOpen] = useState(false);
   // Track the request object whose source read completed; this prevents stale
   // reconciliation drafts from crossing store or period changes.
   const [reconLoadedId, setReconLoadedId] = useState<typeof request | null>(null);
@@ -540,6 +544,16 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     });
   };
   const close = computeClose(sources);
+  // #654: existing period records the match engine may propose against —
+  // review-only; the proposal view never applies or classifies anything.
+  const matchCandidates = useMemo(() => close.details.collections
+    .filter((row) => /^\d{4}-\d{2}-\d{2}$/.test(row.date))
+    .map((row) => ({
+      id: row.sourceId ?? row.reference,
+      kind: "cobro" as const,
+      date: row.date,
+      amountCents: Math.abs(row.amountCents),
+    })), [close]);
   const paymentDateConfirmations = resultOf(sources?.paymentDateConfirmations) ?? [];
   const loading = !sources || !financial || sources.bases.status === "rejected" || sources.settlement.status === "rejected"
     || sources.paymentDateConfirmations.status === "rejected";
@@ -1078,41 +1092,78 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     : distributionsUnknown ? "Verificación de repartos no disponible"
     : close.settlement && (close.settlement.advanceCents > 0 || close.settlement.receivablesCents > 0)
       ? "Seguimiento pendiente" : "Periodo al día";
+  // Archived totals never borrow channel attribution or details from a live read.
+  const sealed = sealedCloseResultAvailable && existingClose ? existingClose.totals : null;
+  const flowTotals = sealed ? {
+    salesCents: sealed.salesCents!, costCents: sealed.costCents!,
+    grossMarginCents: sealed.salesCents! - sealed.costCents!,
+    expensesCents: sealed.expensesCents!, operatingResultCents: sealed.operatingResultCents!,
+  } : close;
+  const incomplete = !sealed && (!liveSourcesComplete || !c.complete);
+  const showFlow = !sealedCloseResultUnavailable && !incomplete && supportsFinancialFlow(flowTotals);
+  const salesLabel = close.settlement ? "Ventas de pedidos liquidados y puntos" : "Ventas de productos entregados";
+  const salesPending = loading || !!(paymentsFailed && close.settlement) || !!(sourcesIssue && !paymentsFailed) || sources?.adjustments.status === "rejected"
+    || !!(c.unreadableData.length || c.pendingPointAdjustments.length || c.deliveredWithoutLine.length || c.deliveredWithoutDate.length);
+  const costPending = salesPending || close.costCoverage.partialByMissingCost;
+  const expensesPending = loading || !!(sourcesIssue && !paymentsFailed) || !!(c.unreadableExpenses.length || c.pendingPointAdjustments.length || c.unreadableData.length);
+  const awaitingReview = verified && !reviewing && canPrepareReconciliation && !loading && !paymentsFailed
+    && !reconError && !reconciliationStale && !reconciliation && savedView.media.every(row => row.observedCents == null);
+  const showChecks = isCurrentMonth && !existingClose && !incomplete && verified && !needsAttention && official.impediments.length === 0;
   const heroLabel = sealedCloseResultUnavailable ? "RESULTADO NO DISPONIBLE"
     : existingClose ? "RESULTADO OPERATIVO AUTORIZADO"
+    : incomplete ? "RESULTADO INCOMPLETO"
     : reconciled ? "RESULTADO OPERATIVO CONCILIADO"
-    : displayedResultCents < 0 ? "PÉRDIDA OPERATIVA ESTIMADA" : "GANANCIA OPERATIVA ESTIMADA";
+    : displayedResultCents < 0 ? "PÉRDIDA OPERATIVA ESTIMADA" : "RESULTADO OPERATIVO ESTIMADO";
 
   return (
-    <Screen>
-      <ScreenHeader
-        title="Cierre mensual"
-        subtitle={`${monthName} · ${isCurrentMonth ? `Periodo en curso · Corte al ${formatDate(cdmxToday())} (CDMX)` : existingClose ? (hasCompleteSealedTotals(existingClose) ? "Cerrado · importes de la versión sellada" : "Cierre registrado · versión incompleta") : "Vista preliminar"}`}
-        action={
-          <div className="flex items-center gap-1" aria-label="Cambio de mes">
-            <Button variant="ghost" aria-label="Mes anterior" className="min-w-10" onClick={() => setOffset((v) => v - 1)}>‹</Button>
-            <Button variant="ghost" aria-label="Mes siguiente" className="min-w-10" disabled={offset >= 0} onClick={() => setOffset((v) => Math.min(0, v + 1))}>›</Button>
+    <Screen className="px-3! py-4! md:px-7! md:py-6!">
+      <header className="flex flex-col gap-2 mb-4 md:flex-row md:items-center md:justify-between">
+        <div>
+          <h1 className="serif-display text-[1.7rem] md:text-[2.125rem] leading-tight font-semibold text-ink">Cierre mensual</h1>
+          <div className="flex flex-wrap gap-2 items-center text-sm text-ink-soft">
+            <span>{isCurrentMonth && !existingClose ? `Periodo en curso · Corte al ${formatDate(cdmxToday())} (CDMX)` : existingClose ? (sealed ? "Cerrado · importes de la versión sellada" : "Cierre registrado · versión incompleta") : "Vista preliminar"}</span>
+            {!existingClose && <Badge tone={needsAttention ? "warning" : loading || distributionsUnknown || (!isCurrentMonth && !reconciled) ? "neutral" : "success"}>{preparationLabel}</Badge>}
           </div>
-        }
-        badge={existingClose ? undefined : (
-          <Badge tone={needsAttention ? "warning" : loading || distributionsUnknown || (!isCurrentMonth && !reconciled) ? "neutral" : "success"}>
-            {preparationLabel}
-          </Badge>
-        )}
-      />
-
+        </div>
+        <div className="flex items-center justify-between gap-3 bg-surface rounded-xl shadow-card p-1" aria-label="Cambio de mes">
+          <Button variant="ghost" aria-label="Mes anterior" className="min-w-10 text-xl!" onClick={() => setOffset((v) => v - 1)}>‹</Button>
+          <strong className="first-letter:uppercase">{monthName}</strong>
+          <Button variant="ghost" aria-label="Mes siguiente" className="min-w-10 text-xl!" disabled={offset >= 0} onClick={() => setOffset((v) => Math.min(0, v + 1))}>›</Button>
+        </div>
+      </header>
       <div className="space-y-4">
-        <div className={existingClose ? "grid gap-4" : "grid gap-4 lg:grid-cols-2"}>
-        {/* Protagonist: the period's operative result — never presented as
-            available cash, never authorized from this screen. */}
-        <Card>
-          <p className="text-xs font-semibold tracking-wide text-on-surface-soft">
-            {heroLabel}{" "}
-            {!existingClose && !loading && (!close.coverage.complete || sourcesIssue) && <Badge tone="warning">Estimación incompleta</Badge>}
-          </p>
-          <p className={`serif-display tnum text-4xl leading-tight mt-1 ${resultTone === "success" ? "text-success" : resultTone === "danger" ? "text-danger" : "text-ink"}`}>
-            {(loading && !sealedCloseResultAvailable) || sealedCloseResultUnavailable ? "—" : signedMoney(displayedResultCents)}
-          </p>
+        <Card className="md:px-7 md:py-5">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 mb-2 text-xs font-semibold tracking-wide text-on-surface-soft">
+            <span>{heroLabel}</span>
+            {showFlow && <span>MXN · Porcentajes sobre ventas</span>}
+            {!existingClose && !loading && incomplete && <Badge tone="warning">Estimación incompleta</Badge>}
+          </div>
+          {showFlow ? (
+            <FinancialFlow totals={flowTotals} channels={sealed ? undefined : close.salesByChannel}
+              salesLabel={sealed ? "Ventas selladas" : close.settlement ? "Ventas reconocidas" : salesLabel}
+              onOpen={sealed ? undefined : setDetail} />
+          ) : (
+            <p className={`serif-display tnum text-4xl leading-tight mt-1 ${resultTone === "success" ? "text-success" : resultTone === "danger" ? "text-danger" : "text-ink"}`}>
+              {(loading && !sealed) || sealedCloseResultUnavailable ? "—" : incomplete ? "Sin determinar" : signedMoney(displayedResultCents)}
+            </p>
+          )}
+          {!existingClose && !loading && !showFlow && (
+            <div className="my-2">
+              <FormulaRow label={salesLabel} cents={salesPending ? null : close.salesCents} onOpen={() => setDetail("sales")} />
+              <FormulaRow label="Costo de venta" cents={costPending ? null : -close.costCents} signed onOpen={() => setDetail("costs")} />
+              <FormulaRow label="Margen bruto" cents={costPending ? null : close.grossMarginCents} strong onOpen={() => setDetail("margin")} />
+              <FormulaRow label="Gastos operativos" cents={expensesPending ? null : -close.expensesCents} signed onOpen={() => setDetail("expenses")} />
+              <FormulaRow label="Resultado operativo" cents={incomplete ? null : close.operatingResultCents} strong onOpen={() => setDetail("result")} />
+            </div>
+          )}
+          {!existingClose && !loading && (!paymentsFailed || !close.settlement) && close.salesCents === 0 && !close.details.sales.some(row => row.amountCents !== 0) && (
+            <p className="text-sm text-on-surface-soft">{close.settlement
+              ? "Todavía no hay ventas reconocidas por liquidación total en este periodo."
+              : "Todavía no hay entregas verificadas en este periodo."}</p>
+          )}
+          {!existingClose && !loading && close.posventaAdjustmentCents !== 0 && (
+            <p className="text-sm">Incluye {signedMoney(close.posventaAdjustmentCents)} de devoluciones y ajustes de posventa confirmados este mes.</p>
+          )}
           {/* #865: ONE brief state phrase next to the figure; the policy
               detail lives in contextual help, never repeated as narrative. */}
           <p className="text-sm text-on-surface-soft mt-2">
@@ -1136,12 +1187,6 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           {!existingClose && !loading && (close.settlement || isCurrentMonth) && <p className="mt-1 text-xs text-on-surface-soft">
             {close.settlement ? "Base de cálculo: ventas reconocidas al liquidar totalmente el pedido y cortes de puntos." : isCurrentMonth ? "Vista preliminar del mes en curso." : null}
           </p>}
-          {!existingClose && <div className="mt-4 border-t border-rule pt-3">
-            <div className="flex justify-between gap-3 text-sm"><span>Cobros del periodo</span>
-              <strong className="tnum">{loading || paymentsFailed ? "—" : signedMoney(close.collectionsCents)}</strong>
-            </div>
-            <p className="mt-1 text-xs text-on-surface-soft">El dinero recibido incluye anticipos. La liquidez depende de saldos y obligaciones.</p>
-          </div>}
         </Card>
 
         {/* #633 B1 (devolución 13-dic): source failures and the retry surface
@@ -1154,7 +1199,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           <Card className="bg-terracotta-soft/60! ring-terracotta/20">
             <p className="text-sm font-semibold text-terracotta">No se pudieron cargar los cobros.</p>
             <p className="text-xs text-on-surface-soft">
-              Ventas y gastos no dependen de ellos; los cobros de este mes quedan como no disponibles.
+              {close.settlement ? "No se pudo comprobar la liquidación de los pedidos." : "Las ventas por entrega se muestran por separado."} Los cobros de este mes quedan como no disponibles.
               Revisa tu conexión e inténtalo de nuevo.
             </p>
             <Button onClick={() => setRetry((attempt) => attempt + 1)}>Reintentar fuentes</Button>
@@ -1166,62 +1211,8 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             <p className="text-xs text-on-surface-soft">Vuelve a entrar antes de confirmar el cierre de este periodo.</p>
           </Card>
         )}
-        {!existingClose && <>
-        {/* The 5-row formula — aligned, tabular, subtotals as separators. */}
-        {!loading && !paymentsFailed && close.salesCents === 0 && close.expensesCents === 0 && close.collectionsCents === 0 ? (
-          <Card>
-            <p className="text-sm text-on-surface-soft">{close.settlement
-              ? "Todavía no hay ventas reconocidas por liquidación total en este periodo."
-              : "Todavía no hay entregas verificadas en este periodo."}</p>
-          </Card>
-        ) : (
-          <Card>
-            <h3 className="text-sm font-semibold text-ink">¿Cómo llegamos a este resultado?</h3>
-            {/* #869: ONE compact visualization of the figures below — same
-                snapshot, same values; it complements, never replaces, the
-                traceable rows and drilldowns. */}
-            <div className="mt-2">
-              <ResultWaterfall
-                loading={loading} showAmounts={false}
-                steps={waterfallSteps({
-                  salesCents: close.salesCents,
-                  costCents: close.costCents,
-                  grossMarginCents: close.grossMarginCents,
-                  expensesCents: close.expensesCents,
-                  operatingResultCents: close.operatingResultCents,
-                })}
-              />
-            </div>
-            {!loading && close.salesCents === 0 && (
-              <p className="text-xs text-on-surface-soft mt-1">{close.settlement
-                ? "Todavía no hay ventas reconocidas por liquidación total en este periodo."
-                : "Todavía no hay entregas verificadas en este periodo."}</p>
-            )}
-            <div className="mt-2">
-              <FormulaRow label={close.settlement ? "Ventas de pedidos liquidados y puntos" : "Ventas de productos entregados"} cents={loading ? null : close.salesCents} onOpen={() => setDetail("sales")} />
-              {close.salesByChannel.map((channel) =>
-                channel.channel === "puntos_fisicos" && channel.totalCents > 0 ? (
-                  <FormulaRow key={channel.channel} label={`· ${channel.label}`} cents={loading ? null : channel.totalCents} onOpen={() => setDetail("sales")} />
-                ) : null
-              )}
-              {/* #455 r3 (UX): net sales vs the operadora's notebook — the
-                  returns line is VISIBLE, not hidden inside the drilldown. */}
-              {!loading && close.posventaAdjustmentCents !== 0 && (
-                <p className="text-xs text-on-surface-soft -mt-0.5">
-                  Incluye {signedMoney(close.posventaAdjustmentCents)} de devoluciones y ajustes de posventa confirmados
-                  este mes.
-                </p>
-              )}
-              <FormulaRow label="Costo de los productos vendidos" cents={loading ? null : -close.costCents} signed onOpen={() => setDetail("costs")} />
-              <FormulaRow label="Ganancia antes de gastos" cents={loading ? null : close.grossMarginCents} strong onOpen={() => setDetail("margin")} />
-              <FormulaRow label="Gastos operativos del mes" cents={loading ? null : -close.expensesCents} signed onOpen={() => setDetail("expenses")} />
-              <FormulaRow label="Resultado operativo" cents={loading ? null : close.operatingResultCents} strong onOpen={() => setDetail("result")} />
-            </div>
-          </Card>
-        )}
-
-        </>}
-        </div>
+        <div className={!existingClose && !reviewing && canPrepareReconciliation ? "grid gap-4 items-start lg:grid-cols-2" : "grid gap-4"}>
+        <div className="space-y-4">
         {/* #458: Revisión antes de cerrar — the formal act, owner-only. */}
         {official.state === "cerrado" && existingClose && !hasCompleteSealedTotals(existingClose) ? (
           <Card>
@@ -1254,7 +1245,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
               </div>
             )}
             {/* The SEALED amounts govern — the live preview never overwrites them. */}
-            <div className="mt-2 space-y-1">
+            {!showFlow && <div className="mt-2 space-y-1">
               <div className="flex items-baseline justify-between text-sm">
                 <span className="text-on-surface-soft">Ventas selladas</span>
                 <span className="tnum">{formatMoneyExact(existingClose.totals.salesCents! / 100)}</span>
@@ -1275,7 +1266,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                 <span className="text-ink">Resultado sellado</span>
                 <span className="tnum">{formatMoneyExact(existingClose.totals.operatingResultCents! / 100)}</span>
               </div>
-            </div>
+            </div>}
             <div className="mt-3 flex items-baseline justify-between gap-2 text-sm">
               <span className="text-on-surface-soft">Cobros sellados</span>
               <span className="tnum">{signedMoney(existingClose.totals.collectionsCents!)}</span>
@@ -1302,7 +1293,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         ) : (
           <Card>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-ink">{isCurrentMonth ? "Preparación para cierre" : "Revisión antes de cerrar"}</h3>
+              <h3 className="serif-display text-2xl font-semibold text-ink">{isCurrentMonth ? "Preparación para cierre" : "Revisión antes de cerrar"}</h3>
             </div>
             {loading ? (
               <p role="status" className="text-xs text-on-surface-soft mt-1">La información financiera todavía no está disponible. No se confirma preparación ni se habilita el cierre.</p>
@@ -1324,11 +1315,8 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                 ))}
               </div>
             ) : isCurrentMonth ? (
-              <p className="text-xs text-on-surface-soft mt-1">
-                {close.settlement && (close.settlement.advanceCents > 0 || close.settlement.receivablesCents > 0)
-                  ? "Anticipos y saldos pendientes son seguimiento normal. Si el mes terminara hoy, las validaciones actuales no muestran impedimentos financieros."
-                  : "Si el mes terminara hoy, las validaciones actuales no muestran impedimentos financieros."}
-                {" "}El cierre oficial sólo se habilita al concluir el periodo.
+              <p className="text-sm text-on-surface-soft mt-2">
+                El mes sigue abierto. El cierre oficial sólo se habilita al concluir el periodo.
               </p>
             ) : isOwner && official.canClose ? (
               <div className="mt-2">
@@ -1342,90 +1330,82 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                 Periodo verificado. Solo la dueña de la tienda puede confirmar este cierre.
               </p>
             )}
+            {close.settlement && !loading && (
+              <div className="mt-3">
+                <FormulaRow label="Anticipos en pedidos por liquidar" cents={close.settlement.advanceCents} />
+                <FormulaRow label="Cuentas por cobrar acreditadas" cents={close.settlement.receivablesCents} />
+                {close.settlement.refundExposureCents > 0 && (
+                  <FormulaRow label="Cobros de cancelaciones por conciliar" cents={close.settlement.refundExposureCents} />
+                )}
+                {close.settlement.equipmentCents > 0 && (
+                  <FormulaRow label="Equipo incluido en gastos" cents={close.settlement.equipmentCents} />
+                )}
+                {close.settlement.packagingPurchasesCents > 0 && (
+                  <FormulaRow label="Compras de empaque incluidas en gastos" cents={close.settlement.packagingPurchasesCents} />
+                )}
+                {close.settlement.pendingExpensesCents > 0 && (
+                  <FormulaRow label="Gastos pendientes de acreditar" cents={close.settlement.pendingExpensesCents} />
+                )}
+              </div>
+            )}
+
+            {close.settlement?.reconciliationNotes?.map((item) => (
+              <p key={item.reference} className="text-sm text-on-surface-soft">{item.reason}</p>
+            ))}
+
+            {showChecks && <Button className="mt-3" variant="secondary" onClick={() => setDetail("checks")}>Ver validaciones</Button>}
             {/* #594: a refusal reads where the operator is looking — inside the
                 confirmation while it stays open, on the card once it closed. */}
             {closeError && !confirmClose && <p role="alert" className="text-xs text-danger mt-2">{closeError}</p>}
           </Card>
         )}
 
+        </div>
         {!existingClose && <>
-        {close.settlement && !loading && (
-          <Card>
-            <FormulaRow label="Anticipos en pedidos por liquidar" cents={close.settlement.advanceCents} />
-            <FormulaRow label="Cuentas por cobrar acreditadas" cents={close.settlement.receivablesCents} />
-            {close.settlement.refundExposureCents > 0 && (
-              <FormulaRow label="Cobros de cancelaciones por conciliar" cents={close.settlement.refundExposureCents} />
-            )}
-            {close.settlement.equipmentCents > 0 && (
-              <FormulaRow label="Equipo incluido en gastos" cents={close.settlement.equipmentCents} />
-            )}
-            {close.settlement.packagingPurchasesCents > 0 && (
-              <FormulaRow label="Compras de empaque incluidas en gastos" cents={close.settlement.packagingPurchasesCents} />
-            )}
-            {close.settlement.pendingExpensesCents > 0 && (
-              <FormulaRow label="Gastos pendientes de acreditar" cents={close.settlement.pendingExpensesCents} />
-            )}
-          </Card>
-        )}
-
-        {close.settlement?.reconciliationNotes?.map((item) => (
-          <p key={item.reference} className="text-sm text-on-surface-soft">{item.reason}</p>
-        ))}
-
         {/* Collections: a DIFFERENT flow — money received in the period, never
             an extra profit line inside the formula. */}
-        <Card>
-          <div className="flex items-baseline justify-between gap-3">
-            <Button variant="ghost" disabled={loading || paymentsFailed} onClick={() => setDetail("collections")} className="px-0! py-0! min-h-0! text-left text-sm! font-semibold! text-ink hover:underline!">
-              Dinero recibido durante {MONTH_NAMES[month.month - 1]}
-            </Button>
-            <span className="text-xs rounded-full border border-edge px-2 py-0.5 text-on-surface-soft">Por fecha de cobro</span>
-          </div>
-          <p className={`serif-display tnum text-2xl mt-1 ${paymentsFailed ? "text-on-surface-soft" : "text-ink"}`}>
-            {loading ? "—" : paymentsFailed ? "no disponibles" : formatMoneyExact(close.collectionsCents / 100)}
-          </p>
+        <section aria-label="Cobros y conciliación" className="rounded-card shadow-card ring-1 ring-edge bg-surface [&>div]:shadow-none [&>div]:ring-0 [&>div:last-child]:pt-0">
+        <Card className="pb-1!">
+          <Button variant="ghost" full disabled={loading || paymentsFailed} onClick={() => setDetail("collections")}
+            className="flex flex-wrap items-center justify-between gap-2 px-0! py-0! text-left text-base! text-ink!">
+            <span>Cobros del mes</span>
+            <strong className="serif-display tnum text-xl md:text-2xl">
+              {loading ? "—" : paymentsFailed ? "no disponibles" : formatMoneyExact(close.collectionsCents / 100)}<span aria-hidden="true"> ›</span>
+            </strong>
+          </Button>
           <p className="text-sm text-on-surface-soft mt-2">
-            Incluye anticipos y pagos de otros meses: no representa una ganancia adicional.{" "}
+            <span>Por fecha de cobro</span>, incluidos los anticipos. No se suman a la ganancia.{" "}
             <HelpTip label="Ayuda: cobros del periodo">
-              Incluye pagos registrados en {MONTH_NAMES[month.month - 1]}, aunque correspondan a ventas de otros meses o anticipos.
+              Incluye pagos registrados en {MONTH_NAMES[month.month - 1]}, aunque correspondan a ventas de otros meses o anticipos. La diferencia con ventas no es una ganancia ni un faltante.{" "}
               {close.settlement
                 ? "La venta se reconoce al liquidar totalmente el pedido; el cobro se registra en su fecha real."
                 : "La venta se reconoce según la política de reconocimiento vigente; el cobro se registra en su fecha real."}
             </HelpTip>
           </p>
-          {/* #456: groups reconcile the origin of the money; the sales≠collections
-              gap is a DATES difference, never an invented profit or loss. */}
-          {!loading && !paymentsFailed && close.collectionGroups.length > 0 && (
-            <div className="mt-3">
-              {close.collectionGroups.map((group) => (
-                <div key={group.group} className="flex items-baseline justify-between gap-3 text-sm border-b border-rule/60 py-1">
-                  <span className="text-on-surface-soft">
-                    {group.label} <span className="text-xs">({group.count})</span>
-                  </span>
-                  <span className="tnum">{formatMoneyExact(group.totalCents / 100)}</span>
-                </div>
-              ))}
-              <p className="text-xs text-on-surface-soft mt-2">
-                Ventas y cobros se agrupan por sus fechas efectivas: la diferencia entre ambas cifras no es una ganancia ni un faltante.
-              </p>
-            </div>
-          )}
         </Card>
-
         {/* #631: guided collections reconciliation — registered vs observed per
             medium. A difference STAYS a difference; personal card charges and
             prior-distribution transfers annotate without inventing moves. */}
         <Card>
-            <h3 className="text-sm font-semibold text-ink">Conciliación de cobros</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-ink">Conciliación de cobros</h3>
+              {canPrepareReconciliation && (
+                <Button size="sm" variant="secondary" disabled={savingRecon} onClick={() => setStatementImportOpen(true)}>
+                  Importar estado de cuenta
+                </Button>
+              )}
+            </div>
             {!reviewing && canPrepareReconciliation && <div className="mt-2 divide-y divide-rule text-xs">
               {savedView.media.map((row) => (
-                <div key={row.medium} className="grid grid-cols-2 gap-2 py-2 sm:grid-cols-4">
+                <div key={row.medium} className="grid grid-cols-2 gap-2 py-2 text-sm">
                   <strong>{row.label}</strong>
-                  <span className="text-right tnum">Registrado {loading || paymentsFailed ? "—" : signedMoney(row.registeredCents)}</span>
-                  <span className="sm:text-right tnum">Observado {reconError || loading || row.observedCents == null ? "—" : signedMoney(row.observedCents)}</span>
+                  <span className="text-right tnum"><span className={awaitingReview ? "sr-only" : undefined}>Registrado </span>{loading || paymentsFailed ? "—" : signedMoney(row.registeredCents)}</span>
+                  {!awaitingReview && <>
+                  <span className="tnum">Observado {reconError || loading || row.observedCents == null ? "—" : signedMoney(row.observedCents)}</span>
                   <span className="text-right tnum">{loading || paymentsFailed || reconError ? "Por verificar" : row.observedCents == null ? "Sin cotejar" :
                     !verified ? "Por verificar" : row.status === "cuadra" ? "Cuadra" : "Diferencia " + signedMoney(row.differenceCents ?? 0) +
                       (row.attributedCents ? " · reparto previo " + signedMoney(row.attributedCents) : "")}</span>
+                  </>}
                 </div>
               ))}
             </div>}
@@ -1434,7 +1414,8 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
               <p role="alert" className="text-sm text-danger">No se pudo verificar el cotejo. Revisa las fuentes antes de confirmar importes.</p>
             )}
             {reconciliationStale && !reviewing && <p className="text-sm text-warning">Invalidada · los cobros cambiaron después de cotejarse. Revisa los importes registrados.</p>}
-            {canPrepareReconciliation && <Button size="sm" variant="secondary" onClick={() => setReviewing(!reviewing)}>{reviewing ? "Ocultar captura" : "Revisar conciliación"}</Button>}
+            {canPrepareReconciliation && <Button full className="mt-3" size="sm" variant={reviewing ? "secondary" : "primary"} onClick={() => setReviewing(!reviewing)}>{reviewing ? "Ocultar captura" : "Revisar conciliación"}</Button>}
+            {awaitingReview && <p className="text-center text-sm text-ink-soft mt-2">Sin cotejar</p>}
             {(reviewing || !canPrepareReconciliation) && <section aria-label="Detalle de conciliación" className="mt-3 border-t border-rule pt-3">
             <p className="text-xs text-on-surface-soft mt-0.5">
               Contrasta lo registrado con lo observado, por medio.{" "}
@@ -1599,7 +1580,11 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             )}
             </section>}
           </Card>
+        </section>
 
+        </>}
+        </div>
+        {!existingClose && <>
         <Dialog
           open={dueDateRemovalOpen}
           title="Quitar fecha límite confirmada"
@@ -1621,6 +1606,16 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           <p className="text-sm text-on-surface">La fecha se quitará al guardar la conciliación. La obligación y el importe reservado no cambian.</p>
           <TextField label="Motivo del retiro" value={dueDateRemovalReason} onChange={(event) => setDueDateRemovalReason(event.target.value)} />
         </Dialog>
+
+        <StatementImportDialog
+          open={statementImportOpen}
+          period={periodKey}
+          storeId={activeStoreId ?? ""}
+          uidValue={draftOwnerId ?? ""}
+          onClose={() => setStatementImportOpen(false)}
+          onConfirmed={async (confirmedDoc) => { await saveStatementImport(confirmedDoc); }}
+          candidates={matchCandidates}
+        />
 
         <Dialog
           open={statementRetirementOpen}
@@ -1680,7 +1675,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         {/* Grouped pendings: one row per cause. No empty warning container. */}
         {!existingClose && pendings.length > 0 ? (
           <Card>
-            <h3 className="text-sm font-semibold text-ink">{isCurrentMonth ? "Preparación del periodo" : "Información que requiere revisión"}</h3>
+            <h3 className="serif-display text-2xl font-semibold text-ink">{isCurrentMonth ? "Preparación del periodo" : "Información que requiere revisión"}</h3>
             <div className="mt-2 space-y-2">
               {pendings.map((pending) => (
                 <div key={pending.label} className="flex flex-wrap items-baseline justify-between gap-2">
@@ -1701,7 +1696,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             </div>
           </Card>
         ) : (
-          !existingClose && !loading && storeOrders.length > 0 && (
+          !existingClose && liveSourcesComplete && !needsAttention && !showChecks && storeOrders.length > 0 && (
             <p className="text-sm text-on-surface-soft px-1">Sin pendientes detectados para este periodo.</p>
           )
         )}
@@ -1795,40 +1790,53 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
 
       </div>
 
+      <Sheet open={showChecks && detail === "checks"} title="Validaciones del periodo" onClose={() => setDetail(null)}
+        className="md:max-w-[35rem]!">
+        <p className="text-sm text-on-surface-soft">{monthName} · {preparationLabel}</p>
+        <p className="my-3">Si el mes terminara hoy, las validaciones actuales no muestran impedimentos financieros.</p>
+        {close.settlement && (close.settlement.advanceCents > 0 || close.settlement.receivablesCents > 0) && (
+          <p className="mb-3">Anticipos y saldos pendientes son seguimiento normal.</p>
+        )}
+        {pendings.length === 0 && <p>Sin pendientes detectados para este periodo.</p>}
+        <p>El cierre oficial sólo se habilita al concluir el periodo. Cerrar no autoriza reparto.</p>
+        <Button full variant="secondary" className="mt-4" onClick={() => setDetail(null)}>Volver al cierre</Button>
+      </Sheet>
+
       {/* #456 drilldowns — the same-task detail for every figure. */}
       <Sheet
-        className="flex flex-col overflow-hidden!" contentClassName="flex min-h-0 flex-col w-full max-w-2xl"
+        className="flex flex-col overflow-hidden! md:max-w-[35rem]!" contentClassName="flex min-h-0 flex-col w-full"
         open={detail === "sales"} onClose={() => setDetail(null)}
-        title={`¿De dónde salen estas ${formatMoneyExact(close.salesCents / 100)}?`}
+        title={salesPending ? "Ventas · Incompleto" : "Ventas"}
       >
         <SalesBreakdown
+          partial={salesPending}
           rows={close.details.sales}
           subtitle={`${close.settlement ? "Ventas de pedidos liquidados y puntos" : "Ventas de productos entregados"} · ${monthName} · hora Centro de México`}
         />
       </Sheet>
       <BreakdownSheet
-        open={detail === "costs"} onClose={() => setDetail(null)}
-        title={`¿De dónde salen estos ${signedMoney(-close.costCents)}?`}
+        open={detail === "costs"} partial={costPending} onClose={() => setDetail(null)}
+        title={costPending ? "Costo de venta · Incompleto" : "Costo de venta"}
         concept="Costo de los productos vendidos" period={monthName}
         rows={close.details.costs} groupBy="customer" rowNoun="costo" rowNounPlural="costos"
         verText="Ver pedido"
       />
       <BreakdownSheet
-        open={detail === "margin"} onClose={() => setDetail(null)}
-        title={`¿De dónde salen estas ${formatMoneyExact(close.grossMarginCents / 100)}?`}
+        open={detail === "margin"} partial={costPending} onClose={() => setDetail(null)}
+        title={costPending ? "Margen bruto · Incompleto" : "Margen bruto"}
         concept="Ganancia antes de gastos (ventas − costo)" period={monthName}
         rows={[...close.details.sales, ...close.details.costs]} kindFilter groupBy="kind"
         rowNoun="movimiento" rowNounPlural="movimientos"
       />
       <BreakdownSheet
-        open={detail === "expenses"} onClose={() => setDetail(null)}
-        title={`¿De dónde salen estos ${signedMoney(-close.expensesCents)}?`}
+        open={detail === "expenses"} partial={expensesPending} onClose={() => setDetail(null)}
+        title={expensesPending ? "Gastos operativos · Incompleto" : "Gastos operativos"}
         concept="Gastos operativos del mes" period={monthName}
         rows={close.details.expenses} rowNoun="gasto" rowNounPlural="gastos"
       />
       <BreakdownSheet
-        open={detail === "result"} onClose={() => setDetail(null)}
-        title={`¿De dónde salen estas ${formatMoneyExact(close.operatingResultCents / 100)}?`}
+        open={detail === "result"} partial={incomplete} onClose={() => setDetail(null)}
+        title={incomplete ? "Resultado operativo · Incompleto" : "Resultado operativo"}
         concept="Resultado operativo (ventas − costo − gastos)" period={monthName}
         rows={[...close.details.sales, ...close.details.costs, ...close.details.expenses]} kindFilter groupBy="kind"
         rowNoun="movimiento" rowNounPlural="movimientos"
@@ -1887,9 +1895,10 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
 
       <BreakdownSheet
         open={detail === "collections" && !loading && !paymentsFailed} onClose={() => setDetail(null)}
-        title={paymentsFailed ? "Cobros no disponibles" : `¿De dónde salen estos ${formatMoneyExact(close.collectionsCents / 100)}?`}
+        title="Cobros"
         concept="Dinero recibido durante el mes" period={monthName}
         rows={close.details.collections} rowNoun="cobro" rowNounPlural="cobros"
+        summaryGroups={close.collectionGroups}
         excluded={close.details.excludedCollections}
       />
     </Screen>

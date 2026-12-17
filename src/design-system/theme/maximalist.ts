@@ -9,6 +9,9 @@ export const maximalist: Theme = {
   name: "Maximalista",
   blurb: "Fuerte, ruidoso, sin miedo.",
   vars: {
+    "--flow-margin": "var(--forest)",
+    "--flow-cost": "var(--terracotta)",
+    "--flow-expense": "var(--rose)",
     "--color-scheme": "light",
     "--paper": "#fef200",
     "--paper-2": "#fff59a",

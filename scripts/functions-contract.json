@@ -53,6 +53,7 @@
     "stockPointFromWarehouse",
     "withdrawFromPoint",
     "correctPointStocking",
+    "correctWithdrawFromPoint",
     "registerPointCut",
     "registerPointCutPayment",
     "annulPointCut",
