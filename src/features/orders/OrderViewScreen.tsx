@@ -34,7 +34,8 @@ export function OrderViewScreen({ orderId }: { orderId: string }) {
   function editOrder() {
     // The editor's back returns to THIS consultation, not the orders list.
     setReturnOrigin(orderId, returnPath ?? `/pedidos/${orderId}/ver`);
-    navigate(`/pedidos/${orderId}`, line ? { closeLineId: line.lineId } : {});
+    if (line) navigate(`/pedidos/${orderId}`, { closeLineId: line.lineId });
+    else navigate(`/pedidos/${orderId}`);
   }
 
   return (
