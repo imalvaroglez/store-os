@@ -25,19 +25,19 @@ export type MonthlyCloseCoverage = {
   /** Entregados legados sin evidencia de fecha: NO entran a las ventas. */
   deliveredWithoutDate: Array<{ orderId: string; reference: string }>;
   /** Líneas vendidas sin costo conocido: la venta cuenta, el costo no se inventa. */
-  linesWithoutCost: Array<{ orderId: string; reference: string; productName: string; quantity: number }>;
+  linesWithoutCost: Array<{ unclassified?: boolean; lineId?: string; orderId: string; reference: string; productName: string; quantity: number }>;
   /** Cobros sin fecha verificable («Fecha por confirmar»), fuera del total. */
   unconfirmedCollections: Array<{ orderId: string; reference: string; paymentId: string; amountCents: number; convertedOrder?: boolean }>;
   /** #129 r2: delivered pieces whose line left the order (evidence kept) and
    *  data too corrupt to interpret — BOTH visible, never silent. */
   deliveredWithoutLine: Array<{ orderId: string; reference: string; quantity: number }>;
-  unreadableData: Array<{ orderId: string; reference: string; reason: string }>;
+  unreadableData: Array<{ unresolvedLegacyCents?: number; orderId: string; reference: string; reason: string }>;
   /** Expenses with an invalid stored date stay outside the period and block
    *  authorization until their source record can be reviewed. */
   unreadableExpenses: Array<{ expenseId: string; reason: string }>;
   /** #524: cortes whose sold (or written-off) pieces carry no known cost —
    * the sale counts, the cost/loss stays pending, never invented. */
-  pointCortesWithoutCost: Array<{ corteId: string; pointName?: string; pendingUnits: number }>;
+  pointCortesWithoutCost: Array<{ corteId: string; pointId?: string; pointName?: string; pendingUnits: number }>;
   /** Closed-period cut corrections awaiting one explicit booking in an open month. */
   pendingPointAdjustments: Array<{ correctionId: string; sourcePeriod: string; pointId: string }>;
   /** #630: lines that adopted the catalog cost as a TRANSITION base — the
@@ -216,7 +216,7 @@ export type CloseInputs = {
   /** #655: supplier purchases — ONLY to surface tickets still lacking a
    * payment method (pending state, informational). Never a price or cost
    * source for the close itself. */
-  purchases?: Array<{ id?: string; storeId: string; date: string; name?: string; tickets?: Array<{ id: string; supplierName?: string; folio?: string; totalConfirmed: number; paymentMethod?: PurchasePaymentMethod }>; ticketPaymentMethods?: Record<string, PurchasePaymentMethod> }>;
+  purchases?: Array<{ id?: string; storeId: string; date: string; name?: string; paymentMethod?: PurchasePaymentMethod; tickets?: Array<{ id: string; supplierName?: string; folio?: string; totalConfirmed: number; paymentMethod?: PurchasePaymentMethod }>; ticketPaymentMethods?: Record<string, PurchasePaymentMethod> }>;
 };
 
 /** What #630 needs from a product to adopt a transition cost base. */
@@ -422,7 +422,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       settlement.receivablesCents += orderRecognition.receivableCents;
       settlement.refundExposureCents += orderRecognition.refundExposureCents;
       if (orderRecognition.unverified) {
-        coverage.unreadableData.push({ orderId: order.id, reference: orderReference(order), reason: "Liquidación histórica pendiente de acreditar" });
+        coverage.unreadableData.push({ orderId: order.id, reference: orderReference(order), reason: "Liquidación histórica pendiente de acreditar", ...(orderRecognition.unresolvedLegacyCents > 0 ? { unresolvedLegacyCents: orderRecognition.unresolvedLegacyCents } : {}) });
       }
       if (orderRecognition.recognizedAt && orderRecognition.grossCents > 0) {
         const date = orderRecognition.recognizedAt;
@@ -450,7 +450,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
             : transitionCostBaseOf(inputs.products, inputs.adoptedCostBases, storeId, item.productId, item.variantId);
           const unitCost = frozenCost ?? inherited;
           if (unitCost === undefined) {
-            coverage.linesWithoutCost.push({ orderId: order.id, reference, productName, quantity });
+            coverage.linesWithoutCost.push({ ...(!item.productId ? {unclassified: true} : {}), ...(item.lineId ? {lineId: item.lineId} : {}), orderId: order.id, reference, productName, quantity });
             continue;
           }
           if (frozenCost === undefined) {
@@ -569,7 +569,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
                 evidence: "inherited",
               });
             } else {
-              coverage.linesWithoutCost.push({ orderId: order.id, reference: orderReference(order), productName: item.productName, quantity: line.quantity });
+              coverage.linesWithoutCost.push({ ...(!item.productId ? {unclassified: true} : {}), ...(item.lineId ? {lineId: item.lineId} : {}), orderId: order.id, reference: orderReference(order), productName: item.productName, quantity: line.quantity });
             }
           }
         }
@@ -804,7 +804,10 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
   // method, but its classification (card debt / own money / third party)
   // stays pending until the operator classifies the ticket.
   for (const purchase of inputs.purchases ?? []) {
-    if (purchase.storeId !== storeId) continue;
+    if (purchase.storeId !== storeId || !isDateOnlyString(purchase.date) || purchase.date.slice(0, 7) !== monthKey) continue;
+    // #558: only individual evidence supersedes the historical whole purchase.
+    if (purchase.paymentMethod !== undefined && !purchase.tickets?.some(ticket =>
+      (purchase.ticketPaymentMethods?.[ticket.id] ?? ticket.paymentMethod) !== undefined)) continue;
     for (const ticket of purchase.tickets ?? []) {
       const effective = purchase.ticketPaymentMethods?.[ticket.id] ?? ticket.paymentMethod;
       if (effective !== undefined) continue;
@@ -891,7 +894,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
           evidence: "verified",
         });
       } else {
-        coverage.pointCortesWithoutCost.push({ corteId: op.id, pointName, pendingUnits: totals.pendingCostUnits });
+        coverage.pointCortesWithoutCost.push({ corteId: op.id, pointId: op.pointId, pointName, pendingUnits: totals.pendingCostUnits });
       }
       expensesCents += totals.commissionCents;
       details.expenses.push({
@@ -913,7 +916,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
           evidence: "verified",
         });
       } else if (totals.writeOffPendingUnits > 0) {
-        coverage.pointCortesWithoutCost.push({ corteId: op.id, pointName, pendingUnits: totals.writeOffPendingUnits });
+        coverage.pointCortesWithoutCost.push({ corteId: op.id, pointId: op.pointId, pointName, pendingUnits: totals.writeOffPendingUnits });
       }
     }
     if (op.kind === "cobro" && op.date && cdmxMonthKey(op.date) === monthKey && typeof op.amountCents === "number") {

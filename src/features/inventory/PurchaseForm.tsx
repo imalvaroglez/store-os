@@ -155,7 +155,11 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
       lines: purchase.lines.map((line) => ({ ...line, lineId: line.lineId ?? uid("pl"), ...(editable ? { ticketId: line.ticketId ?? tickets[0].id } : {}) })),
     };
   });
-  const [activeTicketId, setActiveTicketId] = useState(() => draft.tickets?.[0]?.id ?? legacyPurchaseTicket(draft).id);
+  const [activeTicketId, setActiveTicketId] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    const requested = params.get("abrir") === draft.id ? params.get("ticket") : null;
+    return draft.tickets?.find(ticket => ticket.id === requested)?.id ?? draft.tickets?.[0]?.id ?? legacyPurchaseTicket(draft).id;
+  });
   const [creatingSupplier, setCreatingSupplier] = useState(false);
   const [supplierDraft, setSupplierDraft] = useState<Supplier | null>(null);
   const [productLineIdx, setProductLineIdx] = useState<number | null>(null);

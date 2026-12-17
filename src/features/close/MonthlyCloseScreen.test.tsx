@@ -241,9 +241,9 @@ describe("MonthlyCloseScreen (vista previa, solo lectura)", () => {
     await waitFor(() => expect(screen.getByText("Preparación del periodo")).toBeTruthy());
     // Agrupados por causa con conteo — no feeds de identificadores.
     expect(screen.getByText(/1 pedido entregado sin fecha verificable/)).toBeTruthy();
-    expect(screen.getByText(/No podemos determinar a qué mes pertenecen/)).toBeTruthy();
+    expect(screen.queryByText("Preparación para cierre")).toBeNull();
     expect(screen.getByText(/producto vendido sin costo conocido/)).toBeTruthy();
-    expect(screen.getByText(/Puede afectar la utilidad/)).toBeTruthy();
+    expect(screen.getByText("Falta acreditar costos")).toBeTruthy();
     expect(screen.queryByText("En revisión")).toBeNull();
     // #457: cada causa abre su COLA en la misma tarea (botón «Revisar»).
     const revisarPedidos = screen.getByRole("button", { name: "Revisar pedidos" });
@@ -289,7 +289,7 @@ describe("#129 r2 — devoluciones de revisión", () => {
     await waitFor(() => expect(screen.getByText("Ventas de productos entregados")).toBeTruthy());
     // La vista sigue viva; la causa dañada queda agrupada y contada.
     expect(screen.getByText(/1 pedido con datos no interpretables/)).toBeTruthy();
-    expect(screen.getByText(/impide leer este pedido/)).toBeTruthy();
+    expect(screen.getByRole("button", {name:"Revisar evidencia"})).toBeTruthy();
   });
 
   it("suministro consumido con fecha no interpretable deja el cierre vivo y visible", async () => {
@@ -307,10 +307,11 @@ describe("#129 r2 — devoluciones de revisión", () => {
 
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
 
-    await waitFor(() => expect(screen.getByText("Ventas de productos entregados")).toBeTruthy());
-    expect(screen.getByText(/1 gasto con fecha no interpretable/)).toBeTruthy();
-    expect(screen.getByText(/Quedaron fuera del cálculo; revisa Gastos antes de cerrar/)).toBeTruthy();
-    expect(screen.getByText("Abrir Gastos")).toBeTruthy();
+    await screen.findByText(/1 gasto con fecha no interpretable/);
+    expect(screen.getByRole("button", {name:/Ventas de productos entregados/})).toBeTruthy();
+    fireEvent.click(screen.getByText("Ver gastos"));
+    expect(screen.getByRole("dialog")).toHaveTextContent("#SUP_CO");
+    expect(screen.getByRole("dialog")).toHaveTextContent("$341.00");
     expect(screen.queryByText("En revisión")).toBeNull();
   });
 
@@ -326,7 +327,8 @@ describe("#129 r2 — devoluciones de revisión", () => {
     await waitFor(() => expect(screen.getByText("Preparación del periodo")).toBeTruthy());
     // La pieza queda a la vista como fila agrupada con su conteo.
     expect(screen.getByText(/1 pieza entregada que ya no está en el pedido/)).toBeTruthy();
-    expect(screen.getByText(/La evidencia de entrega se conserva/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", {name:"Revisar evidencia"}));
+    expect(screen.getByText(/la evidencia de entrega se conserva/i)).toBeTruthy();
   });
 });
 
@@ -381,7 +383,7 @@ describe("#455 estados del contrato", () => {
     const heroCard = unavailable.parentElement?.parentElement;
     expect(heroCard?.querySelector("p.tnum")?.textContent).toBe("—");
     expect(heroCard?.querySelector(".text-success, .text-danger")).toBeNull();
-    expect(screen.getByText("Estimación incompleta")).toBeTruthy();
+    expect(screen.queryByText("Estimación incompleta")).toBeNull();
     expect(screen.getByText("No se mostró el resultado porque no se pudo verificar la versión sellada.")).toBeTruthy();
   });
 
@@ -479,20 +481,20 @@ describe("#456 — drilldowns trazables", () => {
       items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 500, subtotal: 500 }],
     }];
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
-    const hero = await screen.findByText("RESULTADO INCOMPLETO");
+    const hero = await screen.findByText("AVANCE DEL MES");
     const heroCard = hero.parentElement!.parentElement!;
     const amount = heroCard.querySelector(".serif-display")!;
     expect(amount.className).not.toContain("text-success");
     expect(amount.className).toContain("text-ink");
   });
 
-  it("costo faltante: el héroe se etiqueta «Estimación incompleta»", async () => {
+  it("costo faltante: el héroe se etiqueta «Falta acreditar costos»", async () => {
     mocks.state.orders = [{
       ...contractOrder,
       items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 500, subtotal: 500 }],
     }];
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
-    await waitFor(() => expect(screen.getByText("Estimación incompleta")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Falta acreditar costos")).toBeTruthy());
   });
 
   it("cientes de ventas: todas visibles de una vez, agrupadas, con el total siempre visible", async () => {
@@ -568,14 +570,14 @@ describe("#457 — colas de revisión", () => {
     expect(screen.queryByText(/podrían pertenecer a/)).toBeNull();
   });
 
-  it("la cola de costo muestra producto y piezas, con acción «Ver producto»", async () => {
+  it("la cola de costo muestra producto y piezas, con acción «Ver este pedido»", async () => {
     withGaps();
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     await screen.findByText("Preparación del periodo");
     fireEvent.click(screen.getByRole("button", { name: "Revisar costo" }));
     expect(screen.getByText("Productos sin costo")).toBeTruthy();
     expect(screen.getByText(/Aro ×1/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Ver producto" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Ver este pedido" })).toBeTruthy();
   });
 });
 
@@ -596,7 +598,7 @@ describe("#458 — cierre oficial", () => {
     mocks.state.orders = [gaps];
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
-    await waitFor(() => expect(screen.getByText(/Faltan fechas de entrega verificables/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/pedido entregado sin fecha verificable/)).toBeTruthy());
     expect(screen.getByRole("button", { name: /Revisar pedidos/ })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Cerrar /i })).toBeNull();
   });
@@ -1078,7 +1080,7 @@ describe("#629 — preparación del mes y referencia estimada", () => {
     expect(screen.getByText(/Referencia: fecha prometida/i)).toBeTruthy();
     openHelp("Ayuda: pedidos heredados");
     expect(screen.getByText(/venta estimada, fuera del resultado verificado/i)).toBeTruthy();
-    expect(screen.getByText("Todavía no hay entregas verificadas en este periodo.")).toBeTruthy();
+    expect(screen.getByText("Resultado pendiente")).toBeTruthy();
   });
 
   it("el mes revisado se conserva al volver de un origen (ida y vuelta con sessionStorage)", async () => {
@@ -1826,8 +1828,8 @@ describe("#866 — caché segura entre periodos", () => {
 it("never draws a flow or suggests a result when the cost is missing", async () => {
   mocks.state.orders = [{ ...contractOrder, items: [{ ...contractOrder.items[0], cost: undefined }] }];
   render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
-  await screen.findByText("Estimación incompleta");
-  expect(screen.getByText("Sin determinar")).toBeTruthy();
+  await screen.findByText("Falta acreditar costos");
+  expect(screen.getByLabelText("Origen de ventas acreditadas")).toBeTruthy();
   expect(screen.queryByLabelText("Distribución de las ventas en pesos mexicanos")).toBeNull();
 });
 
@@ -1850,4 +1852,18 @@ it("opens current validations without an authorization or another read", async (
   expect(within(sheet).queryByRole("button", { name: /^Cerrar / })).toBeNull();
   expect(mocks.authorizeMonthlyClose).not.toHaveBeenCalled();
   expect(mocks.loadCloseCore).toHaveBeenCalledTimes(1);
+});
+
+it("#880 preserves the pending queue and financial read across a read-only order visit", async () => {
+  mocks.state.orders = [{ ...contractOrder, items: [{ ...contractOrder.items[0], cost: undefined }] }];
+  const view = (suspended: boolean) => <ToastProvider><MonthlyCloseScreen suspended={suspended} /></ToastProvider>;
+  const { rerender } = render(view(false));
+  fireEvent.click(await screen.findByRole("button", {name: "Revisar costo"}));
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  rerender(view(true));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  rerender(view(false));
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  expect(mocks.loadCloseCore).toHaveBeenCalledTimes(1);
+  expect(mocks.watchCloseEvidence).toHaveBeenCalledTimes(1);
 });

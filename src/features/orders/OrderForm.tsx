@@ -418,7 +418,10 @@ export function OrderForm({
   const [reviewing, setReviewing] = useState(false);
   // The just-added line plays the theme's riseIn entrance once (mount only).
   const [enteringKey, setEnteringKey] = useState<string | null>(null);
-  const [focusLine, setFocusLine] = useState<string | null>(null);
+  const [focusLine, setFocusLine] = useState<string | null>(() => {
+    const id = window.history.state?.closeLineId;
+    return id ? lines.find(line => line.lineId === id)?.key ?? null : null;
+  });
   // #325: shortage hops land on the QUANTITY input — that is where Fer fixes
   // the faltante; review-mode "Editar" jumps keep the product selector.
   const [focusPrefersQuantity, setFocusPrefersQuantity] = useState(false);

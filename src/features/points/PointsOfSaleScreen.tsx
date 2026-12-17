@@ -876,7 +876,7 @@ export function PointsOfSaleScreen({ openPointId }: { openPointId: string | null
     // belong to the point they were opened on.
     setEditingCommission(null);
     setCommissionError(null);
-    setDetailCutId(null);
+    setDetailCutId(openPointId ? new URLSearchParams(window.location.search).get("corte") : null);
     setHistoryPeriod("");
     setIncludeArchived(false);
     setPendingOnly(false);

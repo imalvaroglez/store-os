@@ -78,10 +78,22 @@ export function AppShell() {
     tab = TAB_FOR_PATH[seg] ?? "inicio";
   }
 
-  // The document owns scrolling; a new route starts at its content heading.
-  useEffect(() => {
-    if (document.scrollingElement) document.scrollingElement.scrollTop = 0;
-  }, [seg, sub, pointId, activeStore?.id]);
+  // Keep the close and its existing evidence listeners only across a read-only
+  // order visit. No snapshot survives leaving this path or changing identity.
+  const closeScope = JSON.stringify([activeStore?.id, user?.uid, user?.role]);
+  const closeVisit = useRef<{scope: string; top: number} | null>(null);
+  const inClose = tab === "productos_cierre";
+  const visitingOrder = tab === "pedidos" && sub === "ver" && !!routeOrderId
+    && closeVisit.current?.scope === closeScope;
+  useLayoutEffect(() => {
+    if (!inClose && !visitingOrder) closeVisit.current = null;
+    if (inClose && closeVisit.current?.scope !== closeScope) closeVisit.current = {scope: closeScope, top: 0};
+    const doc = document.scrollingElement;
+    if (doc) doc.scrollTop = inClose ? closeVisit.current?.top ?? 0 : 0;
+    return () => {
+      if (inClose && closeVisit.current && doc) closeVisit.current.top = doc.scrollTop;
+    };
+  }, [seg, sub, pointId, closeScope, inClose, visitingOrder]);
 
   // Sticky content follows the actual mobile header height, including safe area
   // and larger theme fonts; no second scroll region or guessed pixel offset.
@@ -168,7 +180,7 @@ export function AppShell() {
     case "productos_cierre":
       // #129 stage: read-only preview; key per store so switching stores
       // never carries another store's month state.
-      screen = <MonthlyCloseScreen key={activeStore?.id ?? "store"} />;
+      screen = null;
       break;
     case "productos_empaques":
       // key: switching stores must never carry one store's draft into another.
@@ -280,7 +292,10 @@ export function AppShell() {
             area) as --bottom-nav-height; content reserves exactly that, so
             the last row/button of any list stays fully readable and
             tappable above the bar. Desktop has no bar — plain rhythm. */}
-        <main className="flex-1 min-w-0 pb-[calc(var(--bottom-nav-height,4.75rem)_+_var(--toast-reserved-height,0px))] md:pb-[max(2rem,var(--toast-reserved-height,0px))]">{screen}</main>
+        <main className="flex-1 min-w-0 pb-[calc(var(--bottom-nav-height,4.75rem)_+_var(--toast-reserved-height,0px))] md:pb-[max(2rem,var(--toast-reserved-height,0px))]">
+          {(inClose || visitingOrder) && <MonthlyCloseScreen key={closeScope} suspended={!inClose} />}
+          {screen}
+        </main>
 
         {/* Version + release notes at the panel footer (#179) */}
         <VersionFooter />

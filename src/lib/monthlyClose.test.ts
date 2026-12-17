@@ -1429,3 +1429,35 @@ describe("#655 — tickets sin forma de pago en el cierre", () => {
     expect(close.coverage.purchaseTicketsWithoutMethod).toEqual([]);
   });
 });
+
+it("#880 scopes pending tickets and respects whole-purchase evidence until individual classification", () => {
+  const tickets = Array.from({ length: 28 }, (_, i) => ({ id: String(i), totalConfirmed: 30 }));
+  const base = { storeId: "s1", date: "2026-12-05", tickets, paymentMethod: "cash" as const };
+  const result = monthlyClose(inputs({ purchases: [
+    { ...base, date: "2026-11-01", paymentMethod: undefined },
+    base,
+    { ...base, id: "mixed", tickets: tickets.slice(0, 2), ticketPaymentMethods: { "0": "cash" } },
+  ] }));
+  expect(result.coverage.purchaseTicketsWithoutMethod).toEqual([expect.objectContaining({purchaseId:"mixed", ticketId:"1"})]);
+});
+
+describe("#880 shipping evidence", () => {
+  const base = order({ id: "o1", orderStatus: "ready", paymentStatus: "paid",
+    items: [{lineId:"piece", productName:"Pieza", quantity:1, unitPrice:300, subtotal:300, cost:100}] });
+  const settlementEvidence = { startsIn: "2026-12", orders: {}, retainedCosts: {}, expenses: {} };
+  const date = "2026-12-10";
+  it("a direct customer payment outside store records adds neither cost nor expense", () => {
+    const result = monthlyClose(inputs({ orders:[base], settlementEvidence, paymentsByOrder:{ o1:[payment("a",300,date)] } }));
+    expect(result).toMatchObject({ salesCents:30000, collectionsCents:30000, costCents:10000, expensesCents:0, operatingResultCents:20000 });
+  });
+  it("a store-paid shipment recorded as an expense is deducted once", () => {
+    const result = monthlyClose(inputs({ orders:[base], settlementEvidence, paymentsByOrder:{ o1:[payment("a",300,date)] },
+      expenses:[{id:"courier",storeId:"s1",date,category:"operation",amount:90,createdAt:date,updatedAt:date}] }));
+    expect(result).toMatchObject({ salesCents:30000, collectionsCents:30000, costCents:10000, expensesCents:9000, operatingResultCents:11000 });
+  });
+  it("an intermediary receipt without payer evidence stays traceable and never implies a free product", () => {
+    const courier = { ...base, items:[...base.items!,{lineId:"fee", productName:"Uber Moto",quantity:1,unitPrice:90,subtotal:90}] };
+    const result = monthlyClose(inputs({ orders:[courier], settlementEvidence, paymentsByOrder:{ o1:[payment("a",390,date)] } }));
+    expect(result).toMatchObject({ collectionsCents:39000, costCents:10000, expensesCents:0, coverage:{complete:false, linesWithoutCost:[{orderId:"o1",lineId:"fee"}]} });
+  });
+});
