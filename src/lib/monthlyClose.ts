@@ -26,7 +26,7 @@ export type MonthlyCloseCoverage = {
   deliveredWithoutDate: Array<{ orderId: string; reference: string }>;
   /** Líneas vendidas sin costo conocido: la venta cuenta, el costo no se inventa. */
   linesWithoutCost: Array<{ unclassified?: boolean; lineId?: string; orderId: string; reference: string; productName: string; quantity: number }>;
-  customerPaidShipping?: Array<{ orderId: string; lineId: string; reference: string; productName: string; amountCents: number }>;
+  customerPaidShipping?: Array<{ excludedFromSales?: boolean; orderId: string; lineId: string; reference: string; productName: string; amountCents: number }>;
   /** Cobros sin fecha verificable («Fecha por confirmar»), fuera del total. */
   unconfirmedCollections: Array<{ orderId: string; reference: string; paymentId: string; amountCents: number; convertedOrder?: boolean }>;
   /** #129 r2: delivered pieces whose line left the order (evidence kept) and
@@ -429,11 +429,9 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
         const date = orderRecognition.recognizedAt;
         const reference = orderReference(order);
         const common = { date, orderId: order.id, reference, customerName: customerNameOf(order.customerId) };
-        salesCents += orderRecognition.grossCents;
-        details.sales.push({
-          ...common, kind: "sale", amountCents: orderRecognition.grossCents, evidence: "verified",
-          concept: SETTLED_SALE_CONCEPT,
-        });
+        // Settlement uses the full debt. Only the revenue projection is net of
+        // evidenced third-party amounts; the receipt ledger stays untouched.
+        let recognizedSales = orderRecognition.grossCents;
         // A completed return before settlement never contributes merchandise cost twice.
         const returned = new Map<string, number>();
         for (const incident of order.incidents ?? []) {
@@ -456,10 +454,18 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
             && Number.isSafeInteger(shipping.amountCents) && shipping.amountCents === orderAmountCents(item.unitPrice, quantity)
             && Number.isSafeInteger(shipping.orderCents) && shipping.orderCents === orderRecognition.grossCents
             && typeof shipping.sourceRef === "string" && shipping.sourceRef.trim()) {
+            const passThrough = shipping.treatment === "pass_through" && shipping.amountCents > 0
+              && shipping.amountCents <= orderRecognition.grossCents && !orderRecognition.unverified
+              && !order.incidents?.length && !receiptProof && effectiveReceipts.length === 1
+              && (order.paymentsReceivedCents === undefined || order.paymentsReceivedCents === orderRecognition.grossCents)
+              && effectiveReceipts[0].kind === "payment" && effectiveReceipts[0].date === date
+              && orderAmountCents(effectiveReceipts[0].amount) === orderRecognition.grossCents;
             (coverage.customerPaidShipping ??= []).push({
+              ...(passThrough ? { excludedFromSales: true } : {}),
               orderId: order.id, lineId: item.lineId, reference, productName, amountCents: shipping.amountCents,
             });
-            if (shipping.amountCents > 0) {
+            if (passThrough) recognizedSales -= shipping.amountCents;
+            else if (shipping.amountCents > 0) {
               coverage.unreadableData.push({ orderId: order.id, reference, shippingChargeCents: shipping.amountCents,
                 reason: "Envío pagado por la clienta · falta conciliar el importe incluido en la venta" });
             }
@@ -480,6 +486,13 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
           costCents += amountCents;
           details.costs.push({ ...common, kind: "cost", productName, amountCents: -amountCents,
             concept: `Costo de ${productName}`, evidence: frozenCost === undefined ? "inherited" : "verified" });
+        }
+        if (recognizedSales > 0) {
+          salesCents += recognizedSales;
+          details.sales.push({
+            ...common, kind: "sale", amountCents: recognizedSales, evidence: "verified",
+            concept: SETTLED_SALE_CONCEPT,
+          });
         }
         const retainedCost = settlementEvidence?.retainedCosts[order.id];
         if (retainedCost && retainedCost.orderCents === items.reduce((sum, item) => sum + orderAmountCents(item.unitPrice, item.quantity), 0)

@@ -202,6 +202,7 @@ export type SettlementCloseEvidence = {
   /** Immutable PO evidence by order. Payment by a customer alone does not
    * prove that a positive service charge is retained store revenue. */
   customerPaidShipping?: Record<string, {
+    treatment?: "pass_through";
     storeId: string; lineId: string; description: string; quantity: number;
     amountCents: number; orderCents: number; sourceRef: string;
   }>;

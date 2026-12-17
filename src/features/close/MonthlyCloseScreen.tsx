@@ -1092,6 +1092,8 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   } : close;
   const incomplete = !sealed && (!liveSourcesComplete || !c.complete);
   const showFlow = !sealedCloseResultUnavailable && !incomplete && supportsFinancialFlow(flowTotals);
+  const shippingExcluded = c.customerPaidShipping?.reduce((sum, row) =>
+    sum + (row.excludedFromSales ? row.amountCents : 0), 0) ?? 0;
   const salesLabel = close.settlement ? "Ventas de pedidos liquidados y puntos" : "Ventas de productos entregados";
   const salesPending = loading || !!(paymentsFailed && close.settlement) || !!(sourcesIssue && !paymentsFailed) || sources?.adjustments.status === "rejected"
     || !!(c.unreadableData.length || c.pendingPointAdjustments.length || c.deliveredWithoutLine.length || c.deliveredWithoutDate.length);
@@ -1824,7 +1826,8 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         <SalesBreakdown
           partial={salesPending}
           rows={close.details.sales}
-          subtitle={`${close.settlement ? "Ventas de pedidos liquidados y puntos" : "Ventas de productos entregados"} · ${monthName} · hora Centro de México`}
+          subtitle={`${salesLabel} · ${monthName} · hora Centro de México` +
+            (shippingExcluded ? ` · Envíos por cuenta de la clienta excluidos de ventas: ${signedMoney(shippingExcluded)}` : "")}
         />
       </Sheet>
       <BreakdownSheet

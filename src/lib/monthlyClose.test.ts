@@ -1,3 +1,4 @@
+import { migrateOrder, orderTotals } from "./orders";
 import { describe, expect, it } from "vitest";
 import { cdmxMonthKey, cdmxToday, monthKeyOf, monthlyClose, type CloseInputs } from "./monthlyClose";
 import type { LooseExpense, Order, OrderIncident, OrderPayment, PointOperation } from "../types";
@@ -1466,7 +1467,7 @@ describe("#880 confirmed customer-paid shipping", () => {
   const shipping = { lineId: "fee", productName: "Uber Moto", quantity: 1, unitPrice: 90, subtotal: 90 };
   const proof = { storeId: "s1", lineId: "fee", description: "Uber Moto", quantity: 1,
     amountCents: 9000, orderCents: 39000, sourceRef: "#880 PO" };
-  function calculate(evidence = proof, line = shipping) {
+  function calculate(evidence: typeof proof & { treatment?: "pass_through" } = proof, line = shipping) {
     return monthlyClose(inputs({
       orders: [order({id:"o1", orderStatus:"ready", paymentStatus:"paid", items:[
         { ...shipping, lineId:"piece", productName:"Pieza", unitPrice:300, subtotal:300, cost:100 }, line,
@@ -1484,6 +1485,24 @@ describe("#880 confirmed customer-paid shipping", () => {
     expect(result.details.costs).toHaveLength(1);
     expect(result).toMatchObject({salesCents:39000, collectionsCents:39000, costCents:10000, expensesCents:0});
   });
+  it("keeps the transfer and settles the full order but only recognizes merchandise with explicit pass-through evidence", () => {
+    const raw = order({id:"o1", orderStatus:"delivered", paymentStatus:"unpaid", paymentsReceivedCents:39000,
+      items:[{ ...shipping, lineId:"piece", productName:"Pieza", unitPrice:300, subtotal:300, cost:100 },shipping]});
+    const loaded = migrateOrder(raw);
+    expect(loaded.paymentStatus).toBe("paid");
+    expect(orderTotals(loaded)).toMatchObject({paid:390,balance:0});
+    const result = monthlyClose(inputs({
+      orders:[loaded], paymentsByOrder:{o1:[{...payment("a",390,"2026-12-10"),method:"transfer",amountCents:39000}]},
+      settlementEvidence:{startsIn:"2026-12",orders:{},retainedCosts:{},expenses:{},
+        customerPaidShipping:{o1:{...proof, treatment:"pass_through"}}},
+    }));
+    expect(result).toMatchObject({salesCents:30000, collectionsCents:39000, costCents:10000,
+      expensesCents:0, grossMarginCents:20000, operatingResultCents:20000, coverage:{complete:true,linesWithoutCost:[]},
+      collectionsByMedium:{transferCents:39000,cashCents:0}});
+    expect(result.details.sales.map(row=>row.amountCents)).toEqual([30000]);
+    expect(result.details.collections.map(row=>row.amountCents)).toEqual([39000]);
+    expect(result.salesByChannel[0].totalCents).toBe(30000);
+  });
   it("a documented direct shipment outside the charged amount needs no cost or classification", () => {
     const result = monthlyClose(inputs({
       orders:[order({id:"o1", orderStatus:"ready", paymentStatus:"paid", items:[
@@ -1500,6 +1519,9 @@ describe("#880 confirmed customer-paid shipping", () => {
   });
   it.each([{storeId:"other"}, {lineId:"piece"}, {description:"Otro"}, {quantity:2}, {amountCents:8999},
     {orderCents:39001}, {sourceRef:" "}])("rejects unmatched evidence %o", change => {
-    expect(calculate({...proof,...change}).coverage.complete).toBe(false);
+    const result = calculate({...proof, treatment:"pass_through", ...change});
+    expect(result.coverage.complete).toBe(false);
+    expect(result.salesCents).toBe(39000);
+    expect(result.collectionsCents).toBe(39000);
   });
 });
