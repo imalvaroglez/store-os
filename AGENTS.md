@@ -94,3 +94,15 @@ Use brief self-reflection when it yields a transferable lesson; it must not dela
 - Los registros operativos confirmados se corrigen mediante operaciones auditables vinculadas al original, no destruyendo ni reescribiendo sus hechos históricos. La regla aplica a compras, pedidos, inventario, puntos de venta, cobros y cierres mensuales.
 - Una corrección conserva motivo, responsable, fechas efectiva y de registro, vínculo al original y diferencias exactas. Las proyecciones pueden actualizarse sólo atómicamente con la evidencia correctiva, con permisos, aislamiento por tienda, idempotencia y conservación de existencias e importes.
 - Esta regla no autoriza por sí sola una corrección ni define elegibilidad, dinero, existencias o permisos; cada dominio conserva sus políticas y compuertas. Contrato técnico: `docs/ARCHITECTURE.md`, sección «Registros confirmados y correcciones auditables».
+
+## Resultado comercial de incidentes y prevención (PO, 2026-12-17)
+
+Derivado del incidente de inventario #883 y su publicación 1.38.1; aplica a todas las categorías de trabajo ya existentes, sin crear nuevas fases, sesiones ni revisores.
+
+- Fer debe operar Olivia, no probar nuestro software: la ruta normal no exige revisión ni confirmación pieza por pieza, y las excepciones se presentan como acción concreta, no como trabajo trasladado a la operadora.
+- Una operación exitosa acredita su resultado comercial (dinero, mercancía, obligaciones), no solamente su ejecución técnica: éxito de CI, merge o despliegue no acreditan el efecto de negocio persistido.
+- Una publicación no equivale a resolver un incidente: el responsable del incidente mantiene continuidad hasta contención, reparación de código, reparación de datos (o excepción documentada), verificación y prevención con regresión que falle antes de la corrección.
+- Toda reparación conserva dinero, mercancía, historial y trazabilidad conforme a «Registros confirmados y correcciones auditables»; el diagnóstico es no mutador y la ejecución es idempotente con testigo y delta verificables.
+- Una emergencia autorizada por el PO recibe atención inmediata y continua hasta su resolución, sin esperas administrativas ni despliegues parciales evitables; la urgencia nunca omite las compuertas de seguridad e integridad financiera.
+- Los contratos de historias con riesgo relevante incorporan, según su riesgo, los escenarios normales, excepcionales, históricos, concurrentes y de recuperación; la cobertura proporcional se rige por la ampliación de #525 y el recorrido de inventario #887, reutilizando los activos existentes (#761) en vez de crear suites nuevas.
+- Referencias operativas: ruta urgente #885, confirmación física al cancelar #886, auditoría de inventario #887, ampliación transversal #525.
