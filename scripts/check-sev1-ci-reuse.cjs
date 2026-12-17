@@ -228,6 +228,10 @@ if (process.argv.includes("--self-test")) {
   process.exit(0);
 }
 
-main().catch((error) => {
-  failWith(`Fallo la verificación de reuso de CI: ${error && error.message ? error.message : error}`);
-});
+if (require.main === module) {
+  main().catch((error) => {
+    failWith(`Fallo la verificación de reuso de CI: ${error && error.message ? error.message : error}`);
+  });
+}
+
+module.exports = { verifyReusableCi };
