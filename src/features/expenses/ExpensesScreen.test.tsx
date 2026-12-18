@@ -12,6 +12,14 @@ import type { LooseExpense, Purchase } from "../../types";
 const mocks = vi.hoisted(() => ({
   state: null as ReturnType<typeof fixtureState> | null,
   saveExpense: vi.fn(),
+  deleteExpense: vi.fn(),
+}));
+const receiptMocks = vi.hoisted(() => ({ upload: vi.fn(), open: vi.fn(), remove: vi.fn() }));
+vi.mock("../../app/firebase/expenseReceipt", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../app/firebase/expenseReceipt")>()),
+  uploadExpenseReceipt: receiptMocks.upload,
+  openExpenseReceipt: receiptMocks.open,
+  deleteExpenseReceipt: receiptMocks.remove,
 }));
 
 vi.mock("../../app/StoreProvider", async (importOriginal) => {
@@ -24,7 +32,7 @@ vi.mock("../../app/StoreProvider", async (importOriginal) => {
       saveExpense: mocks.saveExpense,
       assignExpense: vi.fn(),
       consumeSupply: vi.fn(),
-      deleteExpense: vi.fn(),
+      deleteExpense: mocks.deleteExpense,
     }),
   };
 });
@@ -47,6 +55,8 @@ beforeEach(() => {
   mocks.state = fixtureState();
   mocks.saveExpense.mockReset();
   mocks.saveExpense.mockResolvedValue(undefined);
+  mocks.deleteExpense.mockReset();
+  mocks.deleteExpense.mockResolvedValue(undefined);
 });
 
 async function openCreate() {
@@ -544,5 +554,66 @@ describe("#655 — doble envío no duplica", () => {
     fireEvent.click(save);
     expect(await screen.findByText("Gasto registrado.")).toBeTruthy();
     expect(mocks.saveExpense).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("#655 — comprobante privado adjunto al origen", () => {
+  beforeEach(() => {
+    receiptMocks.upload.mockReset();
+    receiptMocks.open.mockReset();
+    receiptMocks.remove.mockReset();
+  });
+
+  it("adjunta el comprobante al MISMO gasto sin crear un segundo registro", async () => {
+    mocks.state!.expenses = [expense({ id: "exp-rec", description: "Gasolina", category: "operation" })];
+    receiptMocks.upload.mockResolvedValue({ path: "expenses/store_olivia/exp-rec/1-recibo.pdf", name: "recibo.pdf" });
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    await openEdit(0);
+    fireEvent.change(screen.getByLabelText("Archivo del comprobante"), {
+      target: { files: [new File([new Uint8Array([1])], "recibo.pdf", { type: "application/pdf" })] },
+    });
+    expect(await screen.findByText("Comprobante adjuntado al gasto.")).toBeTruthy();
+    expect(mocks.saveExpense).toHaveBeenCalledTimes(1);
+    const saved = mocks.saveExpense.mock.calls[0][0] as LooseExpense;
+    expect(saved.id).toBe("exp-rec");
+    expect(saved.receiptPath).toBe("expenses/store_olivia/exp-rec/1-recibo.pdf");
+    expect(saved.receiptName).toBe("recibo.pdf");
+    // Attaching evidence never rewrites figures (provider keeps them exact).
+    expect(saved.amount).toBe(41.38);
+    expect(saved.date).toBe("2026-11-06");
+  });
+
+  it("un gasto con comprobante muestra Ver/Quitar y quitar limpia el campo", async () => {
+    mocks.state!.expenses = [expense({ id: "exp-rec2", receiptPath: "expenses/store_olivia/exp-rec2/0-foto.jpg", receiptName: "foto.jpg" })];
+    receiptMocks.remove.mockResolvedValue(undefined);
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    await openEdit(0);
+    expect(screen.getByText("foto.jpg")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Quitar comprobante" }));
+    expect(await screen.findByText("Comprobante quitado.")).toBeTruthy();
+    expect(receiptMocks.remove).toHaveBeenCalledWith("expenses/store_olivia/exp-rec2/0-foto.jpg");
+    const saved = mocks.saveExpense.mock.calls[0][0] as LooseExpense;
+    expect(saved.receiptPath).toBeUndefined();
+    expect(saved.receiptName).toBeUndefined();
+  });
+
+  it("eliminar el gasto limpia su comprobante privado ANTES de borrar el registro", async () => {
+    const order: string[] = [];
+    receiptMocks.remove.mockImplementation(async () => { order.push("receipt"); });
+    mocks.deleteExpense.mockImplementation(async () => { order.push("expense"); });
+    mocks.state!.expenses = [expense({ id: "exp-rec3", receiptPath: "expenses/store_olivia/exp-rec3/0.pdf" })];
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Eliminar" }));
+    expect(await screen.findByText("Gasto eliminado.")).toBeTruthy();
+    expect(order).toEqual(["receipt", "expense"]);
+  });
+
+  it("un fallo al limpiar el comprobante aborta el borrado del gasto (nunca deja huérfano)", async () => {
+    receiptMocks.remove.mockRejectedValue(new Error("storage/unauthorized"));
+    mocks.state!.expenses = [expense({ id: "exp-rec4", receiptPath: "expenses/store_olivia/exp-rec4/0.pdf" })];
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Eliminar" }));
+    expect(await screen.findByText(/No se pudo quitar el comprobante privado/)).toBeTruthy();
+    expect(mocks.deleteExpense).not.toHaveBeenCalled();
   });
 });

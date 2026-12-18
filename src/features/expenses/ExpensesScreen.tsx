@@ -48,6 +48,11 @@ import { possibleDuplicates, type DuplicateCandidate } from "../../lib/expenseDu
 import { expenseCaptureEffect } from "../../lib/expenseCaptureEffect";
 import { saveExpenseDraft, loadExpenseDraft, clearExpenseDraft, expenseDraftHasContent } from "../../lib/expenseDraft";
 import { useListRestore } from "../../lib/listRestore";
+import {
+  uploadExpenseReceipt,
+  openExpenseReceipt,
+  deleteExpenseReceipt,
+} from "../../app/firebase/expenseReceipt";
 
 export function ExpensesScreen() {
   const { state, activeStore, saveExpense } = useStore();
@@ -69,6 +74,8 @@ export function ExpensesScreen() {
   // by itself), the restored-draft notice, and the double-submit lock.
   const [dupCandidates, setDupCandidates] = useState<DuplicateCandidate[] | null>(null);
   const [draftRestored, setDraftRestored] = useState(false);
+  const [receiptBusy, setReceiptBusy] = useState(false);
+  const receiptInputRef = useRef<HTMLInputElement | null>(null);
   const submitLock = useRef(false);
 
   const expenses = useMemo(
@@ -189,6 +196,54 @@ export function ExpensesScreen() {
     (editing.supply?.consumptions ?? []).length > 0 ||
     !!editing.supply
   );
+
+  // #655: private receipt evidence attached to the SAME record (the origin
+  // correction) — never a second expense. The upload lands first; the field
+  // save keeps amount/date immutable (provider contract), so attaching
+  // evidence can never rewrite figures. Available while editing regardless
+  // of the classification lock: evidence does not change classifications.
+  async function attachReceipt(file: File) {
+    if (!editing || !activeStore) return;
+    setReceiptBusy(true);
+    try {
+      const upload = await uploadExpenseReceipt({ storeId: activeStore.id, expenseId: editing.id, file });
+      const withReceipt = { ...editing, receiptPath: upload.path, receiptName: upload.name };
+      await saveExpense(withReceipt);
+      setEditing(withReceipt);
+      toast.success("Comprobante adjuntado al gasto.");
+    } catch (error) {
+      toast.error(error instanceof Error && error.message ? error.message : "No se pudo adjuntar el comprobante.");
+    } finally {
+      setReceiptBusy(false);
+    }
+  }
+
+  async function viewReceipt() {
+    if (!editing?.receiptPath) return;
+    try {
+      const url = await openExpenseReceipt(editing.receiptPath);
+      window.open(url, "_blank");
+    } catch {
+      toast.error("No se pudo abrir el comprobante.");
+    }
+  }
+
+  async function removeReceipt() {
+    if (!editing?.receiptPath) return;
+    setReceiptBusy(true);
+    try {
+      await deleteExpenseReceipt(editing.receiptPath);
+      const withoutReceipt = { ...editing, receiptPath: undefined, receiptName: undefined };
+      await saveExpense(withoutReceipt);
+      setEditing(withoutReceipt);
+      toast.success("Comprobante quitado.");
+    } catch {
+      // Rules: delete is owner-only. The operator gets the reason, not silence.
+      toast.error("Solo la dueña puede quitar un comprobante; puede reemplazarlo subiendo otro.");
+    } finally {
+      setReceiptBusy(false);
+    }
+  }
 
   // #655: the summarized effect BEFORE saving — destination and money per the
   // SAME classification the position and the close use. Hidden while empty.
@@ -487,6 +542,41 @@ export function ExpensesScreen() {
             onChange={setSimplified}
             disabled={locked}
           />
+          {/* #655: evidence attach at the origin — the correction happens on
+              THIS record; the receipt never becomes a second capture. */}
+          {editing && (
+            <div className="rounded-xl bg-surface-muted p-3 space-y-2 ring-1 ring-edge">
+              <p className="text-xs font-semibold text-on-surface-soft">Comprobante privado (foto o PDF)</p>
+              {editing.receiptPath ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-ink truncate max-w-45">{editing.receiptName ?? "Comprobante"}</span>
+                  <Button size="sm" variant="secondary" disabled={receiptBusy} onClick={() => void viewReceipt()}>Ver comprobante</Button>
+                  <Button size="sm" variant="ghost" disabled={receiptBusy} onClick={() => void removeReceipt()}>Quitar comprobante</Button>
+                </div>
+              ) : (
+                <>
+                  <input
+                    ref={receiptInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,application/pdf"
+                    aria-label="Archivo del comprobante"
+                    className="hidden"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      if (file) void attachReceipt(file);
+                      event.target.value = "";
+                    }}
+                  />
+                  <Button size="sm" variant="secondary" disabled={receiptBusy} onClick={() => receiptInputRef.current?.click()}>
+                    {receiptBusy ? "Adjuntando…" : "Adjuntar comprobante"}
+                  </Button>
+                </>
+              )}
+              <p className="text-xs text-on-surface-soft">
+                Se guarda privado para la tienda y queda adjunto a ESTE gasto: nunca crea un segundo registro.
+              </p>
+            </div>
+          )}
           {/* #655: the summarized effect before saving — plain Spanish, exact
               figures, derived live from the classification on screen. */}
           {effect && (
@@ -601,7 +691,22 @@ function ExpenseCard({ expense, purchases, orders, onEdit }: { expense: LooseExp
         )}
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => onEdit(expense)}>Editar</Button>
         {(expense.assignments ?? []).length === 0 && (expense.supply?.consumptions ?? []).length === 0 && (
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(() => deleteExpense(expense.id), "Gasto eliminado.")}>Eliminar</Button>
+          <Button
+            size="sm" variant="ghost" disabled={busy}
+            onClick={() => void run(async () => {
+              // #655: the private receipt is deleted WITH its expense — a
+              // failed evidence cleanup aborts the deletion (retryable), never
+              // leaves an orphan behind a gone record.
+              if (expense.receiptPath) {
+                try {
+                  await deleteExpenseReceipt(expense.receiptPath);
+                } catch {
+                  throw new Error("No se pudo quitar el comprobante privado; intenta de nuevo.");
+                }
+              }
+              await deleteExpense(expense.id);
+            }, "Gasto eliminado.")}
+          >Eliminar</Button>
         )}
       </div>
       {assignOpen && (
