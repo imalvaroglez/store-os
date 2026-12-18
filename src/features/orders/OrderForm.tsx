@@ -1034,7 +1034,12 @@ export function OrderForm({
     // today's single save (the #883 automatic release stays untouched).
     if (cancelDeliveryConfirmationRequired(order, orderStatus)) {
       cancelSaveRef.current = next;
-      const rows = cancelDeliveryRows({ ...next, deliveries: order.deliveries });
+      // #886 (qa-20261217-01 M4): a dimension that survives only as
+      // historical delivery evidence shows the product doc's name, never a
+      // raw productId (the ID stays the honest fallback when the ficha is
+      // gone).
+      const rows = cancelDeliveryRows({ ...next, deliveries: order.deliveries }, (productId) =>
+        products.find((product) => product.id === productId)?.name);
       setCancelConfirm({ rows, values: Object.fromEntries(rows.map((row) => [row.key, "0"])), armed: false });
       return;
     }

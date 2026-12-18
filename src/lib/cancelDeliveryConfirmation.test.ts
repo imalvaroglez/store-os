@@ -114,6 +114,29 @@ describe("cancelDeliveryRows (#886)", () => {
       { key: "prod-a:var-blue:size-m", productId: "prod-a", productName: "Diseño", variantId: "var-blue", variantSizeId: "size-m", pending: 2, recorded: 0, max: 2 },
     ]);
   });
+
+  it("M4: a historical-only dimension resolves its display name from the product doc, ID unchanged as fallback", () => {
+    // qa-20261217-01 M4: a dimension surviving ONLY as delivery evidence
+    // (its line left the order, variant changed, product joined another
+    // ficha) must show the operator a NAME, not a raw productId.
+    const target = order({
+      items: [item({ productId: "prod-a", productName: "Anillo", quantity: 1 })],
+      deliveries: [
+        delivery({ lines: [{ productId: "prod-historic", variantId: "var-old", quantity: 2 }] }),
+      ],
+    });
+    const withCatalog = cancelDeliveryRows(target, (productId) =>
+      productId === "prod-historic" ? "Dije antiguo" : undefined);
+    expect(withCatalog).toEqual([
+      { key: "prod-a", productId: "prod-a", productName: "Anillo", pending: 1, recorded: 0, max: 1 },
+      { key: "prod-historic:var-old", productId: "prod-historic", productName: "Dije antiguo", variantId: "var-old", pending: 0, recorded: 2, max: 2 },
+    ]);
+    // Unknown product (deleted ficha): the honest fallback stays the ID.
+    const withoutCatalog = cancelDeliveryRows(target, () => undefined);
+    expect(withoutCatalog[1].productName).toBe("prod-historic");
+    // No resolver at all: unchanged behavior.
+    expect(cancelDeliveryRows(target)[1].productName).toBe("prod-historic");
+  });
 });
 
 describe("cancelDeliveryConfirmationRequired (#886)", () => {

@@ -78,8 +78,15 @@ export function recordedDeliveryByDimension(order: Order): Map<string, number> {
 
 /** One dialog row per stock dimension with pieces out of the shelf: pending
  * (to release on cancel) or recorded evidence (to reconcile against). Rows
- * follow the order's own line order; display names come from the items. */
-export function cancelDeliveryRows(order: Order): CancelDeliveryDimensionRow[] {
+ * follow the order's own line order; display names come from the items.
+ * #886 (qa-20261217-01 M4): a dimension that survives ONLY as historical
+ * delivery evidence (no order line) resolves its display name through
+ * `resolveProductName` (the product doc) and falls back to the raw ID when
+ * the product is unknown — never invents a name. */
+export function cancelDeliveryRows(
+  order: Order,
+  resolveProductName?: (productId: string) => string | undefined,
+): CancelDeliveryDimensionRow[] {
   const pending = new Map(pendingDeliveryLines(order).map((line) => {
     const key = stockDimensionKey(line.productId, line.variantId, line.variantSizeId);
     return [key, line];
@@ -119,7 +126,11 @@ export function cancelDeliveryRows(order: Order): CancelDeliveryDimensionRow[] {
     rows.push({
       key,
       productId: identity.productId,
-      ...(names?.productName ? { productName: names.productName } : { productName: identity.productId }),
+      ...(names?.productName
+        ? { productName: names.productName }
+        // Historical-only dimension (M4): the product doc's name when
+        // available; the raw ID remains the honest fallback.
+        : { productName: resolveProductName?.(identity.productId) ?? identity.productId }),
       ...(identity.variantId ? { variantId: identity.variantId } : {}),
       ...(identity.variantSizeId ? { variantSizeId: identity.variantSizeId } : {}),
       ...(names?.variantColor ? { variantColor: names.variantColor } : {}),
