@@ -1801,9 +1801,15 @@ export async function saveOrderWithStockTx(
       // the release is never dropped into the skipped bucket.
       if (productIsVariant && delta > 0 && typeof current !== "number") current = 0;
       canonical.set(productId, current);
-      // Expanding an existing reservation uses the same sufficiency guarantee
-      // as its first abono. Releases remain possible even with a prior shortage.
-      if (next.installmentsReservedAt && delta < 0 && typeof current === "number" && current + delta < 0) {
+      // #886 (qa-20261217-01 M2): EVERY reservation expansion on a TRACKED
+      // design pays from the shelf, not just money-backed ones — the
+      // edit+cancel combo can inflate the confirmation max (recorded +
+      // pending of the EDITED items) and would drive a tracked design
+      // negative through applyRelativeDeltas. Fail closed (tx abort, no
+      // partial writes) instead of writing phantom stock; releases (delta >
+      // 0) remain possible even with a prior shortage, and untracked designs
+      // (absent quantityOnHand, on-demand stores) keep being skipped.
+      if (delta < 0 && typeof current === "number" && current + delta < 0) {
         shortages.push({ productId, missing: -(current + delta) });
       }
     }
