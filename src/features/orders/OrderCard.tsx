@@ -18,6 +18,7 @@ import { cancelledRefundView } from "./payments";
 import { cdmxToday } from "../../lib/monthlyClose";
 import { incidentsSaleAdjustmentCents } from "../../lib/orderMoney";
 import { shortageByDimension } from "../../lib/inventory";
+import { orderHasDeliveryDiscrepancy } from "../../lib/cancelDeliveryConfirmation";
 import { CONVERTED_ORDER_MESSAGE, ConvertedOrderError, StaleOrderError } from "../../app/firebase/firestoreData";
 import { orderLineLabel, orderTicketData, orderTicketText, receiptFileName } from "./orderTicket";
 import { OrderReceipt } from "./OrderReceipt";
@@ -443,6 +444,9 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
         <p className="mt-2 text-sm tnum">Suministros registrados: {chargesComplete ? formatMoneyExact(actualCents / 100) : "costo por verificar"}</p>
       )}
       {shortages.length > 0 && <Badge tone="warning">Faltan {shortages.reduce((sum, shortage) => sum + shortage.missing, 0)} piezas</Badge>}
+      {/* #886: a delivery discrepancy confirmed at cancellation is a visible
+          exception on the order — it never resolves silently. */}
+      {orderHasDeliveryDiscrepancy(order) && <Badge tone="warning">Entrega por reconciliar</Badge>}
       {/* #524: converted order — the merchandise (and its money) lives at a
           point of sale now; history stays readable, commercial actions close. */}
       {isConverted && (

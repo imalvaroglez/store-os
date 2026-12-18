@@ -36,6 +36,7 @@ import { migrateCatalog } from "../lib/catalog";
 import { uid } from "../lib/ids";
 import { nowIso, todayIso } from "../lib/dates";
 import { pendingDeliveryLines, reservationDeltasForOrderChange } from "../lib/inventory";
+import type { CancelDeliveryIntent } from "../lib/cancelDeliveryConfirmation";
 import { releaseCancelledReservation } from "./firebase/cancelledRefund";
 import { stockCorrectionChangesStock, stockCorrectionResultNeedsRepublish } from "../lib/pointOfSale";
 import { receivedProductsFromStockUpdates } from "../lib/purchases";
@@ -512,7 +513,7 @@ type StoreContextValue = {
   deletePurchase: (purchaseId: string) => void;
   upsertCustomer: (customer: Customer) => Promise<void>;
   deleteCustomer: (customerId: string) => Promise<void>;
-  upsertOrder: (order: Order, options?: { expectedRevision?: number | null; mutationId?: string; confirmDeliveredWithBalance?: boolean; depositCorrectionNote?: string; diagnosticContext?: IncidentContext }) => Promise<Order>;
+  upsertOrder: (order: Order, options?: { expectedRevision?: number | null; mutationId?: string; confirmDeliveredWithBalance?: boolean; depositCorrectionNote?: string; diagnosticContext?: IncidentContext; cancelDeliveryConfirmation?: CancelDeliveryIntent }) => Promise<Order>;
   deleteOrder: (orderId: string, expectedRevision: number) => Promise<void>;
   /** #203 after-sales incidents (ficha linked to the order). */
   openIncident: (order: Order, incident: Omit<OrderIncident, "events">) => Promise<void>;
@@ -1737,6 +1738,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           {
             confirmDeliveredWithBalance: options?.confirmDeliveredWithBalance,
             ...(options?.depositCorrectionNote ? { depositCorrectionNote: options.depositCorrectionNote } : {}),
+            // #886: the cancellation delivery confirmation rides the SAME
+            // transaction — the delta event and the record land atomically
+            // with the status change.
+            ...(options?.cancelDeliveryConfirmation ? { cancelDeliveryConfirmation: options.cancelDeliveryConfirmation } : {}),
           }
         );
       } catch (error) {

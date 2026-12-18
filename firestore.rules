@@ -854,6 +854,32 @@ service cloud.firestore {
         && int(entry.get('deliveredAt', '0000')[0:4]) >= 2020
         && int(entry.get('deliveredAt', '0000')[0:4]) <= 2035;
     }
+    // #886 (qa-20261217-01 B1): the delivery confirmation taken at
+    // cancellation is append-only audit evidence — the visible «Entrega por
+    // reconciliar» exception lives in these rows — so a write touching the
+    // field keeps it VERBATIM identical or appends exactly ONE well-formed
+    // record signed by the caller. Fabricating records on create, rewriting
+    // or dropping an existing record (hiding the exception without a trace),
+    // or attributing the append to another operator is denied — the same
+    // doctrine as validDeliveryAppend above. Structural essentials only: the
+    // cancelling transaction owns the per-line content (confirmed ≤
+    // recorded + pending against the fresh doc); these CEL rules cannot
+    // parse the line list, so they own structure, signature, append-only.
+    function validCancelConfirmationAppend(before, after) {
+      let prev = before.get('cancelDeliveryConfirmations', []);
+      let next = after.get('cancelDeliveryConfirmations', []);
+      let entry = next.size() > 0 ? next[next.size() - 1] : {};
+      return next is list && prev is list && next.size() == prev.size() + 1
+        // hasAll: every previous record survives UNCHANGED behind the append
+        // (closes the mid/prefix rewrite, like validDeliveryAppend).
+        && next.hasAll(prev)
+        && entry.get('id', '') is string && entry.get('id', '').size() > 0
+        && entry.get('at', '') is string && entry.get('at', '').size() > 0
+        && entry.get('by', '') == request.auth.uid
+        && entry.get('discrepancyAcknowledged', null) is bool
+        && entry.get('lines', []) is list && entry.get('lines', []).size() > 0
+        && entry.get('lines', []).size() <= 200;
+    }
     // #383: the "entregado con saldo" authorization is money evidence — a
     // direct SDK write must not forge, erase, or retouch it. A COMPLETE,
     // self-attributed stamp may only be born riding the legitimate
@@ -959,7 +985,7 @@ service cloud.firestore {
           'creditAppliedCents', 'creditConsumedCents', 'creditLedger',
           'incidentRefundCommittedCents', 'incidentRefundCommitments',
           'paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision',
-          'deposit', 'depositCorrections', 'deliveries',
+          'deposit', 'depositCorrections', 'deliveries', 'cancelDeliveryConfirmations',
           'deliveredWithBalanceCents', 'deliveredWithBalanceConfirmedAt', 'deliveredWithBalanceConfirmedBy',
           'installmentsReservedAt'
         ])
@@ -1023,6 +1049,14 @@ service cloud.firestore {
             || after.get('deliveries', [])
                 == before.get('deliveries', [])
             || validDeliveryAppend(id, before, after))
+        // #886 (B1): the cancellation delivery confirmation is append-only
+        // audit evidence (verbatim carry or ONE signed record per write) —
+        // a direct SDK write can never rewrite or drop the visible
+        // «Entrega por reconciliar» exception.
+        && (!('cancelDeliveryConfirmations' in before) && !('cancelDeliveryConfirmations' in after)
+            || after.get('cancelDeliveryConfirmations', [])
+                == before.get('cancelDeliveryConfirmations', [])
+            || validCancelConfirmationAppend(before, after))
         // #478: the installment reservation marker never changes once
         // present, and may only be BORN on money it can point to: a doc
         // that ALREADY carries received money (the legitimate edit path
@@ -1069,7 +1103,7 @@ service cloud.firestore {
       allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
       allow list: if canOperateStore(resource.data.storeId);
       allow create: if canOperateStore(request.resource.data.storeId)
-        && !request.resource.data.keys().hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision', 'depositCorrections', 'deliveries', 'convertedToPointId', 'incidents', 'incidentEvents', 'reservationRelease', 'installmentsReservedAt'])
+        && !request.resource.data.keys().hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision', 'depositCorrections', 'deliveries', 'cancelDeliveryConfirmations', 'convertedToPointId', 'incidents', 'incidentEvents', 'reservationRelease', 'installmentsReservedAt'])
         // #380 (revisión r2, CRÍTICO): a fabricated create must not arrive
         // with credit either — cancellation would launder it into real,
         // spendable saldo a favor. Same deny-list discipline as money.
