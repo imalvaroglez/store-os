@@ -33,15 +33,24 @@ import { FIREBASE_DEV_PROJECT_ID } from "./projectIds";
 
 const REAL_RULES = readFileSync("storage.rules", "utf8");
 
-function mustReplaceExactlyOnce(source: string, before: string, after: string, what: string): string {
+function mustReplaceExactlyOnce(
+  source: string,
+  before: string,
+  after: string,
+  what: string,
+  /** Guards that legitimately repeat across blocks (e.g. #655 expense
+   * receipts reuse the PDF allowlist) declare their exact expected count —
+   * any other drift still fails loudly. */
+  expected = 1,
+): string {
   const count = source.split(before).length - 1;
-  if (count !== 1) {
+  if (count !== expected) {
     throw new Error(
-      `storage.rules drifted (${what}: ${count} matches, expected 1). ` +
+      `storage.rules drifted (${what}: ${count} matches, expected ${expected}). ` +
         "Update the stub in storage.rules.matrix.test.ts to mirror the real file."
     );
   }
-  return source.replace(before, after);
+  return source.split(before).join(after);
 }
 
 function membershipStubbedRules(src: string): string {
@@ -87,12 +96,15 @@ function membershipStubbedRules(src: string): string {
   // Emulator-blind contentType guards. Their PRESENCE in the real file is
   // pinned by the two assertions below, so removing them from storage.rules
   // fails this suite loudly instead of weakening production silently.
+  // Two guards share this fragment: supplier PDFs (#176 purchases) and the
+  // #655 expense receipts — both private evidence, both pdf-allowlisted.
   src = mustReplaceExactlyOnce(
     src,
     `        && request.resource.contentType == 'application/pdf'
 `,
     "",
-    "pdf contentType guard"
+    "pdf contentType guard",
+    2
   );
   src = mustReplaceExactlyOnce(
     src,
@@ -290,8 +302,13 @@ describe(
           contentType: "image/png",
         })
       );
+      // A pdf upload under a non-.pdf name fails both branches (validImage
+      // needs the .jpg name; the pdf branch needs the .pdf name). The
+      // mime/name CROSS-match (pdf bytes under a .jpg name) is emulator-
+      // blind here — production rejects it via the contentType guard whose
+      // presence the drift guard above pins.
       await assertFails(
-        uploadBytes(ref(member1(), "expenses/s1/exp-5/recibo.jpg"), jpg(16), {
+        uploadBytes(ref(member1(), "expenses/s1/exp-5/recibo.txt"), jpg(16), {
           contentType: "application/pdf",
         })
       );
