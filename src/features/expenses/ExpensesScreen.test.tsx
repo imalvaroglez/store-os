@@ -569,7 +569,9 @@ describe("#655 — comprobante privado adjunto al origen", () => {
     receiptMocks.upload.mockResolvedValue({ path: "expenses/store_olivia/exp-rec/1-recibo.pdf", name: "recibo.pdf" });
     render(<ToastProvider><ExpensesScreen /></ToastProvider>);
     await openEdit(0);
-    fireEvent.change(screen.getByLabelText("Archivo del comprobante"), {
+    // FileButton keeps the hidden input internal to the design system.
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    fireEvent.change(input, {
       target: { files: [new File([new Uint8Array([1])], "recibo.pdf", { type: "application/pdf" })] },
     });
     expect(await screen.findByText("Comprobante adjuntado al gasto.")).toBeTruthy();

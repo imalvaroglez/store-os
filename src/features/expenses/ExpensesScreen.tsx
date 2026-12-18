@@ -15,6 +15,7 @@ import {
   Screen,
   ScreenHeader,
   SelectField,
+  FileButton,
   Sheet,
   StatRow,
   TextField,
@@ -75,7 +76,6 @@ export function ExpensesScreen() {
   const [dupCandidates, setDupCandidates] = useState<DuplicateCandidate[] | null>(null);
   const [draftRestored, setDraftRestored] = useState(false);
   const [receiptBusy, setReceiptBusy] = useState(false);
-  const receiptInputRef = useRef<HTMLInputElement | null>(null);
   const submitLock = useRef(false);
 
   const expenses = useMemo(
@@ -554,23 +554,15 @@ export function ExpensesScreen() {
                   <Button size="sm" variant="ghost" disabled={receiptBusy} onClick={() => void removeReceipt()}>Quitar comprobante</Button>
                 </div>
               ) : (
-                <>
-                  <input
-                    ref={receiptInputRef}
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp,application/pdf"
-                    aria-label="Archivo del comprobante"
-                    className="hidden"
-                    onChange={(event) => {
-                      const file = event.target.files?.[0];
-                      if (file) void attachReceipt(file);
-                      event.target.value = "";
-                    }}
-                  />
-                  <Button size="sm" variant="secondary" disabled={receiptBusy} onClick={() => receiptInputRef.current?.click()}>
-                    {receiptBusy ? "Adjuntando…" : "Adjuntar comprobante"}
-                  </Button>
-                </>
+                <FileButton
+                  accept="image/jpeg,image/png,image/webp,application/pdf"
+                  size="sm"
+                  variant="secondary"
+                  disabled={receiptBusy}
+                  busyLabel="Adjuntando…"
+                  label="Adjuntar comprobante"
+                  onSelect={(file) => void attachReceipt(file)}
+                />
               )}
               <p className="text-xs text-on-surface-soft">
                 Se guarda privado para la tienda y queda adjunto a ESTE gasto: nunca crea un segundo registro.
