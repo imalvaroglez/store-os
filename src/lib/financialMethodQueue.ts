@@ -1,4 +1,5 @@
 import type { LooseExpense, Purchase, PurchaseTicket } from "../types";
+import { moneyToCents } from "./money";
 
 // #655 — the payment-method pending queue. A ticket or expense captured
 // without its payment method is a STATE (pending classification), never a
@@ -88,7 +89,8 @@ export function pendingMethodQueue(input: {
 
   return {
     rows,
-    // Exact cents: amounts are decimal pesos in the records.
-    totalCents: rows.reduce((sum, row) => sum + Math.round(row.amount * 100), 0),
+    // Exact cents through the canonical conversion (Testing menor: never an
+    // ad-hoc Math.round at a second site).
+    totalCents: rows.reduce((sum, row) => sum + moneyToCents(row.amount), 0),
   };
 }
