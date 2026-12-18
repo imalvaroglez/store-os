@@ -1,7 +1,7 @@
 import type { LooseExpense, Order, OrderPayment, OrderPaymentMethod, PointOperation, PurchasePaymentMethod } from "../types";
 import { orderAmountCents } from "./orderMoney";
 import { moneyToCents } from "./money";
-import { effectiveOrderStatus, orderFolioLabel, orderItems } from "./orders";
+import { effectiveOrderStatus, orderFolioLabel, isThirdPartyCollection, orderItems } from "./orders";
 import { LOOSE_EXPENSE_CATEGORY_LABEL } from "../types";
 import { incidentSaleAdjustmentCents } from "./orderMoney";
 import { stockDimensionKey } from "./inventory";
@@ -25,19 +25,21 @@ export type MonthlyCloseCoverage = {
   /** Entregados legados sin evidencia de fecha: NO entran a las ventas. */
   deliveredWithoutDate: Array<{ orderId: string; reference: string }>;
   /** Líneas vendidas sin costo conocido: la venta cuenta, el costo no se inventa. */
-  linesWithoutCost: Array<{ orderId: string; reference: string; productName: string; quantity: number }>;
+  linesWithoutCost: Array<{ unclassified?: boolean; lineId?: string; orderId: string; reference: string; productName: string; quantity: number }>;
+  thirdPartyCollections?: Array<{ orderId: string; lineId: string; reference: string; productName: string; amountCents: number }>;
+  customerPaidShipping?: Array<{ excludedFromSales?: boolean; orderId: string; lineId: string; reference: string; productName: string; amountCents: number }>;
   /** Cobros sin fecha verificable («Fecha por confirmar»), fuera del total. */
   unconfirmedCollections: Array<{ orderId: string; reference: string; paymentId: string; amountCents: number; convertedOrder?: boolean }>;
   /** #129 r2: delivered pieces whose line left the order (evidence kept) and
    *  data too corrupt to interpret — BOTH visible, never silent. */
   deliveredWithoutLine: Array<{ orderId: string; reference: string; quantity: number }>;
-  unreadableData: Array<{ orderId: string; reference: string; reason: string }>;
+  unreadableData: Array<{ shippingChargeCents?: number; unresolvedLegacyCents?: number; orderId: string; reference: string; reason: string }>;
   /** Expenses with an invalid stored date stay outside the period and block
    *  authorization until their source record can be reviewed. */
   unreadableExpenses: Array<{ expenseId: string; reason: string }>;
   /** #524: cortes whose sold (or written-off) pieces carry no known cost —
    * the sale counts, the cost/loss stays pending, never invented. */
-  pointCortesWithoutCost: Array<{ corteId: string; pointName?: string; pendingUnits: number }>;
+  pointCortesWithoutCost: Array<{ corteId: string; pointId?: string; pointName?: string; pendingUnits: number }>;
   /** Closed-period cut corrections awaiting one explicit booking in an open month. */
   pendingPointAdjustments: Array<{ correctionId: string; sourcePeriod: string; pointId: string }>;
   /** #630: lines that adopted the catalog cost as a TRANSITION base — the
@@ -216,7 +218,7 @@ export type CloseInputs = {
   /** #655: supplier purchases — ONLY to surface tickets still lacking a
    * payment method (pending state, informational). Never a price or cost
    * source for the close itself. */
-  purchases?: Array<{ id?: string; storeId: string; date: string; name?: string; tickets?: Array<{ id: string; supplierName?: string; folio?: string; totalConfirmed: number; paymentMethod?: PurchasePaymentMethod }>; ticketPaymentMethods?: Record<string, PurchasePaymentMethod> }>;
+  purchases?: Array<{ id?: string; storeId: string; date: string; name?: string; paymentMethod?: PurchasePaymentMethod; tickets?: Array<{ id: string; supplierName?: string; folio?: string; totalConfirmed: number; paymentMethod?: PurchasePaymentMethod }>; ticketPaymentMethods?: Record<string, PurchasePaymentMethod> }>;
 };
 
 /** What #630 needs from a product to adopt a transition cost base. */
@@ -422,17 +424,15 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       settlement.receivablesCents += orderRecognition.receivableCents;
       settlement.refundExposureCents += orderRecognition.refundExposureCents;
       if (orderRecognition.unverified) {
-        coverage.unreadableData.push({ orderId: order.id, reference: orderReference(order), reason: "Liquidación histórica pendiente de acreditar" });
+        coverage.unreadableData.push({ orderId: order.id, reference: orderReference(order), reason: "Liquidación histórica pendiente de acreditar", ...(orderRecognition.unresolvedLegacyCents > 0 ? { unresolvedLegacyCents: orderRecognition.unresolvedLegacyCents } : {}) });
       }
       if (orderRecognition.recognizedAt && orderRecognition.grossCents > 0) {
         const date = orderRecognition.recognizedAt;
         const reference = orderReference(order);
         const common = { date, orderId: order.id, reference, customerName: customerNameOf(order.customerId) };
-        salesCents += orderRecognition.grossCents;
-        details.sales.push({
-          ...common, kind: "sale", amountCents: orderRecognition.grossCents, evidence: "verified",
-          concept: SETTLED_SALE_CONCEPT,
-        });
+        // Settlement uses the full debt. Only the revenue projection is net of
+        // evidenced third-party amounts; the receipt ledger stays untouched.
+        let recognizedSales = orderRecognition.grossCents;
         // A completed return before settlement never contributes merchandise cost twice.
         const returned = new Map<string, number>();
         for (const incident of order.incidents ?? []) {
@@ -441,16 +441,55 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
           const key = incident.lineId;
           if (key) returned.set(key, (returned.get(key) ?? 0) + incident.quantity);
         }
+        const shipping = settlementEvidence?.customerPaidShipping?.[order.id];
         for (const item of items) {
           const quantity = Math.max(0, item.quantity - (item.lineId ? returned.get(item.lineId) ?? 0 : 0));
           if (quantity === 0) continue;
           const productName = item.productName;
+          if (item.thirdPartyCollection) {
+            const amountCents = orderAmountCents(item.unitPrice, quantity);
+            if (!isThirdPartyCollection(item) || !item.lineId || items.filter(row => row.lineId === item.lineId).length !== 1
+              || !Number.isSafeInteger(amountCents) || amountCents <= 0 || amountCents > recognizedSales
+              || order.incidents?.some(event => !event.lineId || event.lineId === item.lineId)) {
+              coverage.unreadableData.push({ orderId: order.id, reference, reason: "Revisa el cobro por cuenta de tercero en el pedido" });
+              continue;
+            }
+            recognizedSales -= amountCents;
+            (coverage.thirdPartyCollections ??= []).push({ orderId: order.id, lineId: item.lineId, reference, productName, amountCents });
+            continue;
+          }
+          // Identity and frozen facts must all agree. Never infer a service
+          // from a description, missing product, missing cost or payment alone.
+          if (shipping && shipping.storeId === storeId && item.lineId && shipping.lineId === item.lineId
+            && !item.productId && !item.convertedFromProductId && !item.variantId && !item.variantSizeId && item.cost === undefined
+            && quantity === item.quantity && quantity === shipping.quantity
+            && shipping.description === productName && items.filter(row => row.lineId === item.lineId).length === 1
+            && Number.isSafeInteger(shipping.amountCents) && shipping.amountCents === orderAmountCents(item.unitPrice, quantity)
+            && Number.isSafeInteger(shipping.orderCents) && shipping.orderCents === orderRecognition.grossCents
+            && typeof shipping.sourceRef === "string" && shipping.sourceRef.trim()) {
+            const passThrough = shipping.treatment === "pass_through" && shipping.amountCents > 0
+              && shipping.amountCents <= recognizedSales && !orderRecognition.unverified
+              && !order.incidents?.length && !receiptProof && effectiveReceipts.length === 1
+              && (order.paymentsReceivedCents === undefined || order.paymentsReceivedCents === orderRecognition.grossCents)
+              && effectiveReceipts[0].kind === "payment" && effectiveReceipts[0].date === date
+              && orderAmountCents(effectiveReceipts[0].amount) === orderRecognition.grossCents;
+            (coverage.customerPaidShipping ??= []).push({
+              ...(passThrough ? { excludedFromSales: true } : {}),
+              orderId: order.id, lineId: item.lineId, reference, productName, amountCents: shipping.amountCents,
+            });
+            if (passThrough) recognizedSales -= shipping.amountCents;
+            else if (shipping.amountCents > 0) {
+              coverage.unreadableData.push({ orderId: order.id, reference, shippingChargeCents: shipping.amountCents,
+                reason: "Envío pagado por la clienta · falta conciliar el importe incluido en la venta" });
+            }
+            continue;
+          }
           const frozenCost = typeof item.cost === "number" && Number.isFinite(item.cost) && item.cost >= 0 ? item.cost : undefined;
           const inherited = !item.productId ? undefined
             : transitionCostBaseOf(inputs.products, inputs.adoptedCostBases, storeId, item.productId, item.variantId);
           const unitCost = frozenCost ?? inherited;
           if (unitCost === undefined) {
-            coverage.linesWithoutCost.push({ orderId: order.id, reference, productName, quantity });
+            coverage.linesWithoutCost.push({ ...(!item.productId ? {unclassified: true} : {}), ...(item.lineId ? {lineId: item.lineId} : {}), orderId: order.id, reference, productName, quantity });
             continue;
           }
           if (frozenCost === undefined) {
@@ -460,6 +499,13 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
           costCents += amountCents;
           details.costs.push({ ...common, kind: "cost", productName, amountCents: -amountCents,
             concept: `Costo de ${productName}`, evidence: frozenCost === undefined ? "inherited" : "verified" });
+        }
+        if (recognizedSales > 0) {
+          salesCents += recognizedSales;
+          details.sales.push({
+            ...common, kind: "sale", amountCents: recognizedSales, evidence: "verified",
+            concept: SETTLED_SALE_CONCEPT,
+          });
         }
         const retainedCost = settlementEvidence?.retainedCosts[order.id];
         if (retainedCost && retainedCost.orderCents === items.reduce((sum, item) => sum + orderAmountCents(item.unitPrice, item.quantity), 0)
@@ -569,7 +615,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
                 evidence: "inherited",
               });
             } else {
-              coverage.linesWithoutCost.push({ orderId: order.id, reference: orderReference(order), productName: item.productName, quantity: line.quantity });
+              coverage.linesWithoutCost.push({ ...(!item.productId ? {unclassified: true} : {}), ...(item.lineId ? {lineId: item.lineId} : {}), orderId: order.id, reference: orderReference(order), productName: item.productName, quantity: line.quantity });
             }
           }
         }
@@ -804,7 +850,10 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
   // method, but its classification (card debt / own money / third party)
   // stays pending until the operator classifies the ticket.
   for (const purchase of inputs.purchases ?? []) {
-    if (purchase.storeId !== storeId) continue;
+    if (purchase.storeId !== storeId || !isDateOnlyString(purchase.date) || purchase.date.slice(0, 7) !== monthKey) continue;
+    // #558: only individual evidence supersedes the historical whole purchase.
+    if (purchase.paymentMethod !== undefined && !purchase.tickets?.some(ticket =>
+      (purchase.ticketPaymentMethods?.[ticket.id] ?? ticket.paymentMethod) !== undefined)) continue;
     for (const ticket of purchase.tickets ?? []) {
       const effective = purchase.ticketPaymentMethods?.[ticket.id] ?? ticket.paymentMethod;
       if (effective !== undefined) continue;
@@ -891,7 +940,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
           evidence: "verified",
         });
       } else {
-        coverage.pointCortesWithoutCost.push({ corteId: op.id, pointName, pendingUnits: totals.pendingCostUnits });
+        coverage.pointCortesWithoutCost.push({ corteId: op.id, pointId: op.pointId, pointName, pendingUnits: totals.pendingCostUnits });
       }
       expensesCents += totals.commissionCents;
       details.expenses.push({
@@ -913,7 +962,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
           evidence: "verified",
         });
       } else if (totals.writeOffPendingUnits > 0) {
-        coverage.pointCortesWithoutCost.push({ corteId: op.id, pointName, pendingUnits: totals.writeOffPendingUnits });
+        coverage.pointCortesWithoutCost.push({ corteId: op.id, pointId: op.pointId, pointName, pendingUnits: totals.writeOffPendingUnits });
       }
     }
     if (op.kind === "cobro" && op.date && cdmxMonthKey(op.date) === monthKey && typeof op.amountCents === "number") {

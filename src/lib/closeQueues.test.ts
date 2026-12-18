@@ -73,7 +73,7 @@ describe("pendingQueues (#457)", () => {
     const cobro = queues.cobrosSinFecha.rows[0];
     expect(cobro).toMatchObject({ reference: "#NOV5", amountCents: 17000, concept: /sin fecha/i, linkPath: "/pedidos/order_nov5/ver" });
     const costo = queues.sinCosto.rows[0];
-    expect(costo).toMatchObject({ reference: "#NOV5", productName: "Accesorio demo", quantity: 2, linkPath: "/productos" });
+    expect(costo).toMatchObject({ reference: "#NOV5", productName: "Accesorio demo", quantity: 2, linkPath: "/pedidos/order_nov5/ver" });
   });
 
   it("búsqueda y filtros de estado/afectación operan sobre las filas", () => {
@@ -199,7 +199,7 @@ describe("#633 B3 — colas propias de evidencia y cortes", () => {
         unreadableData: [], deliveredWithoutLine: [],
         linesWithInheritedCost: [], unreadableExpenses: [],
         pointCortesWithoutCost: [
-          { corteId: "corte-1", pointName: "Plaza", pendingUnits: 2 },
+          { corteId: "corte-1", pointId: "plaza", pointName: "Plaza", pendingUnits: 2 },
           { corteId: "corte-2", pendingUnits: 5 },
         ],
         pendingPointAdjustments: [], purchaseTicketsWithoutMethod: [], complete: false,
@@ -210,6 +210,7 @@ describe("#633 B3 — colas propias de evidencia y cortes", () => {
     expect(queues.cortesSinCosto.rows).toHaveLength(2);
     expect(queues.cortesSinCosto.total).toBe(7);
     expect(queues.cortesSinCosto.rows[0].customerName).toBe("Plaza");
+    expect(queues.cortesSinCosto.rows[0].linkPath).toBe("/ventas/puntos/plaza?corte=corte-1");
     expect(queues.cortesSinCosto.rows[1].customerName).toBe("Punto de venta"); // sin nombre legible, nunca inventado
     expect(queues.cortesSinCosto.rows[0].concept).toContain("2");
   });

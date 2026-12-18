@@ -4,7 +4,7 @@ import { navigate } from "../../lib/router";
 import { setReturnOrigin, useReturnOrigin } from "../../lib/returnOrigin";
 import { OrderCard } from "./OrderCard";
 import { CommercialDateCard } from "./CommercialDateCard";
-import { orderFolioLabel } from "../../lib/orders";
+import { orderFolioLabel, orderItems } from "../../lib/orders";
 
 // #668 — the consultation view: touching an Inicio card OPENS the exact
 // order without editing anything. Reading never writes: this screen renders
@@ -26,17 +26,23 @@ export function OrderViewScreen({ orderId }: { orderId: string }) {
     );
   }
 
+  const fromClose = returnPath === "/productos/cierre";
+  const pendingSettlement = fromClose && window.history.state?.settlementPending === true;
+  const lineId = fromClose && window.history.state?.closeLineId;
+  const line = lineId && orderItems(order).find(item => item.lineId === lineId);
+
   function editOrder() {
     // The editor's back returns to THIS consultation, not the orders list.
     setReturnOrigin(orderId, returnPath ?? `/pedidos/${orderId}/ver`);
-    navigate(`/pedidos/${orderId}`);
+    if (line) navigate(`/pedidos/${orderId}`, { closeLineId: line.lineId });
+    else navigate(`/pedidos/${orderId}`);
   }
 
   return (
     <Screen>
       <ScreenHeader
         title={`Pedido ${orderFolioLabel(order)}`}
-        subtitle="Consulta — el pedido se edita con Editar pedido; la fecha comercial, desde su tarjeta"
+        subtitle={pendingSettlement ? "Liquidación pendiente · verifica los cobros y su fecha real" : line ? `${line.productId ? "Costo pendiente" : "Concepto por verificar"} · ${line.productName} × ${line.quantity}` : "Consulta — el pedido se edita con Editar pedido; la fecha comercial, desde su tarjeta"}
         action={(
           <div className="flex flex-wrap items-center justify-end gap-2">
             <Button variant="ghost" onClick={() => navigate(returnPath ?? "/")}>
@@ -53,7 +59,7 @@ export function OrderViewScreen({ orderId }: { orderId: string }) {
         {/* #773: the commercial date lives with its audit trail on the
             consultation view — edits are explicit, never part of the editor's
             ordinary save. */}
-        <CommercialDateCard order={order} />
+        {!pendingSettlement && <CommercialDateCard order={order} />}
       </div>
     </Screen>
   );

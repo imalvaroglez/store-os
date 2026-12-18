@@ -358,6 +358,8 @@ export type LegacyOrderStatus = "asked" | "confirmed" | "to_buy" | "bought" | "a
 export type PaymentStatus = "unpaid" | "partial" | "paid";
 
 export type OrderItem = {
+  /** Collected for a third party, included in the balance but never merchandise revenue. */
+  thirdPartyCollection?: true;
   /** Stable line identity: expense allocations (E5+) and category grouping (E3)
    * reference lines by id, surviving reorders and edits. Deterministic
    * `${orderId}_L${index}` on legacy migration; uid() on new lines. */

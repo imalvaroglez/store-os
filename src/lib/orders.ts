@@ -37,6 +37,28 @@ export function invalidOrderQuantityIndexes(order: { items?: unknown; productNam
   return typeof quantity === "number" && Number.isSafeInteger(quantity) && quantity > 0 ? [] : [0];
 }
 
+export function isThirdPartyCollection(item: OrderItem) {
+  return item.thirdPartyCollection === true && !item.productId && !item.convertedFromProductId
+    && !item.variantId && !item.variantSizeId && item.cost == null;
+}
+
+export function validateThirdPartyCollections(previous: Order | undefined, next: Order) {
+  const items = orderItems(next);
+  const charges = items.filter(item => item.thirdPartyCollection);
+  if (charges.some(item => !isThirdPartyCollection(item) || !item.lineId || item.unitPrice <= 0
+    || items.filter(row => row.lineId === item.lineId).length !== 1)) {
+    throw new Error("Revisa los cobros por cuenta de terceros del pedido.");
+  }
+  if (!previous || (!previous.paymentsReceivedCents && !previous.deposit && !previous.deliveries?.length
+    && !previous.incidents?.length && !["delivered", "cancelled"].includes(previous.orderStatus))) return;
+  const original = orderItems(previous).filter(item => item.thirdPartyCollection);
+  if (original.length !== charges.length || original.some(item => !charges.some(row =>
+    row.lineId === item.lineId && row.quantity === item.quantity && row.unitPrice === item.unitPrice
+    && row.productName === item.productName))) {
+    throw new Error("El pedido ya tiene movimientos. Conserva los cobros por cuenta de terceros originales.");
+  }
+}
+
 /** One compatibility boundary for legacy one-product orders and early items[]. */
 export function orderItems(order: Partial<Order> & Record<string, unknown>): OrderItem[] {
   if (Array.isArray(order.items) && order.items.length > 0) {
@@ -46,6 +68,7 @@ export function orderItems(order: Partial<Order> & Record<string, unknown>): Ord
       const unitPrice = Math.max(0, finite(item.unitPrice ?? item.price));
       const category = item.categorySnapshot as { id?: unknown; name?: unknown } | undefined;
       return {
+        ...(item.thirdPartyCollection === true ? { thirdPartyCollection: true as const } : {}),
         ...(typeof item.lineId === "string" && item.lineId ? { lineId: item.lineId } : {}),
         ...(item.priceSource === "automatic" || item.priceSource === "manual" ? { priceSource: item.priceSource } : {}),
         ...(typeof category?.id === "string" && category.id && typeof category.name === "string" && category.name ? { categorySnapshot: { id: category.id, name: category.name } } : {}),
