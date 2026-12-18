@@ -36,7 +36,7 @@ import {
 import { formatOrderUnitPrice, orderAmountCents } from "../../lib/orderMoney";
 import { itemsProfitBreakdown } from "../../lib/saleProfit";
 import { uid } from "../../lib/ids";
-import { CreditCoverageError, CreditCustomerChangeError, DeliveryWithBalanceError, InsufficientStockError, OrderAlreadySavedError, StaleOrderError } from "../../app/firebase/firestoreData";
+import { CancelDeliveryConfirmationError, CreditCoverageError, CreditCustomerChangeError, DeliveryWithBalanceError, InsufficientStockError, OrderAlreadySavedError, StaleOrderError } from "../../app/firebase/firestoreData";
 import { IncidentEvidenceError, incidentClosedNoChange } from "./incidents";
 import { DeliveryEvidenceError, deliveredByDimension, deliveryEvidenceError, pendingDeliveries } from "../../lib/deliveries";
 import { orderDraftKey, loadOrderDraft, saveOrderDraft, clearOrderDraft, type OrderDraftSnapshot } from "./orderDraft";
@@ -1077,7 +1077,8 @@ export function OrderForm({
             : error instanceof DeliveryEvidenceError ? "delivery_evidence"
               : error instanceof CreditCoverageError ? "credit_coverage"
                 : error instanceof CreditCustomerChangeError ? "customer_change"
-                  : error instanceof DeliveryWithBalanceError ? "delivery_balance_confirmation" : "server_rejected";
+                  : error instanceof DeliveryWithBalanceError ? "delivery_balance_confirmation"
+                : error instanceof CancelDeliveryConfirmationError ? "cancel_delivery_confirmation" : "server_rejected";
       recordOperational({ type: "order_save_rejected", reason, attempt: operationalAttempts.current, stage: "persistence", errorCode: safeIncidentErrorCode(error, "order", "persistence"), durationMs: Math.max(0, Math.round(performance.now() - (saveStartedAt.current ?? performance.now()))) });
       saveStartedAt.current = null;
       void flushOperational();
@@ -1139,6 +1140,15 @@ export function OrderForm({
         pendingOrderRef.current = next;
         pendingDepositNoteRef.current = depositCorrectionNote ?? null;
         setPendingDeliveryCents(error.balanceCents);
+        return;
+      }
+      // #886 (qa-20261217-01 M5): the confirmation dialog already closed
+      // when the fresh doc rejected the save — the transaction's exact
+      // fail-closed reason travels as its own error and THIS parent surfaces
+      // it, instead of a generic save-failure note left over from the
+      // unmounted dialog. The capture stays as a local draft either way.
+      if (error instanceof CancelDeliveryConfirmationError) {
+        toast.error(error.message);
         return;
       }
       if (error instanceof InsufficientStockError) {

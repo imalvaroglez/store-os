@@ -1395,6 +1395,18 @@ export class DeliveryWithBalanceError extends Error {
   }
 }
 
+/** #886 (qa-20261217-01 M5): the operator's delivery confirmation was
+ * rejected against the FRESH doc — stale session evidence, lines edited on
+ * another device, or pieces that never left the shelf. Fail-closed (nothing
+ * written); the message is the operator-facing Spanish reason and the
+ * editor surfaces it verbatim (the dialog is already closed by then). */
+export class CancelDeliveryConfirmationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CancelDeliveryConfirmationError";
+  }
+}
+
 /** Preserve the parent of immutable payment evidence and retained reservations. */
 export class OrderEvidenceDeletionError extends Error {
   constructor() {
@@ -1762,7 +1774,7 @@ export async function saveOrderWithStockTx(
         recordedAt: new Date().toISOString(),
         deliveredAt: cdmxToday(),
       });
-      if (resolved.error || !resolved.record) throw new Error(resolved.error ?? "No se pudo confirmar la entrega al cancelar.");
+      if (resolved.error || !resolved.record) throw new CancelDeliveryConfirmationError(resolved.error ?? "No se pudo confirmar la entrega al cancelar.");
       const docConfirmations = Array.isArray(docData?.cancelDeliveryConfirmations)
         ? (docData.cancelDeliveryConfirmations as CancelDeliveryConfirmation[]) : [];
       next.cancelDeliveryConfirmations = [...docConfirmations, resolved.record];
