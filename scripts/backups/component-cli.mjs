@@ -224,12 +224,7 @@ export async function main(args = process.argv.slice(2)) {
     client = await connect(config, true);
     return await restoreComponent(options.component, client, config, path.join(dir, 'payload'), info);
   } finally {
-    try {
-      try { if (client) await client.close(); } finally {
-        try { if (supervision) await stopSupervisor(supervision); else if (dir) await trash(dir); }
-        catch (error) { if (safeCode(error) !== 'TRASH_FAILED') throw error; }
-      }
-    } finally { await release(); }
+    try { try { if (client) await client.close(); } finally { if (supervision) await stopSupervisor(supervision); else if (dir) await trash(dir); } } finally { await release(); }
   }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
