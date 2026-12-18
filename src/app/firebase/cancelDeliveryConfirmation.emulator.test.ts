@@ -343,6 +343,151 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("confirmación de entregas
     expect(after.cancelDeliveryConfirmations?.[0]).toMatchObject({
       lines: [{ productId, confirmed: 0, recorded: 0, pending: 1 }],
     });
+    // qa-20261217-01 F3: the release is IDEMPOTENT in this lifecycle — a
+    // retry after success returns the same witness without moving stock, and
+    // a concurrent triple releases exactly once (the shelf never goes past
+    // the physically held piece and the witness stays byte-stable).
+    const releaseCall = () => httpsCallable(functionsInstance(), "refundCancelledOrder")({
+      action: "releaseReservation", storeId: STORE, orderId, revision: cancelled.revision,
+      confirmed: [{ productId, quantity: 1, before: 8 }],
+    });
+    const retried = await releaseCall();
+    expect(retried.data).toMatchObject({ reason: "cancelled_pending_in_store", lines: [{ productId, quantity: 1, before: 8, after: 9 }] });
+    const triple = await Promise.all([releaseCall(), releaseCall(), releaseCall()]);
+    for (const result of triple) {
+      expect((result.data as { lines: Array<{ quantity: number; before: number; after: number }> }).lines)
+        .toEqual([{ productId, quantity: 1, before: 8, after: 9 }]);
+    }
+    expect(await shelf(productId)).toBe(9);
+    const stable = await readOrder(orderId);
+    expect(stable.reservationRelease?.lines).toEqual([{ productId, quantity: 1, before: 8, after: 9 }]);
+    expect(stable.paymentsReceivedCents).toBe(10000);
+  }, 30000);
+
+  it("escenario 8 · lote multi-pedido sobre un anaquel compartido: orden inverso, intercalado con una venta, exacto por dimensión", async () => {
+    // Regresión 18:34Z (#883): varios pedidos comparten la misma dimensión;
+    // cada liberación aplica su delta sobre la LECTURA FRESCA y ningún
+    // after de un pedido sobrescribe el movimiento de otro. Oráculo a mano:
+    // anaquel 10 − 3 (O1) − 2 (O2) − 4 (O3) = 1; cancelar O3 (confirm 1)
+    // +3 → 4; venta nueva O4 −2 → 2; cancelar O1 (confirm 0) +3 → 5;
+    // cancelar O2 (confirm 2) +0 → 5. Conservación física:
+    // 5 en anaquel + 3 entregadas (O3:1, O2:2) + 2 apartadas (O4) = 10.
+    const productId = `${baseId}-shared`;
+    await seedProduct(productId, { quantityOnHand: 10 });
+    const hold = (qty: number) => [{ lineId: "l1", productId, productName: "Anillo", quantity: qty, unitPrice: 100, subtotal: 100 * qty }];
+    const o1 = await createOrder(`${baseId}-shared-o1`, hold(3));
+    const o2 = await createOrder(`${baseId}-shared-o2`, hold(2));
+    const o3 = await createOrder(`${baseId}-shared-o3`, hold(4));
+    expect(await shelf(productId)).toBe(1);
+    const cancel = (order: Order, confirmQty: number, tag: string) => saveOrderWithStockTx(
+      { ...user, uid: owner.uid } as any,
+      { ...order, orderStatus: "cancelled" },
+      order.revision ?? 0,
+      `cancel-${tag}`,
+      { cancelDeliveryConfirmation: cancelIntent(
+        confirmQty > 0 ? [{ productId, quantity: confirmQty }] : [],
+        false,
+      ) },
+    );
+    // 1) El pedido creado al final se cancela primero, confirmando 1 de 4.
+    const { order: cancelledO3 } = await cancel(o3, 1, "shared-o3");
+    expect(await shelf(productId)).toBe(4);
+    expect(committedForProduct([cancelledO3], STORE, productId)).toBe(0);
+    expect((await getDoc(doc(owner.db, "orders", `${baseId}-shared-o3`))).data()?.deliveries
+      ?.map((event: { lines: Array<{ productId: string; quantity: number }> }) => event.lines[0]))
+      .toEqual([{ productId, quantity: 1 }]);
+    // 2) Intercalado: una venta ajena aparta 2 piezas ENTRE liberaciones.
+    const o4 = await createOrder(`${baseId}-shared-o4`, hold(2));
+    expect(await shelf(productId)).toBe(2);
+    // 3) El pedido creado primero se cancela de último menos uno, confirm 0.
+    await cancel(o1, 0, "shared-o1");
+    expect(await shelf(productId)).toBe(5);
+    // 4) Confirm total (2 de 2): nada vuelve, todo queda como entregado.
+    const { order: cancelledO2 } = await cancel(o2, 2, "shared-o2");
+    expect(await shelf(productId)).toBe(5);
+    expect(committedForProduct([cancelledO2], STORE, productId)).toBe(0);
+    // Conservación física exacta por dimensión: 5 + 3 + 2 = 10.
+    expect(await shelf(productId)).toBe(5);
+    expect(committedForProduct([o4], STORE, productId)).toBe(2);
+    const o3Data = (await getDoc(doc(owner.db, "orders", `${baseId}-shared-o3`))).data();
+    const o1Data = (await getDoc(doc(owner.db, "orders", `${baseId}-shared-o1`))).data();
+    const o2Data = (await getDoc(doc(owner.db, "orders", `${baseId}-shared-o2`))).data();
+    expect(o3Data?.deliveries?.map((l: { lines: Array<{ quantity: number }> }) => l.lines[0].quantity)).toEqual([1]);
+    expect(o1Data?.deliveries).toBeUndefined();
+    expect(o2Data?.deliveries?.map((l: { lines: Array<{ quantity: number }> }) => l.lines[0].quantity)).toEqual([2]);
+    expect(o2Data?.cancelDeliveryConfirmations?.[0]?.lines).toEqual([
+      { productId, confirmed: 2, recorded: 0, pending: 2 },
+    ]);
+  }, 60000);
+
+  it("escenario 9 · lote concurrente sobre el mismo anaquel: suma correcta sobre lectura fresca, sin perder movimientos ajenos", async () => {
+    // Dos cancels EN PARALELO sobre la misma dimensión (producto plano y
+    // color compartido): cada transacción relee el anaquel fresco y aplica
+    // SU delta relativo; el resultado final es la suma exacta, nunca el
+    // after sobrescrito de un solo pedido.
+    const plainId = `${baseId}-conc-plain`, variantId = `${baseId}-conc-var`;
+    await seedProduct(plainId, { quantityOnHand: 10 });
+    await seedProduct(variantId, { variants: [{ id: "var-a", color: "Rojo", quantityOnHand: 6 }] });
+    const pa = await createOrder(`${baseId}-conc-pa`, [{ lineId: "l1", productId: plainId, productName: "Anillo", quantity: 3, unitPrice: 100, subtotal: 300 }]);
+    const pb = await createOrder(`${baseId}-conc-pb`, [{ lineId: "l1", productId: plainId, productName: "Anillo", quantity: 2, unitPrice: 100, subtotal: 200 }]);
+    const va = await createOrder(`${baseId}-conc-va`, [{ lineId: "l1", productId: variantId, variantId: "var-a", variantColor: "Rojo", productName: "Top", quantity: 3, unitPrice: 100, subtotal: 300 }]);
+    const vb = await createOrder(`${baseId}-conc-vb`, [{ lineId: "l1", productId: variantId, variantId: "var-a", variantColor: "Rojo", productName: "Top", quantity: 2, unitPrice: 100, subtotal: 200 }]);
+    // Anaquel fresco tras los cuatro apartados: plano 10−3−2=5, color 6−3−2=1.
+    expect(await shelf(plainId)).toBe(5);
+    expect((await getDoc(doc(owner.db, "products", variantId))).get("variants"))
+      .toEqual([expect.objectContaining({ id: "var-a", quantityOnHand: 1 })]);
+    const cancelAny = (order: Order, tag: string) => saveOrderWithStockTx(
+      { ...user, uid: owner.uid } as any,
+      { ...order, orderStatus: "cancelled" },
+      order.revision ?? 0,
+      `cancel-${tag}`,
+      { cancelDeliveryConfirmation: cancelIntent([], false) },
+    );
+    const [ra, rb] = await Promise.allSettled([cancelAny(pa, "conc-pa"), cancelAny(pb, "conc-pb")]);
+    expect(ra.status).toBe("fulfilled");
+    expect(rb.status).toBe("fulfilled");
+    // 5 + 3 + 2 = 10: las dos liberaciones se SUMAN sobre lo fresco.
+    expect(await shelf(plainId)).toBe(10);
+    const [rva, rvb] = await Promise.allSettled([cancelAny(va, "conc-va"), cancelAny(vb, "conc-vb")]);
+    expect(rva.status).toBe("fulfilled");
+    expect(rvb.status).toBe("fulfilled");
+    // 1 + 3 + 2 = 6 en el color exacto: ningún after de un pedido pisó al otro.
+    expect((await getDoc(doc(owner.db, "products", variantId))).get("variants"))
+      .toEqual([expect.objectContaining({ id: "var-a", quantityOnHand: 6 })]);
+    // Cada pedido conserva SU evidencia de confirmación (registramos todo).
+    for (const [orderId, pending] of [
+      [`${baseId}-conc-pa`, 3], [`${baseId}-conc-pb`, 2],
+      [`${baseId}-conc-va`, 3], [`${baseId}-conc-vb`, 2],
+    ] as const) {
+      const data = (await getDoc(doc(owner.db, "orders", orderId))).data();
+      expect(data?.cancelDeliveryConfirmations?.[0]?.lines).toEqual([
+        expect.objectContaining({ productId: orderId.endsWith("-va") || orderId.endsWith("-vb") ? variantId : plainId, confirmed: 0, recorded: 0, pending }),
+      ]);
+    }
+  }, 60000);
+
+  it("M2 · editar renglones y cancelar en el mismo guardado no deja el anaquel negativo (fail-closed)", async () => {
+    // qa-20261217-01 M2: el combo edición+cancelación infla el máximo
+    // confirmable (registradas + pendientes con los items EDITADOS). Con
+    // anaquel 1 y un combo que exigiría −6, la transacción debe abortar
+    // entera — nunca escribir existencias negativas (fantasmas).
+    const orderId = `${baseId}-m2`, productId = `${orderId}-aro`;
+    await seedProduct(productId, { quantityOnHand: 5 });
+    const created = await createOrder(orderId, [{ lineId: "l1", productId, productName: "Aro", quantity: 4, unitPrice: 100, subtotal: 400 }]);
+    expect(await shelf(productId)).toBe(1);
+    await expect(saveOrderWithStockTx(
+      { ...user, uid: owner.uid } as any,
+      { ...created, orderStatus: "cancelled", items: [{ lineId: "l1", productId, productName: "Aro", quantity: 10, unitPrice: 100, subtotal: 1000 }] },
+      created.revision ?? 0,
+      `cancel-${orderId}`,
+      { cancelDeliveryConfirmation: cancelIntent([{ productId, quantity: 10 }], false) },
+    )).rejects.toThrow();
+    // Nothing was written: the shelf, the status and the evidence stay put.
+    expect(await shelf(productId)).toBe(1);
+    const data = (await getDoc(doc(owner.db, "orders", orderId))).data();
+    expect(data?.orderStatus).toBe("asked");
+    expect(data?.cancelDeliveryConfirmations).toBeUndefined();
+    expect(data?.deliveries).toBeUndefined();
   }, 30000);
 
   it("rechaza una confirmación mayor a lo salido del anaquel sin escribir nada", async () => {
