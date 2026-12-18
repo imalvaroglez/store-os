@@ -97,8 +97,13 @@ test('storage component copy inventories objects, verifies bytes and restores me
   const config = { projectId: DEV, bucket: `${DEV}.firebasestorage.app`, home: path.join(root, 'home'), destination: path.join(root, 'copies'), firebase: execFileSync('/usr/bin/which', ['firebase'], { encoding: 'utf8' }).trim(), age: execFileSync('/usr/bin/which', ['age'], { encoding: 'utf8' }).trim(), maxStorageBytes: 100000, notifications: false };
   validateTarget(config, true); await mkdir(config.home, { recursive: true });
   const client = await connect(config);
-  t.after(async () => { try { await client.close(); } catch { /* already closed */ } });
+  let ownsFixtures = false;
+  t.after(async () => {
+    try { if (ownsFixtures) await client.bucket.deleteFiles(); }
+    finally { try { await client.close(); } catch { /* already closed */ } }
+  });
   await wipeAccounts(); await wipeDocuments(); await client.bucket.deleteFiles();
+  ownsFixtures = true;
   const compressed = gzipSync(Buffer.from('compressed fixture'));
   await client.bucket.file('folder/photo.txt').save(Buffer.from('sample photo'), { metadata: { contentType: 'text/plain', cacheControl: 'private, max-age=60', customTime: '2026-12-18T12:00:00Z', metadata: { storeId: 'fixture' } } });
   await client.bucket.file('folder/compressed.txt.gz').save(compressed, { metadata: { contentType: 'text/plain', contentEncoding: 'gzip' } });
@@ -125,5 +130,12 @@ test('storage component copy inventories objects, verifies bytes and restores me
   assert.equal((await client.bucket.file('folder/photo.txt').download())[0].toString(), 'sample photo');
   const [metadata] = await client.bucket.file('folder/photo.txt').getMetadata();
   assert.equal(metadata.contentType, 'text/plain'); assert.equal(metadata.cacheControl, 'private, max-age=60');
-  assert.equal(metadata.customTime, '2026-12-18T12:00:00Z'); assert.equal(metadata.metadata.storeId, 'fixture');
+  assert.equal(metadata.metadata.storeId, 'fixture');
+  const [compressedMetadata] = await client.bucket.file('folder/compressed.txt.gz').getMetadata();
+  assert.equal(compressedMetadata.contentEncoding, 'gzip');
+  // The firebase-tools Storage emulator silently drops customTime on every write path
+  // (upload and metadata PATCH, verified against firebase-tools 15.22.1), so a restored
+  // customTime cannot be proven here. The restore payload and its verification, including
+  // customTime, are pinned at unit level in components.test.mjs; capture still stores
+  // whatever the source reports, so no information is lost from the archive.
 });

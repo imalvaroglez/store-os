@@ -7,7 +7,7 @@ import path from 'node:path';
 import { sha256, fileHash, json, manifest, verifyDirectory } from './core.mjs';
 import { DEV, PROD } from './core.mjs';
 import { captureComponent, componentArchiveName, componentReceiptFailure, componentRetention, hasVerifiedComponentBackup, pruneComponents, restoreComponent, validateComponentPayload, COMPONENT_VERIFICATION_VERSION } from './components.mjs';
-import { captureStorageObjects, verifyRestoredUsers, EMULATORS } from './cloud.mjs';
+import { captureStorageObjects, uploadStorageObjects, verifyRestoredObjects, verifyRestoredUsers, EMULATORS } from './cloud.mjs';
 
 async function workspace(t) { const dir = await mkdtemp(path.join(os.tmpdir(), 'store-os-components-test-')); t.after(() => trash(dir)); return dir; }
 const componentName = (component, date) => `backup-${component}-${date.toISOString().replace(/[:.]/g, '-')}.tar.gz.age`;
@@ -173,6 +173,36 @@ test('storage component restore detects silently altered object bytes after uplo
   const original = Object.fromEntries(Object.keys(EMULATORS).map(k => [k, process.env[k]])); Object.assign(process.env, EMULATORS);
   try { await assert.rejects(restoreComponent('storage', lying, config, snapshot, info), /STORAGE_VERIFY_FAILED/); }
   finally { for (const [k, v] of Object.entries(original)) v === undefined ? delete process.env[k] : process.env[k] = v; }
+});
+
+// The Storage emulator silently drops customTime on every write path (upload and metadata
+// PATCH), so the emulator cannot prove customTime restore end to end. These unit tests pin
+// the restore payload and its verification contract without depending on emulator behavior.
+test('storage restore payload forwards every captured mutable metadata field, including customTime', async t => {
+  const dir = await workspace(t); const objects = path.join(dir, 'objects'); await mkdir(objects);
+  const object = sha256('photos/a.txt');
+  await writeFile(path.join(objects, object), 'alpha');
+  const metadata = { name: 'photos/a.txt', size: '5', generation: '7', contentType: 'text/plain', cacheControl: 'private, max-age=60', contentDisposition: 'attachment', contentEncoding: 'identity', contentLanguage: 'en', customTime: '2026-12-18T12:00:00Z', metadata: { storeId: 'fixture' } };
+  const uploads = [];
+  await uploadStorageObjects({ upload: async (localPath, { destination, metadata }) => uploads.push({ destination, metadata }) }, dir, [{ metadata, object, sha256: sha256('alpha') }]);
+  assert.equal(uploads.length, 1); assert.equal(uploads[0].destination, 'photos/a.txt');
+  assert.deepEqual(uploads[0].metadata, { contentType: 'text/plain', cacheControl: 'private, max-age=60', contentDisposition: 'attachment', contentEncoding: 'identity', contentLanguage: 'en', metadata: { storeId: 'fixture' }, customTime: '2026-12-18T12:00:00Z' });
+  // Google-managed fields (name, size, generation) and absent optional fields are never sent.
+  const sparseObject = sha256('photos/b.txt');
+  await writeFile(path.join(objects, sparseObject), 'x');
+  await uploadStorageObjects({ upload: async (localPath, { destination, metadata }) => uploads.push({ destination, metadata }) }, dir, [{ metadata: { name: 'photos/b.txt', size: '1', generation: '8' }, object: sparseObject, sha256: sha256('x') }]);
+  assert.deepEqual(uploads[1].metadata, {});
+});
+test('storage restore verification detects lost mutable metadata such as customTime', async t => {
+  const contents = Buffer.from('alpha');
+  const object = sha256('photos/a.txt');
+  const metadata = { name: 'photos/a.txt', size: '5', generation: '7', contentType: 'text/plain', cacheControl: 'private, max-age=60', customTime: '2026-12-18T12:00:00Z', metadata: { storeId: 'fixture' } };
+  const entry = { metadata, object, sha256: sha256(contents) };
+  const bucket = { file: () => ({ download: async () => [contents] }) };
+  const actual = [{ name: metadata.name, ...metadata }];
+  await verifyRestoredObjects(bucket, [entry], actual);
+  const lostCustomTime = actual.map(({ customTime, ...rest }) => rest);
+  await assert.rejects(verifyRestoredObjects(bucket, [entry], lostCustomTime), /STORAGE_METADATA_VERIFY_FAILED/);
 });
 
 test('component receipts are bound to archive hash, manifest, counts and component', () => {
