@@ -4,7 +4,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { atomicJson, BACKUP_NAME, exists, readJson } from './core.mjs';
+import { atomicJson, BACKUP_NAME, COMPONENT_ARCHIVE_NAME, exists, readJson } from './core.mjs';
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 function processListing(args, maxBuffer) {
@@ -142,7 +142,8 @@ async function supervise(bootstrap) {
     try { await stopOwned(); } finally {
       try { if (aborted && destination) {
         let pending; try { pending = await readJson(path.join(root, 'pending-publication.json')); } catch {}
-        if (pending?.candidate && path.dirname(pending.candidate) === destination && pending.candidate.endsWith('.partial') && BACKUP_NAME.test(path.basename(pending.candidate).slice(0, -8))) await trash(pending.candidate);
+        const name = pending?.candidate && path.basename(pending.candidate).slice(0, -8);
+        if (pending?.candidate && path.dirname(pending.candidate) === destination && pending.candidate.endsWith('.partial') && (BACKUP_NAME.test(name) || COMPONENT_ARCHIVE_NAME.test(name))) await trash(pending.candidate);
       } } finally { await trash(root); }
     }
     if (!cleanExit) process.exitCode = 1;
