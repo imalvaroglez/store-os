@@ -1,4 +1,4 @@
-import { migrateOrder, orderTotals } from "./orders";
+import { migrateOrder, orderTotals, validateThirdPartyCollections } from "./orders";
 import { describe, expect, it } from "vitest";
 import { cdmxMonthKey, cdmxToday, monthKeyOf, monthlyClose, type CloseInputs } from "./monthlyClose";
 import type { LooseExpense, Order, OrderIncident, OrderPayment, PointOperation } from "../types";
@@ -1524,4 +1524,26 @@ describe("#880 confirmed customer-paid shipping", () => {
     expect(result.salesCents).toBe(39000);
     expect(result.collectionsCents).toBe(39000);
   });
+});
+
+it("#880 recognizes merchandise only at full settlement across periods with multiple third parties", () => {
+  const loaded = migrateOrder(order({id:"o1",orderStatus:"ready",items:[
+    {lineId:"goods",productName:"Mercancía",quantity:1,unitPrice:300,subtotal:300,cost:100},
+    ...["Mensajería","Servicio externo"].map((productName,i)=>({lineId:"s"+i,productName,quantity:1,unitPrice:30,subtotal:30,thirdPartyCollection:true as const})),
+  ]}));
+  const data = inputs({orders:[loaded],paymentsByOrder:{o1:[payment("a",100,"2026-11-10"),payment("b",260,"2026-12-02")]},
+    settlementEvidence:{startsIn:"2026-11",orders:{},expenses:{},retainedCosts:{}}});
+  expect(monthlyClose({...data,month:{year:2026,month:11}})).toMatchObject({collectionsCents:10000,salesCents:0});
+  expect(monthlyClose(data)).toMatchObject({salesCents:30000,collectionsCents:26000,costCents:10000,
+    expensesCents:0,operatingResultCents:20000,coverage:{complete:true}});
+  expect(orderTotals(loaded).estimatedTotal).toBe(360);
+});
+
+it("#880 prevents retroactive changes to third-party amounts and rejects catalog lines", () => {
+  const fee = { lineId: "fee", productName: "Servicio", quantity: 1, unitPrice: 20, subtotal: 20, thirdPartyCollection: true as const };
+  const paid = order({ id: "o1", paymentsReceivedCents: 2000, items: [fee] });
+  expect(() => validateThirdPartyCollections(paid, paid)).not.toThrow();
+  expect(() => validateThirdPartyCollections(paid, order({ id: "o1", items: [] }))).toThrow();
+  expect(() => validateThirdPartyCollections(paid, order({ id: "o1", items: [{ ...fee, unitPrice: 21 }] }))).toThrow();
+  expect(() => validateThirdPartyCollections(undefined, order({ id: "o1", items: [{ ...fee, productId: "sku" }] }))).toThrow();
 });

@@ -75,7 +75,7 @@ import { variantEffectivePrice } from "../../lib/variantPrice";
 import { effectivePurchaseStatus, recalcPurchaseStatus, type PurchaseExpense } from "../../types";
 import { todayIso } from "../../lib/dates";
 import { uid } from "../../lib/ids";
-import { applyCommercialDateEdit, creditFieldCents, DEFAULT_ORDER_FOLIO_PREFIX, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, normalizeOrderFolioPrefix, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
+import { applyCommercialDateEdit, creditFieldCents, DEFAULT_ORDER_FOLIO_PREFIX, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, normalizeOrderFolioPrefix, orderItems, orderTotals, paymentStatusForOrder, validateThirdPartyCollections } from "../../lib/orders";
 import { rulesSignature } from "../../lib/pricingRules";
 import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../features/orders/installments";
 import { DeliveryEvidenceError, deliveryEvidenceError, deliveryValidationError, orderFullyDelivered } from "../../lib/deliveries";
@@ -1544,6 +1544,7 @@ export async function saveOrderWithStockTx(
     // FIRST so the operator always gets the «where it is managed» explanation,
     // not a line-level evidence error for a document that no longer edits.
     if (previous) assertOrderNotConverted(snap.data() as Record<string, unknown>);
+    validateThirdPartyCollections(previous, order);
     const evidenceError = incidentEvidenceError(previous, orderItems(order));
     if (evidenceError) throw new IncidentEvidenceError(evidenceError);
     // #584: delivered pieces are evidence of what the clienta received — an

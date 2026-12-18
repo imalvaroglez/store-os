@@ -1,7 +1,7 @@
 import type { LooseExpense, Order, OrderPayment, OrderPaymentMethod, PointOperation, PurchasePaymentMethod } from "../types";
 import { orderAmountCents } from "./orderMoney";
 import { moneyToCents } from "./money";
-import { effectiveOrderStatus, orderFolioLabel, orderItems } from "./orders";
+import { effectiveOrderStatus, orderFolioLabel, isThirdPartyCollection, orderItems } from "./orders";
 import { LOOSE_EXPENSE_CATEGORY_LABEL } from "../types";
 import { incidentSaleAdjustmentCents } from "./orderMoney";
 import { stockDimensionKey } from "./inventory";
@@ -26,6 +26,7 @@ export type MonthlyCloseCoverage = {
   deliveredWithoutDate: Array<{ orderId: string; reference: string }>;
   /** Líneas vendidas sin costo conocido: la venta cuenta, el costo no se inventa. */
   linesWithoutCost: Array<{ unclassified?: boolean; lineId?: string; orderId: string; reference: string; productName: string; quantity: number }>;
+  thirdPartyCollections?: Array<{ orderId: string; lineId: string; reference: string; productName: string; amountCents: number }>;
   customerPaidShipping?: Array<{ excludedFromSales?: boolean; orderId: string; lineId: string; reference: string; productName: string; amountCents: number }>;
   /** Cobros sin fecha verificable («Fecha por confirmar»), fuera del total. */
   unconfirmedCollections: Array<{ orderId: string; reference: string; paymentId: string; amountCents: number; convertedOrder?: boolean }>;
@@ -445,6 +446,18 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
           const quantity = Math.max(0, item.quantity - (item.lineId ? returned.get(item.lineId) ?? 0 : 0));
           if (quantity === 0) continue;
           const productName = item.productName;
+          if (item.thirdPartyCollection) {
+            const amountCents = orderAmountCents(item.unitPrice, quantity);
+            if (!isThirdPartyCollection(item) || !item.lineId || items.filter(row => row.lineId === item.lineId).length !== 1
+              || !Number.isSafeInteger(amountCents) || amountCents <= 0 || amountCents > recognizedSales
+              || order.incidents?.some(event => !event.lineId || event.lineId === item.lineId)) {
+              coverage.unreadableData.push({ orderId: order.id, reference, reason: "Revisa el cobro por cuenta de tercero en el pedido" });
+              continue;
+            }
+            recognizedSales -= amountCents;
+            (coverage.thirdPartyCollections ??= []).push({ orderId: order.id, lineId: item.lineId, reference, productName, amountCents });
+            continue;
+          }
           // Identity and frozen facts must all agree. Never infer a service
           // from a description, missing product, missing cost or payment alone.
           if (shipping && shipping.storeId === storeId && item.lineId && shipping.lineId === item.lineId
@@ -455,7 +468,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
             && Number.isSafeInteger(shipping.orderCents) && shipping.orderCents === orderRecognition.grossCents
             && typeof shipping.sourceRef === "string" && shipping.sourceRef.trim()) {
             const passThrough = shipping.treatment === "pass_through" && shipping.amountCents > 0
-              && shipping.amountCents <= orderRecognition.grossCents && !orderRecognition.unverified
+              && shipping.amountCents <= recognizedSales && !orderRecognition.unverified
               && !order.incidents?.length && !receiptProof && effectiveReceipts.length === 1
               && (order.paymentsReceivedCents === undefined || order.paymentsReceivedCents === orderRecognition.grossCents)
               && effectiveReceipts[0].kind === "payment" && effectiveReceipts[0].date === date

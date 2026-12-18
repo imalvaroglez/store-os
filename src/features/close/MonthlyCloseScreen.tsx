@@ -1092,6 +1092,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   } : close;
   const incomplete = !sealed && (!liveSourcesComplete || !c.complete);
   const showFlow = !sealedCloseResultUnavailable && !incomplete && supportsFinancialFlow(flowTotals);
+  const thirdPartyExcluded = c.thirdPartyCollections?.reduce((sum, row) => sum + row.amountCents, 0);
   const shippingExcluded = c.customerPaidShipping?.reduce((sum, row) =>
     sum + (row.excludedFromSales ? row.amountCents : 0), 0) ?? 0;
   const salesLabel = close.settlement ? "Ventas de pedidos liquidados y puntos" : "Ventas de productos entregados";
@@ -1827,6 +1828,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           partial={salesPending}
           rows={close.details.sales}
           subtitle={`${salesLabel} · ${monthName} · hora Centro de México` +
+            (thirdPartyExcluded ? ` · Cobros por cuenta de terceros excluidos de ventas: ${signedMoney(thirdPartyExcluded)}` : "") +
             (shippingExcluded ? ` · Envíos por cuenta de la clienta excluidos de ventas: ${signedMoney(shippingExcluded)}` : "")}
         />
       </Sheet>
