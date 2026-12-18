@@ -113,16 +113,15 @@ export function validateUsers(users, emulator = false) {
     if (!emulator && user.providerData?.some(p => p.providerId === 'password') && !user.passwordHash) throw new Error('AUTH_PASSWORD_HASH_REQUIRED');
   }
 }
-export async function capture(client, config, dir, now = () => new Date().toISOString()) {
-  const intervals = {}; const counts = {};
-  intervals.firestore = { startedAt: now() };
-  const docs = await client.documents(); await json(path.join(dir, 'firestore.json'), docs);
-  intervals.firestore.finishedAt = now(); counts.documents = docs.length;
-  intervals.auth = { startedAt: now() };
+// Shared Auth capture: accounts list plus SCRYPT hash configuration. Component-scoped
+// monthly copies reuse this exact contract (refs #647).
+export async function captureAuthData(client, config) {
   const hash = await client.authConfig(); const users = await client.users(); validateUsers(users, config.projectId === DEV);
-  await json(path.join(dir, 'auth.json'), users); await json(path.join(dir, 'auth-config.json'), hash);
-  intervals.auth.finishedAt = now(); counts.users = users.length;
-  intervals.storage = { startedAt: now() }; await privateDirectory(path.join(dir, 'objects'));
+  return { hash, users };
+}
+// Shared Storage capture: generation-pinned downloads, size validation and SHA-256 per object.
+export async function captureStorageObjects(client, dir) {
+  await privateDirectory(path.join(dir, 'objects'));
   const objects = []; let bytes = 0;
   for (const metadata of await client.files()) {
     const object = sha256(metadata.name);
@@ -134,6 +133,19 @@ export async function capture(client, config, dir, now = () => new Date().toISOS
     objects.push({ metadata, object, sha256: digest }); bytes += Number(metadata.size);
   }
   await json(path.join(dir, 'storage.json'), objects);
+  return { objects, bytes };
+}
+export async function capture(client, config, dir, now = () => new Date().toISOString()) {
+  const intervals = {}; const counts = {};
+  intervals.firestore = { startedAt: now() };
+  const docs = await client.documents(); await json(path.join(dir, 'firestore.json'), docs);
+  intervals.firestore.finishedAt = now(); counts.documents = docs.length;
+  intervals.auth = { startedAt: now() };
+  const { hash, users } = await captureAuthData(client, config);
+  await json(path.join(dir, 'auth.json'), users); await json(path.join(dir, 'auth-config.json'), hash);
+  intervals.auth.finishedAt = now(); counts.users = users.length;
+  intervals.storage = { startedAt: now() };
+  const { objects, bytes } = await captureStorageObjects(client, dir);
   intervals.storage.finishedAt = now(); counts.objects = objects.length; counts.storageBytes = bytes;
   return { intervals, counts };
 }
@@ -156,6 +168,53 @@ function importUser(user) {
     ...(passwordHash ? { passwordHash: Buffer.from(passwordHash, 'base64') } : {}),
     ...(passwordSalt ? { passwordSalt: Buffer.from(passwordSalt, 'base64') } : {}) };
 }
+// Object metadata keys a restore can reproduce; generation and server timestamps are Google-managed.
+export const MUTABLE_OBJECT_METADATA = ['cacheControl', 'contentDisposition', 'contentEncoding', 'contentLanguage', 'contentType', 'metadata', 'customTime'];
+// Structural validation of captured Storage entries before anything is written to a target.
+export async function validateStorageEntries(entries, dir) {
+  for (const entry of entries) {
+    if (!/^[a-f0-9]{64}$/.test(entry.object) || sha256(entry.metadata.name) !== entry.object || await fileHash(path.join(dir, 'objects', entry.object)) !== entry.sha256) throw new Error('INVALID_OBJECT');
+  }
+}
+// Imports accounts with their hashes/salts and the captured SCRYPT parameters.
+export async function importUsersForRestore(client, users, hashConfig, sourceProjectId) {
+  const hashOptions = { algorithm: hashConfig.algorithm, key: Buffer.from(hashConfig.signerKey ?? '', 'base64'), saltSeparator: Buffer.from(hashConfig.saltSeparator ?? '', 'base64'), rounds: hashConfig.rounds, memoryCost: hashConfig.memoryCost };
+  for (let i = 0; i < users.length; i += 1000) {
+    const result = await client.auth.importUsers(users.slice(i, i + 1000).map(importUser), { hash: hashOptions });
+    if (result.failureCount) throw new Error('AUTH_IMPORT_FAILED');
+  }
+  // The Auth emulator exports fake hashes containing the fixture password. Its SDK
+  // import endpoint does not roundtrip those hashes; reset only synthetic DEV users.
+  if (sourceProjectId === DEV) for (const user of users) {
+    if (user.passwordHash?.startsWith('fakeHash:salt=') && user.passwordHash.includes(':password=')) await client.auth.updateUser(user.uid, { password: user.passwordHash.slice(user.passwordHash.indexOf(':password=') + 10) });
+  }
+}
+export function verifyRestoredUsers(expected, actualUsers, sourceProjectId) {
+  for (const user of expected) {
+    const actual = actualUsers.find(u => u.uid === user.uid);
+    if (actual) {
+      for (const field of ['emailVerified', 'displayName', 'phoneNumber', 'photoURL']) if ((user[field] ?? null) !== (actual[field] ?? null)) throw new Error('AUTH_VERIFY_FAILED');
+      const factors = record => (record.multiFactor?.enrolledFactors ?? []).toSorted((a, b) => a.uid.localeCompare(b.uid));
+      if (JSON.stringify(sortObject(factors(user))) !== JSON.stringify(sortObject(factors(actual)))) throw new Error('AUTH_MFA_VERIFY_FAILED');
+      for (const field of ['creationTime', 'lastSignInTime']) if (user.metadata?.[field] && user.metadata[field] !== actual.metadata?.[field]) throw new Error('AUTH_METADATA_VERIFY_FAILED');
+      if (sourceProjectId === PROD) for (const field of ['passwordHash', 'passwordSalt']) if (user[field] && !Buffer.from(user[field], 'base64').equals(Buffer.from(actual[field] ?? '', 'base64'))) throw new Error('AUTH_HASH_VERIFY_FAILED');
+    }
+    if (!actual || user.email !== actual.email || Boolean(user.disabled) !== Boolean(actual.disabled) || JSON.stringify(sortObject(user.customClaims ?? {})) !== JSON.stringify(sortObject(actual.customClaims ?? {})) || JSON.stringify(sortObject((user.providerData ?? []).toSorted((a, b) => a.providerId.localeCompare(b.providerId)))) !== JSON.stringify(sortObject((actual.providerData ?? []).toSorted((a, b) => a.providerId.localeCompare(b.providerId))))) throw new Error('AUTH_VERIFY_FAILED');
+  }
+}
+export async function uploadStorageObjects(bucket, dir, entries) {
+  for (const { metadata, object } of entries) {
+    await bucket.upload(path.join(dir, 'objects', object), { destination: metadata.name, metadata: Object.fromEntries(MUTABLE_OBJECT_METADATA.filter(k => metadata[k] !== undefined).map(k => [k, metadata[k]])) });
+  }
+}
+export async function verifyRestoredObjects(bucket, expected, actualObjects) {
+  for (const entry of expected) {
+    const [buffer] = await bucket.file(entry.metadata.name).download({ decompress: false });
+    if (sha256(buffer) !== entry.sha256) throw new Error('STORAGE_VERIFY_FAILED');
+    const actual = actualObjects.find(m => m.name === entry.metadata.name);
+    for (const key of MUTABLE_OBJECT_METADATA) if (entry.metadata[key] !== undefined && JSON.stringify(sortObject(actual[key])) !== JSON.stringify(sortObject(entry.metadata[key]))) throw new Error('STORAGE_METADATA_VERIFY_FAILED');
+  }
+}
 export async function restore(client, config, dir, manifest) {
   validateTarget(config, true);
   // An existing emulator must never be overwritten, even when invoked by mistake.
@@ -166,50 +225,21 @@ export async function restore(client, config, dir, manifest) {
   const objects = await readJson(path.join(dir, 'storage.json'));
   if (docs.length !== manifest.counts.documents || users.length !== manifest.counts.users || objects.length !== manifest.counts.objects) throw new Error('COUNT_MISMATCH');
   validateUsers(users, manifest.projectId === DEV);
-  for (const entry of objects) {
-    if (!/^[a-f0-9]{64}$/.test(entry.object) || sha256(entry.metadata.name) !== entry.object || await fileHash(path.join(dir, 'objects', entry.object)) !== entry.sha256) throw new Error('INVALID_OBJECT');
-  }
+  await validateStorageEntries(objects, dir);
   const writes = docs.map(doc => {
     if (!doc.path || doc.path.split('/').length % 2 || doc.path.split('/').some(p => !p || p === '.' || p === '..')) throw new Error('INVALID_DOCUMENT_PATH');
     return { update: { name: `${client.root}/${doc.path}`, fields: remapFields(doc.fields, manifest.projectId, DEV) }, currentDocument: { exists: false } };
   });
-  const hashOptions = { algorithm: hash.algorithm, key: Buffer.from(hash.signerKey ?? '', 'base64'), saltSeparator: Buffer.from(hash.saltSeparator ?? '', 'base64'), rounds: hash.rounds, memoryCost: hash.memoryCost };
-  for (let i = 0; i < users.length; i += 1000) {
-    const result = await client.auth.importUsers(users.slice(i, i + 1000).map(importUser), { hash: hashOptions });
-    if (result.failureCount) throw new Error('AUTH_IMPORT_FAILED');
-  }
-  // The Auth emulator exports fake hashes containing the fixture password. Its SDK
-  // import endpoint does not roundtrip those hashes; reset only synthetic DEV users.
-  if (manifest.projectId === DEV) for (const user of users) {
-    if (user.passwordHash?.startsWith('fakeHash:salt=') && user.passwordHash.includes(':password=')) await client.auth.updateUser(user.uid, { password: user.passwordHash.slice(user.passwordHash.indexOf(':password=') + 10) });
-  }
+  await importUsersForRestore(client, users, hash, manifest.projectId);
   for (let i = 0; i < writes.length; i += 100) await client.request(`${client.base}/projects/${DEV}/databases/(default)/documents:commit`, { writes: writes.slice(i, i + 100) });
-  const mutableMetadata = ['cacheControl', 'contentDisposition', 'contentEncoding', 'contentLanguage', 'contentType', 'metadata', 'customTime'];
-  for (const { metadata, object } of objects) {
-    await client.bucket.upload(path.join(dir, 'objects', object), { destination: metadata.name, metadata: Object.fromEntries(mutableMetadata.filter(k => metadata[k] !== undefined).map(k => [k, metadata[k]])) });
-  }
+  await uploadStorageObjects(client.bucket, dir, objects);
   const actualDocs = await client.documents(); const actualUsers = await client.users(); const actualObjects = await client.files();
   const canonical = list => JSON.stringify(list.sort((a, b) => a.path.localeCompare(b.path)).map(d => ({ path: d.path, fields: sortObject(d.fields) })));
   const expected = docs.map(d => ({ path: d.path, fields: remapFields(d.fields, manifest.projectId, DEV) }));
   if (canonical(actualDocs) !== canonical(expected)) throw new Error('FIRESTORE_VERIFY_FAILED');
   if (actualUsers.length !== users.length || actualObjects.length !== objects.length) throw new Error('RESTORE_COUNT_MISMATCH');
-  for (const user of users) {
-    const actual = actualUsers.find(u => u.uid === user.uid);
-    if (actual) {
-      for (const field of ['emailVerified', 'displayName', 'phoneNumber', 'photoURL']) if ((user[field] ?? null) !== (actual[field] ?? null)) throw new Error('AUTH_VERIFY_FAILED');
-      const factors = record => (record.multiFactor?.enrolledFactors ?? []).toSorted((a, b) => a.uid.localeCompare(b.uid));
-      if (JSON.stringify(sortObject(factors(user))) !== JSON.stringify(sortObject(factors(actual)))) throw new Error('AUTH_MFA_VERIFY_FAILED');
-      for (const field of ['creationTime', 'lastSignInTime']) if (user.metadata?.[field] && user.metadata[field] !== actual.metadata?.[field]) throw new Error('AUTH_METADATA_VERIFY_FAILED');
-      if (manifest.projectId === PROD) for (const field of ['passwordHash', 'passwordSalt']) if (user[field] && !Buffer.from(user[field], 'base64').equals(Buffer.from(actual[field] ?? '', 'base64'))) throw new Error('AUTH_HASH_VERIFY_FAILED');
-    }
-    if (!actual || user.email !== actual.email || Boolean(user.disabled) !== Boolean(actual.disabled) || JSON.stringify(sortObject(user.customClaims ?? {})) !== JSON.stringify(sortObject(actual.customClaims ?? {})) || JSON.stringify(sortObject((user.providerData ?? []).toSorted((a, b) => a.providerId.localeCompare(b.providerId)))) !== JSON.stringify(sortObject((actual.providerData ?? []).toSorted((a, b) => a.providerId.localeCompare(b.providerId))))) throw new Error('AUTH_VERIFY_FAILED');
-  }
-  for (const entry of objects) {
-    const [buffer] = await client.bucket.file(entry.metadata.name).download({ decompress: false });
-    if (sha256(buffer) !== entry.sha256) throw new Error('STORAGE_VERIFY_FAILED');
-    const actual = actualObjects.find(m => m.name === entry.metadata.name);
-    for (const key of mutableMetadata) if (entry.metadata[key] !== undefined && JSON.stringify(sortObject(actual[key])) !== JSON.stringify(sortObject(entry.metadata[key]))) throw new Error('STORAGE_METADATA_VERIFY_FAILED');
-  }
+  verifyRestoredUsers(users, actualUsers, manifest.projectId);
+  await verifyRestoredObjects(client.bucket, objects, actualObjects);
   return { verified: true, counts: manifest.counts, authPasswordHashesVerified: manifest.projectId === PROD, authPasswordLoginVerified: false };
 }
 function sortObject(value) {
