@@ -36,8 +36,13 @@ function purchaseTickets(purchase: Purchase): PurchaseTicket[] {
 }
 
 /** A purchase ticket's EFFECTIVE method mirrors PurchaseForm: the received
- * evidence overlay wins, then the ticket's own field. Absent = pending. */
-export function effectiveTicketMethod(purchase: Purchase, ticket: PurchaseTicket) {
+ * evidence overlay wins, then the ticket's own field. Absent = pending.
+ * Structural on the purchase side so the close's narrow input type (and any
+ * consumer carrying just the overlay) uses the ONE canonical precedence. */
+export function effectiveTicketMethod(
+  purchase: { ticketPaymentMethods?: Record<string, PurchaseTicket["paymentMethod"]> },
+  ticket: Pick<PurchaseTicket, "id" | "paymentMethod">,
+) {
   return purchase.ticketPaymentMethods?.[ticket.id] ?? ticket.paymentMethod;
 }
 

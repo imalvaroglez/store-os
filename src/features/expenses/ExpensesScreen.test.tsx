@@ -3,11 +3,11 @@
 // provide: simplified supplies need no units (#255), and reclassifying into a
 // consumable supply must accept the units that create its stash (#257).
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, screen, fireEvent, within } from "@testing-library/react";
+import { render, screen, fireEvent, within, cleanup } from "@testing-library/react";
 import { ExpensesScreen } from "./ExpensesScreen";
 import { ToastProvider } from "../../design-system";
 import { fixtureState } from "../../lib/testFixtures";
-import type { LooseExpense } from "../../types";
+import type { LooseExpense, Purchase } from "../../types";
 
 const mocks = vi.hoisted(() => ({
   state: null as ReturnType<typeof fixtureState> | null,
@@ -43,6 +43,7 @@ function expense(partial: Partial<LooseExpense>): LooseExpense {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   mocks.state = fixtureState();
   mocks.saveExpense.mockReset();
   mocks.saveExpense.mockResolvedValue(undefined);
@@ -348,5 +349,200 @@ describe("#868 — toolbar de Gastos con patrón de Productos", () => {
     expect(within(list).getAllByRole("listitem")).toHaveLength(3);
     fireEvent.click(screen.getByRole("button", { name: /Cambiar dirección/i }));
     expect(within(screen.getByRole("list", { name: "Lista de gastos" })).getAllByRole("listitem")).toHaveLength(3);
+  });
+});
+
+// ── #655 entrega 2 — contrato restante: efecto resumido antes de guardar,
+// sugerencia de duplicados, borrador recuperable, filtros de la cola y doble
+// envío sin duplicar. Cifras esperadas calculadas a mano en centavos.
+
+describe("#655 — efecto resumido antes de guardar", () => {
+  it("muestra caja/adeudo según la forma de pago con el importe exacto", async () => {
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    await openCreate();
+    fireEvent.change(screen.getByLabelText("Importe"), { target: { value: "87.5" } });
+    // 8750 cents → $87.50 sale de caja registrada con efectivo.
+    fireEvent.change(screen.getByLabelText("Forma de pago"), { target: { value: "cash" } });
+    const summary = screen.getByLabelText(/Efecto al guardar/i);
+    expect(summary.textContent).toContain("$87.50");
+    expect(summary.textContent).toContain("caja");
+    // Con tarjeta el dinero NO sale de caja: aumenta el adeudo.
+    fireEvent.change(screen.getByLabelText("Forma de pago"), { target: { value: "credit_card" } });
+    expect(summary.textContent).toContain("adeudo de tarjeta");
+    expect(summary.textContent).toContain("la caja no cambia");
+  });
+
+  it("simplificado anuncia gasto del periodo; insumos con unidades anuncian el almacén", async () => {
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    await openCreate();
+    fireEvent.change(screen.getByLabelText("Importe"), { target: { value: "1250" } });
+    fireEvent.click(screen.getByLabelText(/Tratamiento simplificado/));
+    expect(screen.getByLabelText(/Efecto al guardar/).textContent).toContain("Gasto del periodo");
+    // Insumos: 41.38 = 4138¢ en 100 unidades → 41¢ con 38 unidades a 42¢.
+    fireEvent.click(screen.getByLabelText(/Tratamiento simplificado/));
+    fireEvent.change(screen.getByLabelText("Importe"), { target: { value: "41.38" } });
+    fireEvent.change(screen.getByLabelText("Categoría"), { target: { value: "supplies" } });
+    fireEvent.change(screen.getByLabelText(/Unidades compradas/), { target: { value: "100" } });
+    const summary = screen.getByLabelText(/Efecto al guardar/);
+    expect(summary.textContent).toContain("100 unidades");
+    expect(summary.textContent).toContain("$0.41");
+    expect(summary.textContent).toContain("$0.42");
+  });
+});
+
+describe("#655 — sugerencia de posibles duplicados", () => {
+  function seedDuplicable() {
+    mocks.state!.expenses = [expense({ id: "exp-old", description: "Oxxo", amount: 87.5, date: "2026-12-10" })];
+  }
+
+  async function captureDuplicable() {
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    await openCreate();
+    fireEvent.change(screen.getByLabelText("Importe"), { target: { value: "87.50" } });
+    fireEvent.change(screen.getByLabelText("Fecha del gasto (económica)"), { target: { value: "2026-12-11" } });
+    fireEvent.change(screen.getByLabelText("Descripción (opcional)"), { target: { value: "oxxo" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar gasto" }));
+  }
+
+  it("avisa con el candidato exacto y NO guarda hasta que la operadora confirme", async () => {
+    seedDuplicable();
+    await captureDuplicable();
+    expect(await screen.findByText(/Posible duplicado/)).toBeTruthy();
+    // The candidate names the stored record with its exact original figures.
+    const dialog = screen.getByRole("dialog", { name: "¿Posible duplicado?" });
+    expect(dialog.textContent).toContain("Oxxo");
+    expect(dialog.textContent).toContain("$87.50");
+    expect(mocks.saveExpense).not.toHaveBeenCalled();
+  });
+
+  it("«Guardar como nuevo» respeta la confirmación y no pierde los datos capturados", async () => {
+    seedDuplicable();
+    await captureDuplicable();
+    fireEvent.click(await screen.findByRole("button", { name: /Guardar como nuevo/ }));
+    expect(await screen.findByText("Gasto registrado.")).toBeTruthy();
+    expect(mocks.saveExpense).toHaveBeenCalledTimes(1);
+    const saved = mocks.saveExpense.mock.calls[0][0] as LooseExpense;
+    expect(saved.amount).toBe(87.5);
+    expect(saved.description).toBe("oxxo");
+    expect(saved.date).toBe("2026-12-11");
+  });
+
+  it("«Revisar» vuelve a la captura intacta (dos tickets parecidos pueden ser legítimos)", async () => {
+    seedDuplicable();
+    await captureDuplicable();
+    fireEvent.click(await screen.findByRole("button", { name: "Revisar captura" }));
+    expect(screen.queryByText(/Posible duplicado/)).toBeNull();
+    expect(mocks.saveExpense).not.toHaveBeenCalled();
+    expect((screen.getByLabelText("Importe") as HTMLInputElement).value).toBe("87.50");
+    expect((screen.getByLabelText("Descripción (opcional)") as HTMLInputElement).value).toBe("oxxo");
+    // Saving again still asks (the duplicate still exists) — never silently.
+    fireEvent.click(screen.getByRole("button", { name: "Guardar gasto" }));
+    expect(await screen.findByText(/Posible duplicado/)).toBeTruthy();
+  });
+
+  it("una captura sin candidato parecido guarda directo, sin diálogo", async () => {
+    seedDuplicable();
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    await openCreate();
+    fireEvent.change(screen.getByLabelText("Importe"), { target: { value: "20" } });
+    fireEvent.change(screen.getByLabelText("Descripción (opcional)"), { target: { value: "cine" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar gasto" }));
+    expect(await screen.findByText("Gasto registrado.")).toBeTruthy();
+    expect(screen.queryByText(/Posible duplicado/)).toBeNull();
+  });
+});
+
+describe("#655 — borrador recuperable de la captura", () => {
+  it("al volver a la captura, lo tecrado sobrevive con aviso y descarte explícito", async () => {
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    await openCreate();
+    fireEvent.change(screen.getByLabelText("Importe"), { target: { value: "125.5" } });
+    fireEvent.change(screen.getByLabelText("Descripción (opcional)"), { target: { value: "gasolina" } });
+    // Navegación: la captura se cierra sin guardar (el borrador queda).
+    fireEvent.click(screen.getByRole("button", { name: "Cerrar" }));
+    cleanup();
+
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    await openCreate();
+    expect(await screen.findByText(/Borrador recuperado/)).toBeTruthy();
+    expect((screen.getByLabelText("Importe") as HTMLInputElement).value).toBe("125.5");
+    expect((screen.getByLabelText("Descripción (opcional)") as HTMLInputElement).value).toBe("gasolina");
+    fireEvent.click(screen.getByRole("button", { name: "Descartar borrador" }));
+    expect((screen.getByLabelText("Importe") as HTMLInputElement).value).toBe("");
+    expect(screen.queryByText(/Borrador recuperado/)).toBeNull();
+  });
+
+  it("guardar limpia el borrador: la siguiente captura empieza en blanco", async () => {
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    await openCreate();
+    fireEvent.change(screen.getByLabelText("Importe"), { target: { value: "125.5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar gasto" }));
+    expect(await screen.findByText("Gasto registrado.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "+ Agregar" }));
+    expect(screen.queryByText(/Borrador recuperado/)).toBeNull();
+    expect((screen.getByLabelText("Importe") as HTMLInputElement).value).toBe("");
+  });
+
+  it("editar un registro existente nunca restaura ni pisa el borrador de captura nueva", async () => {
+    localStorage.setItem("store-os:draft:expense:store_olivia", JSON.stringify({
+      amountText: "99", date: "2026-12-17", description: "pendiente", category: "operation",
+      quantityText: "", simplified: false, paymentMethod: "",
+    }));
+    mocks.state!.expenses = [expense({ id: "exp-edit", description: "Cinta", category: "operation" })];
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    await openEdit(0);
+    expect(screen.queryByText(/Borrador recuperado/)).toBeNull();
+    expect((screen.getByLabelText("Importe") as HTMLInputElement).value).toBe("41.38");
+  });
+});
+
+describe("#655 — filtros en la tarjeta de pendientes", () => {
+  function seedQueue() {
+    mocks.state!.expenses = [
+      expense({ id: "exp-a", amount: 50, date: "2026-12-02", description: "Gasolina" }),
+      expense({ id: "exp-b", amount: 30, date: "2026-12-05", description: "Estacionamiento" }),
+    ];
+    mocks.state!.purchases = [{
+      id: "pur-1", storeId: "store_olivia", date: "2026-12-08", lines: [], subtotal: 100, totalConfirmed: 100,
+      name: "Compra centro", tickets: [{ id: "pt-1", totalConfirmed: 100 }],
+      createdAt: "2026-12-08T12:00:00.000Z", updatedAt: "2026-12-08T12:00:00.000Z",
+    } as Purchase];
+  }
+
+  it("filtra por tipo conservando el total pendiente completo (nunca se esconde)", () => {
+    seedQueue();
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    // Full pending total in the header — a filter never hides it.
+    const header = screen.getByText(/capturados sin forma de pago/);
+    expect(header.textContent).toContain("3 registros");
+    expect(header.textContent).toContain("$180.00");
+    const queue = () => within(screen.getByRole("list", { name: "Lista de pendientes de forma de pago" }));
+    expect(queue().getAllByRole("listitem")).toHaveLength(3);
+    // 50 + 30 = 8000¢ exact in the filtered view; $180.00 stays in the header.
+    fireEvent.click(screen.getByRole("button", { name: "Gastos sueltos (2)" }));
+    expect(header.textContent).toContain("viendo 2 ($80.00)");
+    expect(queue().getAllByRole("listitem")).toHaveLength(2);
+    expect(queue().getByText("Gasolina")).toBeTruthy();
+    expect(queue().queryByText("Compra centro")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Tickets de compra (1)" }));
+    expect(queue().getByText("Compra centro")).toBeTruthy();
+    expect(queue().queryByText("Gasolina")).toBeNull();
+    expect(queue().getAllByRole("listitem")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Todos (3)" }));
+    expect(queue().getByText("Estacionamiento")).toBeTruthy();
+    expect(header.textContent).not.toContain("viendo");
+  });
+});
+
+describe("#655 — doble envío no duplica", () => {
+  it("dos clics en el mismo tick registran UN solo gasto", async () => {
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    await openCreate();
+    fireEvent.change(screen.getByLabelText("Importe"), { target: { value: "20" } });
+    const save = screen.getByRole("button", { name: "Guardar gasto" });
+    fireEvent.click(save);
+    fireEvent.click(save);
+    expect(await screen.findByText("Gasto registrado.")).toBeTruthy();
+    expect(mocks.saveExpense).toHaveBeenCalledTimes(1);
   });
 });

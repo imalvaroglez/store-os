@@ -2,7 +2,7 @@
 // choosing a purchase), classify it, and associate it later — explicitly,
 // with a preview before confirming. Supplies show their stash and consume
 // in one tap. Mobile-first; every step explains itself in Spanish.
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "../../app/StoreProvider";
 import {
   Badge,
@@ -43,7 +43,10 @@ import {
   supplyAvailableQuantity,
   supplyAverageUnitCostCents,
 } from "../../lib/expenses";
-import { pendingMethodQueue, type PendingMethodRow } from "../../lib/financialMethodQueue";
+import { pendingMethodQueue, type PendingMethodKind, type PendingMethodRow } from "../../lib/financialMethodQueue";
+import { possibleDuplicates, type DuplicateCandidate } from "../../lib/expenseDuplicates";
+import { expenseCaptureEffect } from "../../lib/expenseCaptureEffect";
+import { saveExpenseDraft, loadExpenseDraft, clearExpenseDraft, expenseDraftHasContent } from "../../lib/expenseDraft";
 import { useListRestore } from "../../lib/listRestore";
 
 export function ExpensesScreen() {
@@ -62,6 +65,11 @@ export function ExpensesScreen() {
   const [category, setCategory] = useState<LooseExpenseCategory>("operation");
   const [quantityText, setQuantityText] = useState("");
   const [simplified, setSimplified] = useState(false);
+  // #655: the confirmation behind the possible-duplicate alert (never saves
+  // by itself), the restored-draft notice, and the double-submit lock.
+  const [dupCandidates, setDupCandidates] = useState<DuplicateCandidate[] | null>(null);
+  const [draftRestored, setDraftRestored] = useState(false);
+  const submitLock = useRef(false);
 
   const expenses = useMemo(
     () => state.expenses.filter((expense) => expense.storeId === activeStore?.id).sort((a, b) => b.date.localeCompare(a.date)),
@@ -116,14 +124,48 @@ export function ExpensesScreen() {
 
   function openCreate() {
     setEditing(null);
+    setDupCandidates(null);
+    // #655 (AC "borrador y navegación recuperables"): an in-progress capture
+    // survives navigation. The draft holds RAW capture strings — never money
+    // math — and an untouched form is not a draft worth announcing.
+    const saved = activeStore ? loadExpenseDraft(activeStore.id) : null;
+    if (saved && expenseDraftHasContent(saved)) {
+      setAmountText(saved.amountText);
+      setDate(saved.date);
+      setDescription(saved.description);
+      setCategory(saved.category);
+      setQuantityText(saved.quantityText);
+      setSimplified(saved.simplified);
+      setPaymentMethod((saved.paymentMethod as PurchasePaymentMethod | "") || "");
+      setDraftRestored(true);
+    } else {
+      setAmountText(""); setDescription(""); setQuantityText(""); setSimplified(false);
+      setCategory("operation");
+      setDate(new Date().toISOString().slice(0, 10));
+      setDraftRestored(false);
+      // #279 QA (MAYOR-2): the contextual default is SELECTED, not suggested
+      // by a label — an untouched form saves the classification it displays.
+      setPaymentMethod(defaultMethod ?? "");
+    }
+    setOpen(true);
+  }
+
+  function discardDraft() {
+    if (activeStore) clearExpenseDraft(activeStore.id);
     setAmountText(""); setDescription(""); setQuantityText(""); setSimplified(false);
     setCategory("operation");
     setDate(new Date().toISOString().slice(0, 10));
-    // #279 QA (MAYOR-2): the contextual default is SELECTED, not suggested by
-    // a label — an untouched form saves the classification it displays.
     setPaymentMethod(defaultMethod ?? "");
-    setOpen(true);
+    setDraftRestored(false);
   }
+
+  // #655: while a NEW capture is open, every keystroke persists the raw
+  // draft (approved localStorage draft slot). An EDIT of an existing expense
+  // is evidence — never drafted, never overwritten by this effect.
+  useEffect(() => {
+    if (!open || editing || !activeStore) return;
+    saveExpenseDraft(activeStore.id, { amountText, date, description, category, quantityText, simplified, paymentMethod });
+  }, [open, editing, activeStore, amountText, date, description, category, quantityText, simplified, paymentMethod]);
 
   function openEdit(expense: LooseExpense) {
     setEditing(expense);
@@ -148,7 +190,32 @@ export function ExpensesScreen() {
     !!editing.supply
   );
 
-  async function submit() {
+  // #655: the summarized effect BEFORE saving — destination and money per the
+  // SAME classification the position and the close use. Hidden while empty.
+  const effect = useMemo(
+    () => expenseCaptureEffect({
+      amount: Number(amountText),
+      category,
+      simplified,
+      quantity: quantityText ? Math.round(Number(quantityText)) : undefined,
+      paymentMethod,
+    }),
+    [amountText, category, simplified, quantityText, paymentMethod]
+  );
+
+  async function submit(options: { forceSave?: boolean } = {}) {
+    // AC "doble envío de una misma intención no duplica": the state flag
+    // alone is too late for two clicks in the same tick — a ref lock is.
+    if (submitLock.current) return;
+    submitLock.current = true;
+    try {
+      await runSubmit(options);
+    } finally {
+      submitLock.current = false;
+    }
+  }
+
+  async function runSubmit({ forceSave }: { forceSave?: boolean }) {
     const amount = Number(amountText);
     if (!Number.isFinite(amount) || amount <= 0) {
       toast.error("Captura un importe mayor que cero.");
@@ -177,6 +244,7 @@ export function ExpensesScreen() {
       }
     }
     if (editing) {
+      setDupCandidates(null);
       // Classification edit: amount/date are evidence (immutable); category
       // changes only while nothing has been assigned or consumed (locked).
       setBusy(true);
@@ -206,6 +274,23 @@ export function ExpensesScreen() {
       }
       return;
     }
+    // #655: possible duplicate by comercio/fecha/importe (exact cents). The
+    // alert PAUSES the save: nothing is discarded or stored automatically —
+    // the operator confirms («Guardar como nuevo» forces once).
+    if (!forceSave) {
+      const candidates = possibleDuplicates({
+        storeId: activeStore!.id,
+        description: description.trim(),
+        date,
+        amount,
+        expenses: state.expenses,
+        purchases: state.purchases,
+      });
+      if (candidates.length > 0) {
+        setDupCandidates(candidates);
+        return;
+      }
+    }
     setBusy(true);
     try {
       await saveExpense({
@@ -225,6 +310,9 @@ export function ExpensesScreen() {
       });
       toast.success("Gasto registrado.");
       setOpen(false);
+      // The capture concluded: its recoverable draft has no reason to exist.
+      if (activeStore) clearExpenseDraft(activeStore.id);
+      setDraftRestored(false);
       setAmountText(""); setDescription(""); setQuantityText(""); setSimplified(false);
     } catch (error) {
       toast.error(error instanceof Error && error.message ? error.message : "No se pudo registrar el gasto.");
@@ -332,6 +420,12 @@ export function ExpensesScreen() {
 
       <Sheet open={open} onClose={() => setOpen(false)} title={editing ? "Editar gasto" : "Agregar gasto"}>
         <div className="space-y-4">
+          {!editing && draftRestored && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-surface-muted p-2 text-xs text-ink ring-1 ring-edge">
+              <span>Borrador recuperado de tu captura no guardada.</span>
+              <Button size="sm" variant="ghost" onClick={discardDraft}>Descartar borrador</Button>
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-3">
             <TextField label="Importe" inputMode="decimal" placeholder="0.00" disabled={!!editing} value={amountText} onChange={(e) => setAmountText(sanitizeMoneyInput(e.target.value))} />
             {/* #655: the ECONOMIC date — when the outlay happened (a late
@@ -393,9 +487,49 @@ export function ExpensesScreen() {
             onChange={setSimplified}
             disabled={locked}
           />
+          {/* #655: the summarized effect before saving — plain Spanish, exact
+              figures, derived live from the classification on screen. */}
+          {effect && (
+            <div aria-label="Efecto al guardar" aria-live="polite" className="rounded-xl bg-surface-muted p-3 text-sm space-y-1 ring-1 ring-edge">
+              <p className="text-xs font-semibold text-on-surface-soft">Efecto al guardar</p>
+              <p className="text-ink">{effect.destination}</p>
+              <p className="text-ink">{effect.money}</p>
+              {effect.details.map((detail) => (
+                <p key={detail} className="text-xs text-on-surface-soft">{detail}</p>
+              ))}
+            </div>
+          )}
           <Button full disabled={busy} onClick={() => void submit()}>
             {busy ? "Guardando…" : "Guardar gasto"}
           </Button>
+          {/* #655: the duplicate alert pauses the save — the operator decides;
+              nothing is discarded and the capture above stays intact. */}
+          <Dialog
+            open={dupCandidates !== null}
+            title="¿Posible duplicado?"
+            onClose={() => setDupCandidates(null)}
+            footer={
+              <>
+                <Button variant="ghost" onClick={() => setDupCandidates(null)}>Revisar captura</Button>
+                <Button onClick={() => { setDupCandidates(null); void submit({ forceSave: true }); }}>Guardar como nuevo</Button>
+              </>
+            }
+          >
+            <p className="text-sm">
+              Ya existe {dupCandidates?.length === 1 ? "un registro" : `${dupCandidates?.length ?? 0} registros`} con el mismo comercio, fecha cercana (±3 días) e importe exacto:
+            </p>
+            <ul className="mt-2 space-y-1 text-sm">
+              {(dupCandidates ?? []).map((candidate) => (
+                <li key={`${candidate.kind}:${candidate.id}`} className="flex justify-between gap-2">
+                  <span className="truncate">{candidate.label}</span>
+                  <span className="font-mono">{formatMoneyExact(candidate.amountCents / 100)}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-2 text-xs text-on-surface-soft">
+              Dos tickets parecidos pueden ser legítimos: nada se descarta ni se guarda solo. «Guardar como nuevo» registra el gasto aparte con lo capturado.
+            </p>
+          </Dialog>
           <p className="text-xs text-on-surface-soft">
             Guardar no asigna nada: el saldo queda pendiente hasta que lo asocies explícitamente a una compra o pedido.
           </p>
@@ -691,25 +825,41 @@ const PAYMENT_METHOD_OPTIONS = (Object.keys(PURCHASE_PAYMENT_METHOD_LABEL) as Pu
 // #655 — the pending-payment-method queue. Pure presentation over derived
 // rows: exact original figures, chronological order, and the SAME record's
 // classification path (never a second capture of the same outlay).
+// Entrega 2: review filters by record kind. Integrity note: the header keeps
+// showing the FULL pending total — a filtered view adds its own exact
+// subtotal, it never replaces or hides the whole.
 function PendingMethodQueueCard({ rows, totalCents, onClassifyExpense }: {
   rows: PendingMethodRow[];
   totalCents: number;
   onClassifyExpense: (expense: LooseExpense) => void;
 }) {
   const { state } = useStore();
-  const recordCount = rows.length;
+  const [kindFilter, setKindFilter] = useState<"all" | PendingMethodKind>("all");
+  const expenseCount = rows.filter((row) => row.kind === "expense").length;
+  const ticketCount = rows.length - expenseCount;
+  const visible = kindFilter === "all" ? rows : rows.filter((row) => row.kind === kindFilter);
+  const visibleCents = visible.reduce((sum, row) => sum + moneyToCents(row.amount), 0);
+  const filtered = kindFilter !== "all" && visible.length < rows.length;
   return (
     <Card className="mb-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <h2 className="text-sm font-semibold text-ink">Pendientes de forma de pago</h2>
           <p className="text-xs text-on-surface-soft mt-1">
-            {recordCount} {recordCount === 1 ? "registro" : "registros"} · {formatMoneyExact(totalCents / 100)} capturados sin forma de pago
+            {rows.length} {rows.length === 1 ? "registro" : "registros"} · {formatMoneyExact(totalCents / 100)} capturados sin forma de pago
+            {filtered ? ` · viendo ${visible.length} (${formatMoneyExact(visibleCents / 100)})` : ""}
           </p>
         </div>
+        {rows.length > 1 && (
+          <div role="group" aria-label="Filtrar pendientes por tipo" className="flex flex-wrap gap-1">
+            <QueueChip active={kindFilter === "all"} onClick={() => setKindFilter("all")} label={`Todos (${rows.length})`} />
+            {expenseCount > 0 && <QueueChip active={kindFilter === "expense"} onClick={() => setKindFilter("expense")} label={`Gastos sueltos (${expenseCount})`} />}
+            {ticketCount > 0 && <QueueChip active={kindFilter === "purchase_ticket"} onClick={() => setKindFilter("purchase_ticket")} label={`Tickets de compra (${ticketCount})`} />}
+          </div>
+        )}
       </div>
-      <ul className="mt-3 space-y-2">
-        {rows.map((row) => (
+      <ul aria-label="Lista de pendientes de forma de pago" className="mt-3 space-y-2">
+        {visible.map((row) => (
           <li key={`${row.kind}:${row.id}`} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-surface-muted px-3 py-2">
             <div className="min-w-0">
               <p className="truncate text-sm font-medium text-ink">{row.label}</p>
@@ -741,5 +891,19 @@ function PendingMethodQueueCard({ rows, totalCents, onClassifyExpense }: {
         Un registro sin forma de pago queda pendiente: no se cuenta como efectivo ni como cero hasta que lo clasifiques.
       </p>
     </Card>
+  );
+}
+
+function QueueChip({ active, onClick, label }: { active: boolean; onClick: () => void; label: string }) {
+  return (
+    <Button
+      size="sm"
+      variant={active ? "primary" : "ghost"}
+      aria-pressed={active}
+      className="rounded-full! px-3! py-1.5! text-xs!"
+      onClick={onClick}
+    >
+      {label}
+    </Button>
   );
 }
