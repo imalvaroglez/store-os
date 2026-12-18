@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileHash, json, readJson, atomicJson, exists } from './core.mjs';
 import { DEV } from './core.mjs';
-import { captureGate, componentDestination, componentFingerprint, componentMaxAgeHours, componentPreflightFile, componentState, componentStateFile, componentStatus, parseComponentArgs, preflightComponent, runComponentCapture } from './component-cli.mjs';
+import { captureGate, componentDestination, componentFingerprint, componentMaxAgeHours, componentPreflightFile, componentState, componentStateFile, componentStatus, dailyStatus, firestoreLedgerFile, firestoreStatus, parseComponentArgs, preflightComponent, recordFirestoreCheck, runComponentCapture } from './component-cli.mjs';
 
 async function workspace(t) { const dir = await mkdtemp(path.join(os.tmpdir(), 'store-os-component-cli-test-')); t.after(() => trash(dir)); return dir; }
 const validRecipient = `age1${'a'.repeat(58)}`;
@@ -24,6 +24,10 @@ test('component CLI parses its fixed actions and rejects unknown or misplaced fl
   assert.throws(() => parseComponentArgs(['status', '--config', '/c']), /USAGE/); // component required
   assert.throws(() => parseComponentArgs(['pause', '--config', '/c']), /USAGE/);
   assert.throws(() => parseComponentArgs(['capture', '--component', 'auth', '--config', '/c', '--component', 'storage']), /USAGE/);
+  assert.deepEqual(parseComponentArgs(['daily-status', '--config', '/c']), { action: 'daily-status', config: path.resolve('/c') });
+  assert.throws(() => parseComponentArgs(['daily-status', '--config', '/c', '--component', 'auth']), /USAGE/);
+  assert.deepEqual(parseComponentArgs(['record-firestore', '--report', '/r.json', '--config', '/c']), { action: 'record-firestore', report: path.resolve('/r.json'), config: path.resolve('/c') });
+  assert.throws(() => parseComponentArgs(['record-firestore', '--config', '/c']), /USAGE/); // report required
 });
 
 test('capture requires a reviewed preflight whose fingerprint matches the live configuration', () => {
@@ -103,4 +107,68 @@ test('component state defaults to an empty owned ledger', async t => {
   assert.deepEqual(await componentState({ ...config, home }, 'storage'), { ownedArchives: [] });
   await atomicJson(componentStateFile({ ...config, home }, 'storage'), { ownedArchives: ['backup-storage-x.tar.gz.age'] });
   assert.deepEqual(await componentState({ ...config, home }, 'storage').then(s => s.ownedArchives), ['backup-storage-x.tar.gz.age']);
+});
+
+async function supervisedHome(t) {
+  const dir = await workspace(t); const home = path.join(dir, 'home'); const destination = path.join(dir, 'cloud');
+  await mkdir(home, { recursive: true });
+  const local = { ...config, home, destination };
+  for (const component of ['auth', 'storage']) {
+    await mkdir(path.join(destination, component), { recursive: true });
+    const archive = `backup-${component}-2026-12-17T03-00-00-000Z.tar.gz.age`;
+    const file = path.join(destination, component, archive);
+    await writeFile(file, `ciphertext-${component}`);
+    const digest = await fileHash(file);
+    await json(componentStateFile(local, component), { lastSuccess: '2026-12-17T03:00:00Z', lastArchive: archive, bytes: 12, sha256: digest, ownedArchives: [archive], verification: { version: 1, restoreVerified: true, encryptedArchiveVerified: true, verifiedAt: '2026-12-17T03:00:00Z', recoveryRecipientVerified: true, sourceSnapshotVerified: true, archive, archiveSha256: digest } });
+  }
+  return { dir, local };
+}
+test('daily-status reports last-good per component from local state only', async t => {
+  const { local } = await supervisedHome(t);
+  const now = new Date('2026-12-18T04:00:00Z');
+  const missing = await dailyStatus(local, now);
+  assert.equal(missing.healthy, false);
+  assert.equal(missing.firestore.status, 'unknown'); assert.equal(missing.firestore.detail, 'FIRESTORE_LEDGER_MISSING');
+  assert.equal(missing.auth.status, 'ok'); assert.equal(missing.storage.status, 'ok');
+  await json(firestoreLedgerFile(local), { version: 1, source: 'administrative-metadata-check', snapshotAt: '2026-12-18T03:00:00Z', expireAt: '2027-01-01T03:00:00Z', checkedAt: '2026-12-18T03:30:00Z', retentionDays: 14, readyCopies: 15 });
+  const healthy = await dailyStatus(local, now);
+  assert.equal(healthy.healthy, true);
+  assert.equal(healthy.firestore.status, 'ok'); assert.equal(healthy.firestore.snapshotAgeHours, 1);
+  assert.equal(healthy.auth.healthy, true); assert.equal(healthy.storage.healthy, true);
+});
+test('daily-status flags stale snapshots, low retention, expiry and component drift', async t => {
+  const { local } = await supervisedHome(t);
+  const ledger = { version: 1, source: 'administrative-metadata-check', snapshotAt: '2026-12-17T00:00:00Z', expireAt: '2027-01-01T00:00:00Z', checkedAt: '2026-12-18T03:30:00Z', retentionDays: 14 };
+  const now = new Date('2026-12-18T04:00:00Z');
+  await json(firestoreLedgerFile(local), ledger);
+  assert.equal((await firestoreStatus(local, now)).detail, 'SNAPSHOT_STALE'); // 28 h old
+  await json(firestoreLedgerFile(local), { ...ledger, snapshotAt: '2026-12-18T03:00:00Z', retentionDays: 7 });
+  assert.equal((await firestoreStatus(local, now)).detail, 'RETENTION_BELOW_POLICY');
+  await json(firestoreLedgerFile(local), { ...ledger, snapshotAt: '2026-12-18T03:00:00Z', expireAt: '2026-12-18T03:30:00Z' });
+  assert.equal((await firestoreStatus(local, now)).detail, 'SNAPSHOT_EXPIRED');
+  await json(firestoreLedgerFile(local), { version: 2, source: 'administrative-metadata-check', snapshotAt: '2026-12-18T03:00:00Z', expireAt: '2027-01-01T00:00:00Z', checkedAt: '2026-12-18T03:30:00Z', retentionDays: 14 });
+  assert.equal((await firestoreStatus(local, now)).detail, 'FIRESTORE_LEDGER_INVALID');
+  await json(firestoreLedgerFile(local), { version: 1, source: 'unauthorized-import', snapshotAt: '2026-12-18T03:00:00Z', expireAt: '2027-01-01T00:00:00Z', checkedAt: '2026-12-18T03:30:00Z', retentionDays: 14 });
+  assert.equal((await firestoreStatus(local, now)).detail, 'FIRESTORE_LEDGER_INVALID');
+  // A tampered component archive makes the whole summary unhealthy.
+  await json(firestoreLedgerFile(local), { version: 1, source: 'administrative-metadata-check', snapshotAt: '2026-12-18T03:00:00Z', expireAt: '2027-01-01T00:00:00Z', checkedAt: '2026-12-18T03:30:00Z', retentionDays: 14 });
+  const archive = path.join(local.destination, 'auth', 'backup-auth-2026-12-17T03-00-00-000Z.tar.gz.age');
+  await writeFile(archive, 'tampered');
+  const summary = await dailyStatus(local, now);
+  assert.equal(summary.healthy, false); assert.equal(summary.auth.lastError, 'ARCHIVE_INTEGRITY_FAILED');
+});
+test('record-firestore stores an auditable local ledger or rejects incomplete reports', async t => {
+  const { local } = await supervisedHome(t);
+  const report = path.join(local.home, 'check-report.json');
+  await json(report, { snapshotAt: '2026-12-18T03:00:00Z', expireAt: '2027-01-01T03:00:00Z', checkedAt: '2026-12-18T03:30:00Z', retentionDays: 14, readyCopies: 15, backupId: 'projects/store-os-f7cf8/locations/nam5/backups/600a92b1' });
+  const recorded = await recordFirestoreCheck(local, report);
+  assert.equal(recorded.recorded, true);
+  const ledger = await readJson(firestoreLedgerFile(local));
+  assert.equal(ledger.source, 'administrative-metadata-check'); assert.equal(ledger.retentionDays, 14);
+  assert.equal(ledger.backupId, 'projects/store-os-f7cf8/locations/nam5/backups/600a92b1');
+  assert(Number.isFinite(Date.parse(ledger.recordedAt)));
+  await json(report, { snapshotAt: '2026-12-18T03:00:00Z', expireAt: '2026-12-18T02:00:00Z', retentionDays: 14 });
+  await assert.rejects(recordFirestoreCheck(local, report), /INVALID_FIRESTORE_REPORT/); // expiry before snapshot
+  await json(report, { snapshotAt: '2026-12-18T03:00:00Z', expireAt: '2027-01-01T00:00:00Z' });
+  await assert.rejects(recordFirestoreCheck(local, report), /INVALID_FIRESTORE_REPORT/); // retention missing
 });

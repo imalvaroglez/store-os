@@ -18,16 +18,18 @@ import { checkRecoveryIdentity, checkVerificationRuntime, recoveryKeyProof, temp
 
 export function parseComponentArgs(args) {
   const [action, ...rest] = args;
-  if (!['preflight', 'capture', 'verify', 'restore', 'status', 'check-key'].includes(action)) throw new Error('USAGE');
+  if (!['preflight', 'capture', 'verify', 'restore', 'status', 'check-key', 'daily-status', 'record-firestore'].includes(action)) throw new Error('USAGE');
   const flags = {};
   for (let i = 0; i < rest.length;) {
-    if (!['--component', '--config', '--archive', '--identity'].includes(rest[i]) || !rest[i + 1] || rest[i + 1].startsWith('--') || flags[rest[i].slice(2)]) throw new Error('USAGE');
+    if (!['--component', '--config', '--archive', '--identity', '--report'].includes(rest[i]) || !rest[i + 1] || rest[i + 1].startsWith('--') || flags[rest[i].slice(2)]) throw new Error('USAGE');
     flags[rest[i].slice(2)] = rest[i] === '--component' ? rest[i + 1] : path.resolve(rest[i + 1]);
     i += 2;
   }
   if (['verify', 'restore'].includes(action) && (!flags.archive || !flags.identity)) throw new Error('USAGE');
-  if (action === 'check-key' && (!flags.identity || flags.archive || flags.component)) throw new Error('USAGE');
-  if (['preflight', 'capture', 'status'].includes(action) && (!COMPONENTS.includes(flags.component) || flags.archive || flags.identity)) throw new Error('USAGE');
+  if (action === 'check-key' && (!flags.identity || flags.archive || flags.component || flags.report)) throw new Error('USAGE');
+  if (['preflight', 'capture', 'status'].includes(action) && (!COMPONENTS.includes(flags.component) || flags.archive || flags.identity || flags.report)) throw new Error('USAGE');
+  if (action === 'daily-status' && (flags.component || flags.archive || flags.identity || flags.report)) throw new Error('USAGE');
+  if (action === 'record-firestore' && (!flags.report || flags.archive || flags.identity || flags.component)) throw new Error('USAGE');
   return { action, ...flags };
 }
 export function componentStateFile(config, component) { return path.join(config.home, `${component}-state.json`); }
@@ -130,7 +132,62 @@ export async function componentStatus(config, component, checkIntegrity = true, 
   const maxAgeHours = componentMaxAgeHours(config);
   const ageHours = functional ? (now.getTime() - new Date(state.lastSuccess).getTime()) / 3600000 : null;
   const overdue = archiveIntegrityVerified === false || ageHours === null || ageHours > maxAgeHours || !locallyAvailable;
-  return { component, status: overdue ? 'overdue' : 'ok', lastSuccess: functional ? state.lastSuccess : null, hasVerifiedCopy: functional && locallyAvailable && archiveIntegrityVerified !== false, archiveIntegrityVerified, ageHours, maxAgeHours, overdue, locallyAvailable, bytes: state.bytes ?? null, lastError: archiveIntegrityVerified === false ? 'ARCHIVE_INTEGRITY_FAILED' : state.lastError ?? null, retentionError: state.lastRetentionError ?? null, verificationFailure: state.verificationFailure ?? null, locked: await exists(path.join(config.home, 'run.lock')) };
+  return { component, mechanism: 'monthly-archive', status: overdue ? 'overdue' : 'ok', healthy: !overdue, lastSuccess: functional ? state.lastSuccess : null, hasVerifiedCopy: functional && locallyAvailable && archiveIntegrityVerified !== false, archiveIntegrityVerified, ageHours, maxAgeHours, overdue, locallyAvailable, bytes: state.bytes ?? null, lastError: archiveIntegrityVerified === false ? 'ARCHIVE_INTEGRITY_FAILED' : state.lastError ?? null, retentionError: state.lastRetentionError ?? null, verificationFailure: state.verificationFailure ?? null, locked: await exists(path.join(config.home, 'run.lock')) };
+}
+
+// Supervision reads ONLY local runtime state: the Firestore ledger is written by an
+// operator session after an authorized administrative metadata check of the native
+// managed backups; this command never calls any cloud API (refs #647 P4, PO 13-dic).
+export const FIRESTORE_LEDGER_SOURCE = 'administrative-metadata-check';
+export function firestoreLedgerFile(config) { return path.join(config.home, 'firestore-native.json'); }
+export async function firestoreStatus(config, now = new Date()) {
+  let ledger;
+  try { ledger = await readJson(firestoreLedgerFile(config)); }
+  catch (error) {
+    if (error.code === 'ENOENT') return { component: 'firestore', mechanism: 'native-managed', status: 'unknown', healthy: false, detail: 'FIRESTORE_LEDGER_MISSING' };
+    throw error;
+  }
+  if (ledger.version !== 1 || ledger.source !== FIRESTORE_LEDGER_SOURCE || !Number.isFinite(Date.parse(ledger.snapshotAt)) || !Number.isFinite(Date.parse(ledger.expireAt)) || !Number.isFinite(Date.parse(ledger.checkedAt)) || !Number.isSafeInteger(Number(ledger.retentionDays))) {
+    return { component: 'firestore', mechanism: 'native-managed', status: 'invalid', healthy: false, detail: 'FIRESTORE_LEDGER_INVALID' };
+  }
+  const maxAgeHours = Number.isFinite(config.maxFirestoreAgeHours) && config.maxFirestoreAgeHours > 0 ? config.maxFirestoreAgeHours : 26;
+  const minRetentionDays = Number.isSafeInteger(config.minFirestoreRetentionDays) && config.minFirestoreRetentionDays > 0 ? config.minFirestoreRetentionDays : 14;
+  const snapshotAgeHours = (now.getTime() - Date.parse(ledger.snapshotAt)) / 3600000;
+  const fresh = snapshotAgeHours <= maxAgeHours;
+  const retentionOk = Number(ledger.retentionDays) >= minRetentionDays;
+  const unexpired = Date.parse(ledger.expireAt) > now.getTime();
+  const healthy = fresh && retentionOk && unexpired;
+  return {
+    component: 'firestore', mechanism: 'native-managed', status: healthy ? 'ok' : 'overdue', healthy,
+    snapshotAt: ledger.snapshotAt, expireAt: ledger.expireAt, checkedAt: ledger.checkedAt,
+    retentionDays: Number(ledger.retentionDays), snapshotAgeHours,
+    ...(Number.isSafeInteger(ledger.readyCopies) ? { readyCopies: ledger.readyCopies } : {}),
+    ...(typeof ledger.backupId === 'string' && ledger.backupId ? { backupId: ledger.backupId } : {}),
+    detail: !fresh ? 'SNAPSHOT_STALE' : !retentionOk ? 'RETENTION_BELOW_POLICY' : !unexpired ? 'SNAPSHOT_EXPIRED' : null,
+  };
+}
+// Records the evidence of one authorized administrative check; it fabricates nothing.
+export async function recordFirestoreCheck(config, reportFile) {
+  const raw = await readJson(reportFile);
+  const ledger = {
+    version: 1, source: FIRESTORE_LEDGER_SOURCE,
+    snapshotAt: raw.snapshotAt, expireAt: raw.expireAt, checkedAt: raw.checkedAt ?? new Date().toISOString(),
+    retentionDays: raw.retentionDays,
+    ...(Number.isSafeInteger(raw.readyCopies) ? { readyCopies: raw.readyCopies } : {}),
+    ...(typeof raw.backupId === 'string' && raw.backupId ? { backupId: raw.backupId } : {}),
+    recordedAt: new Date().toISOString(),
+  };
+  if (!Number.isFinite(Date.parse(ledger.snapshotAt)) || !Number.isFinite(Date.parse(ledger.expireAt)) || !Number.isFinite(Date.parse(ledger.checkedAt)) || !Number.isSafeInteger(Number(ledger.retentionDays)) || Date.parse(ledger.expireAt) <= Date.parse(ledger.snapshotAt)) throw new Error('INVALID_FIRESTORE_REPORT');
+  await privateDirectory(config.home);
+  await atomicJson(firestoreLedgerFile(config), ledger);
+  return { recorded: true, ledgerPath: firestoreLedgerFile(config) };
+}
+export async function dailyStatus(config, now = new Date()) {
+  const firestore = await firestoreStatus(config, now);
+  const auth = await componentStatus(config, 'auth', true, now);
+  const storage = await componentStatus(config, 'storage', true, now);
+  const components = [firestore, auth, storage];
+  return { generatedAt: now.toISOString(), healthy: components.every(entry => entry.healthy !== false), firestore, auth, storage };
 }
 export async function main(args = process.argv.slice(2)) {
   process.umask(0o077);
@@ -139,6 +196,8 @@ export async function main(args = process.argv.slice(2)) {
   // integrated runtime's home or credentials.
   if (!options.config) throw new Error('USAGE');
   const config = await loadConfig(options.config);
+  if (options.action === 'daily-status') return dailyStatus(config);
+  if (options.action === 'record-firestore') return recordFirestoreCheck(config, options.report);
   if (options.action === 'status') return componentStatus(config, options.component);
   if (options.action === 'check-key') {
     await privateDirectory(config.home);
@@ -174,5 +233,5 @@ export async function main(args = process.argv.slice(2)) {
   }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  main().then(result => { console.log(JSON.stringify(result, null, 2)); }).catch(error => { console.error(`Respaldos de componentes: ${safeCode(error)}. Consulta docs/BACKUPS.md.`); process.exitCode = 1; });
+  main().then(result => { console.log(JSON.stringify(result, null, 2)); process.exitCode = result?.healthy === false ? 1 : 0; }).catch(error => { console.error(`Respaldos de componentes: ${safeCode(error)}. Consulta docs/BACKUPS.md.`); process.exitCode = 1; });
 }
