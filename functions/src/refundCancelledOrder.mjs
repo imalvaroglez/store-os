@@ -8,6 +8,8 @@ const PLATFORM_ADMIN_EMAILS = new Set([
 const MAX_AMOUNT_CENTS = 900000000000000;
 const INHERITED_DEPOSIT_PAYMENT_ID = "inherited_deposit";
 
+const validId = (id) => typeof id === "string" && !!id && !id.includes("/");
+
 function incidentsWithEventLedger(order) {
   const source = Array.isArray(order.incidents) ? order.incidents : [];
   if (!Array.isArray(order.incidentEvents)) return source;
@@ -151,6 +153,9 @@ export const refundCancelledOrder = onCall(
     if (req.data?.action === "releaseReservation") {
       return releaseReservation(req.data, uid, isPlatformAdmin(req.auth));
     }
+    if (req.data?.action === "previewReservation") {
+      return previewReservation(req.data, uid, isPlatformAdmin(req.auth));
+    }
     const input = validateRequest(req.data);
     const platformAdmin = isPlatformAdmin(req.auth);
     const db = getFirestore();
@@ -265,7 +270,6 @@ export const refundCancelledOrder = onCall(
 // separate, explicitly authorized operation, not by this action.
 async function releaseReservation(data, uid, admin) {
   const { storeId, orderId, revision, confirmed } = data;
-  const validId = id => typeof id === "string" && !!id && !id.includes("/");
   function check(ok) {
     if (!ok) throw new HttpsError("failed-precondition", "No se pudo verificar la reserva. Actualiza el pedido y revisa cobros, entregas y existencias.");
   }
@@ -289,23 +293,10 @@ async function releaseReservation(data, uid, admin) {
     // receipt) are no longer required to release the pieces — only the
     // credit/incident entanglements above still block, as reviewable exceptions.
 
-    const pending = new Map();
-    function add(line, sign) {
-      const { productId, variantId, variantSizeId, quantity } = line;
-      check(validId(productId) && (variantId === undefined || validId(variantId))
-        && (variantSizeId === undefined || (variantId && validId(variantSizeId)))
-        && Number.isSafeInteger(quantity) && quantity > 0);
-      const key = JSON.stringify([productId, variantId, variantSizeId]);
-      const count = (pending.get(key) ?? 0) + sign * quantity;
-      check(Number.isSafeInteger(count) && count >= 0);
-      if (count) pending.set(key, count);
-      else pending.delete(key);
-    }
-    for (const item of order.items) add(item, 1);
-    for (const event of order.deliveries ?? []) {
-      check(event.orderId === orderId && event.storeId === storeId && Array.isArray(event.lines));
-      for (const line of event.lines) add(line, -1);
-    }
+    // #887: pending accumulation and the shelf walk are the shared canonical
+    // helpers below — the read-only preview runs the SAME math, so the two
+    // paths can never drift apart.
+    const pending = collectPendingDimensions(order, storeId, orderId, check);
     check(confirmed.length === pending.size);
     const products = new Map();
     const lines = [];
@@ -321,15 +312,7 @@ async function releaseReservation(data, uid, admin) {
         products.set(productId, product);
       }
       const product = products.get(productId);
-      let shelf = product;
-      for (const [field, id] of [["variants", variantId], ["sizes", variantSizeId]]) {
-        if (!id) check(!shelf[field]?.length);
-        else {
-          const matches = shelf[field]?.filter(row => row.id === id);
-          check(matches?.length === 1);
-          shelf = matches[0];
-        }
-      }
+      const shelf = resolveShelfRow(product, variantId, variantSizeId, check);
       check(shelf.quantityOnHand === before);
       shelf.quantityOnHand += quantity;
       shelf.updatedAt = at;
@@ -348,5 +331,158 @@ async function releaseReservation(data, uid, admin) {
     };
     tx.update(ref, { reservationRelease, revision: revision + 1, updatedAt: at });
     return reservationRelease;
+  });
+}
+
+// #887: the pending-dimension accumulation shared by the release and its
+// read-only preview — ONE canonical implementation so the preview can never
+// drift from what release would release (reuse canonical contracts; never
+// duplicate business math in diagnostics). Shared dimensions accumulate on the
+// [productId, variantId, variantSizeId] key; every unknown or ambiguous shape
+// surfaces through `check(ok, reason)` — release ignores the reason and keeps
+// its single operator message, the preview reports it verbatim.
+function collectPendingDimensions(order, storeId, orderId, check) {
+  const pending = new Map();
+  function add(line, sign) {
+    const { productId, variantId, variantSizeId, quantity } = line ?? {};
+    check(validId(productId) && (variantId === undefined || validId(variantId))
+      && (variantSizeId === undefined || (variantId && validId(variantSizeId)))
+      && Number.isSafeInteger(quantity) && quantity > 0,
+      `renglón de reserva inválido (${JSON.stringify(line ?? null)})`);
+    const key = JSON.stringify([productId, variantId, variantSizeId]);
+    const count = (pending.get(key) ?? 0) + sign * quantity;
+    check(Number.isSafeInteger(count) && count >= 0,
+      `las piezas pendientes de ${JSON.stringify(key)} no cuadran con entregas y renglones`);
+    if (count) pending.set(key, count);
+    else pending.delete(key);
+  }
+  for (const item of order.items) add(item, 1);
+  for (const event of order.deliveries ?? []) {
+    check(event.orderId === orderId && event.storeId === storeId && Array.isArray(event.lines),
+      `la entrega ${JSON.stringify(event?.id ?? null)} no corresponde a este pedido`);
+    for (const line of event.lines) add(line, -1);
+  }
+  return pending;
+}
+
+// #887: the stock-dimension walk shared by both paths — resolves the exact
+// shelf row (product / color / talla) of the ficha or fails closed.
+function resolveShelfRow(product, variantId, variantSizeId, check) {
+  let shelf = product;
+  for (const [field, id] of [["variants", variantId], ["sizes", variantSizeId]]) {
+    if (!id) check(!shelf[field]?.length, `el renglón no nombra ${field} que la ficha sí tiene`);
+    else {
+      const matches = shelf[field]?.filter(row => row.id === id);
+      check(matches?.length === 1, `la dimensión ${field}/${id} no existe o está duplicada en la ficha`);
+      shelf = matches[0];
+    }
+  }
+  return shelf;
+}
+
+// #887 increment 1 — fixes the demonstrated "--dry wrote anyway" failure class:
+// a truly non-mutating diagnostic, separated from execution. Same callable and
+// the same permission preconditions as releaseReservation; the transaction
+// ONLY tx.get-reads and returns exactly what a release would do — the
+// per-dimension pending lines, the FRESH shelf `before`, the projected
+// `after`, the order revision the caller must present, and any eligibility
+// blockers. Zero writes: no witness, no shelf delta, no revision bump.
+// Unknown or ambiguous state fails closed with a precise reason instead of a
+// best-effort plan; known-but-ineligible state reports blockers, writes
+// nothing, and never invents facts.
+async function previewReservation(data, uid, admin) {
+  const { storeId, orderId } = data ?? {};
+  const precise = (ok, reason) => {
+    if (ok) return;
+    throw new HttpsError("failed-precondition", `No se pudo previsualizar la liberación: ${reason}.`);
+  };
+  precise(validId(storeId) && validId(orderId), "falta la tienda o el pedido, o su identificador no es válido");
+  const db = getFirestore();
+  const ref = db.collection("orders").doc(orderId);
+  return db.runTransaction(async tx => {
+    if (!admin && (await tx.get(db.collection("adminStores").doc(storeId))).get("ownerUid") !== uid) {
+      throw new HttpsError("permission-denied", "Solo la dueña puede previsualizar la liberación de la reserva.");
+    }
+    const order = (await tx.get(ref)).data();
+    precise(order && order.storeId === storeId, `el pedido ${orderId} no existe o pertenece a otra tienda`);
+    if (order.reservationRelease) {
+      // Release would return this witness unchanged — report it, write nothing.
+      return {
+        action: "previewReservation", storeId, orderId,
+        alreadyReleased: true, revision: order.revision ?? 0,
+        reservationRelease: order.reservationRelease,
+      };
+    }
+    // Unknown shapes fail closed BEFORE anything else: the same accumulation
+    // the release runs, with the precise reason attached.
+    const pending = collectPendingDimensions(order, storeId, orderId, precise);
+    const pendingLines = [...pending.entries()].map(([key, quantity]) => {
+      const [productId, variantId, variantSizeId] = JSON.parse(key);
+      return { productId, ...(variantId && { variantId }), ...(variantSizeId && { variantSizeId }), quantity };
+    });
+    const blockers = [];
+    if (order.orderStatus !== "cancelled") {
+      blockers.push(`el pedido está en estado «${String(order.orderStatus ?? "desconocido")}», no cancelado`);
+    }
+    if (order.convertedToPointId) {
+      blockers.push(`el pedido se convirtió en el surtido «${order.convertedToPointId}»; su mercancía se administra en Puntos de venta`);
+    }
+    if (typeof order.installmentsReservedAt !== "string" || !order.installmentsReservedAt) {
+      blockers.push("la reserva no está respaldada por dinero (sin el testigo installmentsReservedAt); una cancelación sin dinero libera en la propia transacción de guardado");
+    }
+    if (!Number.isSafeInteger(order.revision) || order.revision <= 0) {
+      blockers.push("la revisión del pedido no es válida");
+    }
+    if ((order.creditAppliedCents ?? 0) !== 0) {
+      blockers.push(`el pedido tiene saldo a favor aplicado (${order.creditAppliedCents} centavos); resuélvelo antes de liberar`);
+    }
+    if ((order.creditConsumedCents ?? 0) !== 0) {
+      blockers.push(`el pedido consumió saldo a favor de otra reserva (${order.creditConsumedCents} centavos)`);
+    }
+    if ((order.incidentRefundCommittedCents ?? 0) !== 0) {
+      blockers.push(`el pedido tiene devoluciones por incidencia comprometidas (${order.incidentRefundCommittedCents} centavos)`);
+    }
+    if (order.incidents?.length) {
+      blockers.push(`el pedido tiene ${order.incidents.length} incidencia(s) registrada(s)`);
+    }
+    if (order.incidentEvents?.length) {
+      blockers.push(`el pedido tiene ${order.incidentEvents.length} evento(s) de incidencia`);
+    }
+    const blockedResult = {
+      action: "previewReservation", storeId, orderId,
+      eligible: false, wouldWrite: false,
+      revision: Number.isSafeInteger(order.revision) ? order.revision : null,
+      pending: pendingLines, blockers,
+    };
+    if (blockers.length > 0) return blockedResult;
+    // Eligible: read every shelf FRESH inside this read-only transaction and
+    // project the delta exactly as the release would write it. One product
+    // read per transaction, shared dimensions resolved row by row.
+    const products = new Map();
+    const plan = [];
+    for (const line of pendingLines) {
+      if (!products.has(line.productId)) {
+        const product = (await tx.get(db.collection("products").doc(line.productId))).data();
+        precise(product && product.storeId === storeId, `la ficha ${line.productId} no existe o pertenece a otra tienda`);
+        products.set(line.productId, product);
+      }
+      const product = products.get(line.productId);
+      if (product.status === "archived") blockers.push(`la ficha ${line.productId} está archivada`);
+      if (product.mergedInto) blockers.push(`la ficha ${line.productId} está fusionada en ${product.mergedInto}`);
+      const shelf = resolveShelfRow(product, line.variantId, line.variantSizeId, precise);
+      precise(Number.isSafeInteger(shelf.quantityOnHand) && shelf.quantityOnHand >= 0,
+        `la existencia de ${line.productId} no es una cantidad válida (${String(shelf.quantityOnHand)})`);
+      precise(Number.isSafeInteger(shelf.quantityOnHand + line.quantity),
+        `la existencia proyectada de ${line.productId} excede la precisión admitida`);
+      plan.push({ productId: line.productId, ...(line.variantId && { variantId: line.variantId }),
+        ...(line.variantSizeId && { variantSizeId: line.variantSizeId }),
+        quantity: line.quantity, before: shelf.quantityOnHand, after: shelf.quantityOnHand + line.quantity });
+    }
+    if (blockers.length > 0) return { ...blockedResult, blockers };
+    return {
+      action: "previewReservation", storeId, orderId,
+      eligible: true, wouldWrite: true,
+      revision: order.revision, pending: pendingLines, plan, blockers: [],
+    };
   });
 }
