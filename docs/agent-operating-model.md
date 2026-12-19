@@ -1,5 +1,7 @@
 # Modelo operativo Lean SDLC — Store OS
 
+> **Vigencia 19-dic-2026.** [Entrega por resultado](delivery/README.md) sustituye la asignación por colas, los traspasos de responsabilidad y el draft obligatorio también para trabajo abierto. Los nombres de etapas que siguen describen funciones y compatibilidad técnica. Conservar controles independientes, pruebas y permisos. El contrato vigente enlazado desde la issue prevalece sobre interpretaciones del PR.
+
 La issue es el contrato de negocio. El [tablero Store OS](https://github.com/users/imalvaroglez/projects/1) registra el estado y [LOOPS.md](../LOOPS.md) define las transiciones y la evidencia del desarrollo de producto.
 
 ## Maduración y consolidación funcional — decisión permanente del PO, 8 de diciembre de 2026
@@ -17,11 +19,10 @@ Antes de elegir el proceso, distingue **gobierno/administración**, **operación
 | Rol | Asignación habitual | Responsabilidad |
 | --- | --- | --- |
 | Product Owner (PO) | Álvaro, con Fer en las validaciones acordadas | Define intención, prioridades, reglas de negocio y compuertas explícitas. |
-| Tech Lead / Product Architect | Codex | Aterriza necesidades en una issue verificable, comprueba trabajos previos y resuelve decisiones técnicas de rutina. |
-| Development | Codex | Diseña la solución operativa y visual, implementa con TDD, inspecciona la interfaz antes del handoff y entrega con draft PR, comprobaciones enfocadas y CI iniciado. |
+| Store OS Engineer | Responsable de la necesidad | Fija el contrato, diseña, implementa y prueba. Sigue CI, corrige, prepara la integración y verifica la entrega. Mantiene la responsabilidad durante la evaluación. |
 | Revisión de Código | Revisor independiente de solo lectura | Revisa el diff y SHA exactos por bugs, regresiones, reglas de negocio, seguridad, integridad y pruebas insuficientes; entrega hallazgos reproducibles. No implementa ni hereda la conclusión del autor. |
-| Testing | ZCode, en sesión independiente de Development | Coordina pruebas funcionales/regresión, misión de operadora y evidencia por issue/SHA. Code y UX son revisores read-only distintos entre sí y de Development; cada uno recibe issue, candidato y contexto necesario, sin conclusiones del autor ni hallazgos del otro. Si no puede mantenerse la independencia, se bloquea. Testing no implementa el candidato. |
-| Release | ZCode, en una sesión separada | Comprueba aprobación de Testing, CI y compuertas, integra lo aprobado y verifica la publicación por GitHub Actions. |
+| Store OS Evaluator | Independiente del Engineer | Coordina pruebas funcionales/regresión, misión de operadora y evidencia por issue/SHA. Code y UX son revisores read-only distintos entre sí y de Development; cada uno recibe issue, candidato y contexto necesario, sin conclusiones del autor ni hallazgos del otro. Si no puede mantenerse la independencia, se bloquea. Testing no implementa el candidato. |
+| Ejecución de Release | Automatización y ejecutor independiente para acciones sensibles | Comprueba aprobación de Testing, CI y compuertas, integra lo aprobado y verifica la publicación por GitHub Actions. |
 
 ## Gobierno de modelos y recursos
 
@@ -56,7 +57,7 @@ Decisión del PO, 7 de diciembre de 2026. Todo cambio de clase F2 o F3 lleva un 
 
 ## Entornos de Testing
 
-Para misiones de operadora, pruebas integrales y regresiones entre módulos, Testing prefiere Firebase conectado en `store-os-dev` y la tienda permanente Olivia QA, preparada con datos sintéticos representativos, historial comercial y escenarios complejos reutilizables. Los emuladores se reservan principalmente para TDD, CI, pruebas deterministas, concurrencia controlada y pruebas de volumen. La validación recorre ciclos comerciales completos y verifica efectos en dinero, inventario, obligaciones e historial. Conserva privacidad, aislamiento de producción, compatibilidad de versiones y estructura entre ambientes y cero costos; ningún dato sintético se copia a producción.
+Usar fixtures deterministas o emuladores locales en 127.0.0.1 con ID store-os-dev para toda prueba ordinaria, incluidas misiones de operadora. Ante indisponibilidad detener la prueba afectada sin conectar a la nube. Las excepciones requieren autorización específica y delimitada del PO. La validación recorre ciclos comerciales completos y verifica efectos en dinero, inventario, obligaciones e historial. Conserva privacidad, aislamiento de producción, compatibilidad de versiones y estructura entre ambientes y cero costos; ningún dato sintético se copia a producción.
 
 Las consultas de evidencia que una sesión ejecuta (issues, PR, CI, comentarios) deben paginar resultados completos: GraphQL hasta `hasNextPage=false`, REST con `--paginate` o enlaces `Link`; una respuesta truncada o que alcance el límite no acredita una consulta completa. Descubre los IDs actuales desde la API antes de usarlos. Las consultas del tablero son otra cosa: pertenecen en exclusiva al reconciliador único ([modelo de estados](STATUS-MODEL.md)) y son específicas e incrementales por issue — nunca volcados completos del proyecto.
 

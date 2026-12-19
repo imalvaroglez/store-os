@@ -1,5 +1,7 @@
 # Store OS Engineering Loops
 
+> **Vigencia 19-dic-2026.** [Entrega por resultado](delivery/README.md) sustituye la asignación por colas, los traspasos de responsabilidad y el draft obligatorio también para trabajo abierto. Los nombres de etapas que siguen describen funciones y compatibilidad técnica. Conservar controles independientes, pruebas y permisos. El contrato vigente enlazado desde la issue prevalece sobre interpretaciones del PR.
+
 Background engineering guide. The normative workflow lives in root `LOOPS.md`; this document is guidance, not a gate. Operational status is canonical in issue `status:*` labels (see [STATUS-MODEL.md](STATUS-MODEL.md)); GitHub Projects is a derived view.
 
 ## Classify work before choosing a loop

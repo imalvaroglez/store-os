@@ -2,16 +2,20 @@
 
 Read this file before work. It is the concise, shared policy for Codex and other agents. Detailed procedures remain mandatory where referenced below; this file does not waive them.
 
-## Work classification and Lean SDLC
+## Delivery authority — 2026-12-19
 
-Classify work as **governance**, **operations/incidents**, or **product development**. Explicit PO governance decisions take effect immediately. Incidents separate containment/recovery, diagnosis, permanent correction, and prevention. Product changes follow Development → independent Testing → Release. A governance label never bypasses product controls when behavior changes. Preserve security, privacy, permissions, money/inventory integrity, and zero-cost limits in every category.
+Read [Delivery](docs/delivery/README.md) first for every new or resumed item, including open PRs. Its ownership, acceptance and migration rules supersede conflicting queue, draft and handoff instructions throughout this repository. Existing financial, inventory, privacy, security, cost, independent review and release safeguards remain mandatory. A session on an older branch must use the policy from current main.
 
-- **Development:** inspect the issue, dependencies, existing branches/worktrees/PRs and active owners first; implement eligible work with TDD and keep one writer per change. Deliver a draft PR, focused evidence, and handoff. Continue other executable work when one item is blocked.
+## Work classification
+
+Classify work as **governance**, **operations/incidents**, or **product development**. Explicit PO governance decisions take effect immediately. Incidents separate containment/recovery, diagnosis, permanent correction, and prevention. Product changes have a single Engineer through production verification and an independent Evaluator. Development and Testing are compatibility names. Release is a protected execution function. A governance label never bypasses product controls when behavior changes. Preserve security, privacy, permissions, money/inventory integrity, and zero-cost limits in every category.
+
+- **Development:** inspect the issue, dependencies, existing branches/worktrees/PRs and active owners first; implement eligible work with TDD and keep one writer per change. Keep one PR and one evidence record. Draft only while incomplete. Resolve administrative readiness when eligible. Continue other executable work when one item is blocked.
 - Before opening a product PR, `npm run typecheck`, `npm run test`, and `npm run build` must pass. Add rules, E2E, Preview, and other focused checks required by the changed surfaces; risk-based selection does not waive this baseline.
 - **Testing:** a session distinct from Development tests the exact SHA and coordinates separate, read-only Code and UX reviewers. The Code reviewer and UX reviewer are distinct from Development and each other; each receives the issue and only the context needed for that review, never the author's conclusions or the other reviewer's findings. Testing also performs functional/regression checks and gathers complete CI evidence as required by [LOOPS.md](LOOPS.md). If either reviewer cannot be independent, the candidate remains blocked. Testing does not implement it.
 - **Release:** a separate session checks current-SHA approvals, CI, applicable gates, release guard, and verifies the published version/SHA. No self-approval. Merge and production release follow standing PO authority and all Release gates; task-specific restrictions can prohibit them. Never push directly to `main`.
 
-The preferred role assignment is Codex for Development and ZCode for independent Testing and separate Release. Roles do not prescribe model/version. Follow the detailed role and handoff contract in [docs/agent-operating-model.md](docs/agent-operating-model.md) and delivery gates in [LOOPS.md](LOOPS.md).
+Use existing approved sessions for these functions. No queue or model owns the outcome. Roles do not prescribe model/version. Follow the detailed role and handoff contract in [docs/agent-operating-model.md](docs/agent-operating-model.md) and delivery gates in [LOOPS.md](LOOPS.md).
 
 ## Product stage and story intake (PO mandate, 2026-12-08)
 

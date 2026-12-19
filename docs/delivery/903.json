@@ -1,0 +1,81 @@
+{
+  "id": "903-v2",
+  "risk": "F3",
+  "decision": "https://github.com/imalvaroglez/store-os/issues/880#issuecomment-7822815940",
+  "scope": "Fer consulta el mes sin iniciar conciliación. No tocar autorización, persistencia ni fórmulas.",
+  "widths": [
+    320,
+    390,
+    1280
+  ],
+  "themes": [
+    "Paper",
+    "Lujo"
+  ],
+  "states": {
+    "partial": "Conservar composición de flujo con pendientes explícitos, razón y vía al origen. Una banda de canales sola falla. Guías punteadas sin magnitud monetaria, según decisión del PO. No asignar ancho monetario a desconocidos.",
+    "current": "Primer acceso con información completa y Sankey proporcional en centavos sin exigir cierre.",
+    "complete": "Periodo completo antes de sellar, desgloses trazables, coherencia de canales.",
+    "sealed": "Importes históricos sin enlaces operativos vivos.",
+    "loss": "Pérdida con signo y sin flujo ficticio.",
+    "empty": "Sin actividad distinguible de error y desconocido.",
+    "error": "Lectura fallida explícita, sin falso cero ni autorización."
+  },
+  "partialCents": {
+    "channels": [
+      1100000,
+      400000
+    ],
+    "sales": 1500000,
+    "costKnownPart": 600000,
+    "expensesKnownPart": 125000,
+    "finalMargin": null,
+    "finalResult": null
+  },
+  "interaction": "Escritorio horizontal, móvil vertical cuando hay flujo. Verificar teclado, tacto, desglose y retorno al mismo mes sin desbordamiento.",
+  "partialDecision": "https://github.com/imalvaroglez/store-os/issues/903#issuecomment-7875419083",
+  "historicalReferences": {
+    "partial/320/Paper": "b6cb4b3b1497d0813774265d052f2af8c25f0768a7044db7b2180ec0a6ca80c1",
+    "partial/320/Lujo": "ec4a28a637490b4b56bced4927ae587449923764082a0cb84c55bba3784aba44",
+    "partial/390/Paper": "85328d8488f70b7edc8488df72f7198a009c4b59374336870ceaa32c1111e024",
+    "partial/390/Lujo": "94e89b2557c50083fbfc2abdcd0cc2354f3708027447adce435a61eb41c12961",
+    "partial/1280/Paper": "85eaa90e619f827b4c42a049c487355ce85b8fb4e9083db91b869549fc42db54",
+    "partial/1280/Lujo": "50bc5149ae90772b0eafa7122731a54586e618726367513a6d0e321f622ce634",
+    "current/320/Paper": "c74492023a89e8bd85a49e476932870f592a526d9b2df9a07b5a9c92523c2053",
+    "current/320/Lujo": "0ef9175654d1ee5745cbb3050e18aa944f3cfb7aff771e9f2c74c46984e6bbdf",
+    "current/390/Paper": "c182feef70decb0719b74a6904e3180ada124ba6da1558e3bdca4b33947c851b",
+    "current/390/Lujo": "fc3133840b09f609bd39a4cc604b3349ccac40fc8dbbf1fb56b6efe51fae92cc",
+    "current/1280/Paper": "607c0af627b60707cd9315711ed1b031a80a0f10e7965d57cf42f0e417e260e4",
+    "current/1280/Lujo": "08ab05f410473c65d09ba272294e38ccc60ef65a75b2af0f5448b8af61c09366",
+    "complete/320/Paper": "b46fb01b4a775cb9c16514c5d375627c484533cee596feea1b6f395fb036ad72",
+    "complete/320/Lujo": "9e4d3cf06f9642c89096d96b858a5f89037194b6d6a0956dce9ec7932827048b",
+    "complete/390/Paper": "76fb6caaf75d3bc60e0177a2607b1d797a0b40e094028d54d6b9fe7376d88c10",
+    "complete/390/Lujo": "af2be0671c69d3fa994769a71fe9720e321f9169e4e8d5898c53b8fbccb7702e",
+    "complete/1280/Paper": "933f93c89271eeb210cc8357dc3aa4ea3cc4d7ad5b72bf8c9d6e37579733cd68",
+    "complete/1280/Lujo": "7fec85a07b1d13ca2550c7ae83c284d92d338c4dcd62bb67a0f020ae7cc69d83",
+    "sealed/320/Paper": "e18187be0f0935653141898cbd80503c83dd5eee817ffdcceca3a5e8420e25bb",
+    "sealed/320/Lujo": "876a4dbb2494121c9fbc5c9bd2531d89bee10bae972fbc57c61053f7fde013e9",
+    "sealed/390/Paper": "d1f8f57733294646580343f91806e9ad70f76f902f5297d7ebd73f6440102d4d",
+    "sealed/390/Lujo": "166d1a3c63c8d30a0d1f9168a233f91bb5a810da878e15039d273c2d8b321f16",
+    "sealed/1280/Paper": "235a1651f8f0bb258d7245bba590b495471091f41a9718c9508a3dfcb5a6fa9e",
+    "sealed/1280/Lujo": "b96290c374c87650c7e2ea429f06a92e1b1b0b7d5bc06f3f4e750d30e6a5013b",
+    "loss/320/Paper": "a0dc78e52c837dd41707c0d21ef1b7831184a259b7355032f010ac865df0b3e6",
+    "loss/320/Lujo": "609dcf012cba8df85cbe0713a6e199dba5767d1a6cb0f64394fef8f22f1ebb4a",
+    "loss/390/Paper": "86795fed5d07a56432815b3d68b476647136ef8270a08acc6e1522f8c225dcef",
+    "loss/390/Lujo": "4fbac9597555b8cc1ea3652f903b886195c281fdeb778a82236c8a4c6a41b791",
+    "loss/1280/Paper": "744cf57495a72ba52b9cb38417431ad4f25bb0a4d84f73ed33593cfca64b3701",
+    "loss/1280/Lujo": "0823ff9010529e19b75ef9ef1501468c65116c00f4497e91161df3ed2aa612f9",
+    "empty/320/Paper": "a163823f8e9d6bf04de1f94184a2aee79790314badde0c1cdb909c66006709cf",
+    "empty/320/Lujo": "f96d67b0b2627cda5428afb52f0675df3ccf18cbb1022d432873ccda6134a31e",
+    "empty/390/Paper": "e7d92dc59f7e58f8439c82104aedddf36d4511ce85a03ab2507800c6d039bfe7",
+    "empty/390/Lujo": "c1f39858361b6434a5f5f5ad10b0ade674344b5a5dbc677eaac958d7b9f78805",
+    "empty/1280/Paper": "e4bb299d86c23cb6b16d5215b35f5b37a8a6aae1c1653f9c8e540a4808475bd0",
+    "empty/1280/Lujo": "f18049029c42fb42b564c4aef8bc4941d9307d5be44967dfe3d19f8731a6c6c1",
+    "error/320/Paper": "add850afbb5d9433d628cac7da4440acc30cded2fa49a16b2e9ff103cb58866a",
+    "error/320/Lujo": "5a4497ed7a6f7928cc585d424088eabe87131411ec00a920581302a6930e4d30",
+    "error/390/Paper": "08e434054d1c72fa658bd22bbe965e5ac4c238c05dcd81c7bcde1f6804c5a6d2",
+    "error/390/Lujo": "a3330dc80663ba2168fb7b0a4de56875f204187bae212a00223c0affe28077c5",
+    "error/1280/Paper": "a73e529f284c4a5c81ad456cf71a8006d99dfde1c1dbed12328105be39b989ee",
+    "error/1280/Lujo": "3474ea6391a38f9b00af6dec8e9cadb92f99124b8dc9c08a71ccbbab8b41f7ae"
+  }
+}
