@@ -240,7 +240,7 @@ jobs:
           node-version: "22"
       - name: Memory v2 regression (isolated fixtures)
         working-directory: scripts/memory
-        run: python3 -m unittest -v test_ledger test_adoption test_semantic
+        run: python3 -m unittest -v test_ledger test_adoption test_semantic test_export test_quiescence
       - name: Require mandatory CI gates and publish exact-SHA evidence
         env:
           CI_EVENT: ${{ github.event_name }}
