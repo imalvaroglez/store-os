@@ -93,10 +93,13 @@ node scripts/board-reconcile.mjs sync          # recuperación stateless
 
 - Cola persistente en `~/.local/share/store-os/board-queue.json`; cache de IDs de proyecto/campo/opciones/ítems en `board-cache.json`.
 - Consultas específicas e incrementales (nunca volcados completos recurrentes).
-- Verifica el estado canónico antes de aplicar cada cambio; read-after-write en cada mutación.
+- Verifica el estado canónico antes de aplicar cada cambio —y lo re-verifica inmediatamente antes de cada mutación (último-canónico-gana)—; read-after-write en cada mutación.
 - Detecta divergencias y re-objeta las entradas obsoletas al estado canónico.
-- Ante un rate limit **real** de GraphQL termina ordenadamente conservando los pendientes; sin temporizadores, esperas ni ciclos de reintento. No se confía en la lectura de `rate_limit` (puede venir cacheada): el agotamiento se detecta en la operación.
-- **Recuperación stateless (PO, 2026-12-13):** la cola local es una optimización, nunca una dependencia. `sync` deriva todo lo pendiente comparando las etiquetas canónicas (REST) con la columna de cada issue abierta en el tablero (consulta específica por issue) y lo aplica con read-after-write: tras una interrupción, agotamiento de cuota o pérdida del archivo de cola, la siguiente ejecución de `sync` reconstruye y completa la sincronización sin perder transiciones.
+- Ante un rate limit **real** de GraphQL termina ordenadamente conservando los pendientes; sin temporizadores, esperas ni ciclos de reintento. No se confía en la lectura de `rate_limit` (puede venir cacheada): el agotamiento se detecta en la operación. Un fallo transitorio (no rate limit) conserva la entrada y la pasada continúa con el resto.
+- **Recuperación stateless (PO, 2026-12-13):** la cola local es una optimización, nunca una dependencia. `sync` deriva todo lo pendiente comparando las etiquetas canónicas (REST) con la columna de cada issue en el tablero (consulta específica por issue) y lo aplica con read-after-write: tras una interrupción, agotamiento de cuota o pérdida del archivo de cola, la siguiente ejecución de `sync` reconstruye y completa la sincronización sin perder transiciones.
+- **Cobertura abiertas y cerradas + incorporación automática (#900, PO 19-dic-2026):** `sync` cubre issues abiertas y cerradas con etiqueta de estado (cerradas por consulta acotada por etiqueta, incluida la transición a Done; el caso #784) e incorpora automáticamente al Project las historias con estado canónico ausentes del tablero.
+- **Verificación efectiva (#900, PO 19-dic-2026):** tras cada `sync` se relee el tablero contra las etiquetas canónicas vigentes; el informe (`report {...}`, JSON en una línea) lista la deriva residual y el comando termina con exit 2 si queda deriva. Sin verificación completa no se afirma éxito.
+- **Disparo determinista (#900, PO 19-dic-2026):** `.github/workflows/status-labels-guard.yml` ejecuta `board-reconcile.mjs sync` cada día (11:10 UTC) con el token nativo del repositorio y `projects: write` a nivel de job, además de `workflow_dispatch`. Las transiciones vía `issue-status.mjs set` encolan solas en la misma cola; encolar es best-effort y nunca falla la transición.
 - Prohibido contratar servicios, usar cuentas adicionales o eludir límites de GitHub.
 
 ## Prevención

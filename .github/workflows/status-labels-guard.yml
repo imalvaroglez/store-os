@@ -52,3 +52,33 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           STORE_OS_REPO: ${{ github.repository }}
         run: node scripts/status-regression-guard.mjs audit --hours 25
+
+  # #900: disparo determinista de la sincronización tablero←etiquetas. El
+  # reconciliador único (#815) reconstruye todo el pendiente desde las
+  # etiquetas canónicas (stateless): cubre abiertas y cerradas, incorpora
+  # historias ausentes del Project y verifica con relectura (informe JSON;
+  # exit 2 si queda deriva residual). Sin segundo reconciliador, sin
+  # servicios nuevos, $0: mismo runner y token nativo del repositorio, con
+  # `projects: write` a nivel de job (sólo este job escribe el Project).
+  # Independiente de audit/regression: un rojo propio no bloquea los demás.
+  sync:
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '10 11 * * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      issues: read
+      projects: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Sincronizar tablero desde etiquetas canónicas (fail-closed)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STORE_OS_REPO: ${{ github.repository }}
+          STORE_OS_PROJECT: 1
+        run: node scripts/board-reconcile.mjs sync
