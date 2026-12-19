@@ -51,6 +51,8 @@ concurrency:
 permissions:
   contents: write
   actions: write
+  issues: read
+  pull-requests: read
 
 jobs:
   window:
@@ -153,6 +155,13 @@ jobs:
           fi
           echo "reuse_ci=$REUSE_CI" >> "$GITHUB_OUTPUT"
 
+      - name: Verificar dictámenes independientes del lote antes de producción
+        if: steps.candidate.outputs.skip_reason == ''
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_REVIEW_RANGE: release/last..${{ steps.candidate.outputs.sha }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/release-review-gate.mjs
       # #851 — Compuerta mecánica de evidencia CI por SHA exacto: tras congelar
       # el candidato, exigir que el SHA tenga (o adquiera en el dispatch) un run
       # del workflow CI con build-test y rules-and-e2e en success. Esta compuerta
