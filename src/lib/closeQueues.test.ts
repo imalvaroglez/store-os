@@ -209,6 +209,8 @@ describe("#633 B3 — colas propias de evidencia y cortes", () => {
     const queues = pendingQueues(inputs);
     expect(queues.cortesSinCosto.rows).toHaveLength(2);
     expect(queues.cortesSinCosto.total).toBe(7);
+    expect(queues.cortesSinCosto.mesDesconocido).toBe(0);
+    expect(queues.cortesSinCosto.rows.map(row => row.affectsMonth)).toEqual(["si", "si"]);
     expect(queues.cortesSinCosto.rows[0].customerName).toBe("Plaza");
     expect(queues.cortesSinCosto.rows[0].linkPath).toBe("/ventas/puntos/plaza?corte=corte-1");
     expect(queues.cortesSinCosto.rows[1].customerName).toBe("Punto de venta"); // sin nombre legible, nunca inventado

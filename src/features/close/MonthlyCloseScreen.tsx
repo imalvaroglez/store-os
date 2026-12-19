@@ -164,7 +164,8 @@ function QueueSheet({
   return (
     <Sheet open={open} onClose={onClose} title={title} className={queue.total <= 1 ? "md:max-w-lg!" : ""}>
       <p className="text-xs text-on-surface-soft">
-        {queue.total} por revisar · {queue.mesDesconocido} con periodo por determinar (desconocido, no «fuera del mes»)
+        {queue.total} por revisar
+        {queue.mesDesconocido > 0 && <> · {queue.mesDesconocido} con periodo por determinar (desconocido, no «fuera del mes»)</>}
       </p>
       {(queue.total > 1 || (queue.mesDesconocido > 0 && queue.mesDesconocido < queue.total)) && (
         <div className="mt-3 grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2">

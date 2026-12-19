@@ -1868,3 +1868,24 @@ it("#880 preserves the pending queue and financial read across a read-only order
   expect(mocks.loadCloseCore).toHaveBeenCalledTimes(1);
   expect(mocks.watchCloseEvidence).toHaveBeenCalledTimes(1);
 });
+
+it("keeps the cut in its effective month when only its cost is unknown", async () => {
+  mocks.state.pointOperations = [{
+    id: "cut1", storeId: "s1", pointId: "point1", kind: "corte", confirmedBy: "u1",
+    confirmedAt: currentMonthIso(10), effectiveDate: currentMonthIso(10).slice(0, 10),
+    status: "pendiente_de_cobro",
+    totals: {
+      grossSaleCents: 400000, commissionCents: 0, netCents: 400000, soldCostCents: null,
+      pendingCostUnits: 1, writeOffCostCents: 0, writeOffPendingUnits: 0, resultCents: null, remainingUnits: 0,
+    },
+  }];
+  render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Ver cortes" }));
+  const sheet = screen.getByRole("dialog");
+  expect(sheet).toHaveTextContent("cut1");
+  expect(sheet).not.toHaveTextContent("periodo por determinar");
+  expect(sheet).toHaveTextContent("sin costo conocido");
+  fireEvent.click(within(sheet).getByRole("button", { name: "Cerrar" }));
+  expect(screen.getByText("Sin determinar")).toBeTruthy();
+  expect(mocks.authorizeMonthlyClose).not.toHaveBeenCalled();
+});

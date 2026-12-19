@@ -144,7 +144,8 @@ export function pendingQueues(inputs: QueueInputs): {
     concept: `Corte de punto de venta · ${corte.pendingUnits} ${corte.pendingUnits === 1 ? "pieza vendida/dada de baja sin costo conocido" : "piezas vendidas/dadas de baja sin costo conocido"} — el costo no se inventa`,
     quantity: corte.pendingUnits,
     status: "pendiente" as const,
-    affectsMonth: "desconocido" as const,
+    // monthlyClose includes only cuts whose effective date matches this month.
+    affectsMonth: "si" as const,
     linkPath: corte.pointId ? `/ventas/puntos/${encodeURIComponent(corte.pointId)}?corte=${encodeURIComponent(corte.corteId)}` : "/ventas/puntos",
   }));
 
