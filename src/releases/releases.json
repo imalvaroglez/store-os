@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.40.0",
+    "date": "2026.12.19",
+    "title": "Cancelar pregunta qué se entregó, y el avance del mes se consulta sin cerrar",
+    "notes": [
+      "Al cancelar un pedido con piezas pendientes, la app te pregunta qué piezas sí se entregaron (por default, ninguna). Si tu respuesta difiere de lo registrado, pide una confirmación extra y la diferencia queda visible para conciliar; nada se libera ni se corrige en silencio.",
+      "Puedes consultar el avance del mes cualquier día, sin cerrar ni conciliar: cobros acreditados por canal, cada excepción con enlace a su pedido, punto o compra, y el gasto sin fecha válida identificado desde la misma vista.",
+      "El cobro pagado por cuenta de un tercero se registra íntegro; la utilidad separa el servicio sin costo ficticio ni clasificación por nombre."
+    ]
+  },
+  {
     "version": "1.39.0",
     "date": "2026.12.17",
     "title": "El cierre explica de dónde sale tu resultado, y tus estados de cuenta entran sin recaptura",
