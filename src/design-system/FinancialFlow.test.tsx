@@ -60,3 +60,17 @@ it.each([
   const { container } = render(<FinancialFlow totals={totals} />);
   expect(container.querySelector("svg")).toBeNull();
 });
+
+it("keeps documented deductions and never sizes pending subtotals", () => {
+  const { container } = render(<FinancialFlow
+    totals={{ salesCents: 1500000, costCents: 600000, expensesCents: 125000, grossMarginCents: 900000, operatingResultCents: 775000 }}
+    progress={{ cost: "partial", expenses: "partial", marginPending: true, reason: "Falta acreditar costos" }}
+    channels={[{ label: "Pedidos", totalCents: 1100000 }, { label: "Puntos", totalCents: 400000 }]}
+    onOpen={vi.fn()} />);
+  expect(screen.getByText("−$6,000.00")).toBeTruthy();
+  expect(screen.getByText("−$1,250.00")).toBeTruthy();
+  expect(screen.getByText("Sin determinar")).toBeTruthy();
+  expect(container.querySelector("g.flow-margin, g.flow-result")).toBeNull();
+  expect(container.textContent).not.toMatch(/9,000|7,750/);
+  expect(container.querySelectorAll("g.flow-costs, g.flow-expenses")).toHaveLength(4);
+});

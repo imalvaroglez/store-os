@@ -1148,36 +1148,24 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
               salesLabel={sealed ? "Ventas selladas" : close.settlement ? "Ventas reconocidas" : salesLabel}
               onOpen={sealed ? undefined : setDetail} />
           ) : knownSales ? (
-            <Button variant="ghost" full className="flex justify-between! items-baseline gap-x-3 gap-y-1 text-left px-0! flex-wrap" onClick={() => setDetail("sales")}>
-              <span>{shippingInReceipts ? "Ventas registradas · por conciliar" : salesPending ? "Ventas acreditadas · parcial" : salesLabel}</span>
-              <strong className="serif-display text-ink tnum text-3xl md:text-5xl">{signedMoney(close.salesCents)}</strong>
-            </Button>
+            <FinancialFlow totals={close} channels={channels} onOpen={setDetail}
+              salesLabel={shippingInReceipts ? "Ventas registradas · por conciliar" : salesPending ? "Ventas acreditadas · parcial" : salesLabel}
+              progress={{
+                cost: partialCost ? "partial" : costPending ? "pending" : "known",
+                expenses: partialExpenses ? "partial" : expensesPending ? "pending" : "known",
+                marginPending, reason: missingResult,
+              }} />
           ) : (
             <p className={`serif-display tnum text-4xl leading-tight mt-1 ${resultTone === "success" ? "text-success" : resultTone === "danger" ? "text-danger" : "text-ink"}`}>
               {(loading && !sealed) || sealedCloseResultUnavailable ? "—" : incomplete ? missingResult : signedMoney(displayedResultCents)}
             </p>
           )}
-          {knownSales && <div className="mt-2 mb-2" aria-label="Origen de ventas acreditadas">
-            <div className="flex flex-wrap justify-between gap-2 text-sm">
-              {channels.length > 1 && channels.map(channel => <span key={channel.channel}>{channel.label} <strong className="tnum">{signedMoney(channel.totalCents)}</strong></span>)}
-            </div>
-            <svg className="w-full h-14 mt-1" aria-hidden="true" viewBox="0 0 100 32" preserveAspectRatio="none">
-              {channels.map((channel, i) => {
-                const width = 96 * channel.totalCents / close.salesCents;
-                const x = i ? 100 - width : 0;
-                const dx = i ? -2 : 2;
-                return <path key={channel.channel} d={`M${x} 0 h${width} c0 16 ${dx} 16 ${dx} 32 h${-width} c0 -16 ${-dx} -16 ${-dx} -32Z`}
-                  fill="currentColor" className={i ? "text-ink" : "text-ink-soft"} opacity={i ? .55 : .82} />;
-              })}
-            </svg>
-          </div>}
-          {!existingClose && !loading && !showFlow && (
+          {!existingClose && !loading && !showFlow && !knownSales && (
             <div className="my-2">
-              {!knownSales && <FormulaRow label={salesLabel} cents={salesPending ? null : close.salesCents} onOpen={() => setDetail("sales")} />}
+              <FormulaRow label={salesLabel} cents={salesPending ? null : close.salesCents} onOpen={() => setDetail("sales")} />
               <FormulaRow label={partialCost ? "Costo acreditado · parcial" : "Costo de venta"} cents={costPending && !partialCost ? null : -close.costCents} signed onOpen={() => setDetail("costs")} />
               <FormulaRow label="Margen bruto" cents={marginPending ? null : close.grossMarginCents} strong onOpen={() => setDetail("margin")} />
               <FormulaRow label={partialExpenses ? "Gastos acreditados · parcial" : "Gastos operativos"} cents={expensesPending && !partialExpenses ? null : -close.expensesCents} signed onOpen={() => setDetail("expenses")} />
-              {knownSales && <p className="mt-2 text-xs text-on-surface-soft">{missingResult}</p>}
               <FormulaRow label="Resultado operativo" cents={incomplete ? null : close.operatingResultCents} strong onOpen={() => setDetail("result")} />
             </div>
           )}

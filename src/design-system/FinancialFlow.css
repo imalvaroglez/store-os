@@ -155,3 +155,11 @@ g.flow-margin {
     padding: 2px 0;
   }
 }
+
+.financial-flow .flow-guide {
+  fill: none;
+  stroke: var(--flow-margin, var(--forest));
+  stroke-dasharray: 6 6;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}

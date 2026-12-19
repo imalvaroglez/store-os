@@ -1830,6 +1830,7 @@ it("never draws a flow or suggests a result when the cost is missing", async () 
   render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
   await screen.findByText("Falta acreditar costos");
   expect(screen.getByLabelText("Origen de ventas acreditadas")).toBeTruthy();
+  expect(screen.getByText("Sin determinar").closest(".flow-result")).toBeTruthy();
   expect(screen.queryByLabelText("Distribución de las ventas en pesos mexicanos")).toBeNull();
 });
 
