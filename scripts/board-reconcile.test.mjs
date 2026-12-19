@@ -3,7 +3,7 @@
 // verificación canónica previa, read-after-write, mutaciones obsoletas y el
 // corte ordenado ante rate limit real sin consumir cuota.
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -12,7 +12,20 @@ import path from "node:path";
 const stateDir = mkdtempSync(path.join(tmpdir(), "board-reconcile-test-"));
 process.env.STORE_OS_STATE_DIR = stateDir;
 process.on("exit", () => rmSync(stateDir, { recursive: true, force: true }));
-const { enqueue, runOnce, syncFromCanonical, RateLimitExhausted, runGraphql } = await import("./board-reconcile.mjs");
+const {
+  enqueue,
+  enqueueOnDisk,
+  saveQueueMerged,
+  runOnce,
+  syncFromCanonical,
+  RateLimitExhausted,
+  runGraphql,
+} = await import("./board-reconcile.mjs");
+
+const queueFile = path.join(stateDir, "board-queue.json");
+function readQueueFile() {
+  return JSON.parse(readFileSync(queueFile, "utf8"));
+}
 
 function fakeAdapters({ labelsByIssue, items, columns }) {
   const calls = [];
@@ -107,6 +120,47 @@ describe("cola", () => {
     expect(enqueue(queue, { issue: 632, target: "done", evidence: "e2" })).toEqual({ queued: false, updated: true });
     expect(queue.pending).toHaveLength(1);
     expect(queue.pending[0].target).toBe("done");
+  });
+});
+
+// #900: encolar directamente en disco desde issue-status.mjs, sin GraphQL ni
+// corrida manual del reconciliador; escritura atómica tolerante a enqueues
+// concurrentes.
+describe("cola en disco (encolado automático desde issue-status)", () => {
+  it("enqueueOnDisk persiste la entrada y es idempotente por issue", () => {
+    expect(enqueueOnDisk({ issue: 900, target: "en-progreso", evidence: "transición REST", session: "test" }))
+      .toEqual({ queued: true, updated: false });
+    expect(enqueueOnDisk({ issue: 900, target: "testing", evidence: "transición REST 2", session: "test" }))
+      .toEqual({ queued: false, updated: true });
+    const saved = readQueueFile();
+    expect(saved.pending).toHaveLength(1);
+    expect(saved.pending[0]).toMatchObject({ issue: 900, target: "testing", session: "test", evidence: "transición REST 2" });
+    expect(saved.pending[0].createdAt).toBeTruthy();
+  });
+
+  it("saveQueueMerged conserva entradas ajenas encoladas durante la operación y no revive las despachadas", () => {
+    writeFileSync(queueFile, JSON.stringify({ pending: [] }), "utf8"); // aislamiento: cola vacía
+    enqueueOnDisk({ issue: 801, target: "en-progreso", evidence: "e", session: "test" });
+    // La operación cargó con #801 conocido y la despachó (pending vacío)...
+    const known = new Set([801]);
+    // ...mientras otra sesión encolaba #802 concurrentemente al archivo.
+    enqueueOnDisk({ issue: 802, target: "testing", evidence: "concurrente", session: "otra" });
+    saveQueueMerged({ pending: [] }, known);
+    const saved = readQueueFile();
+    expect(saved.pending.map((e) => e.issue)).toEqual([802]); // 801 despachada no revive; 802 ajena se conserva
+  });
+
+  it("la escritura de la cola es atómica: sin archivos temporales residuales", () => {
+    enqueueOnDisk({ issue: 803, target: "por-iniciar", evidence: "", session: "t" });
+    expect(readQueueFile().pending.map((e) => e.issue)).toContain(803);
+    expect(readdirSync(stateDir).filter((f) => f.includes(".tmp"))).toEqual([]);
+  });
+
+  it("ante una cola corrupta en disco falla sin sobrescribirla (consistencia)", () => {
+    writeFileSync(queueFile, "{corrupto", "utf8");
+    expect(() => enqueueOnDisk({ issue: 804, target: "testing", evidence: "", session: "t" })).toThrow();
+    expect(readFileSync(queueFile, "utf8")).toBe("{corrupto"); // intacta para diagnóstico
+    expect(existsSync(queueFile)).toBe(true);
   });
 });
 

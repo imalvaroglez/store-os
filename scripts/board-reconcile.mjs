@@ -20,7 +20,7 @@
 //   la lectura de rate_limit: el agotamiento real se detecta en la operación.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { STATUS_LABELS, labelForKey, tryStatusFromLabels } from "./issue-status-lib.mjs";
@@ -51,9 +51,17 @@ function readJson(file, fallback) {
   return JSON.parse(readFileSync(file, "utf8"));
 }
 
-function writeJson(file, data) {
+// Escritura atómica por rename POSIX: un lector concurrente (p. ej. `queue`
+// mientras otro proceso encola) nunca observa un archivo a medio escribir.
+function writeJsonAtomic(file, data) {
   mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`);
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`);
+  renameSync(tmp, file);
+}
+
+function writeJson(file, data) {
+  writeJsonAtomic(file, data);
 }
 
 function loadQueue() {
@@ -61,7 +69,43 @@ function loadQueue() {
 }
 
 function saveQueue(queue) {
-  writeJson(QUEUE_PATH, queue);
+  writeJsonAtomic(QUEUE_PATH, queue);
+}
+
+/**
+ * Guarda la cola preservando entradas ajenas añadidas al archivo durante la
+ * operación (#900c/d: enqueues concurrentes desde issue-status o de otra
+ * sesión durante un `run`; sin entradas perdidas).
+ * - Las issues conocidas al cargar se rigen por la versión procesada: una
+ *   entrada despachada no revive; una conservada se respeta.
+ * - Último-canónico-gana: la etiqueta de cada entrada se re-verifica por REST
+ *   al inicio de cada pasada, así que una sobreescritura concurrente se
+ *   autocorrige en la siguiente corrida sin corromper estado.
+ */
+export function saveQueueMerged(processed, knownIssues) {
+  const fresh = loadQueue();
+  const merged = {
+    pending: [
+      ...processed.pending,
+      ...fresh.pending.filter((e) => !knownIssues.has(e.issue)),
+    ],
+  };
+  writeJsonAtomic(QUEUE_PATH, merged);
+  return merged;
+}
+
+/**
+ * Encola directamente en el archivo de cola (#900: encolado automático desde
+ * issue-status.mjs). Opera sin GraphQL: funciona en modo REST-degradado.
+ * Lanza si la cola es ilegible o no escribible; el llamador decide si el
+ * fallo es tolerable, y el archivo queda intacto (sin escrituras parciales).
+ */
+export function enqueueOnDisk(entry) {
+  const queue = loadQueue();
+  const known = new Set(queue.pending.map((e) => e.issue));
+  const outcome = enqueue(queue, entry);
+  saveQueueMerged(queue, known);
+  return outcome;
 }
 
 function loadCache() {
