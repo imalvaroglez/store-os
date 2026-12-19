@@ -1,4 +1,4 @@
-import type { InstallmentFrequency, Order, OrderCommercialDateEdit, OrderCreditLedgerEntry, OrderDelivery, OrderDeliveryLine, OrderIncident, OrderIncidentEvent, OrderItem, OrderSaleExpense, OrderStatus, PaymentStatus, PriceTierDef } from "../types";
+import type { CancelDeliveryConfirmation, CancelDeliveryConfirmationLine, InstallmentFrequency, Order, OrderCommercialDateEdit, OrderCreditLedgerEntry, OrderDelivery, OrderDeliveryLine, OrderIncident, OrderIncidentEvent, OrderItem, OrderSaleExpense, OrderStatus, PaymentStatus, PriceTierDef } from "../types";
 import { CURRENT_ORDER_SCHEMA_VERSION } from "../types";
 import { incidentsRefundCommittedCents, incidentsSaleAdjustmentCents } from "./orderMoney";
 import { formatMoney } from "./money";
@@ -37,6 +37,28 @@ export function invalidOrderQuantityIndexes(order: { items?: unknown; productNam
   return typeof quantity === "number" && Number.isSafeInteger(quantity) && quantity > 0 ? [] : [0];
 }
 
+export function isThirdPartyCollection(item: OrderItem) {
+  return item.thirdPartyCollection === true && !item.productId && !item.convertedFromProductId
+    && !item.variantId && !item.variantSizeId && item.cost == null;
+}
+
+export function validateThirdPartyCollections(previous: Order | undefined, next: Order) {
+  const items = orderItems(next);
+  const charges = items.filter(item => item.thirdPartyCollection);
+  if (charges.some(item => !isThirdPartyCollection(item) || !item.lineId || item.unitPrice <= 0
+    || items.filter(row => row.lineId === item.lineId).length !== 1)) {
+    throw new Error("Revisa los cobros por cuenta de terceros del pedido.");
+  }
+  if (!previous || (!previous.paymentsReceivedCents && !previous.deposit && !previous.deliveries?.length
+    && !previous.incidents?.length && !["delivered", "cancelled"].includes(previous.orderStatus))) return;
+  const original = orderItems(previous).filter(item => item.thirdPartyCollection);
+  if (original.length !== charges.length || original.some(item => !charges.some(row =>
+    row.lineId === item.lineId && row.quantity === item.quantity && row.unitPrice === item.unitPrice
+    && row.productName === item.productName))) {
+    throw new Error("El pedido ya tiene movimientos. Conserva los cobros por cuenta de terceros originales.");
+  }
+}
+
 /** One compatibility boundary for legacy one-product orders and early items[]. */
 export function orderItems(order: Partial<Order> & Record<string, unknown>): OrderItem[] {
   if (Array.isArray(order.items) && order.items.length > 0) {
@@ -46,6 +68,7 @@ export function orderItems(order: Partial<Order> & Record<string, unknown>): Ord
       const unitPrice = Math.max(0, finite(item.unitPrice ?? item.price));
       const category = item.categorySnapshot as { id?: unknown; name?: unknown } | undefined;
       return {
+        ...(item.thirdPartyCollection === true ? { thirdPartyCollection: true as const } : {}),
         ...(typeof item.lineId === "string" && item.lineId ? { lineId: item.lineId } : {}),
         ...(item.priceSource === "automatic" || item.priceSource === "manual" ? { priceSource: item.priceSource } : {}),
         ...(typeof category?.id === "string" && category.id && typeof category.name === "string" && category.name ? { categorySnapshot: { id: category.id, name: category.name } } : {}),
@@ -381,6 +404,24 @@ function isWellFormedDelivery(entry: unknown): entry is OrderDelivery {
     });
 }
 
+/** #886: a well-formed cancellation delivery confirmation — carried verbatim
+ * only when intact (append-only evidence, like the deliveries above). */
+function isWellFormedCancelDeliveryConfirmation(entry: unknown): entry is CancelDeliveryConfirmation {
+  const record = entry as Partial<CancelDeliveryConfirmation> & Record<string, unknown>;
+  return typeof record.id === "string" && !!record.id
+    && typeof record.at === "string" && !!record.at
+    && typeof record.by === "string" && !!record.by
+    && typeof record.discrepancyAcknowledged === "boolean"
+    && Array.isArray(record.lines)
+    && record.lines.every((line) => {
+      const candidate = line as Partial<CancelDeliveryConfirmationLine>;
+      return typeof candidate.productId === "string" && !!candidate.productId
+        && Number.isInteger(candidate.confirmed) && (candidate.confirmed as number) >= 0
+        && Number.isInteger(candidate.recorded) && (candidate.recorded as number) >= 0
+        && Number.isInteger(candidate.pending) && (candidate.pending as number) >= 0;
+    });
+}
+
 export function migrateOrder(rawOrder: unknown, now = new Date().toISOString()): Order {
   const raw = (rawOrder ?? {}) as Partial<Order> & Record<string, unknown>;
   const id = String(raw.id ?? "");
@@ -469,6 +510,11 @@ export function migrateOrder(rawOrder: unknown, now = new Date().toISOString()):
     // a legacy paymentStatus used to erase them on every cloud load).
     ...(Array.isArray(raw.deliveries) && raw.deliveries.some(isWellFormedDelivery)
       ? { deliveries: raw.deliveries.filter(isWellFormedDelivery) } : {}),
+    // #886: the cancellation delivery confirmations are evidence — carried
+    // verbatim when well-formed, never rebuilt or dropped.
+    ...(Array.isArray(raw.cancelDeliveryConfirmations)
+      && raw.cancelDeliveryConfirmations.some(isWellFormedCancelDeliveryConfirmation)
+      ? { cancelDeliveryConfirmations: raw.cancelDeliveryConfirmations.filter(isWellFormedCancelDeliveryConfirmation) } : {}),
     ...(typeof raw.deliveredWithBalanceCents === "number" ? { deliveredWithBalanceCents: raw.deliveredWithBalanceCents } : {}),
     ...(typeof raw.deliveredWithBalanceConfirmedAt === "string" ? { deliveredWithBalanceConfirmedAt: raw.deliveredWithBalanceConfirmedAt } : {}),
     ...(typeof raw.deliveredWithBalanceConfirmedBy === "string" ? { deliveredWithBalanceConfirmedBy: raw.deliveredWithBalanceConfirmedBy } : {}),

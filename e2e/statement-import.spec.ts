@@ -65,6 +65,12 @@ test.beforeAll(async ({ browser }) => {
 test.beforeEach(async ({ sharedPage: page }) => {
   await ensureStoreActive(page, "Tienda estados QA");
   await gotoClean(page, "/productos/cierre");
+  // Enter review once per visit. Re-importing uses the already open review.
+  const review = page.getByRole("button", { name: "Revisar conciliación", exact: true });
+  await expect(review).toBeVisible();
+  await expect(page.getByRole("button", { name: "Importar estado de cuenta" })).toHaveCount(0);
+  await review.click();
+  await expect(page.getByRole("region", { name: "Detalle de conciliación" })).toBeVisible();
 });
 
 async function openDialog(page: Page) {

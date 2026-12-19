@@ -1,6 +1,6 @@
 import type { Order, OrderItem, Purchase } from "../types";
 import { effectivePurchaseStatus } from "../types";
-import { orderItems } from "./orders";
+import { isThirdPartyCollection, orderItems } from "./orders";
 import { orderAmountCents } from "./orderMoney";
 import { purchaseProductSaleCosts } from "./purchases";
 
@@ -60,6 +60,7 @@ export function itemsProfitBreakdown(items: OrderItem[], storeId: string, purcha
   let linesWithoutCost = 0;
   let known = false;
   for (const item of items) {
+    if (isThirdPartyCollection(item)) continue;
     // Unknown or malformed cost stays unknown: it never becomes a zero-cost
     // line that would inflate the estimate.
     if (item.cost == null || !Number.isFinite(item.cost) || item.cost < 0) {

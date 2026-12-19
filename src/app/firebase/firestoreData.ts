@@ -75,10 +75,11 @@ import { variantEffectivePrice } from "../../lib/variantPrice";
 import { effectivePurchaseStatus, recalcPurchaseStatus, type PurchaseExpense } from "../../types";
 import { todayIso } from "../../lib/dates";
 import { uid } from "../../lib/ids";
-import { applyCommercialDateEdit, creditFieldCents, DEFAULT_ORDER_FOLIO_PREFIX, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, normalizeOrderFolioPrefix, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
+import { applyCommercialDateEdit, creditFieldCents, DEFAULT_ORDER_FOLIO_PREFIX, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, normalizeOrderFolioPrefix, orderItems, orderTotals, paymentStatusForOrder, validateThirdPartyCollections } from "../../lib/orders";
 import { rulesSignature } from "../../lib/pricingRules";
 import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../features/orders/installments";
 import { DeliveryEvidenceError, deliveryEvidenceError, deliveryValidationError, orderFullyDelivered } from "../../lib/deliveries";
+import { resolveCancelDeliveryConfirmation, type CancelDeliveryIntent } from "../../lib/cancelDeliveryConfirmation";
 import { buildManualPriceEvents, priceChangeEvent, type PriceChangeEvent, type RuleChangeEvent } from "../../lib/priceDiagnostics";
 import { buildCloseSnapshot, CloseSourcesConflict, closeDocId, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
 import { cdmxToday, paymentDateConfirmationDocId, type HistoricalFinancialAdjustment, type UndatedPaymentDateConfirmation } from "../../lib/monthlyClose";
@@ -94,7 +95,7 @@ import {
 } from "../../features/orders/payments";
 import { incidentsRefundCommittedCents, incidentsSaleAdjustmentCents, orderAmountCents } from "../../lib/orderMoney";
 import { normalizeEmail, type AppUser } from "./auth";
-import type { AppState, Store, Storefront, Product, ProductVariant, VariantSize, Order, Category, Purchase, OrderPayment, OrderCreditLedgerEntry, LooseExpense, ExpenseAssignment, OrderSaleExpense, SupplyConsumption, StorePackaging, PricingRulesConfig, PricingRule, OrderDelivery, CardPayment, OwnerLedgerEvent, StoreFinancials, PointOfSale } from "../../types";
+import type { AppState, Store, Storefront, Product, ProductVariant, VariantSize, Order, Category, Purchase, OrderPayment, OrderCreditLedgerEntry, LooseExpense, ExpenseAssignment, OrderSaleExpense, SupplyConsumption, StorePackaging, PricingRulesConfig, PricingRule, OrderDelivery, CardPayment, OwnerLedgerEvent, StoreFinancials, PointOfSale, CancelDeliveryConfirmation } from "../../types";
 import { applyCreditTrusted, releaseCreditTrusted } from "./creditFunctions";
 import { convertOrderTrusted, type ConvertOrderResult } from "./pointFunctions";
 import { authorizeProfitDistributionTrusted, type AuthorizeProfitDistributionInput } from "./profitDistributionFunctions";
@@ -1394,6 +1395,18 @@ export class DeliveryWithBalanceError extends Error {
   }
 }
 
+/** #886 (qa-20261217-01 M5): the operator's delivery confirmation was
+ * rejected against the FRESH doc — stale session evidence, lines edited on
+ * another device, or pieces that never left the shelf. Fail-closed (nothing
+ * written); the message is the operator-facing Spanish reason and the
+ * editor surfaces it verbatim (the dialog is already closed by then). */
+export class CancelDeliveryConfirmationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CancelDeliveryConfirmationError";
+  }
+}
+
 /** Preserve the parent of immutable payment evidence and retained reservations. */
 export class OrderEvidenceDeletionError extends Error {
   constructor() {
@@ -1514,7 +1527,15 @@ export async function saveOrderWithStockTx(
   order: Order,
   expectedRevision: number | null,
   mutationId: string,
-  options?: { confirmDeliveredWithBalance?: boolean; depositCorrectionNote?: string }
+  options?: {
+    confirmDeliveredWithBalance?: boolean;
+    depositCorrectionNote?: string;
+    /** #886: the operator's delivery confirmation at cancellation — the
+     * transaction resolves it against the FRESH doc (never the session copy)
+     * and appends the delta event + confirmation record atomically with the
+     * status change. */
+    cancelDeliveryConfirmation?: CancelDeliveryIntent;
+  }
 ): Promise<{ order: Order; stock: StockAdjustment[]; variantStock?: Array<{ productId: string; variants: ProductVariant[] }> }> {
   if (invalidOrderQuantityIndexes(order).length > 0) {
     throw new Error("Cada línea necesita una cantidad entera positiva.");
@@ -1544,6 +1565,7 @@ export async function saveOrderWithStockTx(
     // FIRST so the operator always gets the «where it is managed» explanation,
     // not a line-level evidence error for a document that no longer edits.
     if (previous) assertOrderNotConverted(snap.data() as Record<string, unknown>);
+    validateThirdPartyCollections(previous, order);
     const evidenceError = incidentEvidenceError(previous, orderItems(order));
     if (evidenceError) throw new IncidentEvidenceError(evidenceError);
     // #584: delivered pieces are evidence of what the clienta received — an
@@ -1653,6 +1675,11 @@ export async function saveOrderWithStockTx(
       // #333: deliveries are append-only evidence owned by registerDeliveryTx;
       // an ordinary save carries them verbatim and can never edit or drop them.
       deliveries: Array.isArray(docData?.deliveries) ? (docData.deliveries as Order["deliveries"]) : undefined,
+      // #886: the cancellation delivery confirmations are append-only evidence
+      // — carried verbatim like the deliveries above; only the cancellation
+      // save may append one (with its resolved delta event, right below).
+      cancelDeliveryConfirmations: Array.isArray(docData?.cancelDeliveryConfirmations)
+        ? (docData.cancelDeliveryConfirmations as Order["cancelDeliveryConfirmations"]) : undefined,
       // #370: the signed "delivered with balance" authorization (who/when/how
       // much) is evidence stamped by the R9 delivery gate — an ordinary save
       // carries it verbatim and can never drop it. A FRESH delivery stamps
@@ -1729,6 +1756,31 @@ export async function saveOrderWithStockTx(
       next.deliveredWithBalanceConfirmedAt = new Date().toISOString();
       next.deliveredWithBalanceConfirmedBy = user.uid;
     }
+    // #886: resolve the operator's delivery confirmation at cancellation
+    // against the FRESH doc (its deliveries are the recorded base — never the
+    // session's possibly stale copy). The confirmed delta above the recorded
+    // evidence becomes ONE append-only delivery event in THIS transaction, so
+    // the reservation math below consumes exactly the confirmed units and
+    // releases the rest (plain orders) or leaves them to the trusted release
+    // callable (money-backed ones). Fail-closed on any invalid intent: nothing
+    // is written when the confirmation exceeds the pieces that left the shelf.
+    if (options?.cancelDeliveryConfirmation && previous
+      && effectiveOrderStatus(next) === "cancelled" && effectiveOrderStatus(previous) !== "cancelled") {
+      const freshDeliveries = Array.isArray(docData?.deliveries) ? (docData.deliveries as OrderDelivery[]) : [];
+      const resolved = resolveCancelDeliveryConfirmation({
+        order: { ...next, deliveries: freshDeliveries },
+        intent: options.cancelDeliveryConfirmation,
+        by: user.uid,
+        confirmationId: `${mutationId}-cancel-delivery`,
+        recordedAt: new Date().toISOString(),
+        deliveredAt: cdmxToday(),
+      });
+      if (resolved.error || !resolved.record) throw new CancelDeliveryConfirmationError(resolved.error ?? "No se pudo confirmar la entrega al cancelar.");
+      const docConfirmations = Array.isArray(docData?.cancelDeliveryConfirmations)
+        ? (docData.cancelDeliveryConfirmations as CancelDeliveryConfirmation[]) : [];
+      next.cancelDeliveryConfirmations = [...docConfirmations, resolved.record];
+      if (resolved.event) next.deliveries = [...freshDeliveries, resolved.event];
+    }
     const deltas = reservationDeltasForOrderChange(previous, next);
     // #124: per-exact-color reservations — a variant line moves its color's
     // stock inside the same transaction (cancel/restore comes free from the
@@ -1762,9 +1814,15 @@ export async function saveOrderWithStockTx(
       // the release is never dropped into the skipped bucket.
       if (productIsVariant && delta > 0 && typeof current !== "number") current = 0;
       canonical.set(productId, current);
-      // Expanding an existing reservation uses the same sufficiency guarantee
-      // as its first abono. Releases remain possible even with a prior shortage.
-      if (next.installmentsReservedAt && delta < 0 && typeof current === "number" && current + delta < 0) {
+      // #886 (qa-20261217-01 M2): EVERY reservation expansion on a TRACKED
+      // design pays from the shelf, not just money-backed ones — the
+      // edit+cancel combo can inflate the confirmation max (recorded +
+      // pending of the EDITED items) and would drive a tracked design
+      // negative through applyRelativeDeltas. Fail closed (tx abort, no
+      // partial writes) instead of writing phantom stock; releases (delta >
+      // 0) remain possible even with a prior shortage, and untracked designs
+      // (absent quantityOnHand, on-demand stores) keep being skipped.
+      if (delta < 0 && typeof current === "number" && current + delta < 0) {
         shortages.push({ productId, missing: -(current + delta) });
       }
     }

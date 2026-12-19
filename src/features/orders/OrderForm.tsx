@@ -25,13 +25,22 @@ import { variantEffectivePrice } from "../../lib/variantPrice";
 import { formatMoney, moneyToCents, parseAmount, sanitizeDecimalInput, sanitizeIntegerInput } from "../../lib/money";
 import { effectiveOrderStatus, orderFolioLabel, orderItems, orderTotals, paymentStatusForOrder, tierWarning } from "../../lib/orders";
 import { attributeProjectedShortageToLines, orderWillHoldPieces, stockDimensionKey } from "../../lib/inventory";
+import {
+  cancelDeliveryConfirmationRequired,
+  cancelDeliveryExceptionNote,
+  cancelDeliveryRows,
+  resolveCancelDeliveryConfirmation,
+  type CancelDeliveryDimensionRow,
+  type CancelDeliveryIntent,
+} from "../../lib/cancelDeliveryConfirmation";
 import { formatOrderUnitPrice, orderAmountCents } from "../../lib/orderMoney";
 import { itemsProfitBreakdown } from "../../lib/saleProfit";
 import { uid } from "../../lib/ids";
-import { CreditCoverageError, CreditCustomerChangeError, DeliveryWithBalanceError, InsufficientStockError, OrderAlreadySavedError, StaleOrderError } from "../../app/firebase/firestoreData";
+import { CancelDeliveryConfirmationError, CreditCoverageError, CreditCustomerChangeError, DeliveryWithBalanceError, InsufficientStockError, OrderAlreadySavedError, StaleOrderError } from "../../app/firebase/firestoreData";
 import { IncidentEvidenceError, incidentClosedNoChange } from "./incidents";
 import { DeliveryEvidenceError, deliveredByDimension, deliveryEvidenceError, pendingDeliveries } from "../../lib/deliveries";
 import { orderDraftKey, loadOrderDraft, saveOrderDraft, clearOrderDraft, type OrderDraftSnapshot } from "./orderDraft";
+import { cdmxToday } from "../../lib/monthlyClose";
 import { createIncidentContext, isDevelopmentIncidentCaptureEnabled, reportOperationalEvents, safeIncidentErrorCode, type OperationalEvent } from "../../app/firebase/incidentDiagnostics";
 import { groupOrderLines } from "./orderGrouping";
 import { ORDER_STATUS_LABELS } from "./orderStatus";
@@ -67,6 +76,8 @@ function lineFromItem(item?: OrderItem): DraftLine {
   return {
     key: uid("line"),
     lineId: item?.lineId,
+    convertedFromProductId: item?.convertedFromProductId,
+    thirdPartyCollection: item?.thirdPartyCollection,
     priceSource: item ? (item.priceSource ?? "manual") : "automatic",
     categorySnapshot: item?.categorySnapshot,
     productId: item?.productId,
@@ -262,6 +273,16 @@ export function OrderForm({
   // read-only dialog so the operator can review it WITHOUT losing her
   // capture (the form below stays open and editable).
   const [savedVersion, setSavedVersion] = useState<{ order: Order; kind: "already-saved" | "stale" } | null>(null);
+  // #886: the delivery confirmation at cancellation — the drafted save waits
+  // here while the operator says what actually left the shelf (default 0).
+  // `armed` is the explicit second step that acknowledges a discrepancy
+  // against the recorded evidence (same arm-to-confirm discipline as #474).
+  const [cancelConfirm, setCancelConfirm] = useState<null | {
+    rows: CancelDeliveryDimensionRow[];
+    values: Record<string, string>;
+    armed: boolean;
+  }>(null);
+  const cancelSaveRef = useRef<Order | null>(null);
   const pendingOrderRef = useRef<Order | null>(null);
   // #271: the delivery-with-balance retry replays the SAME save — the deposit
   // correction motive must survive it.
@@ -418,7 +439,10 @@ export function OrderForm({
   const [reviewing, setReviewing] = useState(false);
   // The just-added line plays the theme's riseIn entrance once (mount only).
   const [enteringKey, setEnteringKey] = useState<string | null>(null);
-  const [focusLine, setFocusLine] = useState<string | null>(null);
+  const [focusLine, setFocusLine] = useState<string | null>(() => {
+    const id = window.history.state?.closeLineId;
+    return id ? lines.find(line => line.lineId === id)?.key ?? null : null;
+  });
   // #325: shortage hops land on the QUANTITY input — that is where Fer fixes
   // the faltante; review-mode "Editar" jumps keep the product selector.
   const [focusPrefersQuantity, setFocusPrefersQuantity] = useState(false);
@@ -613,6 +637,7 @@ export function OrderForm({
         lines
           .filter((line) => (line.productId || line.productName.trim()) && quantityFromText(line.quantityText) != null)
           .map((line) => ({
+            ...(line.thirdPartyCollection ? { thirdPartyCollection: true as const } : {}),
             ...(line.productId ? { productId: line.productId } : {}),
             ...lineDimensionFields(line),
             productName: line.productName,
@@ -703,6 +728,7 @@ export function OrderForm({
     const category = state.categories.find((item) => item.storeId === order.storeId && item.id === product.categoryIds?.[0]);
     const categorySnapshot = line.productId === product.id ? line.categorySnapshot : category ? { id: category.id, name: category.name } : undefined;
     updateLine(line.key, {
+      thirdPartyCollection: undefined,
       productId: product.id,
       needsProductChoice: false,
       priceSource: manualTier || (firstLink && currentPrice > 0) ? "manual" : "automatic",
@@ -798,6 +824,7 @@ export function OrderForm({
       return;
     }
     updateLine(line.key, {
+      thirdPartyCollection: undefined,
       productId: undefined,
       categorySnapshot: undefined,
       productName: value,
@@ -894,7 +921,9 @@ export function OrderForm({
         // A new line adopts its draft key as its permanent identity; an edited
         // line keeps the lineId it was loaded with.
         lineId: line.lineId ?? line.key,
+        ...(line.convertedFromProductId ? { convertedFromProductId: line.convertedFromProductId } : {}),
         ...(line.productId ? { productId: line.productId } : {}),
+        ...(line.thirdPartyCollection ? { thirdPartyCollection: true as const } : {}),
         ...lineDimensionFields(line),
         priceSource: line.productId ? (line.priceSource ?? "manual") : "manual",
         ...(line.categorySnapshot ? { categorySnapshot: line.categorySnapshot } : {}),
@@ -1008,12 +1037,29 @@ export function OrderForm({
       ...(JSON.parse(snapshotDraft()) as Omit<OrderDraftSnapshot, "savedAt">),
       savedAt: new Date().toISOString(),
     });
+    // #886 (PO mandate): cancelling an order that holds pieces or carries
+    // delivery evidence first asks «¿Qué piezas sí se entregaron a la
+    // clienta?» — default 0, everything registered. The drafted save resumes
+    // from the dialog's confirm; plain orders and background paths keep
+    // today's single save (the #883 automatic release stays untouched).
+    if (cancelDeliveryConfirmationRequired(order, orderStatus)) {
+      cancelSaveRef.current = next;
+      // #886 (qa-20261217-01 M4): a dimension that survives only as
+      // historical delivery evidence shows the product doc's name, never a
+      // raw productId (the ID stays the honest fallback when the ficha is
+      // gone).
+      const rows = cancelDeliveryRows({ ...next, deliveries: order.deliveries }, (productId) =>
+        products.find((product) => product.id === productId)?.name);
+      setCancelConfirm({ rows, values: Object.fromEntries(rows.map((row) => [row.key, "0"])), armed: false });
+      return;
+    }
     await persist(next, false, loweringWithEvidence ? depositCorrectionNote.trim() : undefined);
   }
 
   /** Shared persistence tail: one place for the success path and the
-   * delivery-with-balance confirmation (PO 2026-11-03 R9). */
-  async function persist(next: Order, confirmDeliveredWithBalance = false, depositCorrectionNote?: string) {
+   * delivery-with-balance confirmation (PO 2026-11-03 R9). The #886
+   * cancellation delivery confirmation rides the same save. */
+  async function persist(next: Order, confirmDeliveredWithBalance = false, depositCorrectionNote?: string, cancelDeliveryConfirmation?: CancelDeliveryIntent) {
     try {
       savingRef.current = true;
       setSaving(true);
@@ -1026,6 +1072,7 @@ export function OrderForm({
         mutationId: mutationId.current,
         ...(confirmDeliveredWithBalance ? { confirmDeliveredWithBalance: true } : {}),
         ...(depositCorrectionNote ? { depositCorrectionNote } : {}),
+        ...(cancelDeliveryConfirmation ? { cancelDeliveryConfirmation } : {}),
         diagnosticContext: operationalContext.current,
       });
       const cleared = clearOrderDraft(draftKey);
@@ -1045,7 +1092,8 @@ export function OrderForm({
             : error instanceof DeliveryEvidenceError ? "delivery_evidence"
               : error instanceof CreditCoverageError ? "credit_coverage"
                 : error instanceof CreditCustomerChangeError ? "customer_change"
-                  : error instanceof DeliveryWithBalanceError ? "delivery_balance_confirmation" : "server_rejected";
+                  : error instanceof DeliveryWithBalanceError ? "delivery_balance_confirmation"
+                : error instanceof CancelDeliveryConfirmationError ? "cancel_delivery_confirmation" : "server_rejected";
       recordOperational({ type: "order_save_rejected", reason, attempt: operationalAttempts.current, stage: "persistence", errorCode: safeIncidentErrorCode(error, "order", "persistence"), durationMs: Math.max(0, Math.round(performance.now() - (saveStartedAt.current ?? performance.now()))) });
       saveStartedAt.current = null;
       void flushOperational();
@@ -1109,6 +1157,15 @@ export function OrderForm({
         setPendingDeliveryCents(error.balanceCents);
         return;
       }
+      // #886 (qa-20261217-01 M5): the confirmation dialog already closed
+      // when the fresh doc rejected the save — the transaction's exact
+      // fail-closed reason travels as its own error and THIS parent surfaces
+      // it, instead of a generic save-failure note left over from the
+      // unmounted dialog. The capture stays as a local draft either way.
+      if (error instanceof CancelDeliveryConfirmationError) {
+        toast.error(error.message);
+        return;
+      }
       if (error instanceof InsufficientStockError) {
         const shortages = error.shortages.map((shortage) => {
           const lineIndex = next.items.findIndex((item) =>
@@ -1154,6 +1211,62 @@ export function OrderForm({
     }
   }
 
+  /** #886: live derivation for the cancellation dialog — per-row confirmed
+   * values, the discrepancy against recorded evidence, and the resulting
+   * preview (what returns to the shelf vs what stays delivered). */
+  const cancelConfirmView = (() => {
+    if (!cancelConfirm) return null;
+    const perRow = cancelConfirm.rows.map((row) => ({
+      row,
+      confirmed: parseAmount(cancelConfirm.values[row.key] ?? "") ?? 0,
+    }));
+    const discrepancyRows = perRow.filter(({ row, confirmed }) => row.recorded > 0 && confirmed !== row.recorded);
+    return {
+      ...cancelConfirm,
+      perRow,
+      discrepancyRows,
+      allZero: perRow.every(({ confirmed }) => confirmed === 0),
+      releaseTotal: perRow.reduce((sum, { row, confirmed }) => sum + Math.max(0, row.pending - Math.max(0, confirmed - row.recorded)), 0),
+      deliveredTotal: perRow.reduce((sum, { row, confirmed }) => sum + Math.max(confirmed, row.recorded), 0),
+    };
+  })();
+
+  /** #886: the dialog's confirm — resolve the operator's quantities into the
+   * save intent and resume the drafted cancellation. The preview resolution
+   * fails closed HERE (exact Spanish reason); the transaction re-validates
+   * against the fresh doc as the final authority. */
+  function confirmCancelDelivery() {
+    const draft = cancelSaveRef.current;
+    const state = cancelConfirm;
+    if (!draft || !state) return;
+    const lines: CancelDeliveryIntent["lines"] = state.rows.flatMap((row) => {
+      const quantity = parseAmount(state.values[row.key] ?? "");
+      if (!quantity || !Number.isInteger(quantity) || quantity <= 0) return [];
+      return [{
+        productId: row.productId,
+        ...(row.variantId ? { variantId: row.variantId } : {}),
+        ...(row.variantSizeId ? { variantSizeId: row.variantSizeId } : {}),
+        quantity,
+      }];
+    });
+    const intent: CancelDeliveryIntent = { lines, discrepancyAcknowledged: state.armed };
+    const preview = resolveCancelDeliveryConfirmation({
+      order: { ...draft, deliveries: order.deliveries },
+      intent,
+      by: draftOwnerId,
+      confirmationId: `${mutationId.current}-cancel-delivery`,
+      recordedAt: new Date().toISOString(),
+      deliveredAt: cdmxToday(),
+    });
+    if (preview.error) {
+      toast.error(preview.error);
+      return;
+    }
+    setCancelConfirm(null);
+    cancelSaveRef.current = null;
+    void persist(draft, false, undefined, intent);
+  }
+
   return (
     <div className="mx-auto w-full max-w-5xl space-y-6 pb-8">
       <DevelopmentDiagnosticsNotice enabled={import.meta.env.DEV && import.meta.env.VITE_FIREBASE_PROJECT_ID === "store-os-dev" && import.meta.env.VITE_STORE_OS_DIAGNOSTICS_ENABLED === "true"} />
@@ -1165,7 +1278,7 @@ export function OrderForm({
             <summary>Ver captura anterior</summary>
             <p>Cliente: {conflictingDraft.customerQuery || "Sin cliente"}</p>
             <ul>{(conflictingDraft.lines as DraftLine[]).map((line) => (
-              <li key={line.key}>{line.quantityText} × {line.productName || "Producto sin nombre"} · ${line.unitPriceText}</li>
+              <li key={line.key}>{line.quantityText} × {line.productName || "Producto sin nombre"}{line.thirdPartyCollection && " · Por cuenta de tercero"} · ${line.unitPriceText}</li>
             ))}</ul>
             {conflictingDraft.notes && <p>Notas: {conflictingDraft.notes}</p>}
           </details>
@@ -1261,7 +1374,7 @@ export function OrderForm({
                   <div key={line.key} className="flex items-center justify-between gap-3">
                     <span className="flex min-w-0 items-center gap-2.5">
                       <OrderLinePhoto products={products} productId={line.productId} variantId={line.variantId} className="h-10 w-10 shrink-0" />
-                      <span className="min-w-0 wrap-break-word">{line.quantityText} × {line.productName || "Producto sin nombre"}{line.variantColor ? ` · ${line.variantColor}` : ""}{line.variantSize ? ` · ${line.variantSize}` : ""}</span>
+                      <span className="min-w-0 wrap-break-word">{line.quantityText} × {line.productName || "Producto sin nombre"}{line.thirdPartyCollection && " · Por cuenta de tercero"}{line.variantColor ? ` · ${line.variantColor}` : ""}{line.variantSize ? ` · ${line.variantSize}` : ""}</span>
                     </span>
                     <span className="ml-auto hidden items-baseline gap-2 text-sm text-ink-soft md:flex tabular-nums">
                       {unitPrice > 0 && <>{formatOrderUnitPrice(unitPrice)} × {reviewQty} =</>}
@@ -1309,7 +1422,7 @@ export function OrderForm({
                   {(lineShortage.get(line.key) ?? 0) > 0 && <Badge tone="warning">Falta {lineShortage.get(line.key)}</Badge>}
                   {/* #421 r2: only a CAPTURED name (still unlinked) warns — an
                       empty new line is not "captured by name" (review M1). */}
-                  {isTiered && !line.productId && !!line.productName.trim() && (
+                  {isTiered && !line.thirdPartyCollection && !line.productId && !!line.productName.trim() && (
                     <span className="cursor-help" title="Este artículo se capturó por nombre y no tiene ficha del catálogo: sus piezas NO se apartan del inventario hasta vincular la ficha (buscar y elegirla arriba, conservando cantidad y precio).">
                       <Badge tone="warning">No aparta existencias</Badge>
                     </span>
@@ -1365,6 +1478,17 @@ export function OrderForm({
                   />
                 </div>
               </div>
+              {!line.productId && !line.convertedFromProductId && line.cost == null && !!line.productName.trim() && (
+                isNew || (!order.paymentsReceivedCents && !order.deposit && !order.deliveries?.length
+                  && !order.incidents?.length && !["delivered", "cancelled"].includes(order.orderStatus)) ? (
+                  <CheckboxField
+                    label="Cobro por cuenta de un tercero"
+                    checked={!!line.thirdPartyCollection}
+                    onChange={checked => updateLine(line.key, { thirdPartyCollection: checked ? true : undefined })}
+                    hint={line.thirdPartyCollection ? "Se cobra a la clienta y queda fuera de ventas y ganancia." : undefined}
+                  />
+                ) : line.thirdPartyCollection && <p className="text-sm text-ink-soft">Cobro por cuenta de un tercero</p>
+              )}
               {(() => {
                 // #124: designs sold by color REQUIRE the exact color (decision 5).
                 // #355: the color NAME is the option label; the full clave rides
@@ -1423,7 +1547,7 @@ export function OrderForm({
               {/* #467: the badge marks a price Fer actually TYPED — a manual
                   TIER with an empty price (ruta #93) is a pending capture,
                   not an adjustment. */}
-              {line.priceSource === "manual" && numberFromText(line.unitPriceText) > 0 && <p className="text-xs text-on-surface-soft">Precio ajustado manualmente.</p>}
+              {!line.thirdPartyCollection && line.priceSource === "manual" && numberFromText(line.unitPriceText) > 0 && <p className="text-xs text-on-surface-soft">Precio ajustado manualmente.</p>}
               {line.productId && !line.unitPriceText && <p className="text-danger">Falta capturar el precio de este producto.</p>}
               <div className="grid grid-cols-2 gap-3 md:grid-cols-[minmax(7rem,0.65fr)_minmax(9rem,1fr)_minmax(10rem,1fr)_minmax(8rem,0.9fr)]">
                 <TextField
@@ -1453,7 +1577,7 @@ export function OrderForm({
                     updateLine(line.key, { unitPriceText: value, unitPrice: numberFromText(value), priceSource: "manual" });
                   }}
                 />
-                {isTiered && (
+                {isTiered && !line.thirdPartyCollection && (
                   <div className="col-span-2 md:col-span-1">
                     <SelectField
                       label="Nivel de precio"
@@ -1563,6 +1687,16 @@ export function OrderForm({
           <TextField label="Fecha comercial (opcional)" type="date" value={commercialDate} onChange={(event) => setCommercialDate(event.target.value)} hint="La fecha con la que operó la venta, si se capturó después." />
         )}
       </div>
+      {/* #886: a delivery discrepancy recorded at cancellation stays visible
+          on the order until a linked, authorized correction reconciles it —
+          the recorded evidence is never rewritten silently. */}
+      {(order.cancelDeliveryConfirmations ?? []).map((record) => ({ record, note: cancelDeliveryExceptionNote(record) }))
+        .filter((entry) => entry.note)
+        .map(({ record, note }) => (
+          <div key={record.id} className="rounded-xl bg-surface p-3 ring-1 ring-edge" role="status">
+            <p className="text-xs text-on-surface-soft">{note}</p>
+          </div>
+        ))}
       {hasPaymentEvidence &&
         order.inheritedDepositMaterialized !== true &&
         numberFromText(deposit) < (order.deposit ?? 0) && (
@@ -1696,6 +1830,97 @@ export function OrderForm({
             >
               Entregar con saldo
             </Button>
+          </div>
+        </Dialog>
+      )}
+      {/* #886 (PO): the cancellation delivery confirmation — default 0 per
+          piece, the usual no-delivery route is ONE confirmation for the whole
+          order, and a contradiction of the recorded evidence demands the
+          explicit second step before the save resumes. */}
+      {cancelConfirmView && (
+        <Dialog
+          open
+          title="¿Qué piezas sí se entregaron a la clienta?"
+          tone="danger"
+          onClose={() => { setCancelConfirm(null); cancelSaveRef.current = null; }}
+          pinnedFooter
+          pinnedNotice={cancelConfirmView.armed && cancelConfirmView.discrepancyRows.length > 0 ? (
+            <div className="rounded-lg bg-warning/10 p-2 text-xs space-y-1">
+              <p className="font-medium text-ink">Tu confirmación no coincide con las entregas registradas</p>
+              {cancelConfirmView.discrepancyRows.map(({ row, confirmed }) => (
+                <p key={row.key} className="text-on-surface-soft">
+                  {row.productName}{row.variantColor ? ` · ${row.variantColor}` : ""}{row.variantSize ? ` · talla ${row.variantSize}` : ""}: registradas {row.recorded}, confirmadas {confirmed}.
+                </p>
+              ))}
+              <p className="text-on-surface-soft">La evidencia registrada se conserva; una diferencia solo se corrige con una corrección vinculada autorizada.</p>
+            </div>
+          ) : undefined}
+          footer={
+            <div className="flex w-full gap-2">
+              <Button variant="secondary" full disabled={saving} onClick={() => { setCancelConfirm(null); cancelSaveRef.current = null; }}>Volver</Button>
+              <Button
+                full
+                variant={cancelConfirmView.armed ? "danger" : "primary"}
+                disabled={saving}
+                onClick={() => {
+                  // The second step exists ONLY to acknowledge a discrepancy
+                  // against recorded evidence; any value edit disarms.
+                  if (cancelConfirmView.discrepancyRows.length > 0 && !cancelConfirmView.armed) {
+                    setCancelConfirm({ rows: cancelConfirmView.rows, values: cancelConfirmView.values, armed: true });
+                    return;
+                  }
+                  confirmCancelDelivery();
+                }}
+              >
+                {cancelConfirmView.armed
+                  ? "Confirmar discrepancia y cancelar"
+                  : cancelConfirmView.allZero && cancelConfirmView.discrepancyRows.length === 0
+                    ? "Ninguna pieza entregada — Confirmar cancelación"
+                    : "Confirmar cancelación"}
+              </Button>
+            </div>
+          }
+        >
+          <div className="space-y-3">
+            <p className="text-sm text-on-surface-soft">
+              Por defecto se registra que ninguna pieza se entregó. Confirma solo lo que la clienta se llevó: lo confirmado queda como entregado y el resto vuelve al disponible.
+            </p>
+            <div className="space-y-2">
+              {cancelConfirmView.perRow.map(({ row, confirmed }) => (
+                <div key={row.key} className="flex items-center justify-between gap-3 border-b border-rule pb-2">
+                  <div className="min-w-0">
+                    <p className="text-sm text-ink truncate">
+                      {row.productName}{row.variantColor ? ` · ${row.variantColor}` : ""}{row.variantSize ? ` · talla ${row.variantSize}` : ""}
+                    </p>
+                    <p className="text-xs text-on-surface-soft">
+                      Pendientes: {row.pending}{row.recorded > 0 ? ` · Registradas: ${row.recorded}` : ""}
+                      {row.recorded > 0 && confirmed !== row.recorded ? " · Difiere del registro" : ""}
+                    </p>
+                  </div>
+                  <div className="w-24 shrink-0">
+                    <TextField
+                      label="Entregadas"
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      value={cancelConfirmView.values[row.key] ?? "0"}
+                      onChange={(event) => setCancelConfirm({
+                        rows: cancelConfirmView.rows,
+                        values: { ...cancelConfirmView.values, [row.key]: sanitizeIntegerInput(event.target.value) },
+                        armed: false,
+                      })}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="rounded-xl bg-surface p-3">
+              <StatRow label="Vuelven al disponible">{cancelConfirmView.releaseTotal} pzas</StatRow>
+              <StatRow label="Quedan como entregadas">{cancelConfirmView.deliveredTotal} pzas</StatRow>
+              <p className="text-xs text-on-surface-soft mt-1">
+                El dinero del pedido no cambia: cancelar no crea devoluciones automáticas.
+              </p>
+            </div>
           </div>
         </Dialog>
       )}

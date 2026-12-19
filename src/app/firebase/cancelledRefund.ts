@@ -1,4 +1,5 @@
 import { httpsCallable } from "firebase/functions";
+import type { Order } from "../../types";
 import { functionsInstance } from "./functions";
 
 export type CancelledRefundParams = {
@@ -30,4 +31,36 @@ export async function releaseCancelledReservation(params: {
   confirmed: Array<{ productId: string; variantId?: string; variantSizeId?: string; quantity: number; before?: number }>;
 }): Promise<void> {
   await httpsCallable(functionsInstance(), "refundCancelledOrder")({ ...params, action: "releaseReservation" });
+}
+
+/** #887: what a trusted release WOULD do, derived from the same fresh reads
+ * and the same pending-dimension math — per-dimension pending lines, the
+ * fresh shelf `before`, the projected `after`, the order revision the caller
+ * must present, and any eligibility blockers. Strictly read-only: no witness,
+ * no shelf delta, no revision bump. Blocked state never carries a `plan`;
+ * unknown/ambiguous state fails closed with a precise reason. */
+export type ReservationReleasePreview = {
+  action: "previewReservation";
+  storeId: string;
+  orderId: string;
+  revision: number | null;
+  pending: Array<{ productId: string; variantId?: string; variantSizeId?: string; quantity: number }>;
+  blockers: string[];
+  eligible?: boolean;
+  wouldWrite?: boolean;
+  plan?: Array<{ productId: string; variantId?: string; variantSizeId?: string; quantity: number; before: number; after: number }>;
+  alreadyReleased?: boolean;
+  reservationRelease?: Order["reservationRelease"];
+};
+
+export async function previewCancelledReservation(params: {
+  storeId: string;
+  orderId: string;
+}): Promise<ReservationReleasePreview> {
+  const call = httpsCallable<{ storeId: string; orderId: string; action: string }, ReservationReleasePreview>(
+    functionsInstance(),
+    "refundCancelledOrder",
+  );
+  const result = await call({ ...params, action: "previewReservation" });
+  return result.data;
 }

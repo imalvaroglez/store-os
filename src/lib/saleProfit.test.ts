@@ -113,3 +113,9 @@ describe("order profit with full sale cost", () => {
     expect(itemsProfitBreakdown(items, "store", [trip]).saleExpenseCents).toBe(150);
   });
 });
+
+it("#880 excludes only explicit third-party charges from the order estimate", () => {
+  const line = { productName: "Servicio", quantity: 1, unitPrice: 20, subtotal: 20 };
+  expect(itemsProfitBreakdown([line, { ...line, thirdPartyCollection: true }, { ...line, cost: 15 }], "store", []))
+    .toMatchObject({ revenueCents: 2000, acquisitionCents: 1500, profitCents: 500, linesWithoutCost: 1 });
+});

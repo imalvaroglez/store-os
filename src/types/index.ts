@@ -358,6 +358,8 @@ export type LegacyOrderStatus = "asked" | "confirmed" | "to_buy" | "bought" | "a
 export type PaymentStatus = "unpaid" | "partial" | "paid";
 
 export type OrderItem = {
+  /** Collected for a third party, included in the balance but never merchandise revenue. */
+  thirdPartyCollection?: true;
   /** Stable line identity: expense allocations (E5+) and category grouping (E3)
    * reference lines by id, surviving reorders and edits. Deterministic
    * `${orderId}_L${index}` on legacy migration; uid() on new lines. */
@@ -479,6 +481,10 @@ export type Order = {
    * ordinary saves. Quantities never touch money or stock on their own — the
    * reservation already took the pieces when the order was confirmed. */
   deliveries?: OrderDelivery[];
+  /** #886: the delivery confirmations taken at cancellation (append-only,
+   * carried verbatim by ordinary saves). Written only by the cancellation
+   * save; a discrepancy record is the visible exception on the order. */
+  cancelDeliveryConfirmations?: CancelDeliveryConfirmation[];
   /** PO 2026-11-03 R9: evidence stamped when the operator explicitly confirmed
    * delivering with an uncovered balance (retroactive / cash-on-delivery
    * flows). The delivery gate still fires by default — this is the recorded
@@ -793,6 +799,34 @@ export type OrderDelivery = {
   recordedAt: string;
   by: string;
   lines: OrderDeliveryLine[];
+};
+
+/** #886: one confirmed stock dimension at cancellation — what the operator
+ * confirmed, against which recorded base, with what still pending. */
+export type CancelDeliveryConfirmationLine = {
+  productId: string;
+  variantId?: string;
+  variantSizeId?: string;
+  /** What the operator confirmed as delivered at cancellation. */
+  confirmed: number;
+  /** Delivery evidence already recorded for this dimension at that moment. */
+  recorded: number;
+  /** Pieces still pending at that moment. */
+  pending: number;
+};
+
+/** #886: append-only evidence of the delivery confirmation at cancellation
+ * (PO mandate: default 0, "registramos todo"). `discrepancyAcknowledged`
+ * marks a confirmation that contradicts the recorded base — the visible
+ * exception stays on the order until a linked, authorized correction
+ * reconciles it; the recorded evidence is never rewritten downward. */
+export type CancelDeliveryConfirmation = {
+  /** Stable per intent (derived from the save's mutation id) — id-idempotent. */
+  id: string;
+  at: string;
+  by: string;
+  discrepancyAcknowledged: boolean;
+  lines: CancelDeliveryConfirmationLine[];
 };
 
 /** #189: one compensation event between orders of the same clienta/store.

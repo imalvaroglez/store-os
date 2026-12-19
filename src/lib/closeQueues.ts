@@ -14,6 +14,8 @@ export type QueueRow = {
   reference: string;
   customerName: string;
   concept: string;
+  lineId?: string;
+  settlementPending?: boolean;
   productName?: string;
   quantity?: number;
   amountCents?: number;
@@ -85,7 +87,7 @@ export function pendingQueues(inputs: QueueInputs): {
     paymentId: entry.paymentId,
     reference: entry.reference,
     customerName: nameOf(customers, byId.get(entry.orderId)?.customerId),
-    concept: entry.convertedOrder
+    concept: entry.paymentId === "anticipo_sin_recibo" && !entry.convertedOrder ? "Anticipo histórico sin recibo · requiere evidencia de liquidación, no una fecha comercial" : entry.convertedOrder
       ? "Anticipo heredado pendiente de conciliación · pedido convertido"
       : "Cobro sin fecha verificable («Fecha por confirmar»)",
     amountCents: entry.amountCents,
@@ -99,12 +101,15 @@ export function pendingQueues(inputs: QueueInputs): {
     orderId: entry.orderId,
     reference: entry.reference,
     customerName: nameOf(customers, byId.get(entry.orderId)?.customerId),
-    concept: "Vendido sin costo conocido — el costo no se inventa",
+    concept: entry.unclassified
+      ? "Sin ficha · falta evidencia del concepto y de quién asumió el importe. No se asigna un costo de mercancía."
+      : "Vendido sin costo conocido — el costo no se inventa",
+    lineId: entry.lineId,
     productName: entry.productName,
     quantity: entry.quantity,
     status: "pendiente" as const,
     affectsMonth: "desconocido" as const,
-    linkPath: "/productos",
+    linkPath: `/pedidos/${encodeURIComponent(entry.orderId)}/ver`,
   }));
 
   // #633 B3 (devolución Testing 13-dic): the impediment buttons for
@@ -115,9 +120,11 @@ export function pendingQueues(inputs: QueueInputs): {
     orderId: entry.orderId,
     reference: entry.reference,
     customerName: nameOf(customers, byId.get(entry.orderId)?.customerId),
-    concept: entry.reason,
+    concept: entry.unresolvedLegacyCents ? "Liquidación sin fecha comprobada · importe heredado sin acreditar. La fecha comercial no acredita el cobro." : entry.reason,
+    settlementPending: entry.reason === "Liquidación histórica pendiente de acreditar",
+    amountCents: entry.unresolvedLegacyCents ?? entry.shippingChargeCents,
     status: "pendiente" as const,
-    affectsMonth: "desconocido" as const,
+    affectsMonth: entry.shippingChargeCents !== undefined ? "si" as const : "desconocido" as const,
     linkPath: `/pedidos/${entry.orderId}/ver`,
   }));
   const sinLinea: QueueRow[] = coverage.deliveredWithoutLine.filter((entry) => inStore(entry.orderId)).map((entry) => ({
@@ -138,7 +145,7 @@ export function pendingQueues(inputs: QueueInputs): {
     quantity: corte.pendingUnits,
     status: "pendiente" as const,
     affectsMonth: "desconocido" as const,
-    linkPath: "/ventas/puntos",
+    linkPath: corte.pointId ? `/ventas/puntos/${encodeURIComponent(corte.pointId)}?corte=${encodeURIComponent(corte.corteId)}` : "/ventas/puntos",
   }));
 
   // #457 r2: "sin costo" counts PIECES (what the dashboard row shows), not
