@@ -63,3 +63,13 @@ it("opens by downloading rules-checked bytes; deletes by exact managed path", as
   await deleteExpenseReceipt("expenses/s1/exp-1/1.pdf");
   expect(mocks.remove).toHaveBeenCalledWith({ bucket: "ours", fullPath: "expenses/s1/exp-1/1.pdf" });
 });
+
+it("#655 B1: tolerates a dangling receipt (object already gone) so «Eliminar gasto» can proceed", async () => {
+  // Legacy docs may still reference an object that no longer exists; deleting
+  // that expense must not abort forever on storage/object-not-found.
+  mocks.remove.mockRejectedValueOnce({ code: "storage/object-not-found", message: "No object exists at this path." });
+  await expect(deleteExpenseReceipt("expenses/s1/exp-1/gone.pdf")).resolves.toBeUndefined();
+  // Any OTHER failure still rejects — the caller must know (owner-only delete).
+  mocks.remove.mockRejectedValueOnce(Object.assign(new Error("storage/unauthorized"), { code: "storage/unauthorized" }));
+  await expect(deleteExpenseReceipt("expenses/s1/exp-1/other.pdf")).rejects.toThrow("storage/unauthorized");
+});

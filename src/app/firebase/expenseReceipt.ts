@@ -54,7 +54,15 @@ export async function openExpenseReceipt(path: string): Promise<string> {
   return URL.createObjectURL(blob);
 }
 
-/** Owner-only per storage.rules: a receipt is evidence; nobody rewrites it. */
+/** Owner-only per storage.rules: a receipt is evidence; nobody rewrites it.
+ * A dangling path (object already gone, e.g. legacy refs from before #655
+ * B1) resolves instead of rejecting — «Eliminar gasto» must stay retryable,
+ * never abort forever on an already-deleted object. */
 export async function deleteExpenseReceipt(path: string): Promise<void> {
-  await deleteObject(ref(getStorageInstance(), path));
+  try {
+    await deleteObject(ref(getStorageInstance(), path));
+  } catch (error) {
+    if ((error as { code?: string } | null)?.code === "storage/object-not-found") return;
+    throw error;
+  }
 }

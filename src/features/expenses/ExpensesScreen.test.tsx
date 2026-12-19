@@ -618,4 +618,22 @@ describe("#655 — comprobante privado adjunto al origen", () => {
     expect(await screen.findByText(/No se pudo quitar el comprobante privado/)).toBeTruthy();
     expect(mocks.deleteExpense).not.toHaveBeenCalled();
   });
+
+  it("qa-20261218-01 B1: el REINTENTO de «Eliminar gasto» tras un comprobante colgante procede (sin aborto permanente)", async () => {
+    const order: string[] = [];
+    // First attempt: the receipt object is already gone (legacy dangling ref
+    // the helper now tolerates would resolve; here it fails transiently).
+    receiptMocks.remove.mockRejectedValueOnce(new Error("storage/object-not-found"));
+    receiptMocks.remove.mockImplementationOnce(async () => { order.push("receipt"); });
+    mocks.deleteExpense.mockImplementation(async () => { order.push("expense"); });
+    mocks.state!.expenses = [expense({ id: "exp-rec5", receiptPath: "expenses/store_olivia/exp-rec5/0.pdf" })];
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Eliminar" }));
+    expect(await screen.findByText(/No se pudo quitar el comprobante privado/)).toBeTruthy();
+    expect(mocks.deleteExpense).not.toHaveBeenCalled();
+    // The retry — the exact remediation the return demands to exist — succeeds.
+    fireEvent.click(screen.getByRole("button", { name: "Eliminar" }));
+    expect(await screen.findByText("Gasto eliminado.")).toBeTruthy();
+    expect(order).toEqual(["receipt", "expense"]);
+  });
 });

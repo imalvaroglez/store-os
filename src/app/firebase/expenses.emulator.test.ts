@@ -363,3 +363,36 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("declassify payment method
     expect("paymentMethod" in after).toBe(false); // gone, not stale cash
   });
 });
+
+describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("removing the receipt clears the stored fields (#655 qa-20261218-01 B1)", () => {
+  // Own environment: the sibling suite's afterAll already cleaned the shared
+  // one, terminating its client before this block runs.
+  let env655: RulesTestEnvironment;
+  beforeAll(async () => {
+    env655 = await initializeTestEnvironment({
+      projectId: "store-os-dev",
+      firestore: { rules: readFileSync("firestore.rules", "utf8") },
+    });
+    await env655.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "users/exp655-user"), { role: "member" });
+      await setDoc(doc(ctx.firestore(), "adminStores/exp655-store"), { ownerUid: "exp655-user", memberUids: ["exp655-user"] });
+    });
+    holder.db = env655.authenticatedContext("exp655-user").firestore();
+  });
+  afterAll(async () => { await env655?.cleanup(); });
+  it("\"Quitar comprobante\" deletes receiptPath/receiptName from the merged doc (no dangling ref)", async () => {
+    await setDoc(doc(holder.db, "expenses/exp655-rec"), {
+      ...expense("exp655-rec"), id: "exp655-rec", storeId: "exp655-store",
+      receiptPath: "expenses/exp655-store/exp655-rec/0-foto.jpg", receiptName: "foto.jpg",
+    });
+    // Exactly the ExpensesScreen.removeReceipt payload: the receipt fields set
+    // to undefined. stripUndefined + setDoc merge used to KEEP the stored
+    // path, so the receipt "reappeared" and «Eliminar gasto» aborted forever.
+    await saveEntity({ uid: "exp655-user" } as never, "expenses", {
+      id: "exp655-rec", storeId: "exp655-store", receiptPath: undefined, receiptName: undefined,
+    });
+    const after = (await getDoc(doc(holder.db, "expenses/exp655-rec"))).data()!;
+    expect("receiptPath" in after).toBe(false); // gone, not a stale path
+    expect("receiptName" in after).toBe(false);
+  });
+});
