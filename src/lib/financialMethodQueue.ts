@@ -1,4 +1,5 @@
 import type { LooseExpense, Purchase, PurchaseTicket } from "../types";
+import { moneyToCents } from "./money";
 
 // #655 — the payment-method pending queue. A ticket or expense captured
 // without its payment method is a STATE (pending classification), never a
@@ -35,8 +36,13 @@ function purchaseTickets(purchase: Purchase): PurchaseTicket[] {
 }
 
 /** A purchase ticket's EFFECTIVE method mirrors PurchaseForm: the received
- * evidence overlay wins, then the ticket's own field. Absent = pending. */
-export function effectiveTicketMethod(purchase: Purchase, ticket: PurchaseTicket) {
+ * evidence overlay wins, then the ticket's own field. Absent = pending.
+ * Structural on the purchase side so the close's narrow input type (and any
+ * consumer carrying just the overlay) uses the ONE canonical precedence. */
+export function effectiveTicketMethod(
+  purchase: { ticketPaymentMethods?: Record<string, PurchaseTicket["paymentMethod"]> },
+  ticket: Pick<PurchaseTicket, "id" | "paymentMethod">,
+) {
   return purchase.ticketPaymentMethods?.[ticket.id] ?? ticket.paymentMethod;
 }
 
@@ -88,7 +94,8 @@ export function pendingMethodQueue(input: {
 
   return {
     rows,
-    // Exact cents: amounts are decimal pesos in the records.
-    totalCents: rows.reduce((sum, row) => sum + Math.round(row.amount * 100), 0),
+    // Exact cents through the canonical conversion (Testing menor: never an
+    // ad-hoc Math.round at a second site).
+    totalCents: rows.reduce((sum, row) => sum + moneyToCents(row.amount), 0),
   };
 }

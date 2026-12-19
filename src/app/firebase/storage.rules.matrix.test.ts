@@ -33,15 +33,24 @@ import { FIREBASE_DEV_PROJECT_ID } from "./projectIds";
 
 const REAL_RULES = readFileSync("storage.rules", "utf8");
 
-function mustReplaceExactlyOnce(source: string, before: string, after: string, what: string): string {
+function mustReplaceExactlyOnce(
+  source: string,
+  before: string,
+  after: string,
+  what: string,
+  /** Guards that legitimately repeat across blocks (e.g. #655 expense
+   * receipts reuse the PDF allowlist) declare their exact expected count —
+   * any other drift still fails loudly. */
+  expected = 1,
+): string {
   const count = source.split(before).length - 1;
-  if (count !== 1) {
+  if (count !== expected) {
     throw new Error(
-      `storage.rules drifted (${what}: ${count} matches, expected 1). ` +
+      `storage.rules drifted (${what}: ${count} matches, expected ${expected}). ` +
         "Update the stub in storage.rules.matrix.test.ts to mirror the real file."
     );
   }
-  return source.replace(before, after);
+  return source.split(before).join(after);
 }
 
 function membershipStubbedRules(src: string): string {
@@ -87,12 +96,15 @@ function membershipStubbedRules(src: string): string {
   // Emulator-blind contentType guards. Their PRESENCE in the real file is
   // pinned by the two assertions below, so removing them from storage.rules
   // fails this suite loudly instead of weakening production silently.
+  // Two guards share this fragment: supplier PDFs (#176 purchases) and the
+  // #655 expense receipts — both private evidence, both pdf-allowlisted.
   src = mustReplaceExactlyOnce(
     src,
     `        && request.resource.contentType == 'application/pdf'
 `,
     "",
-    "pdf contentType guard"
+    "pdf contentType guard",
+    2
   );
   src = mustReplaceExactlyOnce(
     src,
@@ -125,6 +137,12 @@ describe("storage.rules — emulator-blind guards still present in the real file
       if (!block) throw new Error("purchases block not found in storage.rules");
       // Exact verb set: catches "allow update", "allow create, update",
       // "allow write" and any other drift in one assertion.
+      const verbs = Array.from(block[1].matchAll(/allow ([a-z, ]+):/g)).map((m) => m[1].replace(/\s|,/g, ""));
+      expect(verbs.sort()).toEqual(["create", "delete", "read"]);
+    });
+    it("#655 expense receipts keep the same immutable-evidence verb set", () => {
+      const block = REAL_RULES.match(/match \/expenses\/\{storeId\}\/\{expenseId\}\/\{fileName\} \{([\s\S]*?)\n    \}/);
+      if (!block) throw new Error("#655 expenses receipts block not found in storage.rules");
       const verbs = Array.from(block[1].matchAll(/allow ([a-z, ]+):/g)).map((m) => m[1].replace(/\s|,/g, ""));
       expect(verbs.sort()).toEqual(["create", "delete", "read"]);
     });
@@ -224,6 +242,95 @@ describe(
       );
       await assertFails(deleteObject(ref(member1(), "purchases/s1/orden-4.pdf")));
       await assertSucceeds(deleteObject(ref(owner1(), "purchases/s1/orden-4.pdf")));
+    });
+  }
+);
+
+describe(
+  "storage.rules matrix — #655 expense receipts (private evidence, member write, owner delete)",
+  () => {
+    it("a store member attaches a PDF receipt to an expense", async () => {
+      await assertSucceeds(
+        uploadBytes(ref(member1(), "expenses/s1/exp-1/recibo.pdf"), jpg(16), {
+          contentType: "application/pdf",
+        })
+      );
+      await assertSucceeds(getBytes(ref(member1(), "expenses/s1/exp-1/recibo.pdf"), MAX));
+    });
+
+    it("a store member attaches an image receipt (.jpg name, within 5MB)", async () => {
+      await assertSucceeds(
+        uploadBytes(ref(member1(), "expenses/s1/exp-2/foto.jpg"), jpg(16), {
+          contentType: "image/jpeg",
+        })
+      );
+    });
+
+    it("another store's member can neither write nor read here", async () => {
+      await env.withSecurityRulesDisabled(async (ctx) => {
+        await uploadBytes(ref(ctx.storage(), "expenses/s1/exp-3/recibo.pdf"), jpg(16), {
+          contentType: "application/pdf",
+        });
+      });
+      await assertFails(
+        uploadBytes(ref(member2(), "expenses/s1/exp-3/intruso.pdf"), jpg(16), {
+          contentType: "application/pdf",
+        })
+      );
+      await assertFails(getBytes(ref(member2(), "expenses/s1/exp-3/recibo.pdf"), MAX));
+    });
+
+    it("a PDF above 10MB is rejected", async () => {
+      await assertFails(
+        uploadBytes(ref(member1(), "expenses/s1/exp-4/grande.pdf"), new Uint8Array(PDF_MAX + 1), {
+          contentType: "application/pdf",
+        })
+      );
+    });
+
+    it("an image above 5MB is rejected", async () => {
+      await assertFails(
+        uploadBytes(ref(member1(), "expenses/s1/exp-4/grande.jpg"), new Uint8Array(IMG_MAX + 1), {
+          contentType: "image/jpeg",
+        })
+      );
+    });
+
+    it("wrong extensions are rejected (image must be .jpg, pdf must be .pdf)", async () => {
+      await assertFails(
+        uploadBytes(ref(member1(), "expenses/s1/exp-5/foto.png"), jpg(16), {
+          contentType: "image/png",
+        })
+      );
+      // A pdf upload under a non-.pdf name fails both branches (validImage
+      // needs the .jpg name; the pdf branch needs the .pdf name). The
+      // mime/name CROSS-match (pdf bytes under a .jpg name) is emulator-
+      // blind here — production rejects it via the contentType guard whose
+      // presence the drift guard above pins.
+      await assertFails(
+        uploadBytes(ref(member1(), "expenses/s1/exp-5/recibo.txt"), jpg(16), {
+          contentType: "application/pdf",
+        })
+      );
+    });
+
+    it("only the owner can delete a receipt; the member cannot rewrite evidence", async () => {
+      await assertSucceeds(
+        uploadBytes(ref(member1(), "expenses/s1/exp-6/recibo.pdf"), jpg(16), {
+          contentType: "application/pdf",
+        })
+      );
+      await assertFails(deleteObject(ref(member1(), "expenses/s1/exp-6/recibo.pdf")));
+      await assertSucceeds(deleteObject(ref(owner1(), "expenses/s1/exp-6/recibo.pdf")));
+    });
+
+    it("the platform super_admin can read any store's receipt", async () => {
+      await env.withSecurityRulesDisabled(async (ctx) => {
+        await uploadBytes(ref(ctx.storage(), "expenses/s2/exp-7/recibo.pdf"), jpg(16), {
+          contentType: "application/pdf",
+        });
+      });
+      await assertSucceeds(getBytes(ref(superAdmin(), "expenses/s2/exp-7/recibo.pdf"), MAX));
     });
   }
 );
