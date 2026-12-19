@@ -2003,3 +2003,18 @@ describe("#701 recomendación de nivel comercial", () => {
     expect(screen.getAllByLabelText(/Precio unitario/).some((el) => (el as HTMLInputElement).value === "100")).toBe(true);
   });
 });
+
+it("#880 records third-party collection only on explicit choice for a custom line", async () => {
+  mockUpsertOrder.mockClear();
+  const order = { id:"third", storeId:"store_olivia", customerId:"customer_1", items:[], deposit:0,
+    orderStatus:"asked" as const, paymentStatus:"unpaid" as const, schemaVersion:2, createdAt:"", updatedAt:"" };
+  render(<ToastProvider><OrderForm order={order} isNew onDone={() => {}} /></ToastProvider>);
+  fireEvent.change(screen.getByLabelText("Producto"), {target:{value:"Mensajería local"}});
+  const choice = screen.getByRole("checkbox", {name:/Cobro por cuenta de un tercero/});
+  expect(choice).not.toBeChecked();
+  fireEvent.click(choice);
+  fireEvent.change(screen.getByLabelText(/Precio unitario/), {target:{value:"81.25"}});
+  fireEvent.click(screen.getByRole("button", {name:"Guardar pedido"}));
+  await waitFor(() => expect(mockUpsertOrder).toHaveBeenCalledTimes(1));
+  expect(mockUpsertOrder.mock.calls[0][0].items[0]).toMatchObject({thirdPartyCollection:true, subtotal:81.25});
+});

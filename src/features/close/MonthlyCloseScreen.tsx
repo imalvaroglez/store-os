@@ -115,7 +115,7 @@ function FormulaRow({
   const body = (
     <>
       <span className={strong ? "text-ink" : "text-on-surface-soft"}>{label}</span>
-      <span className={`tnum ${strong ? "text-ink" : "text-on-surface"}`}>{text}</span>
+      <span className={`tnum whitespace-nowrap ${strong ? "text-ink" : "text-on-surface"}`}>{text}</span>
     </>
   );
   if (!onOpen) {
@@ -179,8 +179,8 @@ function QueueSheet({
         </div>
       )}
       <div className="mt-3 space-y-2 max-h-[50vh] overflow-y-auto">
-        {filtered.slice(0, visible).map((row) => (
-          <div key={`${row.orderId}-${row.paymentId ?? row.reference}`} className="flex flex-wrap items-baseline justify-between gap-2 border-b border-rule/60 pb-2">
+        {filtered.slice(0, visible).map((row, index) => (
+          <div key={`${row.orderId}-${row.paymentId ?? row.reference}-${index}`} className="flex flex-wrap items-baseline justify-between gap-2 border-b border-rule/60 pb-2">
             <div className="min-w-0 [overflow-wrap:anywhere]">
               <p className="text-sm text-ink">
                 {row.reference} · {row.customerName}
@@ -193,9 +193,9 @@ function QueueSheet({
             </div>
             <Button size="sm" variant="secondary" onClick={() => {
               if (row.orderId && row.linkPath.startsWith("/pedidos/")) setReturnOrigin(row.orderId, "/productos/cierre");
-              navigate(row.linkPath);
+              navigate(row.linkPath, { closeLineId: row.lineId, settlementPending: row.settlementPending });
             }}>
-              {row.linkPath === "/productos" ? "Ver producto" : row.linkPath.startsWith("/pedidos/") ? "Ver este pedido" : "Ver pedido"}
+              {row.linkPath.startsWith("/ventas/puntos") ? "Ver corte" : row.linkPath.startsWith("/pedidos/") ? "Ver este pedido" : "Ver pedido"}
             </Button>
             {row.paymentId && confirmablePaymentIds?.has(`${row.orderId}__${row.paymentId}`) && onConfirmPaymentDate && (
               <Button size="sm" onClick={() => onConfirmPaymentDate(row)}>Confirmar fecha con evidencia</Button>
@@ -349,7 +349,7 @@ async function loadCloseSources(storeId: string, period: string) {
 type CloseSourceReads = Awaited<ReturnType<typeof loadCloseSources>>;
 const resultOf = <T,>(result?: PromiseSettledResult<T>) => result?.status === "fulfilled" ? result.value : undefined;
 
-export function MonthlyCloseScreen() {
+export function MonthlyCloseScreen({ suspended = false }: { suspended?: boolean } = {}) {
 
 function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: string): string {
   return `${storeId}__${productId}__${variantId ?? "-"}`;
@@ -380,9 +380,9 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   // The shared provider may replace its arrays after unrelated writes. Only
   // changed records for this store invalidate this review's financial reads.
   const liveSources = useMemo(() => JSON.stringify([
-    state.orders, state.expenses, state.products, state.points, state.pointOperations,
+    state.orders, state.expenses, state.products, state.points, state.pointOperations, state.purchases,
   ].map((records) => (records ?? []).filter((row) => row.storeId === activeStoreId))), [
-    activeStoreId, state.orders, state.expenses, state.products, state.points, state.pointOperations,
+    activeStoreId, state.orders, state.expenses, state.products, state.points, state.pointOperations, state.purchases,
   ]);
   useEffect(() => { setReviewing(false); setDetail(null); setQueue(null); }, [activeStoreId, periodKey]);
   const request = useMemo(() => ({ activeStoreId, periodKey, stateStatus, retry, liveSources }), [
@@ -622,12 +622,11 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   };
   // Grouped pendings: one row per CAUSE with a count and a human explanation —
   // never a feed of individual hashes.
-  const pendings: Array<{ count: number; label: string; explanation: string; actionLabel?: string; onOpen?: () => void }> = [];
+  const pendings: Array<{ count: number; label: string; actionLabel?: string; onOpen?: () => void }> = [];
   if (c.deliveredWithoutDate.length > 0) {
     pendings.push({
       count: c.deliveredWithoutDate.length,
       label: c.deliveredWithoutDate.length === 1 ? "pedido entregado sin fecha verificable" : "pedidos entregados sin fecha verificable",
-      explanation: "No podemos determinar a qué mes pertenecen sus ventas.",
       actionLabel: "Revisar pedidos",
       onOpen: () => setQueue("pedidos"),
     });
@@ -636,9 +635,10 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     const pieces = c.linesWithoutCost.reduce((sum, entry) => sum + entry.quantity, 0);
     pendings.push({
       count: pieces,
-      label: pieces === 1 ? "producto vendido sin costo conocido" : "productos vendidos sin costo conocido",
-      explanation: "Puede afectar la utilidad.",
-      actionLabel: "Revisar costo",
+      label: c.linesWithoutCost.some(item => item.unclassified)
+        ? pieces === 1 ? "renglón por identificar" : "piezas por verificar"
+        : pieces === 1 ? "producto vendido sin costo conocido" : "productos vendidos sin costo conocido",
+      actionLabel: c.linesWithoutCost.some(item => item.unclassified) ? "Ver renglón" : "Revisar costo",
       onOpen: () => setQueue("costo"),
     });
   }
@@ -647,18 +647,18 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     pendings.push({
       count: pieces,
       label: pieces === 1 ? "pieza entregada que ya no está en el pedido" : "piezas entregadas que ya no están en el pedido",
-      explanation: "La evidencia de entrega se conserva; la línea salió del pedido.",
       actionLabel: "Revisar evidencia",
       onOpen: () => setQueue("evidencia"),
     });
   }
-  if (c.unreadableData.length > 0) {
+  const evidenceCount = c.unreadableData.filter(item => queues.evidenciaPendiente.rows.some(row => row.orderId === item.orderId)).length;
+  if (evidenceCount) {
     pendings.push({
-      count: c.unreadableData.length,
-      label: close.settlement
+      count: evidenceCount,
+      label: c.unreadableData.every(item => item.shippingChargeCents) ? "envío pagado por clienta incluido en ventas"
+        : c.unreadableData.every(item => item.unresolvedLegacyCents) ? "liquidación sin fecha comprobada" : close.settlement
         ? c.unreadableData.length === 1 ? "partida pendiente de verificar" : "partidas pendientes de verificar"
         : c.unreadableData.length === 1 ? "pedido con datos no interpretables" : "pedidos con datos no interpretables",
-      explanation: close.settlement ? "Incluye pendientes de liquidación o conciliación." : "Un dato dañado impide leer este pedido; no se rompe el periodo.",
       actionLabel: "Revisar evidencia",
       onOpen: () => setQueue("evidencia"),
     });
@@ -710,31 +710,22 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   // close nor lights the «En revisión» badge); the per-line cost detail
   // carries the adopted base.
   const inheritedPieces = c.linesWithInheritedCost.reduce((sum, entry) => sum + entry.quantity, 0);
+  const [expenseEvidenceOpen, setExpenseEvidenceOpen] = useState(false);
   if (c.unreadableExpenses.length > 0) {
-    const expenseIds = c.unreadableExpenses.map((expense) => expense.expenseId).filter(Boolean);
     pendings.push({
       count: c.unreadableExpenses.length,
       label: c.unreadableExpenses.length === 1 ? "gasto con fecha no interpretable" : "gastos con fecha no interpretable",
-      explanation: `Quedaron fuera del cálculo; revisa Gastos antes de cerrar.${expenseIds.length ? ` Registro${expenseIds.length === 1 ? "" : "s"}: ${expenseIds.map((id) => `#${id.slice(0, 6).toUpperCase()}`).join(", ")}.` : ""}`,
-      actionLabel: "Abrir Gastos",
-      onOpen: () => navigate("/productos/gastos"),
+      actionLabel: "Ver gastos",
+      onOpen: () => setExpenseEvidenceOpen(true),
     });
   }
 
-  // #655: purchase tickets without a payment method are INFORMATIONAL for the
-  // close — the outlay is real regardless of method; only its classification
-  // (card debt / own money / third party) is pending. It never blocks the
-  // official close nor invents a figure.
-  if (c.purchaseTicketsWithoutMethod.length > 0) {
-    pendings.push({
-      count: c.purchaseTicketsWithoutMethod.length,
-      label: c.purchaseTicketsWithoutMethod.length === 1 ? "ticket de compra pendiente de forma de pago" : "tickets de compra pendientes de forma de pago",
-      explanation: "El desembolso es real; falta clasificar cómo se pagó (tarjeta, cuenta, efectivo o adelanto) para la posición financiera.",
-      actionLabel: "Abrir Compras",
-      onOpen: () => navigate("/productos/compras"),
-    });
-  }
-
+  if (queues.cortesSinCosto.total) pendings.push({
+    count: queues.cortesSinCosto.total, label: queues.cortesSinCosto.total === 1 ? "pieza de corte sin costo" : "piezas de corte sin costo",
+    actionLabel: "Ver cortes", onOpen: () => setQueue("cortes"),
+  });
+  const [ticketsOpen, setTicketsOpen] = useState(false);
+  useEffect(() => { setTicketsOpen(false); setExpenseEvidenceOpen(false); }, [activeStoreId, periodKey]);
   // #631 r2: modifying an origin invalidates the affected verification — the
   // saved doc stores the fingerprint of the cobros it cotejó; a mismatch (or
   // a pre-fix doc without one) reads as INVALIDADA, never as «Guardada».
@@ -1101,20 +1092,35 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   } : close;
   const incomplete = !sealed && (!liveSourcesComplete || !c.complete);
   const showFlow = !sealedCloseResultUnavailable && !incomplete && supportsFinancialFlow(flowTotals);
+  const thirdPartyExcluded = c.thirdPartyCollections?.reduce((sum, row) => sum + row.amountCents, 0);
+  const shippingExcluded = c.customerPaidShipping?.reduce((sum, row) =>
+    sum + (row.excludedFromSales ? row.amountCents : 0), 0) ?? 0;
   const salesLabel = close.settlement ? "Ventas de pedidos liquidados y puntos" : "Ventas de productos entregados";
   const salesPending = loading || !!(paymentsFailed && close.settlement) || !!(sourcesIssue && !paymentsFailed) || sources?.adjustments.status === "rejected"
     || !!(c.unreadableData.length || c.pendingPointAdjustments.length || c.deliveredWithoutLine.length || c.deliveredWithoutDate.length);
-  const costPending = salesPending || close.costCoverage.partialByMissingCost;
-  const expensesPending = loading || !!(sourcesIssue && !paymentsFailed) || !!(c.unreadableExpenses.length || c.pendingPointAdjustments.length || c.unreadableData.length);
+  const shippingInReceipts = c.unreadableData.some(item => item.shippingChargeCents !== undefined);
+  const otherGaps = c.unreadableData.some(item => item.shippingChargeCents === undefined);
+  const costPending = close.costCoverage.partialByMissingCost || (salesPending && (
+    !shippingInReceipts || otherGaps || !!sourcesIssue || loading || !!c.pendingPointAdjustments.length
+    || !!c.deliveredWithoutLine.length || !!c.deliveredWithoutDate.length));
+  const marginPending = salesPending || costPending;
+  const expensesPending = loading || !!(sourcesIssue && !paymentsFailed) || !!(c.unreadableExpenses.length || c.pendingPointAdjustments.length || otherGaps);
+  const progress = !sourcesIssue && !existingClose && !loading && !sealedCloseResultUnavailable && incomplete && !!financial;
+  const channels = close.salesByChannel.filter(channel => channel.totalCents > 0);
+  const knownSales = progress && close.salesCents > 0 && channels.reduce((sum, channel) => sum + channel.totalCents, 0) === close.salesCents;
+  const partialCost = costPending && progress && close.details.costs.length > 0;
+  const partialExpenses = expensesPending && progress && close.details.expenses.length > 0;
+  const missingResult = close.costCoverage.partialByMissingCost ? "Falta acreditar costos" : "Resultado pendiente";
   const awaitingReview = verified && !reviewing && canPrepareReconciliation && !loading && !paymentsFailed
     && !reconError && !reconciliationStale && !reconciliation && savedView.media.every(row => row.observedCents == null);
   const showChecks = isCurrentMonth && !existingClose && !incomplete && verified && !needsAttention && official.impediments.length === 0;
   const heroLabel = sealedCloseResultUnavailable ? "RESULTADO NO DISPONIBLE"
     : existingClose ? "RESULTADO OPERATIVO AUTORIZADO"
-    : incomplete ? "RESULTADO INCOMPLETO"
+    : incomplete ? "AVANCE DEL MES"
     : reconciled ? "RESULTADO OPERATIVO CONCILIADO"
     : displayedResultCents < 0 ? "PÉRDIDA OPERATIVA ESTIMADA" : "RESULTADO OPERATIVO ESTIMADO";
 
+  if (suspended) return null;
   return (
     <Screen className="px-3! py-4! md:px-7! md:py-6!">
       <header className="flex flex-col gap-2 mb-4 md:flex-row md:items-center md:justify-between">
@@ -1136,27 +1142,46 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           <div className="flex flex-wrap items-center justify-between gap-x-3 mb-2 text-xs font-semibold tracking-wide text-on-surface-soft">
             <span>{heroLabel}</span>
             {showFlow && <span>MXN · Porcentajes sobre ventas</span>}
-            {!existingClose && !loading && incomplete && <Badge tone="warning">Estimación incompleta</Badge>}
           </div>
           {showFlow ? (
             <FinancialFlow totals={flowTotals} channels={sealed ? undefined : close.salesByChannel}
               salesLabel={sealed ? "Ventas selladas" : close.settlement ? "Ventas reconocidas" : salesLabel}
               onOpen={sealed ? undefined : setDetail} />
+          ) : knownSales ? (
+            <Button variant="ghost" full className="flex justify-between! items-baseline gap-x-3 gap-y-1 text-left px-0! flex-wrap" onClick={() => setDetail("sales")}>
+              <span>{shippingInReceipts ? "Ventas registradas · por conciliar" : salesPending ? "Ventas acreditadas · parcial" : salesLabel}</span>
+              <strong className="serif-display text-ink tnum text-3xl md:text-5xl">{signedMoney(close.salesCents)}</strong>
+            </Button>
           ) : (
             <p className={`serif-display tnum text-4xl leading-tight mt-1 ${resultTone === "success" ? "text-success" : resultTone === "danger" ? "text-danger" : "text-ink"}`}>
-              {(loading && !sealed) || sealedCloseResultUnavailable ? "—" : incomplete ? "Sin determinar" : signedMoney(displayedResultCents)}
+              {(loading && !sealed) || sealedCloseResultUnavailable ? "—" : incomplete ? missingResult : signedMoney(displayedResultCents)}
             </p>
           )}
+          {knownSales && <div className="mt-2 mb-2" aria-label="Origen de ventas acreditadas">
+            <div className="flex flex-wrap justify-between gap-2 text-sm">
+              {channels.length > 1 && channels.map(channel => <span key={channel.channel}>{channel.label} <strong className="tnum">{signedMoney(channel.totalCents)}</strong></span>)}
+            </div>
+            <svg className="w-full h-14 mt-1" aria-hidden="true" viewBox="0 0 100 32" preserveAspectRatio="none">
+              {channels.map((channel, i) => {
+                const width = 96 * channel.totalCents / close.salesCents;
+                const x = i ? 100 - width : 0;
+                const dx = i ? -2 : 2;
+                return <path key={channel.channel} d={`M${x} 0 h${width} c0 16 ${dx} 16 ${dx} 32 h${-width} c0 -16 ${-dx} -16 ${-dx} -32Z`}
+                  fill="currentColor" className={i ? "text-ink" : "text-ink-soft"} opacity={i ? .55 : .82} />;
+              })}
+            </svg>
+          </div>}
           {!existingClose && !loading && !showFlow && (
             <div className="my-2">
-              <FormulaRow label={salesLabel} cents={salesPending ? null : close.salesCents} onOpen={() => setDetail("sales")} />
-              <FormulaRow label="Costo de venta" cents={costPending ? null : -close.costCents} signed onOpen={() => setDetail("costs")} />
-              <FormulaRow label="Margen bruto" cents={costPending ? null : close.grossMarginCents} strong onOpen={() => setDetail("margin")} />
-              <FormulaRow label="Gastos operativos" cents={expensesPending ? null : -close.expensesCents} signed onOpen={() => setDetail("expenses")} />
+              {!knownSales && <FormulaRow label={salesLabel} cents={salesPending ? null : close.salesCents} onOpen={() => setDetail("sales")} />}
+              <FormulaRow label={partialCost ? "Costo acreditado · parcial" : "Costo de venta"} cents={costPending && !partialCost ? null : -close.costCents} signed onOpen={() => setDetail("costs")} />
+              <FormulaRow label="Margen bruto" cents={marginPending ? null : close.grossMarginCents} strong onOpen={() => setDetail("margin")} />
+              <FormulaRow label={partialExpenses ? "Gastos acreditados · parcial" : "Gastos operativos"} cents={expensesPending && !partialExpenses ? null : -close.expensesCents} signed onOpen={() => setDetail("expenses")} />
+              {knownSales && <p className="mt-2 text-xs text-on-surface-soft">{missingResult}</p>}
               <FormulaRow label="Resultado operativo" cents={incomplete ? null : close.operatingResultCents} strong onOpen={() => setDetail("result")} />
             </div>
           )}
-          {!existingClose && !loading && (!paymentsFailed || !close.settlement) && close.salesCents === 0 && !close.details.sales.some(row => row.amountCents !== 0) && (
+          {!existingClose && !loading && !salesPending && (!paymentsFailed || !close.settlement) && close.salesCents === 0 && !close.details.sales.some(row => row.amountCents !== 0) && (
             <p className="text-sm text-on-surface-soft">{close.settlement
               ? "Todavía no hay ventas reconocidas por liquidación total en este periodo."
               : "Todavía no hay entregas verificadas en este periodo."}</p>
@@ -1166,14 +1191,14 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           )}
           {/* #865: ONE brief state phrase next to the figure; the policy
               detail lives in contextual help, never repeated as narrative. */}
-          <p className="text-sm text-on-surface-soft mt-2">
+          {(!incomplete || sealedCloseResultUnavailable) && <p className="text-sm text-on-surface-soft mt-2">
             {sealedCloseReadFailed
               ? "No se mostró el resultado porque no se pudo verificar la versión sellada."
               : sealedCloseResultUnavailable
                 ? "No se mostró el resultado porque la versión sellada está incompleta."
               : existingClose
               ? "Importe de la versión sellada."
-              : "Este monto todavía no está autorizado para reparto."}{" "}
+              : incomplete ? null : "Este monto todavía no está autorizado para reparto."}{" "}
             <HelpTip label="Ayuda: cómo leer este resultado">
               {existingClose
                 ? "Los cambios posteriores a la versión sellada generan una versión nueva (#202); este importe no se edita."
@@ -1183,7 +1208,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                   ? "Costo y gastos en su fecha efectiva. Cerrar fija una versión; no autoriza reparto."
                   : "Ventas según la política de reconocimiento de la tienda, cobros en su fecha real y gastos contados una sola vez. Cerrar fija una versión; no autoriza reparto."}
             </HelpTip>
-          </p>
+          </p>}
           {!existingClose && !loading && (close.settlement || isCurrentMonth) && <p className="mt-1 text-xs text-on-surface-soft">
             {close.settlement ? "Base de cálculo: ventas reconocidas al liquidar totalmente el pedido y cortes de puntos." : isCurrentMonth ? "Vista preliminar del mes en curso." : null}
           </p>}
@@ -1293,26 +1318,28 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         ) : (
           <Card>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="serif-display text-2xl font-semibold text-ink">{isCurrentMonth ? "Preparación para cierre" : "Revisión antes de cerrar"}</h3>
+              <h3 className="serif-display text-2xl font-semibold text-ink">{pendings.length ? (isCurrentMonth ? "Preparación del periodo" : "Información que requiere revisión") : isCurrentMonth ? "Preparación para cierre" : "Revisión antes de cerrar"}</h3>
             </div>
             {loading ? (
               <p role="status" className="text-xs text-on-surface-soft mt-1">La información financiera todavía no está disponible. No se confirma preparación ni se habilita el cierre.</p>
             ) : official.impediments.length > 0 ? (
               <div className="mt-2 space-y-1">
-                <p className="text-sm font-semibold">Para habilitar el cierre</p>
-                {close.coverage.unreadableData.map((item, index) => <p key={index} className="text-sm">{item.reference} · {item.reason}</p>)}
+                {pendings.map(item => (
+                  <div key={item.label} className="flex items-center justify-between gap-2 py-1 text-sm border-b border-rule">
+                    <span>{item.count} {item.label}</span>
+                    {item.onOpen && <Button size="sm" variant="ghost" onClick={item.onOpen}>{item.actionLabel}</Button>}
+                  </div>
+                ))}
+                {c.unreadableData.filter(item => !queues.evidenciaPendiente.rows.some(row => row.orderId === item.orderId)).map((item, index) =>
+                  <p key={index} className="text-sm">{item.reference} · {item.reason}</p>)}
                 {close.coverage.pendingPointAdjustments.map((item) => (
                   <div key={item.correctionId} className="flex flex-wrap items-center gap-2">
                     <span>Corrección de punto pendiente · {item.sourcePeriod}</span>
                     <Button size="sm" variant="secondary" onClick={() => navigate(`/ventas/puntos/${encodeURIComponent(item.pointId)}`)}>Ver punto</Button>
                   </div>
                 ))}
-                {official.impediments.map((impediment) => (
-                  <div key={impediment.reason} className="flex flex-wrap items-baseline justify-between gap-2">
-                    <p className="text-sm text-on-surface">· {impediment.reason}</p>
-                    {impediment.queue && <Button size="sm" variant="secondary" onClick={() => setQueue(impediment.queue!)}>Ver {impediment.queue}</Button>}
-                  </div>
-                ))}
+                {official.impediments.filter(item => !item.queue && !(c.unreadableExpenses.length && item.reason.startsWith("Hay gastos con fecha"))).map(item =>
+                  <p key={item.reason} className="text-sm">{item.reason}</p>)}
               </div>
             ) : isCurrentMonth ? (
               <p className="text-sm text-on-surface-soft mt-2">
@@ -1353,6 +1380,9 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
               <p key={item.reference} className="text-sm text-on-surface-soft">{item.reason}</p>
             ))}
 
+            {c.purchaseTicketsWithoutMethod.length > 0 && <Button variant="ghost" size="sm" onClick={() => setTicketsOpen(true)}>
+              Forma de pago · {c.purchaseTicketsWithoutMethod.length} por clasificar · No bloquea el cierre
+            </Button>}
             {showChecks && <Button className="mt-3" variant="secondary" onClick={() => setDetail("checks")}>Ver validaciones</Button>}
             {/* #594: a refusal reads where the operator is looking — inside the
                 confirmation while it stays open, on the card once it closed. */}
@@ -1389,12 +1419,25 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         <Card>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-ink">Conciliación de cobros</h3>
-              {canPrepareReconciliation && (
+              {reviewing && canPrepareReconciliation && (
                 <Button size="sm" variant="secondary" disabled={savingRecon} onClick={() => setStatementImportOpen(true)}>
                   Importar estado de cuenta
                 </Button>
               )}
             </div>
+        {c.unconfirmedCollections.length > 0 && (
+          <div className="mt-2">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-ink">Cobros sin periodo confirmado</h3>
+                <p className="text-xs text-on-surface-soft">
+                  {c.unconfirmedCollections.length} {c.unconfirmedCollections.length === 1 ? "cobro conserva" : "cobros conservan"} su importe. No se asignan a ningún periodo hasta contar con evidencia verificable.
+                </p>
+              </div>
+              <Button size="sm" variant="secondary" onClick={() => setQueue("cobros")}>Revisar cobros</Button>
+            </div>
+          </div>
+        )}
             {!reviewing && canPrepareReconciliation && <div className="mt-2 divide-y divide-rule text-xs">
               {savedView.media.map((row) => (
                 <div key={row.medium} className="grid grid-cols-2 gap-2 py-2 text-sm">
@@ -1643,19 +1686,6 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             (piezas registradas antes de la política de costos históricos). El detalle de costos muestra la base adoptada.
           </p>
         )}
-        {c.unconfirmedCollections.length > 0 && (
-          <Card>
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-semibold text-ink">Cobros sin periodo confirmado</h3>
-                <p className="text-xs text-on-surface-soft">
-                  {c.unconfirmedCollections.length} {c.unconfirmedCollections.length === 1 ? "cobro conserva" : "cobros conservan"} su importe y origen fuera de los totales por periodo. No se asignan a ningún periodo hasta contar con evidencia verificable; revisa su impacto antes de cerrar o repartir.
-                </p>
-              </div>
-              <Button size="sm" variant="secondary" onClick={() => setQueue("cobros")}>Revisar cobros</Button>
-            </div>
-          </Card>
-        )}
         {correctablePaymentDates.length > 0 && (
           <Card>
             <h3 className="text-sm font-semibold text-ink">Fechas confirmadas de cobro</h3>
@@ -1672,35 +1702,6 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             </div>
           </Card>
         )}
-        {/* Grouped pendings: one row per cause. No empty warning container. */}
-        {!existingClose && pendings.length > 0 ? (
-          <Card>
-            <h3 className="serif-display text-2xl font-semibold text-ink">{isCurrentMonth ? "Preparación del periodo" : "Información que requiere revisión"}</h3>
-            <div className="mt-2 space-y-2">
-              {pendings.map((pending) => (
-                <div key={pending.label} className="flex flex-wrap items-baseline justify-between gap-2">
-                  <div>
-                    <p className="text-sm text-ink">
-                      {pending.count} {pending.label}
-                    </p>
-                    <p className="text-xs text-on-surface-soft">{pending.explanation}</p>
-                    {isCurrentMonth && pending.onOpen && <Badge tone="warning">Requiere atención</Badge>}
-                  </div>
-                  {pending.onOpen && (
-                    <Button size="sm" variant="secondary" onClick={pending.onOpen}>
-                      {pending.actionLabel ?? "Revisar"}
-                    </Button>
-                  )}
-                </div>
-              ))}
-            </div>
-          </Card>
-        ) : (
-          !existingClose && liveSourcesComplete && !needsAttention && !showChecks && storeOrders.length > 0 && (
-            <p className="text-sm text-on-surface-soft px-1">Sin pendientes detectados para este periodo.</p>
-          )
-        )}
-
         {pendingAdjustments.length > 0 && (
           <Card>
             <h3 className="text-sm font-semibold text-ink">Correcciones pendientes</h3>
@@ -1802,6 +1803,21 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         <Button full variant="secondary" className="mt-4" onClick={() => setDetail(null)}>Volver al cierre</Button>
       </Sheet>
 
+      <Sheet open={expenseEvidenceOpen && !existingClose} onClose={() => setExpenseEvidenceOpen(false)} title="Gastos sin periodo acreditado">
+        {c.unreadableExpenses.map(({expenseId, reason}) => {
+          const expense = financial?.expenses.find(row => row.id === expenseId && row.storeId === activeStoreId);
+          return <div key={expenseId} className="border-b border-rule py-2">
+            <p className="font-semibold">#{expenseId.slice(0, 6).toUpperCase()} · {expense?.description ?? "Gasto"}</p>
+            <p>{reason}{expense && Number.isFinite(expense.amount) ? " · " + formatMoneyExact(expense.amount) : ""}</p>
+          </div>;
+        })}
+      </Sheet>
+      <Sheet open={ticketsOpen && !existingClose} onClose={() => setTicketsOpen(false)} title="Forma de pago por ticket">
+        {c.purchaseTicketsWithoutMethod.map(ticket => <Button key={JSON.stringify([ticket.purchaseId, ticket.ticketId])}
+          variant="ghost" full onClick={() => navigate(`/productos/compras?abrir=${encodeURIComponent(ticket.purchaseId)}&ticket=${encodeURIComponent(ticket.ticketId)}`)}>
+          {ticket.label} · {ticket.ticketId} · {formatMoneyExact(ticket.amount)}
+        </Button>)}
+      </Sheet>
       {/* #456 drilldowns — the same-task detail for every figure. */}
       <Sheet
         className="flex flex-col overflow-hidden! md:max-w-[35rem]!" contentClassName="flex min-h-0 flex-col w-full"
@@ -1811,19 +1827,23 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         <SalesBreakdown
           partial={salesPending}
           rows={close.details.sales}
-          subtitle={`${close.settlement ? "Ventas de pedidos liquidados y puntos" : "Ventas de productos entregados"} · ${monthName} · hora Centro de México`}
+          subtitle={`${salesLabel} · ${monthName} · hora Centro de México` +
+            (thirdPartyExcluded ? ` · Cobros por cuenta de terceros excluidos de ventas: ${signedMoney(thirdPartyExcluded)}` : "") +
+            (shippingExcluded ? ` · Envíos por cuenta de la clienta excluidos de ventas: ${signedMoney(shippingExcluded)}` : "")}
         />
       </Sheet>
       <BreakdownSheet
         open={detail === "costs"} partial={costPending} onClose={() => setDetail(null)}
         title={costPending ? "Costo de venta · Incompleto" : "Costo de venta"}
-        concept="Costo de los productos vendidos" period={monthName}
+        concept={c.customerPaidShipping?.length
+          ? "Costo de los productos vendidos · excluye envíos pagados por la clienta"
+          : "Costo de los productos vendidos"} period={monthName}
         rows={close.details.costs} groupBy="customer" rowNoun="costo" rowNounPlural="costos"
         verText="Ver pedido"
       />
       <BreakdownSheet
-        open={detail === "margin"} partial={costPending} onClose={() => setDetail(null)}
-        title={costPending ? "Margen bruto · Incompleto" : "Margen bruto"}
+        open={detail === "margin"} partial={marginPending} onClose={() => setDetail(null)}
+        title={marginPending ? "Margen bruto · Incompleto" : "Margen bruto"}
         concept="Ganancia antes de gastos (ventas − costo)" period={monthName}
         rows={[...close.details.sales, ...close.details.costs]} kindFilter groupBy="kind"
         rowNoun="movimiento" rowNounPlural="movimientos"
@@ -1860,7 +1880,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         onConfirmPaymentDate={isOwner ? openDateConfirmation : undefined}
         evidenceHint={!isOwner ? "Solo la dueña puede confirmar la fecha con evidencia. Pídele que la registre desde esta cola; la membresía permite preparar la conciliación, no alterar evidencia de cobro." : undefined}
       />
-      <QueueSheet open={queue === "costo"} onClose={() => setQueue(null)} title="Productos sin costo" queue={queues.sinCosto} periodKey={periodKey} />
+      <QueueSheet open={queue === "costo"} onClose={() => setQueue(null)} title={c.linesWithoutCost.some(item => item.unclassified) ? "Renglones por verificar" : "Productos sin costo"} queue={queues.sinCosto} periodKey={periodKey} />
       {/* #633 B3: every impediment button opens a sheet WITH its own rows. */}
       <QueueSheet open={queue === "evidencia"} onClose={() => setQueue(null)} title="Evidencia pendiente de verificar" queue={queues.evidenciaPendiente} periodKey={periodKey} />
       <QueueSheet open={queue === "cortes"} onClose={() => setQueue(null)} title="Cortes de puntos sin costo" queue={queues.cortesSinCosto} periodKey={periodKey} />

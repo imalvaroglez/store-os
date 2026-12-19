@@ -76,6 +76,8 @@ function lineFromItem(item?: OrderItem): DraftLine {
   return {
     key: uid("line"),
     lineId: item?.lineId,
+    convertedFromProductId: item?.convertedFromProductId,
+    thirdPartyCollection: item?.thirdPartyCollection,
     priceSource: item ? (item.priceSource ?? "manual") : "automatic",
     categorySnapshot: item?.categorySnapshot,
     productId: item?.productId,
@@ -437,7 +439,10 @@ export function OrderForm({
   const [reviewing, setReviewing] = useState(false);
   // The just-added line plays the theme's riseIn entrance once (mount only).
   const [enteringKey, setEnteringKey] = useState<string | null>(null);
-  const [focusLine, setFocusLine] = useState<string | null>(null);
+  const [focusLine, setFocusLine] = useState<string | null>(() => {
+    const id = window.history.state?.closeLineId;
+    return id ? lines.find(line => line.lineId === id)?.key ?? null : null;
+  });
   // #325: shortage hops land on the QUANTITY input — that is where Fer fixes
   // the faltante; review-mode "Editar" jumps keep the product selector.
   const [focusPrefersQuantity, setFocusPrefersQuantity] = useState(false);
@@ -632,6 +637,7 @@ export function OrderForm({
         lines
           .filter((line) => (line.productId || line.productName.trim()) && quantityFromText(line.quantityText) != null)
           .map((line) => ({
+            ...(line.thirdPartyCollection ? { thirdPartyCollection: true as const } : {}),
             ...(line.productId ? { productId: line.productId } : {}),
             ...lineDimensionFields(line),
             productName: line.productName,
@@ -722,6 +728,7 @@ export function OrderForm({
     const category = state.categories.find((item) => item.storeId === order.storeId && item.id === product.categoryIds?.[0]);
     const categorySnapshot = line.productId === product.id ? line.categorySnapshot : category ? { id: category.id, name: category.name } : undefined;
     updateLine(line.key, {
+      thirdPartyCollection: undefined,
       productId: product.id,
       needsProductChoice: false,
       priceSource: manualTier || (firstLink && currentPrice > 0) ? "manual" : "automatic",
@@ -817,6 +824,7 @@ export function OrderForm({
       return;
     }
     updateLine(line.key, {
+      thirdPartyCollection: undefined,
       productId: undefined,
       categorySnapshot: undefined,
       productName: value,
@@ -913,7 +921,9 @@ export function OrderForm({
         // A new line adopts its draft key as its permanent identity; an edited
         // line keeps the lineId it was loaded with.
         lineId: line.lineId ?? line.key,
+        ...(line.convertedFromProductId ? { convertedFromProductId: line.convertedFromProductId } : {}),
         ...(line.productId ? { productId: line.productId } : {}),
+        ...(line.thirdPartyCollection ? { thirdPartyCollection: true as const } : {}),
         ...lineDimensionFields(line),
         priceSource: line.productId ? (line.priceSource ?? "manual") : "manual",
         ...(line.categorySnapshot ? { categorySnapshot: line.categorySnapshot } : {}),
@@ -1268,7 +1278,7 @@ export function OrderForm({
             <summary>Ver captura anterior</summary>
             <p>Cliente: {conflictingDraft.customerQuery || "Sin cliente"}</p>
             <ul>{(conflictingDraft.lines as DraftLine[]).map((line) => (
-              <li key={line.key}>{line.quantityText} × {line.productName || "Producto sin nombre"} · ${line.unitPriceText}</li>
+              <li key={line.key}>{line.quantityText} × {line.productName || "Producto sin nombre"}{line.thirdPartyCollection && " · Por cuenta de tercero"} · ${line.unitPriceText}</li>
             ))}</ul>
             {conflictingDraft.notes && <p>Notas: {conflictingDraft.notes}</p>}
           </details>
@@ -1364,7 +1374,7 @@ export function OrderForm({
                   <div key={line.key} className="flex items-center justify-between gap-3">
                     <span className="flex min-w-0 items-center gap-2.5">
                       <OrderLinePhoto products={products} productId={line.productId} variantId={line.variantId} className="h-10 w-10 shrink-0" />
-                      <span className="min-w-0 wrap-break-word">{line.quantityText} × {line.productName || "Producto sin nombre"}{line.variantColor ? ` · ${line.variantColor}` : ""}{line.variantSize ? ` · ${line.variantSize}` : ""}</span>
+                      <span className="min-w-0 wrap-break-word">{line.quantityText} × {line.productName || "Producto sin nombre"}{line.thirdPartyCollection && " · Por cuenta de tercero"}{line.variantColor ? ` · ${line.variantColor}` : ""}{line.variantSize ? ` · ${line.variantSize}` : ""}</span>
                     </span>
                     <span className="ml-auto hidden items-baseline gap-2 text-sm text-ink-soft md:flex tabular-nums">
                       {unitPrice > 0 && <>{formatOrderUnitPrice(unitPrice)} × {reviewQty} =</>}
@@ -1412,7 +1422,7 @@ export function OrderForm({
                   {(lineShortage.get(line.key) ?? 0) > 0 && <Badge tone="warning">Falta {lineShortage.get(line.key)}</Badge>}
                   {/* #421 r2: only a CAPTURED name (still unlinked) warns — an
                       empty new line is not "captured by name" (review M1). */}
-                  {isTiered && !line.productId && !!line.productName.trim() && (
+                  {isTiered && !line.thirdPartyCollection && !line.productId && !!line.productName.trim() && (
                     <span className="cursor-help" title="Este artículo se capturó por nombre y no tiene ficha del catálogo: sus piezas NO se apartan del inventario hasta vincular la ficha (buscar y elegirla arriba, conservando cantidad y precio).">
                       <Badge tone="warning">No aparta existencias</Badge>
                     </span>
@@ -1468,6 +1478,17 @@ export function OrderForm({
                   />
                 </div>
               </div>
+              {!line.productId && !line.convertedFromProductId && line.cost == null && !!line.productName.trim() && (
+                isNew || (!order.paymentsReceivedCents && !order.deposit && !order.deliveries?.length
+                  && !order.incidents?.length && !["delivered", "cancelled"].includes(order.orderStatus)) ? (
+                  <CheckboxField
+                    label="Cobro por cuenta de un tercero"
+                    checked={!!line.thirdPartyCollection}
+                    onChange={checked => updateLine(line.key, { thirdPartyCollection: checked ? true : undefined })}
+                    hint={line.thirdPartyCollection ? "Se cobra a la clienta y queda fuera de ventas y ganancia." : undefined}
+                  />
+                ) : line.thirdPartyCollection && <p className="text-sm text-ink-soft">Cobro por cuenta de un tercero</p>
+              )}
               {(() => {
                 // #124: designs sold by color REQUIRE the exact color (decision 5).
                 // #355: the color NAME is the option label; the full clave rides
@@ -1526,7 +1547,7 @@ export function OrderForm({
               {/* #467: the badge marks a price Fer actually TYPED — a manual
                   TIER with an empty price (ruta #93) is a pending capture,
                   not an adjustment. */}
-              {line.priceSource === "manual" && numberFromText(line.unitPriceText) > 0 && <p className="text-xs text-on-surface-soft">Precio ajustado manualmente.</p>}
+              {!line.thirdPartyCollection && line.priceSource === "manual" && numberFromText(line.unitPriceText) > 0 && <p className="text-xs text-on-surface-soft">Precio ajustado manualmente.</p>}
               {line.productId && !line.unitPriceText && <p className="text-danger">Falta capturar el precio de este producto.</p>}
               <div className="grid grid-cols-2 gap-3 md:grid-cols-[minmax(7rem,0.65fr)_minmax(9rem,1fr)_minmax(10rem,1fr)_minmax(8rem,0.9fr)]">
                 <TextField
@@ -1556,7 +1577,7 @@ export function OrderForm({
                     updateLine(line.key, { unitPriceText: value, unitPrice: numberFromText(value), priceSource: "manual" });
                   }}
                 />
-                {isTiered && (
+                {isTiered && !line.thirdPartyCollection && (
                   <div className="col-span-2 md:col-span-1">
                     <SelectField
                       label="Nivel de precio"

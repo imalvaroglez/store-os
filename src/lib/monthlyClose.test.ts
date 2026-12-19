@@ -1,3 +1,4 @@
+import { migrateOrder, orderTotals, validateThirdPartyCollections } from "./orders";
 import { describe, expect, it } from "vitest";
 import { cdmxMonthKey, cdmxToday, monthKeyOf, monthlyClose, type CloseInputs } from "./monthlyClose";
 import type { LooseExpense, Order, OrderIncident, OrderPayment, PointOperation } from "../types";
@@ -1428,4 +1429,121 @@ describe("#655 — tickets sin forma de pago en el cierre", () => {
     }));
     expect(close.coverage.purchaseTicketsWithoutMethod).toEqual([]);
   });
+});
+
+it("#880 scopes pending tickets and respects whole-purchase evidence until individual classification", () => {
+  const tickets = Array.from({ length: 28 }, (_, i) => ({ id: String(i), totalConfirmed: 30 }));
+  const base = { storeId: "s1", date: "2026-12-05", tickets, paymentMethod: "cash" as const };
+  const result = monthlyClose(inputs({ purchases: [
+    { ...base, date: "2026-11-01", paymentMethod: undefined },
+    base,
+    { ...base, id: "mixed", tickets: tickets.slice(0, 2), ticketPaymentMethods: { "0": "cash" } },
+  ] }));
+  expect(result.coverage.purchaseTicketsWithoutMethod).toEqual([expect.objectContaining({purchaseId:"mixed", ticketId:"1"})]);
+});
+
+describe("#880 shipping evidence", () => {
+  const base = order({ id: "o1", orderStatus: "ready", paymentStatus: "paid",
+    items: [{lineId:"piece", productName:"Pieza", quantity:1, unitPrice:300, subtotal:300, cost:100}] });
+  const settlementEvidence = { startsIn: "2026-12", orders: {}, retainedCosts: {}, expenses: {} };
+  const date = "2026-12-10";
+  it("a direct customer payment outside store records adds neither cost nor expense", () => {
+    const result = monthlyClose(inputs({ orders:[base], settlementEvidence, paymentsByOrder:{ o1:[payment("a",300,date)] } }));
+    expect(result).toMatchObject({ salesCents:30000, collectionsCents:30000, costCents:10000, expensesCents:0, operatingResultCents:20000 });
+  });
+  it("a store-paid shipment recorded as an expense is deducted once", () => {
+    const result = monthlyClose(inputs({ orders:[base], settlementEvidence, paymentsByOrder:{ o1:[payment("a",300,date)] },
+      expenses:[{id:"courier",storeId:"s1",date,category:"operation",amount:90,createdAt:date,updatedAt:date}] }));
+    expect(result).toMatchObject({ salesCents:30000, collectionsCents:30000, costCents:10000, expensesCents:9000, operatingResultCents:11000 });
+  });
+  it("an intermediary receipt without payer evidence stays traceable and never implies a free product", () => {
+    const courier = { ...base, items:[...base.items!,{lineId:"fee", productName:"Uber Moto",quantity:1,unitPrice:90,subtotal:90}] };
+    const result = monthlyClose(inputs({ orders:[courier], settlementEvidence, paymentsByOrder:{ o1:[payment("a",390,date)] } }));
+    expect(result).toMatchObject({ collectionsCents:39000, costCents:10000, expensesCents:0, coverage:{complete:false, linesWithoutCost:[{orderId:"o1",lineId:"fee"}]} });
+  });
+});
+
+describe("#880 confirmed customer-paid shipping", () => {
+  const shipping = { lineId: "fee", productName: "Uber Moto", quantity: 1, unitPrice: 90, subtotal: 90 };
+  const proof = { storeId: "s1", lineId: "fee", description: "Uber Moto", quantity: 1,
+    amountCents: 9000, orderCents: 39000, sourceRef: "#880 PO" };
+  function calculate(evidence: typeof proof & { treatment?: "pass_through" } = proof, line = shipping) {
+    return monthlyClose(inputs({
+      orders: [order({id:"o1", orderStatus:"ready", paymentStatus:"paid", items:[
+        { ...shipping, lineId:"piece", productName:"Pieza", unitPrice:300, subtotal:300, cost:100 }, line,
+      ]})],
+      paymentsByOrder:{o1:[payment("a",390,"2026-12-10")]},
+      settlementEvidence:{startsIn:"2026-12", orders:{}, retainedCosts:{}, expenses:{}, customerPaidShipping:{o1:evidence}},
+    }));
+  }
+  it("excludes only the service from merchandise costs without a zero-cost posting", () => {
+    const result = calculate();
+    expect(result.coverage.linesWithoutCost).toEqual([]);
+    expect(result.coverage.customerPaidShipping).toEqual([{ orderId:"o1", lineId:"fee", reference:expect.any(String), productName:"Uber Moto", amountCents:9000 }]);
+    expect(result.coverage.complete).toBe(false);
+    expect(result.coverage.unreadableData[0].reason).toContain("conciliar");
+    expect(result.details.costs).toHaveLength(1);
+    expect(result).toMatchObject({salesCents:39000, collectionsCents:39000, costCents:10000, expensesCents:0});
+  });
+  it("keeps the transfer and settles the full order but only recognizes merchandise with explicit pass-through evidence", () => {
+    const raw = order({id:"o1", orderStatus:"delivered", paymentStatus:"unpaid", paymentsReceivedCents:39000,
+      items:[{ ...shipping, lineId:"piece", productName:"Pieza", unitPrice:300, subtotal:300, cost:100 },shipping]});
+    const loaded = migrateOrder(raw);
+    expect(loaded.paymentStatus).toBe("paid");
+    expect(orderTotals(loaded)).toMatchObject({paid:390,balance:0});
+    const result = monthlyClose(inputs({
+      orders:[loaded], paymentsByOrder:{o1:[{...payment("a",390,"2026-12-10"),method:"transfer",amountCents:39000}]},
+      settlementEvidence:{startsIn:"2026-12",orders:{},retainedCosts:{},expenses:{},
+        customerPaidShipping:{o1:{...proof, treatment:"pass_through"}}},
+    }));
+    expect(result).toMatchObject({salesCents:30000, collectionsCents:39000, costCents:10000,
+      expensesCents:0, grossMarginCents:20000, operatingResultCents:20000, coverage:{complete:true,linesWithoutCost:[]},
+      collectionsByMedium:{transferCents:39000,cashCents:0}});
+    expect(result.details.sales.map(row=>row.amountCents)).toEqual([30000]);
+    expect(result.details.collections.map(row=>row.amountCents)).toEqual([39000]);
+    expect(result.salesByChannel[0].totalCents).toBe(30000);
+  });
+  it("a documented direct shipment outside the charged amount needs no cost or classification", () => {
+    const result = monthlyClose(inputs({
+      orders:[order({id:"o1", orderStatus:"ready", paymentStatus:"paid", items:[
+        { ...shipping, lineId:"piece", productName:"Pieza", unitPrice:300, subtotal:300, cost:100 },
+        { ...shipping, unitPrice:0, subtotal:0 },
+      ]})],
+      paymentsByOrder:{o1:[payment("a",300,"2026-12-10")]},
+      settlementEvidence:{startsIn:"2026-12",orders:{},retainedCosts:{},expenses:{},
+        customerPaidShipping:{o1:{...proof,amountCents:0,orderCents:30000}}},
+    }));
+    expect(result).toMatchObject({salesCents:30000, collectionsCents:30000, costCents:10000,
+      expensesCents:0, operatingResultCents:20000, coverage:{complete:true,linesWithoutCost:[]}});
+    expect(result.details.costs).toHaveLength(1);
+  });
+  it.each([{storeId:"other"}, {lineId:"piece"}, {description:"Otro"}, {quantity:2}, {amountCents:8999},
+    {orderCents:39001}, {sourceRef:" "}])("rejects unmatched evidence %o", change => {
+    const result = calculate({...proof, treatment:"pass_through", ...change});
+    expect(result.coverage.complete).toBe(false);
+    expect(result.salesCents).toBe(39000);
+    expect(result.collectionsCents).toBe(39000);
+  });
+});
+
+it("#880 recognizes merchandise only at full settlement across periods with multiple third parties", () => {
+  const loaded = migrateOrder(order({id:"o1",orderStatus:"ready",items:[
+    {lineId:"goods",productName:"Mercancía",quantity:1,unitPrice:300,subtotal:300,cost:100},
+    ...["Mensajería","Servicio externo"].map((productName,i)=>({lineId:"s"+i,productName,quantity:1,unitPrice:30,subtotal:30,thirdPartyCollection:true as const})),
+  ]}));
+  const data = inputs({orders:[loaded],paymentsByOrder:{o1:[payment("a",100,"2026-11-10"),payment("b",260,"2026-12-02")]},
+    settlementEvidence:{startsIn:"2026-11",orders:{},expenses:{},retainedCosts:{}}});
+  expect(monthlyClose({...data,month:{year:2026,month:11}})).toMatchObject({collectionsCents:10000,salesCents:0});
+  expect(monthlyClose(data)).toMatchObject({salesCents:30000,collectionsCents:26000,costCents:10000,
+    expensesCents:0,operatingResultCents:20000,coverage:{complete:true}});
+  expect(orderTotals(loaded).estimatedTotal).toBe(360);
+});
+
+it("#880 prevents retroactive changes to third-party amounts and rejects catalog lines", () => {
+  const fee = { lineId: "fee", productName: "Servicio", quantity: 1, unitPrice: 20, subtotal: 20, thirdPartyCollection: true as const };
+  const paid = order({ id: "o1", paymentsReceivedCents: 2000, items: [fee] });
+  expect(() => validateThirdPartyCollections(paid, paid)).not.toThrow();
+  expect(() => validateThirdPartyCollections(paid, order({ id: "o1", items: [] }))).toThrow();
+  expect(() => validateThirdPartyCollections(paid, order({ id: "o1", items: [{ ...fee, unitPrice: 21 }] }))).toThrow();
+  expect(() => validateThirdPartyCollections(undefined, order({ id: "o1", items: [{ ...fee, productId: "sku" }] }))).toThrow();
 });
