@@ -68,10 +68,6 @@ function loadQueue() {
   return readJson(QUEUE_PATH, { pending: [] });
 }
 
-function saveQueue(queue) {
-  writeJsonAtomic(QUEUE_PATH, queue);
-}
-
 /**
  * Guarda la cola preservando entradas ajenas añadidas al archivo durante la
  * operación (#900c/d: enqueues concurrentes desde issue-status o de otra
@@ -248,9 +244,11 @@ export function enqueue(queue, entry) {
 /**
  * Procesa la cola: verifica el estado canónico por REST, mueve el ítem,
  * confirma con read-after-write y despacha. Devuelve el resumen de la pasada.
+ * Un fallo transitorio (no rate limit) en una entrada se registra y la pasada
+ * continúa; la entrada se conserva en cola (#900c, fail-closed sin pérdida).
  */
 export function runOnce({ adapter, rest, queue, cache, max = 25 }) {
-  const results = { moved: [], added: [], skipped: [], kept: [], exhausted: false };
+  const results = { moved: [], added: [], skipped: [], kept: [], errors: [], exhausted: false };
   let resolved;
   try {
     resolved = resolveField(adapter, cache);
@@ -260,86 +258,87 @@ export function runOnce({ adapter, rest, queue, cache, max = 25 }) {
   }
   for (const entry of [...queue.pending]) {
     if (results.moved.length >= max) break;
-    const canonical = tryStatusFromLabels(rest.getIssueLabels(entry.issue));
-    if (canonical === null) {
-      // M1: unknown ≠ valor. Sin estado canónico verificable el reconciliador
-      // se abstiene de mover; la entrada queda en cola para reconciliación.
-      results.skipped.push({ issue: entry.issue, reason: "sin estado canónico" });
-      continue;
-    }
-    if (canonical !== entry.target) {
-      // La etiqueta canónica cambió tras encolar: la mutación sería obsoleta.
-      // Conserva la entrada actualizada al estado canónico vigente.
-      entry.target = canonical;
-      results.skipped.push({ issue: entry.issue, canonical });
-      continue;
-    }
-    if (!STATUS_LABELS[entry.target].column) {
-      // cancelado no tiene columna canónica: nada que sincronizar; se despacha
-      // como no-op para no acumular trabajo imposible (#900a).
-      queue.pending = queue.pending.filter((e) => e !== entry);
-      results.skipped.push({ issue: entry.issue, reason: "sin columna canónica" });
-      continue;
-    }
-    let item;
     try {
-      item = findItem(adapter, resolved, entry.issue);
+      processQueueEntry({ adapter, rest, resolved, queue, entry, results });
     } catch (error) {
       if (error instanceof RateLimitExhausted) {
         results.exhausted = true;
-        break;
+        break; // corte ordenado: los pendientes permanecen en cola
       }
-      throw error;
+      results.errors.push({ issue: entry.issue, message: String(error.message || error) });
     }
-    if (item === null) {
-      results.skipped.push({ issue: entry.issue, reason: "issue no encontrada" });
-      continue;
-    }
-    if (!item.id) {
-      // #900b: historia ausente del Project → incorporación automática,
-      // colocación en su columna y confirmación por read-after-write.
-      try {
-        const itemId = addItem(adapter, resolved, item.contentId);
-        moveItem(adapter, resolved, itemId, entry.target);
-        const after = findItem(adapter, resolved, entry.issue);
-        if (after?.column !== STATUS_LABELS[entry.target].column) {
-          throw new Error(`read-after-write falló en #${entry.issue}`);
-        }
-      } catch (error) {
-        if (error instanceof RateLimitExhausted) {
-          results.exhausted = true;
-          break;
-        }
-        throw error;
-      }
-      queue.pending = queue.pending.filter((e) => e !== entry);
-      results.added.push({ issue: entry.issue, column: STATUS_LABELS[entry.target].column });
-      continue;
-    }
-    if (item.column === STATUS_LABELS[entry.target].column) {
-      // Read-after-write implícito: ya sincronizado (p. ej. por una pasada
-      // interrumpida tras mutar pero antes de despachar).
-      queue.pending = queue.pending.filter((e) => e !== entry);
-      results.moved.push({ issue: entry.issue, column: item.column, confirmed: true });
-      continue;
-    }
-    try {
-      moveItem(adapter, resolved, item.id, entry.target);
-      const after = findItem(adapter, resolved, entry.issue);
-      if (after?.column !== STATUS_LABELS[entry.target].column) {
-        throw new Error(`read-after-write falló en #${entry.issue}`);
-      }
-    } catch (error) {
-      if (error instanceof RateLimitExhausted) {
-        results.exhausted = true;
-        break;
-      }
-      throw error;
-    }
-    queue.pending = queue.pending.filter((e) => e !== entry);
-    results.moved.push({ issue: entry.issue, column: STATUS_LABELS[entry.target].column });
   }
   return results;
+}
+
+/** Procesa una entrada de la cola; lanza cualquier error al llamador. */
+function processQueueEntry({ adapter, rest, resolved, queue, entry, results }) {
+  const canonical = tryStatusFromLabels(rest.getIssueLabels(entry.issue));
+  if (canonical === null) {
+    // M1: unknown ≠ valor. Sin estado canónico verificable el reconciliador
+    // se abstiene de mover; la entrada queda en cola para reconciliación.
+    results.skipped.push({ issue: entry.issue, reason: "sin estado canónico" });
+    return;
+  }
+  if (canonical !== entry.target) {
+    // La etiqueta canónica cambió tras encolar: la mutación sería obsoleta.
+    // Conserva la entrada actualizada al estado canónico vigente.
+    entry.target = canonical;
+    results.skipped.push({ issue: entry.issue, canonical });
+    return;
+  }
+  if (!STATUS_LABELS[entry.target].column) {
+    // cancelado no tiene columna canónica: nada que sincronizar; se despacha
+    // como no-op para no acumular trabajo imposible (#900a).
+    queue.pending = queue.pending.filter((e) => e !== entry);
+    results.skipped.push({ issue: entry.issue, reason: "sin columna canónica" });
+    return;
+  }
+  const item = findItem(adapter, resolved, entry.issue);
+  if (item === null) {
+    results.skipped.push({ issue: entry.issue, reason: "issue no encontrada" });
+    return;
+  }
+  if (item.id && item.column === STATUS_LABELS[entry.target].column) {
+    // Read-after-write implícito: ya sincronizado (p. ej. por una pasada
+    // interrumpida tras mutar pero antes de despachar).
+    queue.pending = queue.pending.filter((e) => e !== entry);
+    results.moved.push({ issue: entry.issue, column: item.column, confirmed: true });
+    return;
+  }
+  // #900d: re-verificación canónica inmediatamente antes de mutar
+  // (último-canónico-gana): una transición legítima concurrente JAMÁS se
+  // sobrescribe; la entrada se re-alinea al canónico vigente.
+  const fresh = tryStatusFromLabels(rest.getIssueLabels(entry.issue));
+  if (fresh === null) {
+    results.skipped.push({ issue: entry.issue, reason: "sin estado canónico" });
+    return;
+  }
+  if (fresh !== entry.target) {
+    entry.target = fresh;
+    results.skipped.push({ issue: entry.issue, canonical: fresh });
+    return;
+  }
+  if (!item.id) {
+    // #900b: historia ausente del Project → incorporación automática,
+    // colocación en su columna y confirmación por read-after-write.
+    const itemId = addItem(adapter, resolved, item.contentId);
+    moveItem(adapter, resolved, itemId, entry.target);
+    const after = findItem(adapter, resolved, entry.issue);
+    if (after?.column !== STATUS_LABELS[entry.target].column) {
+      throw new Error(`read-after-write falló en #${entry.issue}`);
+    }
+    queue.pending = queue.pending.filter((e) => e !== entry);
+    results.added.push({ issue: entry.issue, column: STATUS_LABELS[entry.target].column });
+    return;
+  }
+  moveItem(adapter, resolved, item.id, entry.target);
+  const after = findItem(adapter, resolved, entry.issue);
+  if (after?.column !== STATUS_LABELS[entry.target].column) {
+    throw new Error(`read-after-write falló en #${entry.issue}`);
+  }
+  queue.pending = queue.pending.filter((e) => e !== entry);
+  results.moved.push({ issue: entry.issue, column: STATUS_LABELS[entry.target].column });
 }
 
 /**
@@ -348,10 +347,12 @@ export function runOnce({ adapter, rest, queue, cache, max = 25 }) {
  * issue en el tablero (consulta específica por issue), sin depender de la
  * cola local: tras una interrupción, agotamiento de cuota o pérdida del
  * archivo de cola, `sync` reconstruye y aplica todo lo pendiente.
- * `listIssues()` devuelve [{number, labels}] de las issues ABIERTAS.
+ * `listIssues()` devuelve [{number, labels}] de las issues ABIERTAS y
+ * CERRADAS con etiqueta de estado (#900a). Un fallo transitorio en una issue
+ * se registra y la pasada continúa (#900c).
  */
 export function syncFromCanonical({ adapter, rest, cache, listIssues, max = 100 }) {
-  const results = { moved: [], added: [], skipped: [], exhausted: false, checked: 0 };
+  const results = { moved: [], added: [], skipped: [], errors: [], exhausted: false, checked: 0 };
   let resolved;
   try {
     resolved = resolveField(adapter, cache);
@@ -361,51 +362,63 @@ export function syncFromCanonical({ adapter, rest, cache, listIssues, max = 100 
   }
   for (const issue of listIssues()) {
     if (results.moved.length >= max) break;
-    const canonical = tryStatusFromLabels(issue.labels ?? rest.getIssueLabels(issue.number));
-    if (canonical === null) {
-      results.skipped.push({ issue: issue.number, reason: "sin estado canónico" });
-      continue;
-    }
-    const expected = STATUS_LABELS[canonical].column;
-    if (!expected) continue; // cancelado: sin columna canónica
-    let item;
     try {
-      item = findItem(adapter, resolved, issue.number);
+      processSyncIssue({ adapter, rest, resolved, issue, results });
     } catch (error) {
-      if (error instanceof RateLimitExhausted) { results.exhausted = true; break; }
-      throw error;
-    }
-    if (item === null) {
-      results.skipped.push({ issue: issue.number, reason: "issue no encontrada" });
-      continue;
-    }
-    if (!item.id) {
-      // #900b: historia ausente del Project → incorporación automática con
-      // colocación en su columna canónica y confirmación por read-after-write.
-      try {
-        const itemId = addItem(adapter, resolved, item.contentId);
-        moveItem(adapter, resolved, itemId, canonical);
-        const after = findItem(adapter, resolved, issue.number);
-        if (after?.column !== expected) throw new Error(`read-after-write falló en #${issue.number}`);
-      } catch (error) {
-        if (error instanceof RateLimitExhausted) { results.exhausted = true; break; }
-        throw error;
+      if (error instanceof RateLimitExhausted) {
+        results.exhausted = true;
+        break; // corte ordenado; la siguiente ejecución reconvoca (stateless)
       }
-      results.added.push({ issue: issue.number, column: expected });
-      continue;
+      results.errors.push({ issue: issue.number, message: String(error.message || error) });
     }
-    if (item.column === expected) { results.checked += 1; continue; }
-    try {
-      moveItem(adapter, resolved, item.id, canonical);
-      const after = findItem(adapter, resolved, issue.number);
-      if (after?.column !== expected) throw new Error(`read-after-write falló en #${issue.number}`);
-    } catch (error) {
-      if (error instanceof RateLimitExhausted) { results.exhausted = true; break; }
-      throw error;
-    }
-    results.moved.push({ issue: issue.number, column: expected });
   }
   return results;
+}
+
+/** Sincroniza una issue contra el tablero; lanza cualquier error al llamador. */
+function processSyncIssue({ adapter, rest, resolved, issue, results }) {
+  const canonical = tryStatusFromLabels(issue.labels ?? rest.getIssueLabels(issue.number));
+  if (canonical === null) {
+    results.skipped.push({ issue: issue.number, reason: "sin estado canónico" });
+    return;
+  }
+  const expected = STATUS_LABELS[canonical].column;
+  if (!expected) return; // cancelado: sin columna canónica
+  const item = findItem(adapter, resolved, issue.number);
+  if (item === null) {
+    results.skipped.push({ issue: issue.number, reason: "issue no encontrada" });
+    return;
+  }
+  if (item.id && item.column === expected) {
+    results.checked += 1;
+    return;
+  }
+  // #900d: re-verificación canónica inmediatamente antes de mutar
+  // (último-canónico-gana): el listado puede traer una etiqueta que una
+  // transición legítima concurrente ya sustituyó.
+  const fresh = tryStatusFromLabels(rest.getIssueLabels(issue.number));
+  if (fresh === null) {
+    results.skipped.push({ issue: issue.number, reason: "sin estado canónico" });
+    return;
+  }
+  if (fresh !== canonical) {
+    results.skipped.push({ issue: issue.number, canonical: fresh });
+    return;
+  }
+  if (!item.id) {
+    // #900b: historia ausente del Project → incorporación automática con
+    // colocación en su columna canónica y confirmación por read-after-write.
+    const itemId = addItem(adapter, resolved, item.contentId);
+    moveItem(adapter, resolved, itemId, canonical);
+    const after = findItem(adapter, resolved, issue.number);
+    if (after?.column !== expected) throw new Error(`read-after-write falló en #${issue.number}`);
+    results.added.push({ issue: issue.number, column: expected });
+    return;
+  }
+  moveItem(adapter, resolved, item.id, canonical);
+  const after = findItem(adapter, resolved, issue.number);
+  if (after?.column !== expected) throw new Error(`read-after-write falló en #${issue.number}`);
+  results.moved.push({ issue: issue.number, column: expected });
 }
 
 /**
@@ -483,17 +496,18 @@ try {
   } else if (command === "enqueue") {
     if (!opts.number || !opts.target) usage();
     labelForKey(opts.target); // valida el estado
-    const queue = loadQueue();
-    const outcome = enqueue(queue, {
+    const outcome = enqueueOnDisk({
       issue: opts.number,
       target: opts.target,
       evidence: opts.evidence || "",
       session: process.env.STORE_OS_SESSION || "unknown",
     });
-    saveQueue(queue);
     console.log(outcome.queued ? `encolada #${opts.number} → ${opts.target}` : `actualizada #${opts.number} → ${opts.target}`);
   } else if (command === "run") {
     const queue = loadQueue();
+    // #900d: guardar con merge preserva entradas encoladas concurrentemente
+    // durante la corrida (p. ej. por issue-status.mjs en otra sesión).
+    const knownIssues = new Set(queue.pending.map((e) => e.issue));
     const cache = loadCache();
     const results = runOnce({
       adapter: realAdapter,
@@ -502,10 +516,13 @@ try {
       cache,
       max: Number(opts.max || 25),
     });
-    saveQueue(queue);
+    saveQueueMerged(queue, knownIssues);
     for (const m of results.moved) console.log(`movida #${m.issue} → ${m.column}${m.confirmed ? " (ya confirmada)" : ""}`);
     for (const a of results.added) console.log(`añadida al tablero #${a.issue} → ${a.column}`);
     for (const s of results.skipped) console.log(`omitida #${s.issue}: ${s.reason ?? `canónico ${s.canonical}`}`);
+    for (const e of results.errors) {
+      console.error(`error en #${e.issue}: ${e.message} (entrada conservada; la siguiente corrida la reintenta)`);
+    }
     if (results.exhausted) {
       console.error(`rate limit de GraphQL alcanzado; ${queue.pending.length} pendientes conservadas para la siguiente ejecución`);
     }
@@ -525,6 +542,9 @@ try {
     for (const m of results.moved) console.log(`movida #${m.issue} → ${m.column}`);
     for (const a of results.added) console.log(`añadida al tablero #${a.issue} → ${a.column}`);
     for (const sk of results.skipped) console.log(`omitida #${sk.issue}: ${sk.reason ?? sk.canonical}`);
+    for (const e of results.errors) {
+      console.error(`error en #${e.issue}: ${e.message} (la siguiente corrida de sync la reintenta)`);
+    }
     console.log(`ya sincronizadas: ${results.checked}`);
     if (results.exhausted) console.error("rate limit de GraphQL alcanzado; la siguiente ejecución de sync reconvoca el pendiente (stateless)");
   } else if (command === "divergences") {

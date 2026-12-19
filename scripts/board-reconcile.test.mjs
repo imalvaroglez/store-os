@@ -321,6 +321,7 @@ describe("cobertura de issues cerradas (#900a)", () => {
   it("sync mueve una issue cerrada con status:done atascada en una columna previa", () => {
     const state = baseState();
     state.items[784] = { id: "ITEM_784", column: "Testing" }; // cerrada como done, tablero atascado
+    state.labelsByIssue[784] = ["status:done"]; // canónico consistente para la re-verificación previa a mutar
     const { adapter, rest } = fakeAdapters(state);
     const results = syncFromCanonical({
       adapter, rest, cache: {},
@@ -394,6 +395,7 @@ describe("listIssuesWithStatus (#900a)", () => {
 describe("incorporación automática de historias ausentes (#900b)", () => {
   it("sync añade al Project una historia con estado canónico sin ítem y la coloca en su columna", () => {
     const state = baseState(); // 999 tiene estado canónico pero NO existe en el tablero
+    state.labelsByIssue[999] = ["status:testing"]; // canónico consistente para la re-verificación previa a mutar
     const { adapter, rest } = fakeAdapters(state);
     const results = syncFromCanonical({
       adapter, rest, cache: {},
@@ -435,6 +437,89 @@ describe("incorporación automática de historias ausentes (#900b)", () => {
     expect(results.skipped).toEqual([{ issue: 998, reason: "sin columna canónica" }]);
     expect(queue.pending).toHaveLength(0);
     expect(state.items[998]).toBeUndefined();
+  });
+});
+
+// #900c: la cola drena sin perder entradas ante interrupciones transitorias de
+// GraphQL (no confundidas con rate limit); la pasada continúa con el resto y
+// la entrada afectada se reintenta en la siguiente corrida (fail-closed).
+describe("drenado resiliente de la cola (#900c)", () => {
+  it("runOnce conserva la entrada ante un fallo GraphQL transitorio y la siguiente pasada la drena", () => {
+    const state = baseState();
+    const { adapter, rest } = fakeAdapters(state);
+    let graphqlCalls = 0;
+    const healthy = adapter.exec.bind(adapter);
+    adapter.exec = (...args) => {
+      graphqlCalls += 1;
+      if (graphqlCalls === 2) { // primera consulta de ítem: interrupción transitoria
+        const error = new Error("gh: connection reset by peer");
+        error.stderr = "connection reset by peer";
+        throw error;
+      }
+      return healthy(...args);
+    };
+    const queue = { pending: [{ issue: 632, target: "por-liberar", evidence: "e" }] };
+    const results = runOnce({ adapter, rest, queue, cache: {} });
+    expect(results.exhausted).toBe(false);
+    expect(results.errors).toEqual([{ issue: 632, message: expect.stringMatching(/connection reset/) }]);
+    expect(queue.pending).toHaveLength(1); // fail-closed: sin pérdida
+    expect(state.items[632].column).toBe("Testing"); // tablero intacto
+    const retry = runOnce({ adapter, rest, queue, cache: {} });
+    expect(retry.moved).toEqual([{ issue: 632, column: "Por liberar" }]);
+    expect(queue.pending).toHaveLength(0); // drenada
+    expect(retry.errors).toEqual([]);
+  });
+
+  it("sync registra el error por issue y completa el resto de la pasada", () => {
+    const state = baseState();
+    state.labelsByIssue[806] = ["status:por-liberar"]; // 806 divergente también
+    const { adapter, rest } = fakeAdapters(state);
+    let itemQueries = 0;
+    const healthy = adapter.exec.bind(adapter);
+    adapter.exec = (...execArgs) => {
+      const argv = execArgs[1] ?? [];
+      const query = typeof argv[3] === "string" ? argv[3] : "";
+      if (query.includes("projectItems") && (itemQueries += 1) === 1) {
+        const error = new Error("gh: connection reset by peer");
+        error.stderr = "connection reset by peer";
+        throw error;
+      }
+      return healthy(...execArgs);
+    };
+    const results = syncFromCanonical({
+      adapter, rest, cache: {},
+      listIssues: () => [
+        { number: 632, labels: state.labelsByIssue[632] },
+        { number: 806, labels: state.labelsByIssue[806] },
+      ],
+    });
+    expect(results.errors).toEqual([{ issue: 632, message: expect.stringMatching(/connection reset/) }]);
+    expect(results.moved).toEqual([{ issue: 806, column: "Por liberar" }]); // la pasada continúa
+    expect(state.items[806].column).toBe("Por liberar");
+  });
+});
+
+// #900d: transiciones concurrentes durante la reconciliación no corrompen el
+// estado: re-verificación canónica inmediatamente antes de cada mutación
+// (último-canónico-gana) y conservación de la entrada sin mutación obsoleta.
+describe("concurrencia durante la reconciliación (#900d)", () => {
+  it("runOnce re-verifica la etiqueta justo antes de mutar y no aplica una mutación pisada", () => {
+    const state = baseState();
+    state.labelsByIssue[632] = ["status:por-liberar"];
+    const { adapter, rest } = fakeAdapters(state);
+    let labelReads = 0;
+    const healthy = rest.getIssueLabels.bind(rest);
+    rest.getIssueLabels = (number) => {
+      labelReads += 1;
+      if (labelReads === 2) return ["status:done"]; // Release aplicó done entre lectura y mutación
+      return healthy(number);
+    };
+    const queue = { pending: [{ issue: 632, target: "por-liberar", evidence: "e" }] };
+    const results = runOnce({ adapter, rest, queue, cache: {} });
+    expect(results.moved).toEqual([]);
+    expect(state.items[632].column).toBe("Testing"); // sin regresión del tablero
+    expect(queue.pending).toHaveLength(1);
+    expect(queue.pending[0].target).toBe("done"); // re-objetivo al canónico vigente
   });
 });
 
