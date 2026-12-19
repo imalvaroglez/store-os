@@ -304,6 +304,11 @@
       "file": "src/app/firebase/variantConversion.emulator.test.ts",
       "runner": "firestore",
       "required": true
+    },
+    {
+      "file": "src/app/firebase/purchaseProductCreation.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
     }
   ]
 }
