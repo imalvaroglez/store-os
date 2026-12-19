@@ -38,6 +38,17 @@ it("accepts a PDF and an image within the rules gates, naming the rejection othe
   expect(validateExpenseReceiptFile({ type: "image/jpeg", size: 5 * 1024 * 1024, name: "f.jpg" })).toContain("5 MB");
 });
 
+it("qa-20261218-01 M3: aligns extension CASE with storage.rules — a .JPG name gets the named Spanish reason BEFORE uploading", () => {
+  // storage.rules gates images by name.matches('.*\\.jpg') and PDFs by
+  // name.matches('.*\\.pdf') — case-sensitive. The client used to lower-case
+  // the name first, so a .JPG/.PDF upload PASSED the client gate and died in
+  // the rules with a raw storage error. Say it here instead.
+  expect(validateExpenseReceiptFile({ type: "image/jpeg", size: 100, name: "FOTO.JPG" })).toContain("JPG o un PDF");
+  expect(validateExpenseReceiptFile({ type: "application/pdf", size: 100, name: "RECIBO.PDF" })).toContain("JPG o un PDF");
+  expect(validateExpenseReceiptFile({ type: "image/jpeg", size: 100, name: "foto.jpg" })).toBeNull();
+  expect(validateExpenseReceiptFile({ type: "application/pdf", size: 100, name: "recibo.pdf" })).toBeNull();
+});
+
 it("uploads with the exact contentType and returns the stored path plus the recognizable name", async () => {
   const file = new File([new Uint8Array([1])], "mi recibo.pdf", { type: "application/pdf" });
   const result = await uploadExpenseReceipt({ storeId: "s1", expenseId: "exp-1", file });

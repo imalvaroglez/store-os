@@ -56,7 +56,7 @@ import {
 } from "../../app/firebase/expenseReceipt";
 
 export function ExpensesScreen() {
-  const { state, activeStore, saveExpense } = useStore();
+  const { state, activeStore, saveExpense, financial } = useStore();
   // #279: the payment method is captured ONCE with the expense; the default
   // is contextual (the store's most recent classified record).
   const defaultMethod = lastPaymentMethodUsed({ purchases: state.purchases, expenses: state.expenses });
@@ -77,6 +77,11 @@ export function ExpensesScreen() {
   const [draftRestored, setDraftRestored] = useState(false);
   const [receiptBusy, setReceiptBusy] = useState(false);
   const submitLock = useRef(false);
+  // #655 M2: the temporary object URL of the receipt currently being viewed.
+  const receiptUrl = useRef<string | null>(null);
+  useEffect(() => () => {
+    if (receiptUrl.current) URL.revokeObjectURL(receiptUrl.current);
+  }, []);
 
   const expenses = useMemo(
     () => state.expenses.filter((expense) => expense.storeId === activeStore?.id).sort((a, b) => b.date.localeCompare(a.date)),
@@ -205,13 +210,23 @@ export function ExpensesScreen() {
   async function attachReceipt(file: File) {
     if (!editing || !activeStore) return;
     setReceiptBusy(true);
+    let uploadedPath: string | undefined;
     try {
       const upload = await uploadExpenseReceipt({ storeId: activeStore.id, expenseId: editing.id, file });
+      uploadedPath = upload.path;
       const withReceipt = { ...editing, receiptPath: upload.path, receiptName: upload.name };
       await saveExpense(withReceipt);
       setEditing(withReceipt);
       toast.success("Comprobante adjuntado al gasto.");
     } catch (error) {
+      // qa-20261218-01 M1: the record save failed AFTER a successful upload —
+      // best-effort cleanup of the just-uploaded object so no orphan evidence
+      // survives a record that never referenced it. Rules allow delete only
+      // for the owner: a member's cleanup may itself fail, and staying silent
+      // keeps the operator's real error front and center.
+      if (uploadedPath) {
+        try { await deleteExpenseReceipt(uploadedPath); } catch { /* best-effort */ }
+      }
       toast.error(error instanceof Error && error.message ? error.message : "No se pudo adjuntar el comprobante.");
     } finally {
       setReceiptBusy(false);
@@ -222,6 +237,10 @@ export function ExpensesScreen() {
     if (!editing?.receiptPath) return;
     try {
       const url = await openExpenseReceipt(editing.receiptPath);
+      // qa-20261218-01 M2: object URLs are temporary — revoke the previous
+      // one when a new receipt opens, and the last one on unmount.
+      if (receiptUrl.current) URL.revokeObjectURL(receiptUrl.current);
+      receiptUrl.current = url;
       window.open(url, "_blank");
     } catch {
       toast.error("No se pudo abrir el comprobante.");
@@ -247,6 +266,8 @@ export function ExpensesScreen() {
 
   // #655: the summarized effect BEFORE saving — destination and money per the
   // SAME classification the position and the close use. Hidden while empty.
+  // M4: the position only counts outflows from its activation (onOrAfter);
+  // when that activation is already loaded, the annotation says so.
   const effect = useMemo(
     () => expenseCaptureEffect({
       amount: Number(amountText),
@@ -254,8 +275,10 @@ export function ExpensesScreen() {
       simplified,
       quantity: quantityText ? Math.round(Number(quantityText)) : undefined,
       paymentMethod,
+      expenseDate: date,
+      activatedAt: financial?.status === "ready" ? financial.activatedAt : undefined,
     }),
-    [amountText, category, simplified, quantityText, paymentMethod]
+    [amountText, category, simplified, quantityText, paymentMethod, date, financial]
   );
 
   async function submit(options: { forceSave?: boolean } = {}) {

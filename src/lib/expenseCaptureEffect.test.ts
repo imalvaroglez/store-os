@@ -65,4 +65,24 @@ describe("expenseCaptureEffect", () => {
     expect(effect!.money).toContain("pendiente");
     expect(effect!.money).toContain("no cuenta como caja");
   });
+
+  it("qa-20261218-01 M4: a pre-activation date is annotated — it will NOT enter the position's caja/adeudos (T0 filter)", () => {
+    const effect = expenseCaptureEffect({
+      amount: 100, category: "operation", simplified: false, paymentMethod: "cash",
+      expenseDate: "2026-01-10", activatedAt: "2026-11-01T00:00:00.000Z",
+    });
+    expect(effect!.details.some((detail) => detail.includes("anterior al inicio de la posición"))).toBe(true);
+    expect(effect!.details.some((detail) => detail.includes("2026-11-01"))).toBe(true);
+  });
+
+  it("qa-20261218-01 M4: a date on/after activation, or without a loaded activation, gets no annotation", () => {
+    const cases = [
+      expenseCaptureEffect({ amount: 100, category: "operation", simplified: false, paymentMethod: "cash", expenseDate: "2026-11-01", activatedAt: "2026-11-01T00:00:00.000Z" }),
+      expenseCaptureEffect({ amount: 100, category: "operation", simplified: false, paymentMethod: "cash", expenseDate: "2026-12-05", activatedAt: "2026-11-01T00:00:00.000Z" }),
+      expenseCaptureEffect({ amount: 100, category: "operation", simplified: false, paymentMethod: "cash", expenseDate: "2026-01-10" }),
+    ];
+    for (const effect of cases) {
+      expect(effect!.details.some((detail) => detail.includes("anterior al inicio de la posición"))).toBe(false);
+    }
+  });
 });

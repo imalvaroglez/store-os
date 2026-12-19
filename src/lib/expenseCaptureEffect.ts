@@ -28,6 +28,10 @@ export function expenseCaptureEffect(input: {
   /** Supplies units (decided in this capture when the stash is created). */
   quantity?: number;
   paymentMethod: PurchasePaymentMethod | "";
+  /** Economic date of the capture (the form's date). */
+  expenseDate?: string;
+  /** Position activation instant, when already loaded in the session. */
+  activatedAt?: string;
 }): ExpenseCaptureEffect | null {
   if (!Number.isFinite(input.amount) || input.amount <= 0) return null;
   const cents = moneyToCents(input.amount);
@@ -60,6 +64,16 @@ export function expenseCaptureEffect(input: {
   })();
 
   const details: string[] = [];
+  // qa-20261218-01 M4: the position only counts outflows from its activation
+  // (position.ts onOrAfter). An expense dated BEFORE that day would be
+  // announced with a caja/adeudo effect it will never have — say so plainly
+  // when the activation is already loaded. Same comparison as the position.
+  if (input.activatedAt && input.expenseDate
+    && input.expenseDate.slice(0, 10) < input.activatedAt.slice(0, 10)) {
+    details.push(
+      `La fecha del gasto (${input.expenseDate.slice(0, 10)}) es anterior al inicio de la posición (${input.activatedAt.slice(0, 10)}): este importe no entra en caja ni en adeudos de la posición, que cuenta solo desde esa fecha.`
+    );
+  }
   if (!input.simplified && input.category === "supplies" && (input.quantity ?? 0) >= 1) {
     const units = Math.round(input.quantity!);
     const unitCents = Math.floor(cents / units);

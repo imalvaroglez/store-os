@@ -13,10 +13,14 @@ const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 export type ExpenseReceiptUpload = { path: string; name: string };
 
-/** Reject a receipt the rules would reject anyway — with a Spanish reason. */
+/** Reject a receipt the rules would reject anyway — with a Spanish reason.
+ * qa-20261218-01 M3: extension CASE must match storage.rules exactly
+ * (`name.matches('.*\\.jpg'/.pdf)` is case-sensitive): lowering the name here
+ * let a .JPG/.PDF upload pass the client gate and die in the rules with a raw
+ * storage error. Same acceptance window, named reason BEFORE uploading. */
 export function validateExpenseReceiptFile(file: { type: string; size: number; name: string }): string | null {
-  const isPdf = file.type === "application/pdf" && file.name.toLowerCase().endsWith(".pdf");
-  const isImage = IMAGE_TYPES.has(file.type) && file.name.toLowerCase().endsWith(".jpg");
+  const isPdf = file.type === "application/pdf" && file.name.endsWith(".pdf");
+  const isImage = IMAGE_TYPES.has(file.type) && file.name.endsWith(".jpg");
   if (!isPdf && !isImage) return "El comprobante debe ser una foto JPG o un PDF.";
   if (isPdf && file.size >= EXPENSE_RECEIPT_PDF_MAX_BYTES) return "El PDF del comprobante supera los 10 MB.";
   if (isImage && file.size >= EXPENSE_RECEIPT_IMAGE_MAX_BYTES) return "La foto del comprobante supera los 5 MB.";

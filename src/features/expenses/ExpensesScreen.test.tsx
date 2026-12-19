@@ -636,4 +636,34 @@ describe("#655 — comprobante privado adjunto al origen", () => {
     expect(await screen.findByText("Gasto eliminado.")).toBeTruthy();
     expect(order).toEqual(["receipt", "expense"]);
   });
+
+  it("qa-20261218-01 M1: si el guardado falla tras subir, limpia el objeto recién subido (sin huérfano)", async () => {
+    mocks.state!.expenses = [expense({ id: "exp-rec6", description: "Gasolina" })];
+    receiptMocks.upload.mockResolvedValue({ path: "expenses/store_olivia/exp-rec6/1-recibo.pdf", name: "recibo.pdf" });
+    mocks.saveExpense.mockRejectedValue(new Error("nube no disponible"));
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    await openEdit(0);
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    fireEvent.change(input, {
+      target: { files: [new File([new Uint8Array([1])], "recibo.pdf", { type: "application/pdf" })] },
+    });
+    expect(await screen.findByText("nube no disponible")).toBeTruthy();
+    expect(receiptMocks.remove).toHaveBeenCalledWith("expenses/store_olivia/exp-rec6/1-recibo.pdf");
+  });
+
+  it("qa-20261218-01 M2: revoca el object URL del comprobante anterior al abrir otro", async () => {
+    mocks.state!.expenses = [expense({ id: "exp-rec7", receiptPath: "expenses/store_olivia/exp-rec7/0.pdf" })];
+    receiptMocks.open.mockResolvedValueOnce("blob:primero").mockResolvedValueOnce("blob:segundo");
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+    const revokeSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    await openEdit(0);
+    fireEvent.click(screen.getByRole("button", { name: "Ver comprobante" }));
+    await vi.waitFor(() => expect(openSpy).toHaveBeenCalledWith("blob:primero", "_blank"));
+    fireEvent.click(screen.getByRole("button", { name: "Ver comprobante" }));
+    await vi.waitFor(() => expect(openSpy).toHaveBeenCalledWith("blob:segundo", "_blank"));
+    expect(revokeSpy).toHaveBeenCalledWith("blob:primero");
+    openSpy.mockRestore();
+    revokeSpy.mockRestore();
+  });
 });
