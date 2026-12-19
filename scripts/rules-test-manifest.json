@@ -1,4 +1,5 @@
 {
+  "version": 1,
   "suites": [
     {
       "file": "functions/src/pointStock.capacity.emulator.test.mjs",
