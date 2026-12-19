@@ -395,6 +395,11 @@ describe("negativeOrIncompatibleAvailability", () => {
     const findings = negativeOrIncompatibleAvailability([product], [order]);
     expect(findings).toHaveLength(1);
     expect(findings[0].kind).toBe("committed_untraceable_dimension");
+    // Menor qa-20261218-01: production traces the release fail-closed to the
+    // DESIGN-level shelf (seeded at 0 when never used, #124/M2) while a new
+    // take is rejected. The evidence must acknowledge that destination instead
+    // of claiming no shelf exists at all.
+    expect(findings[0].observed).toContain("estante de diseño");
   });
 
   it("does not flag the documented sin-talla line on a color that sells by size (#461)", () => {
@@ -408,6 +413,18 @@ describe("negativeOrIncompatibleAvailability", () => {
   it("zero findings for untracked merchandise (#353: sin seguimiento never reads as zero)", () => {
     const product = baseProduct({}); // no quantityOnHand anywhere
     expect(negativeOrIncompatibleAvailability([product], [])).toEqual([]);
+  });
+
+  it("zero findings for the documented sin-seguimiento modality: untracked simple product holding an open order (#353/#785, qa-20261218-01)", () => {
+    // The reviewer's exact scenario: a simple product without tracking plus an
+    // open order of 1 piece. Production itself skips the stock write for
+    // untracked designs (applyRelativeDeltas "skipped" bucket), so a commitment
+    // with no shelf is the documented modality, not lost identity — the same
+    // omission criterion the #461 sin-talla lines already follow. A medium
+    // finding per pending line here is noise in the documented normal state.
+    const product = baseProduct({}); // no quantityOnHand anywhere
+    const order = baseOrder({ items: [line({ quantity: 1 })] });
+    expect(negativeOrIncompatibleAvailability([product], [order])).toEqual([]);
   });
 
   it("honors store isolation: commitments from another store do not cover the deficit", () => {

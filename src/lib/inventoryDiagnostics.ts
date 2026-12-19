@@ -199,15 +199,21 @@ export function deliveryBeyondItems(orders: Order[]): InventoryFinding[] {
  *   applies only to present, sellable merchandise (transit, damaged,
  *   quarantine, untracked and pending-restock stock are documented exceptions).
  * - committed_untraceable_dimension: a live commitment naming a dimension the
- *   ficha no longer (or never) had — reservation math is fail-closed there, so
- *   the hold cannot be applied or released against a shelf. Untraceable until
+ *   ficha no longer has (a deleted color/combination) or a legacy line the
+ *   current design cannot apply — reservation math is fail-closed there, so
+ *   the hold cannot land on a sellable shelf. For the legacy no-color line on
+ *   a color design, production's fail-closed trace is DEFINED and the evidence
+ *   acknowledges it: a release lands on the design-level shelf (seeded at 0
+ *   when never used, #124/M2) and a new take is rejected. Untraceable until
  *   identity is restored.
  *
  * "Comprometido" comes from the SAME production derivation the product card
  * uses (committedBreakdownForProduct — #463), so the diagnostic can never
- * disagree with the app. Sin-talla lines on a color that sells by size are the
- * documented #461 modality, not a defect. Untracked stock is skipped:
- * unknown is never zero (#353/#124 M5).
+ * disagree with the app. Documented modalities produce NO finding: sin-talla
+ * lines on a color that sells by size (#461) and sin-seguimiento merchandise
+ * (#353/#785 — production itself skips their stock writes, so a commitment
+ * with no shelf is the modality, not lost identity) are omitted alike;
+ * untracked stock is skipped: unknown is never zero (#353/#124 M5).
  */
 export function negativeOrIncompatibleAvailability(products: Product[], orders: Order[]): InventoryFinding[] {
   const findings: InventoryFinding[] = [];
@@ -306,8 +312,20 @@ function untraceableReason(
 ): string | null {
   const variant = variantId ? product.variants?.find((candidate) => candidate.id === variantId) : undefined;
   if (!variantId) {
-    if (isVariantProduct(product)) return "renglón sin color en un diseño por colores (legado: la reserva no puede aplicarse a ningún color)";
-    return "mercancía sin seguimiento: el diseño no registra existencias (#353)";
+    if (isVariantProduct(product)) {
+      // qa-20261218-01 (menor): production fail-closes this legacy state with a
+      // DEFINED trace — a release lands on the design-level shelf (seeded at 0
+      // when never used, #124/M2) and a new take is rejected outright. The
+      // evidence must acknowledge that destination instead of claiming no
+      // shelf exists at all.
+      return "renglón legado sin color sobre un diseño por colores: la producción traza la liberación al estante de diseño (products/" + product.id + ".quantityOnHand, sembrado en 0 si nunca se usó) y rechaza apartar piezas nuevas (fail-closed)";
+    }
+    // #353/#785 sin seguimiento: production itself skips the stock write for
+    // untracked designs (applyRelativeDeltas "skipped" bucket), so a
+    // commitment with no shelf is the documented modality, not lost identity —
+    // the same omission criterion as the #461 sin-talla lines below. Untracked
+    // stock is skipped: unknown is never zero (#124 M5).
+    return null;
   }
   if (!variant) return "el color ya no existe en la ficha";
   if (variantSizeId) {
