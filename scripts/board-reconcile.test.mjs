@@ -523,3 +523,82 @@ describe("concurrencia durante la reconciliación (#900d)", () => {
   });
 });
 
+// #900e: verificación efectiva del tablero tras cada sync — relectura de
+// diferencia contra las etiquetas canónicas; se reporta la deriva con un
+// informe legible por máquina en vez de declarar éxito sin evidencia.
+describe("verificación post-sync (#900e)", () => {
+  it("detecta la deriva sembrada: etiqueta done con tablero en Testing", () => {
+    const state = baseState();
+    state.labelsByIssue[632] = ["status:done", "fin:F3"]; // tablero sigue en Testing: deriva
+    const { adapter, rest } = fakeAdapters(state);
+    const report = verifyFromCanonical({
+      adapter, rest, cache: {},
+      listIssues: () => [
+        { number: 632, labels: state.labelsByIssue[632] },
+        { number: 806, labels: state.labelsByIssue[806] },
+      ],
+    });
+    expect(report.ok).toBe(false);
+    expect(report.checked).toBe(2);
+    expect(report.drifts).toEqual([
+      { issue: 632, canonical: "done", expected: "Done", actual: "Testing" },
+    ]);
+  });
+
+  it("confirma el tablero sincronizado (ok sin deriva) tras un sync exitoso", () => {
+    const state = baseState();
+    state.labelsByIssue[632] = ["status:testing"]; // coincide con la columna
+    const { adapter, rest } = fakeAdapters(state);
+    const report = verifyFromCanonical({
+      adapter, rest, cache: {},
+      listIssues: () => [
+        { number: 632, labels: state.labelsByIssue[632] },
+        { number: 806, labels: state.labelsByIssue[806] },
+      ],
+    });
+    expect(report).toMatchObject({ ok: true, checked: 2, drifts: [], exhausted: false });
+  });
+
+  it("reporta como deriva una historia canónica ausente del tablero", () => {
+    const state = baseState();
+    const { adapter, rest } = fakeAdapters(state);
+    const report = verifyFromCanonical({
+      adapter, rest, cache: {},
+      listIssues: () => [{ number: 999, labels: ["status:testing"] }],
+    });
+    expect(report.ok).toBe(false);
+    expect(report.drifts).toEqual([
+      { issue: 999, canonical: "testing", expected: "Testing", actual: "sin ítem" },
+    ]);
+  });
+
+  it("excluye del alcance lo sin estado canónico y lo cancelado (sin columna)", () => {
+    const state = baseState();
+    state.labelsByIssue[632] = ["fin:F3"]; // sin estado: dominio de la auditoría
+    state.labelsByIssue[806] = ["status:cancelado"]; // sin columna
+    const { adapter, rest } = fakeAdapters(state);
+    const report = verifyFromCanonical({
+      adapter, rest, cache: {},
+      listIssues: () => [
+        { number: 632, labels: state.labelsByIssue[632] },
+        { number: 806, labels: state.labelsByIssue[806] },
+      ],
+    });
+    expect(report).toMatchObject({ ok: true, checked: 0, drifts: [] });
+  });
+
+  it("corta ordenadamente ante rate limit y no afirma éxito sin evidencia", () => {
+    const state = baseState();
+    const { adapter, rest, probe } = fakeAdapters(state);
+    probe.setBudget(0);
+    const report = verifyFromCanonical({
+      adapter, rest, cache: {},
+      listIssues: () => [{ number: 632, labels: ["status:testing"] }],
+    });
+    expect(report.exhausted).toBe(true);
+    expect(report.checked).toBe(0);
+    expect(report.drifts).toEqual([]);
+    expect(report.ok).toBe(false); // sin verificación completa no hay "ok"
+  });
+});
+

@@ -422,6 +422,54 @@ function processSyncIssue({ adapter, rest, resolved, issue, results }) {
 }
 
 /**
+ * Verificación efectiva post-sync (#900e): relee el estado del tablero contra
+ * las etiquetas canónicas vigentes y produce un informe legible por máquina.
+ * Sin verificación completa no hay éxito: ante un rate limit `ok` es false
+ * (fail-closed, nunca se afirma sincronización sin evidencia).
+ * `listIssues()` se evalúa de nuevo: la etiqueta canónica pudo cambiar
+ * legítimamente durante la propia pasada de sincronización.
+ */
+export function verifyFromCanonical({ adapter, rest, cache, listIssues, max = 100 }) {
+  const report = { ok: true, checked: 0, drifts: [], exhausted: false };
+  let resolved;
+  try {
+    resolved = resolveField(adapter, cache);
+  } catch (error) {
+    if (error instanceof RateLimitExhausted) {
+      report.exhausted = true;
+      report.ok = false;
+      return report;
+    }
+    throw error;
+  }
+  for (const issue of listIssues()) {
+    if (report.checked >= max) break;
+    let item;
+    try {
+      const canonical = tryStatusFromLabels(issue.labels ?? rest.getIssueLabels(issue.number));
+      if (canonical === null) continue; // sin estado: dominio de la auditoría, no del tablero
+      const expected = STATUS_LABELS[canonical].column;
+      if (!expected) continue; // cancelado: sin columna canónica
+      item = findItem(adapter, resolved, issue.number);
+      report.checked += 1;
+      const actual = item?.id ? item.column ?? "sin columna" : "sin ítem";
+      if (actual !== expected) {
+        report.ok = false;
+        report.drifts.push({ issue: issue.number, canonical, expected, actual });
+      }
+    } catch (error) {
+      if (error instanceof RateLimitExhausted) {
+        report.exhausted = true;
+        report.ok = false;
+        return report;
+      }
+      throw error;
+    }
+  }
+  return report;
+}
+
+/**
  * Listado para sync (#900a): issues ABIERTAS (paginación completa, como antes)
  * más CERRADAS con alguna etiqueta de estado con columna — consulta acotada
  * por etiqueta, nunca un volcado completo de cerradas. El caso #784: cerrada
@@ -531,12 +579,13 @@ try {
     // Recuperación stateless: no depende de la cola local. Cobertura de
     // abiertas y cerradas (#900a) con incorporación de ausentes (#900b).
     const cache = loadCache();
+    const max = Number(opts.max || 100);
     const results = syncFromCanonical({
       adapter: realAdapter,
       rest: restGh,
       cache,
       listIssues: listIssuesWithStatus,
-      max: Number(opts.max || 100),
+      max,
     });
     saveCache(cache);
     for (const m of results.moved) console.log(`movida #${m.issue} → ${m.column}`);
@@ -546,7 +595,38 @@ try {
       console.error(`error en #${e.issue}: ${e.message} (la siguiente corrida de sync la reintenta)`);
     }
     console.log(`ya sincronizadas: ${results.checked}`);
-    if (results.exhausted) console.error("rate limit de GraphQL alcanzado; la siguiente ejecución de sync reconvoca el pendiente (stateless)");
+    if (results.exhausted) {
+      console.error("rate limit de GraphQL alcanzado; la siguiente ejecución de sync reconvoca el pendiente (stateless)");
+    }
+    // #900e: verificación efectiva con relectura contra las etiquetas
+    // canónicas VIGENTES (re-lista: pudieron cambiar durante la pasada).
+    const verification = verifyFromCanonical({
+      adapter: realAdapter,
+      rest: restGh,
+      cache,
+      listIssues: listIssuesWithStatus,
+      max,
+    });
+    const report = {
+      moved: results.moved,
+      added: results.added,
+      skipped: results.skipped,
+      errors: results.errors,
+      exhausted: results.exhausted || verification.exhausted,
+      verification: {
+        ok: verification.ok,
+        checked: verification.checked,
+        drifts: verification.drifts,
+      },
+    };
+    console.log(`report ${JSON.stringify(report)}`);
+    for (const d of verification.drifts) {
+      console.error(`deriva #${d.issue}: etiqueta ${d.canonical} → columna esperada «${d.expected}», tablero «${d.actual}»`);
+    }
+    if (verification.exhausted) {
+      console.error("rate limit durante la verificación; la siguiente corrida re-verifica (sin éxito afirmado)");
+    }
+    if (!verification.ok) process.exitCode = 2; // fail-closed: la deriva residual no pasa como éxito
   } else if (command === "divergences") {
     // Comparación puntual: sólo las issues en cola, nunca un volcado completo.
     const cache = loadCache();
