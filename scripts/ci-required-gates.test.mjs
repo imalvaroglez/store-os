@@ -72,6 +72,51 @@ test("only a verified daily release CI reuse may replace skipped suites", () => 
   assert.equal(evaluateCiRequiredGates({ ...release, releaseCiVerify: "failure" }).status, "failure");
 });
 
+test("#885 only a verified Sev-1 tree reuse may replace skipped suites", () => {
+  const treeReuse = {
+    ...base,
+    event: "workflow_dispatch",
+    releaseProduction: "true",
+    sev1ReuseTree: "a".repeat(40),
+    buildTest: "skipped",
+    rulesAndE2e: "skipped",
+    releaseCiVerify: "success",
+  };
+  assert.equal(evaluateCiRequiredGates(treeReuse).status, "success");
+  assert.equal(evaluateCiRequiredGates({ ...treeReuse, releaseCiVerify: "skipped" }).status, "failure");
+  assert.equal(evaluateCiRequiredGates({ ...treeReuse, releaseCiVerify: "failure" }).status, "failure");
+  assert.equal(evaluateCiRequiredGates({ ...treeReuse, buildTest: "success" }).status, "failure");
+  assert.match(evaluateCiRequiredGates(treeReuse).summary, new RegExp(treeReuse.sev1ReuseTree));
+});
+
+test("#885 an empty sev1_reuse_tree is not a reuse path: suites must actually run", () => {
+  const emptyTree = {
+    ...base,
+    event: "workflow_dispatch",
+    releaseProduction: "true",
+    sev1ReuseTree: "",
+    buildTest: "skipped",
+    rulesAndE2e: "skipped",
+    releaseCiVerify: "success",
+  };
+  assert.equal(evaluateCiRequiredGates(emptyTree).status, "failure");
+  const withSuites = { ...emptyTree, buildTest: "success", rulesAndE2e: "success" };
+  assert.equal(evaluateCiRequiredGates(withSuites).status, "success");
+});
+
+test("#885 tree reuse without a production release dispatch keeps the full suites required", () => {
+  const noProduction = {
+    ...base,
+    event: "workflow_dispatch",
+    releaseProduction: "false",
+    sev1ReuseTree: "a".repeat(40),
+    buildTest: "skipped",
+    rulesAndE2e: "skipped",
+    releaseCiVerify: "skipped",
+  };
+  assert.equal(evaluateCiRequiredGates(noProduction).status, "failure");
+});
+
 test("summary carries the candidate SHA, run id, event, and both required results", () => {
   const result = evaluateCiRequiredGates(base);
   assert.match(result.summary, new RegExp(base.sha));
@@ -91,6 +136,13 @@ test("CI runs the fail-closed status on merge-group candidates and makes it a de
   assert.match(workflow, /CI_RELEASE_CI_VERIFY: \$\{\{ needs\.release-ci-verify\.result \}\}/);
   assert.match(workflow, /CI_RELEASE_REUSE: \$\{\{ inputs\.release_reuse_ci \}\}/);
   assert.match(workflow, /needs\.ci-required\.result == 'success'/);
+});
+
+test("#885 ci.yml declares sev1_reuse_tree and hands the accredited SHA to the verifier", async () => {
+  const workflow = await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  assert.match(workflow, /      sev1_reuse_tree:\n        description: /);
+  assert.match(workflow, /CI_SEV1_REUSE_TREE: \$\{\{ inputs\.sev1_reuse_tree \}\}/);
+  assert.match(workflow, /--tree-of "\$SEV1_REUSE_TREE"/);
 });
 
 test("rules runner validates the manifest before executing and has no silent missing-file skip", async () => {
