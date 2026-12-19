@@ -1,0 +1,36 @@
+{
+  "id": "903-v1",
+  "risk": "F3",
+  "decision": "https://github.com/imalvaroglez/store-os/issues/880#issuecomment-7822815940",
+  "scope": "Fer consulta el mes sin iniciar conciliación. No tocar autorización, persistencia ni fórmulas.",
+  "widths": [
+    320,
+    390,
+    1280
+  ],
+  "themes": [
+    "Paper",
+    "Lujo"
+  ],
+  "states": {
+    "partial": "Conservar composición de flujo con pendientes explícitos, razón y vía al origen. Una banda de canales sola falla. Confirmar variante en preview. No asignar ancho monetario a desconocidos.",
+    "current": "Primer acceso con información completa y Sankey proporcional en centavos sin exigir cierre.",
+    "complete": "Periodo completo antes de sellar, desgloses trazables, coherencia de canales.",
+    "sealed": "Importes históricos sin enlaces operativos vivos.",
+    "loss": "Pérdida con signo y sin flujo ficticio.",
+    "empty": "Sin actividad distinguible de error y desconocido.",
+    "error": "Lectura fallida explícita, sin falso cero ni autorización."
+  },
+  "partialCents": {
+    "channels": [
+      1100000,
+      400000
+    ],
+    "sales": 1500000,
+    "costKnownPart": 600000,
+    "expensesKnownPart": 125000,
+    "finalMargin": null,
+    "finalResult": null
+  },
+  "interaction": "Escritorio horizontal, móvil vertical cuando hay flujo. Verificar teclado, tacto, desglose y retorno al mismo mes sin desbordamiento."
+}

@@ -1,0 +1,137 @@
+{
+  "base": "18ce93ee9f6b2ae30e8c0c1e4e86fdfa7b514690",
+  "issues": {
+    "en-progreso": [
+      885,
+      883,
+      880,
+      877,
+      845,
+      595,
+      525,
+      356,
+      317
+    ],
+    "testing": [],
+    "por-liberar": [
+      900,
+      887,
+      886,
+      683,
+      655,
+      647
+    ],
+    "bloqueado": [
+      522
+    ],
+    "pendientes": [
+      746,
+      745,
+      744,
+      743,
+      180
+    ]
+  },
+  "openPRs": [
+    {
+      "pr": 904,
+      "draft": true,
+      "next": "preview-903"
+    },
+    {
+      "pr": 902,
+      "draft": false,
+      "next": "verify-contract-and-current-sha-before-integration"
+    },
+    {
+      "pr": 899,
+      "draft": false,
+      "next": "verify-contract-and-current-sha-before-integration"
+    },
+    {
+      "pr": 898,
+      "draft": true,
+      "next": "preserve-holds-review-contract"
+    },
+    {
+      "pr": 897,
+      "draft": false,
+      "next": "verify-contract-and-current-sha-before-integration"
+    },
+    {
+      "pr": 896,
+      "draft": false,
+      "next": "verify-contract-and-current-sha-before-integration"
+    },
+    {
+      "pr": 895,
+      "draft": false,
+      "next": "verify-contract-and-current-sha-before-integration"
+    },
+    {
+      "pr": 894,
+      "draft": false,
+      "next": "verify-contract-and-current-sha-before-integration"
+    },
+    {
+      "pr": 888,
+      "draft": true,
+      "next": "preserve-holds-review-contract"
+    },
+    {
+      "pr": 858,
+      "draft": true,
+      "next": "preserve-holds-review-contract"
+    },
+    {
+      "pr": 846,
+      "draft": true,
+      "next": "preserve-holds-review-contract"
+    },
+    {
+      "pr": 827,
+      "draft": true,
+      "next": "preserve-holds-review-contract"
+    },
+    {
+      "pr": 814,
+      "draft": true,
+      "next": "preserve-holds-review-contract"
+    },
+    {
+      "pr": 804,
+      "draft": false,
+      "next": "verify-contract-and-current-sha-before-integration"
+    },
+    {
+      "pr": 799,
+      "draft": true,
+      "next": "preserve-holds-review-contract"
+    },
+    {
+      "pr": 789,
+      "draft": true,
+      "next": "preserve-holds-review-contract"
+    },
+    {
+      "pr": 740,
+      "draft": true,
+      "next": "preserve-holds-review-contract"
+    },
+    {
+      "pr": 686,
+      "draft": true,
+      "next": "preserve-holds-review-contract"
+    },
+    {
+      "pr": 669,
+      "draft": true,
+      "next": "preserve-holds-review-contract"
+    },
+    {
+      "pr": 403,
+      "draft": false,
+      "next": "verify-contract-and-current-sha-before-integration"
+    }
+  ]
+}

@@ -1,5 +1,7 @@
 # Modelo de estados operativos por etiquetas (canónico)
 
+> **Vigencia 19-dic-2026.** [Entrega por resultado](delivery/README.md) sustituye la asignación por colas, los traspasos de responsabilidad y el draft obligatorio también para trabajo abierto. Los nombres de etapas que siguen describen funciones y compatibilidad técnica. Conservar controles independientes, pruebas y permisos. El contrato vigente enlazado desde la issue prevalece sobre interpretaciones del PR.
+
 **Decisión del PO, 2026-12-12.** Las etiquetas de estado de las issues son la
 fuente canónica del estado operativo del SDLC. GitHub Projects es una
 representación derivada y sincronizada, nunca una dependencia indispensable.
@@ -12,7 +14,7 @@ gobernanza del SDLC para eliminar esa dependencia operativa.
 
 ## Contrato operativo
 
-- La issue contiene el contrato funcional.
+- La issue identifica el contrato vigente funcional.
 - Su etiqueta `status:*` determina el estado operativo canónico.
 - Los PR, SHA, CI, reviews y comentarios acreditan las condiciones de transición.
 - GitHub Projects refleja el estado canónico.
