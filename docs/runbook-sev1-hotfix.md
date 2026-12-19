@@ -73,6 +73,70 @@ Ejemplo: #391, versión 1.15.3. Se reprodujo el rechazo al sustituir colores de 
 - Sin `sev1_reuse_ci`, el despacho corre TODO como siempre — la vía normal no
   cambia en nada.
 
+### Registro durable por incidente y rescate de ejecuciones huérfanas (#885)
+
+Todo Sev-1 declarado abre **un registro versionado** en
+`docs/incidents/sev1-<fecha>-<issue>.json` ([contrato y esquema](incidents/README.md)).
+Es el registro durable del incidente: vincula la autorización PO verificable,
+el alcance, el **responsable activo del incidente** (que no termina al entregar
+un PR), el candidato (SHA y árbol completos), los sellos de evidencia
+(dictámenes, corridas CI y guards, identidad de árbol, publicación, reparación
+de datos), la versión, los componentes y los tiempos por fase (declaración →
+contención → aprobación → despacho → producción → resultado comercial).
+Separa contención, reparación de código y reparación de datos; el **resultado
+comercial** se mantiene abierto hasta verificarse — una publicación no cierra
+un incidente de datos. Correcciones append-only vía `revisions`; lo
+desconocido se registra `null`, nunca se fabrica.
+
+```bash
+# Validar (fail-closed; un registro inválido bloquea el despacho event-driven)
+node scripts/incident-registry.mjs validate --dir docs/incidents
+
+# Plan de rescate idempotente: detecta ejecuciones huérfanas y estados
+# abandonados; NUNCA ejecuta nada remoto — actúa el dueño del incidente
+node scripts/incident-registry.mjs rescue-plan --dir docs/incidents
+```
+
+El plan señala, con acciones concretas y si requieren autorización PO: sin
+dueño activo, aprobación acreditada sin despacho, despacho huérfano sin
+producción verificada, publicación sin resultado comercial verificado,
+reparación de datos pendiente, excepciones acreditadas abiertas, instantes
+faltantes con evidencia, incidente estancado y archivos inválidos. El dueño
+del incidente lo ejecuta al inicio de su turno y ante cada handoff.
+
+### Despacho event-driven acreditado (opt-in, #885)
+
+`.github/workflows/sev1-dispatch.yml` extiende la vía urgente sin tocar
+`ci.yml` ni la ventana: cuando la corrida CI de **push sobre `main`** termina
+verde en la punta de `main` (la evidencia exigida por la decisión PO —
+alternativa (a) ratificada) y el registro acredita **un** incidente activo
+con autorización y aprobación registradas cuyo candidato es ese SHA, el
+despacho sale de inmediato por el **mismo contrato probado** de la ventana
+(`scripts/release-window-dispatch.mjs`): release guard, destino Production,
+orden de componentes, paridad y verificación corren siempre; el reuso de
+suites sólo se marca si `scripts/check-sev1-ci-reuse.cjs` aprueba el SHA
+exacto (denegado, se despacha con suites completas).
+
+- **Opt-in doble:** el camino automático requiere la variable de repositorio
+  `SEV1_EVENT_DISPATCH_ENABLED=true` (Release/PO la activa tras el ensayo
+  sintético acreditado de Testing) y el incidente acreditado en el registro.
+  Sin cualquiera de las dos, cada corrida es un no-op documentado.
+- **Lock exclusivo compartido** con la ventana ordinaria (grupo
+  `release-window`): el tren en curso jamás se cancela — el harness cede con
+  motivo y el plan de rescate cubre la espera; acreditado el Sev-1, la
+  ventana queda en cola. Doble despacho imposible: bloquea cualquier corrida
+  `workflow_dispatch` de producción en curso y la historia reciente del SHA.
+- **Contenido no confiado:** sólo se hace checkout de `main` local; el
+  payload nunca se ejecuta; la credencial vive en el registro revisado por
+  PR, no en comentarios.
+- **Ensayo (drill):** `gh workflow run sev1-dispatch.yml -f dry_run=true`
+  documenta el plan sin ejecutar nada; con `-f dry_run=false` despacha sólo
+  ante incidente acreditado. En esta base el reuso es exact-SHA; el reuso por
+  identidad de árbol del incremento 1 (#890) aplica a la vía manual al
+  integrarse.
+- **Régimen de exclusión:** sin registro válido o con el incidente ya
+  despachado, la decisión es no-op con motivo — jamás un doble despacho.
+
 ## 4. Verificar y cerrar
 
 - Versión servida (`<meta name="store-os-version">` en la URL de producción),
@@ -80,6 +144,13 @@ Ejemplo: #391, versión 1.15.3. Se reprodujo el rechazo al sustituir colores de 
 - Señal verificable de que el error cesó (la métrica del incidente).
 - Registrar en la issue: tiempos (declaración→contención, aprobación→disponibilidad),
   SHA liberado, versión y evidencia de verificación.
+- Mantener el [registro del incidente](incidents/README.md) al día: el dueño
+  del incidente registra el resultado comercial — código publicado
+  (verificado con evidencia), datos históricos corregidos o excepciones
+  identificadas, verificación y prevención (regresión) — con una nueva
+  `revision` por corrección. `status: closed` exige publicación verificada,
+  resultado de datos resuelto y regresión de prevención; una publicación no
+  cierra un incidente de datos (#883 como referencia de aceptación).
 
 ## 5. Casos de prueba a partir de respaldos
 
@@ -114,5 +185,7 @@ Ensayar en dev con incidentes sintéticos, sin tocar producción:
 
 - Workflow vigente: `.github/workflows/ci.yml`
 - Guard: `scripts/check-sev1-ci-reuse.cjs`
+- Registro durable por incidente: `docs/incidents/README.md`, CLI `scripts/incident-registry.mjs`
+- Despacho event-driven opt-in: `.github/workflows/sev1-dispatch.yml`, decisión `scripts/sev1-dispatch-decision.mjs`
 - Vercel instant rollback: https://vercel.com/docs/instant-rollback
 - Uso seguro de Actions: https://docs.github.com/en/actions/reference/security/secure-use

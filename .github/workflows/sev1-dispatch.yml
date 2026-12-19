@@ -1,0 +1,191 @@
+name: sev1-dispatch
+
+# #885 incremento 2 — despacho event-driven de la vía urgente Sev-1.
+#
+# Señal: la corrida CI de push sobre main termina verde (alternativa (a)
+# ratificada por el PO: la evidencia exigida sigue siendo push-of-main).
+# Si el registro durable docs/incidents/ contiene UN incidente activo con
+# compuertas acreditadas (autorización PO + aprobación registrada) cuyo
+# candidato es exactamente esa punta de main, este workflow despacha el
+# release de producción de inmediato — sin esperar cron, tren ordinario,
+# tag diario ni una sesión de agente.
+#
+# OPT-IN por dos compuertas explícitas:
+#   1. El camino AUTOMÁTICO (workflow_run) sólo actúa con la variable de
+#      repositorio SEV1_EVENT_DISPATCH_ENABLED=true. Mientras no exista,
+#      cada corrida es un no-op documentado (criterio del increment 2:
+#      activar el disparo automático es decisión de Release/PO tras el
+#      ensayo sintético acreditado de Testing).
+#   2. La credencial del despacho vive en el REGISTRO (docs/incidents/):
+#      sin incidente acreditado que coincida con la señal, no hay despacho.
+#      El registro se modifica sólo por PR revisado; el contenido de
+#      comentarios o PRs nunca se confía.
+#
+# LOCK EXCLUSIVO DE PRODUCCIÓN: este workflow comparte el grupo
+# `release-window` con la ventana ordinaria (#317) — las dos rutas se
+# serializan en GitHub; jamás se cancela la corrida previa. Ceder al tren
+# ordinario en curso es explícito: la decisión produce un no-op con motivo
+# y el plan de rescate cubre la espera. A la inversa, mientras este
+# workflow vigila su despacho acreditado, la ventana ordinaria queda en
+# cola (el tren cede paso al Sev-1 acreditado, criterio 2 de #885).
+#
+# GUARDS INTACTOS: el despacho es el MISMO contrato probado de la ventana
+# (scripts/release-window-dispatch.mjs): ci.yml sobre la rama main con
+# release_production=true — release guard, destino Firebase con secrets del
+# environment Production, orden functions→rules→frontend, paridad y
+# verificación corren SIEMPRE. El reuso de suites sólo se marca cuando
+# scripts/check-sev1-ci-reuse.cjs aprueba el SHA exacto; denegado, se
+# despacha con suites completas (nada se salta).
+#
+# CONTENIDO NO CONFIADO: sólo se hace checkout de `main` local; el payload
+# workflow_run nunca se ejecuta ni se clona; la decisión re-verifica
+# procedencia, frescura (SHA señal == punta local) y unicidad del incidente.
+#
+# IDEMPOTENTE: si el registro ya registra el despacho, o ya existe una
+# corrida workflow_dispatch de ci.yml para el SHA, la decisión es no-op —
+# jamás un doble despacho. Ante corrida huérfana, el plan de rescate vive
+# en `node scripts/incident-registry.mjs rescue-plan --dir docs/incidents`.
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      incident_id:
+        description: "Id del incidente acreditado en docs/incidents (opcional si hay uno único acreditado)"
+        required: false
+        type: string
+      dry_run:
+        description: "Evaluar y documentar el plan SIN despachar (por defecto true)"
+        required: false
+        default: true
+        type: boolean
+
+# Una sola ruta de producción a la vez, compartida con la ventana ordinaria.
+concurrency:
+  group: release-window
+  cancel-in-progress: false
+
+# actions: write — el paso de despacho usa el contrato existente (API
+# workflow_dispatch y observación de la corrida); contents: read — jamás
+# escribe Git: el registro evoluciona por PR revisado.
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  sev1:
+    # El camino automático exige la variable opt-in; el manual (drill o
+    # despacho humano acreditado) siempre puede evaluar. El payload de
+    # workflow_run sólo se acepta de este repositorio, de main, y de una
+    # corrida CI exitosa.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        vars.SEV1_EVENT_DISPATCH_ENABLED == 'true' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.conclusion == 'success'
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Decidir sobre compuertas acreditadas (fail-closed, jamás ejecuta remoto)
+        id: decision
+        env:
+          SEV1D_EVENT_NAME: ${{ github.event_name }}
+          SEV1D_WORKFLOW_EVENT: ${{ github.event.workflow_run.event }}
+          SEV1D_WORKFLOW_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SEV1D_WORKFLOW_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          SEV1D_WORKFLOW_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          SEV1D_WORKFLOW_SHA: ${{ github.event.workflow_run.head_sha }}
+          SEV1D_REPOSITORY: ${{ github.repository }}
+          SEV1D_DRY_RUN: ${{ inputs.dry_run }}
+          SEV1D_INCIDENT_INPUT: ${{ inputs.incident_id }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # La punta de main LOCAL es la única fuente de verdad de frescura;
+          # el SHA del payload sólo se acepta si coincide con ella.
+          SEV1D_MAIN_SHA="$(git rev-parse origin/main)"
+          export SEV1D_MAIN_SHA
+          # Lock exclusivo: ninguna ruta workflow_dispatch de producción en
+          # curso (ventana despachando, vía urgente manual o este harness).
+          CI_IN_FLIGHT=0
+          for STATUS in in_progress queued; do
+            N="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow=ci.yml --branch main --event workflow_dispatch --status "$STATUS" --json databaseId --jq length)"
+            CI_IN_FLIGHT=$((CI_IN_FLIGHT + N))
+          done
+          WINDOW_IN_PROGRESS="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow=release-window.yml --status in_progress --json databaseId --jq length)"
+          export SEV1D_CI_IN_FLIGHT="$CI_IN_FLIGHT" SEV1D_WINDOW_IN_PROGRESS="$WINDOW_IN_PROGRESS"
+          # Historia reciente de despachos de producción por SHA: hace el
+          # despacho idempotente aunque el registro aún no registre el write-back.
+          HISTORY="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow=ci.yml --branch main --event workflow_dispatch --limit 30 --json headSha --jq '[.[].headSha]')"
+          export SEV1D_CI_DISPATCH_HISTORY="$HISTORY"
+          set +e
+          node scripts/sev1-dispatch-decision.mjs --evaluate > /tmp/sev1-decision.json
+          DECISION_EXIT=$?
+          set -euo pipefail
+          DECISION_EXIT="$DECISION_EXIT" node -e '
+            const fs = require("fs");
+            const decision = JSON.parse(fs.readFileSync("/tmp/sev1-decision.json", "utf8"));
+            const outputs = [
+              `dispatch=${decision.dispatch}`,
+              `dry_run=${decision.dryRun}`,
+              `reason=${decision.reason}`,
+              `incident=${decision.incidentId ?? ""}`,
+              `sha=${decision.candidateSha ?? ""}`,
+              "",
+            ].join("\n");
+            if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, outputs);
+            const summary = [
+              `### sev1-dispatch — \`${decision.reason}\``,
+              decision.detail ? `- ${decision.detail}` : null,
+              decision.incidentId ? `- Incidente: \`${decision.incidentId}\`; candidato: \`${decision.candidateSha ?? "?"}\`` : null,
+              "",
+            ].filter((line) => line !== null).join("\n");
+            if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
+            process.exit(Number(process.env.DECISION_EXIT));
+          '
+
+      - name: Verificar reuso de suites del SHA acreditado (guard vigente, falla cerrado)
+        id: reuse
+        if: steps.decision.outputs.dispatch == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SEV1_SHA: ${{ steps.decision.outputs.sha }}
+        run: |
+          # Mismo verificador que exige la vía manual. Aprobado → suites
+          # saltadas bajo la re-verificación de release-ci-verify dentro de
+          # ci.yml; denegado → se despacha con suites COMPLETAS (nunca se
+          # relaja un gate, sólo se evita la espera redundante).
+          if node scripts/check-sev1-ci-reuse.cjs --repo "$GITHUB_REPOSITORY" --sha "$SEV1_SHA"; then
+            echo "reuse_ci=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "reuse_ci=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Despachar vía urgente acreditada (contrato probado de la ventana)
+        if: steps.decision.outputs.dispatch == 'true' && steps.decision.outputs.dry_run == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FROZEN_SHA: ${{ steps.decision.outputs.sha }}
+          RELEASE_REUSE_CI: ${{ steps.reuse.outputs.reuse_ci }}
+        run: node scripts/release-window-dispatch.mjs
+
+      - name: Ensayo (dry-run) — plan documentado sin ejecución
+        if: steps.decision.outputs.dispatch == 'true' && steps.decision.outputs.dry_run == 'true'
+        run: |
+          set -euo pipefail
+          echo "DRY-RUN acreditado: se despacharía el candidato \`${{ steps.decision.outputs.sha }}\` del incidente \`${{ steps.decision.outputs.incident }}\`. NADA se despachó." >> "$GITHUB_STEP_SUMMARY"

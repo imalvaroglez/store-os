@@ -1,0 +1,134 @@
+{
+  "schemaVersion": 1,
+  "id": "sev1-2026-12-16-883",
+  "issueNumber": 883,
+  "title": "Sev-1 reservas de pedidos cancelados sin liberarse — hotfix 1.38.1 (#884) y regularización histórica",
+  "classification": "F3",
+  "status": "published",
+  "authorization": {
+    "declarationRef": "https://github.com/imalvaroglez/store-os/issues/883#issuecomment-7792516766",
+    "declarationAt": "2026-12-17T02:10:43Z",
+    "releaseRef": "https://github.com/imalvaroglez/store-os/issues/883#issuecomment-7792207824",
+    "releaseAt": "2026-12-17T01:54:50Z"
+  },
+  "owner": {
+    "active": null,
+    "assignedAt": null,
+    "history": []
+  },
+  "scope": {
+    "components": ["functions", "frontend", "data"],
+    "description": "Contención y hotfix 1.38.1 para liberación de reservas de pedidos cancelados elegibles; despliegue directo (Functions primero; frontend completado tras recuperar configuración WEB pública) y regularización histórica de existencias con autorización PO separada. La reparación de datos es un alcance distinto del despliegue de código."
+  },
+  "candidate": {
+    "sha": "80cd1257ef7f0d75b1779749b72c1a8759d7719d",
+    "tree": "bd2135822e001ad1c97c656ea347803744b430de",
+    "version": "1.38.1",
+    "pr": 884
+  },
+  "seals": [
+    {
+      "kind": "po-release-authorization",
+      "ref": "https://github.com/imalvaroglez/store-os/issues/883#issuecomment-7792207824",
+      "sha": null,
+      "recordedAt": "2026-12-17T01:54:50Z"
+    },
+    {
+      "kind": "po-declaration",
+      "ref": "https://github.com/imalvaroglez/store-os/issues/883#issuecomment-7792516766",
+      "sha": null,
+      "recordedAt": "2026-12-17T02:10:43Z"
+    },
+    {
+      "kind": "code-verdict",
+      "ref": "https://github.com/imalvaroglez/store-os/issues/883#issuecomment-7795968857",
+      "sha": "80cd1257ef7f0d75b1779749b72c1a8759d7719d",
+      "recordedAt": "2026-12-17T05:15:21Z"
+    },
+    {
+      "kind": "ci-run",
+      "ref": "https://github.com/imalvaroglez/store-os/actions/runs/49977258805",
+      "sha": "80cd1257ef7f0d75b1779749b72c1a8759d7719d",
+      "recordedAt": "2026-12-17T05:15:21Z"
+    },
+    {
+      "kind": "guards-run",
+      "ref": "https://github.com/imalvaroglez/store-os/actions/runs/49977258995",
+      "sha": "80cd1257ef7f0d75b1779749b72c1a8759d7719d",
+      "recordedAt": "2026-12-17T05:15:21Z"
+    },
+    {
+      "kind": "tree-identity",
+      "ref": "https://github.com/imalvaroglez/store-os/issues/885#issuecomment-7818201249",
+      "sha": "8c31302e911953e0ab7757b4bfb9376d672668f5",
+      "recordedAt": "2026-12-17T19:32:52Z"
+    },
+    {
+      "kind": "publication",
+      "ref": "https://github.com/imalvaroglez/store-os/issues/885#issuecomment-7816639777",
+      "sha": "8c31302e911953e0ab7757b4bfb9376d672668f5",
+      "recordedAt": "2026-12-17T18:34:27Z"
+    },
+    {
+      "kind": "data-repair",
+      "ref": "https://github.com/imalvaroglez/store-os/issues/883#issuecomment-7816488127",
+      "sha": null,
+      "recordedAt": "2026-12-17T18:28:59Z"
+    }
+  ],
+  "phases": {
+    "declaration": {
+      "at": "2026-12-17T02:10:43Z",
+      "ref": "https://github.com/imalvaroglez/store-os/issues/883#issuecomment-7792516766"
+    },
+    "containment": { "at": null, "ref": null },
+    "approval": {
+      "at": "2026-12-17T05:15:21Z",
+      "ref": "https://github.com/imalvaroglez/store-os/issues/883#issuecomment-7795968857"
+    },
+    "dispatch": {
+      "at": null,
+      "ref": "https://github.com/imalvaroglez/store-os/issues/885#issuecomment-7816639777"
+    },
+    "production": {
+      "at": null,
+      "ref": "https://github.com/imalvaroglez/store-os/issues/885#issuecomment-7816639777"
+    },
+    "commercialOutcome": {
+      "at": "2026-12-17T18:28:59Z",
+      "ref": "https://github.com/imalvaroglez/store-os/issues/883#issuecomment-7816488127"
+    }
+  },
+  "orphanRescue": {
+    "state": "open",
+    "lastPlanKey": null,
+    "notes": [
+      "La publicación se retrasó más de 12 h tras la aprobación por falta de despacho efectivo (regresión documentada en #885): la vía vigente exigía el CI redundante del push de main.",
+      "El despliegue 1.38.1 dejó una ventana parcial (Functions sin frontend) hasta recuperar la configuración WEB pública; sin registro de corridas huérfanas de workflow por no existir este registro en ese momento."
+    ]
+  },
+  "commercialOutcome": {
+    "codePublished": "verified",
+    "dataRepair": "exceptions",
+    "exceptions": [
+      {
+        "summary": "3 de 70 piezas en excepción acreditada (67 devueltas y verificadas por el mecanismo canónico, con testigo trazable e idempotente)",
+        "ref": "https://github.com/imalvaroglez/store-os/issues/883#issuecomment-7816488127"
+      }
+    ],
+    "verificationRef": "https://github.com/imalvaroglez/store-os/issues/885#issuecomment-7816639777",
+    "prevention": {
+      "regressionRef": null,
+      "ref": "https://github.com/imalvaroglez/store-os/issues/885"
+    }
+  },
+  "revisions": [
+    {
+      "revision": 1,
+      "at": "2026-12-19T06:29:34Z",
+      "author": "Development (ZCode) — #885 incremento 2",
+      "change": "Registro inicial del incidente a partir de #883 y #885: vincula autorizaciones, sellos, fases y resultado comercial. Los instantes no evidenciados quedan null (despacho, producción); la prevención queda sin regresión registrada, por lo que el incidente no puede cerrarse.",
+      "ref": "https://github.com/imalvaroglez/store-os/issues/885"
+    }
+  ]
+}
