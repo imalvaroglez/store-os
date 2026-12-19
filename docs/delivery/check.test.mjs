@@ -7,13 +7,15 @@ function sample(){
   for (const state of Object.keys(contract.states))
     for (const width of contract.widths)
       for (const theme of contract.themes) rows.push({state,width,theme,
-        decision:'https://example.invalid/decision',structure:true,visual:true,task:true,finance:true,
+        referenceHash:contract.historicalReferences[[state,width,theme].join('/')],decision:state==='partial'?contract.partialDecision:contract.decision,structure:true,visual:true,task:true,finance:true,
         reference:'ref.png',actual:rows.length+'.png',diff:'diff.png'})
   return {sha,contract:contract.id,rows}
 }
 const run=r=>check(sha,r,p=>{assert.ok(p);return p})
 test('full synthetic coverage',()=>assert.equal(run(sample()),42))
 for (const [name,mutate] of Object.entries({
+  substitute:r=>r.rows[0].referenceHash='a'.repeat(64),
+  authorDecision:r=>r.rows[0].decision='https://example.invalid/',
   missingPartial:r=>r.rows=r.rows.filter(x=>x.state!=='partial'),
   duplicate:r=>r.rows[0]=r.rows[1],
   stale:r=>r.sha='b'.repeat(40),

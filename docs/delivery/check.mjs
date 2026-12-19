@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto'
 import {readFileSync, realpathSync} from 'node:fs'
 import {dirname, resolve, sep} from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -17,10 +18,11 @@ export function check(sha, report, getImage) {
   for (const row of report.rows) {
     const key = [row.state,row.width,row.theme].join('/')
     assert.ok(pending.delete(key), 'Duplicate or unexpected: '+key)
-    assert.match(row.decision,/^https:\/\/\S+$/)
+    assert.equal(row.decision,row.state==='partial'?contract.partialDecision:contract.decision)
+    assert.equal(row.referenceHash,contract.historicalReferences[key],key+' reference mismatch')
     for (const field of ['structure','task','finance','visual'])
       assert.equal(row[field],true,key+' '+field)
-    const paths = ['reference','actual','diff'].map(field=>getImage(row[field],row.width))
+    const paths = ['reference','actual','diff'].map(field=>getImage(row[field],row.width,field==='reference'?row.referenceHash:null))
     assert.equal(new Set(paths).size,3,key+' reused evidence')
     assert.ok(!actuals.has(paths[1]),key+' reused capture')
     actuals.add(paths[1])
@@ -32,10 +34,11 @@ export function check(sha, report, getImage) {
 if (process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
   const [sha,file] = process.argv.slice(2)
   const root = dirname(realpathSync(file))
-  const total = check(sha,JSON.parse(readFileSync(file,'utf8')),(path,width)=>{
+  const total = check(sha,JSON.parse(readFileSync(file,'utf8')),(path,width,hash)=>{
     const full = realpathSync(resolve(root,path))
     assert.ok(full.startsWith(root+sep))
     const data = readFileSync(full)
+    if(hash) assert.equal(createHash('sha256').update(data).digest('hex'),hash)
     assert.equal(data.subarray(0,8).toString('hex'),'89504e470d0a1a0a')
     assert.equal(data.toString('ascii',12,16),'IHDR')
     assert.equal(data.readUInt32BE(16),width)
