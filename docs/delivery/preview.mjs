@@ -1,0 +1,123 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import assert from "node:assert/strict";
+
+// Reuse the candidate's screen and deterministic setup. Refuse to silently
+// drop fixtures if the test module layout changes.
+export async function preview(load, css) {
+  const dir = resolve("src/features/close");
+  const t = readFileSync(dir + "/MonthlyCloseScreen.test.tsx", "utf8");
+  const fixture = readFileSync(
+    new URL("cases.fixture", import.meta.url),
+    "utf8",
+  );
+  for (const anchor of [
+    "const mocks =",
+    "vi.mock(",
+    "function currentMonthIso",
+    'describe("MonthlyCloseScreen',
+  ])
+    assert(t.includes(anchor), anchor);
+  assert(fixture.includes(" const past=") && fixture.includes(" render("));
+  const entry = `
+import {createRoot} from 'react-dom/client'
+import {ToastProvider} from '../../design-system'
+import {MonthlyCloseScreen} from './MonthlyCloseScreen'
+import {paper} from '../../design-system/theme/paper'
+import {luxury} from '../../design-system/theme/luxury'
+const params=new URLSearchParams(location.search)
+const state=params.get('state')||'partial'
+const theme=params.get('theme')==='Lujo'?luxury:paper
+for(const [k,v] of Object.entries(theme.vars))document.documentElement.style.setProperty(k,v)
+const vi={hoisted:f=>f(),fn(impl){const fn=(...args)=>impl(...args);Object.assign(fn,{mockReset:()=>fn,mockImplementation:x=>impl=x,mockReturnValue:x=>impl=()=>x,mockResolvedValue:x=>impl=async()=>x,mockRejectedValue:x=>impl=async()=>{throw x}});return fn}}
+const beforeEach=f=>f()
+${t.slice(t.indexOf("const mocks ="), t.indexOf("vi.mock("))}
+window.fixture=mocks
+${t.slice(t.indexOf("function currentMonthIso"), t.indexOf('describe("MonthlyCloseScreen'))}
+${fixture.slice(fixture.indexOf(" const past="), fixture.indexOf(" render("))}
+createRoot(document.getElementById('root')).render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>)
+`;
+
+  const result = await load("esbuild").build({
+    stdin: { contents: entry, loader: "tsx", resolveDir: dir },
+    define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
+    jsx: "automatic",
+    bundle: true,
+    write: false,
+    minify: true,
+    outfile: "app.js",
+    plugins: [
+      {
+        name: "offline",
+        setup(b) {
+          b.onLoad({ filter: /app\/StoreProvider\.tsx$/ }, () => ({
+            contents:
+              'export function useStore(){const m=window.fixture;return {state:m.state,activeStore:m.activeStore,stateStatus:"ready",draftOwnerId:"u_owner"}}',
+          }));
+          b.onLoad({ filter: /app\/firebase\/firestoreData\.ts$/ }, () => ({
+            contents: [...t.matchAll(/^  (\w+): vi.fn/gm)]
+              .map(
+                ([, key]) =>
+                  "export function " +
+                  key +
+                  "(...args){" +
+                  (/^(save|adopt|authorize|confirm)/.test(key)
+                    ? 'throw Error("read only")'
+                    : "return window.fixture." + key + "(...args)") +
+                  "}",
+              )
+              .join("\n"),
+          }));
+        },
+      },
+    ],
+  });
+
+  assert.equal(result.warnings.length, 0);
+  return (
+    '<meta charset=utf-8><meta http-equiv="Content-Security-Policy" content="connect-src ' +
+    String.fromCharCode(39) +
+    "none" +
+    String.fromCharCode(39) +
+    '"><meta name=viewport content="width=device-width,initial-scale=1"><title>Olivia · Simulación local</title><style>' +
+    css +
+    '</style><div id="root"></div><script>' +
+    result.outputFiles.find((f) => f.path.endsWith(".js")).text +
+    "</script>"
+  );
+}
+
+export async function exercise(page, state, width, out, key) {
+  const activate = (locator) =>
+    width < 768 ? locator.tap() : locator.press("Enter");
+  const before = await page.locator("header").first().innerText();
+  const sheet = page.getByRole("dialog");
+  const close = async () => {
+    if (width < 768)
+      await sheet.getByRole("button", { name: "Cerrar", exact: true }).tap();
+    else await page.keyboard.press("Escape");
+    await sheet.waitFor({ state: "hidden" });
+  };
+  if (["partial", "current", "complete"].includes(state)) {
+    await activate(page.locator("button.flow-sales"));
+    await sheet.getByText("$15,000.00", { exact: false }).first().waitFor();
+    await close();
+  }
+  if (state === "partial") {
+    const cuts = page.getByRole("button", { name: "Ver cortes", exact: true });
+    await activate(cuts);
+    const reason = await sheet.innerText();
+    assert.match(reason, /sin costo conocido/);
+    assert.doesNotMatch(reason, /periodo por determinar/);
+    await page.screenshot({ path: out + "/origin-" + key + ".png" });
+    await activate(
+      sheet.getByRole("button", { name: "Ver corte", exact: true }),
+    );
+    const url = new URL(page.url());
+    assert.equal(url.pathname, "/ventas/puntos/point");
+    assert.equal(url.searchParams.get("corte"), "cut");
+    await page.goBack();
+    await close();
+  }
+  assert.equal(await page.locator("header").first().innerText(), before);
+}
