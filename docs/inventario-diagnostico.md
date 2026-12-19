@@ -65,9 +65,9 @@ tipo; no filtra ni prioriza solo.
 | `cancelled_with_orphan_commitment` | Pedido cancelado que aún retiene piezas pendientes sin testigo `reservationRelease` (síntoma #859; la liberación #883 no dejó constancia). | sospecha que exige evidencia física |
 | `delivery_beyond_items` | Evidencia de entrega que excede lo pedido por dimensión (renglón fantasma, eventos repetidos). | anomalía lógica verificable |
 | `negative_availability` | Estante rastreado en negativo cuyo faltante **no** está cubierto por compromisos vigentes. | anomalía lógica verificable |
-| `committed_untraceable_dimension` | Compromiso vigente que apunta a una dimensión que la ficha ya no tiene (color/talla eliminada, renglón legado sin color, mercancía sin seguimiento). | datos no trazables |
+| `committed_untraceable_dimension` | Compromiso vigente que apunta a una dimensión que la ficha ya no tiene: color o combinación eliminada, o renglón legado sin color sobre un diseño por colores (la evidencia reconoce la traza fail-closed de producción: la liberación aterriza en el estante de diseño, sembrado en 0 si nunca se usó, y apartar piezas nuevas se rechaza). El modo sin seguimiento (#353/#785) NO entra aquí: es modalidad documentada y se omite. | datos no trazables |
 | `mark_stock_contradiction` | Marca guardada que contradice la cantidad registrada: `sold_out` con stock positivo (clase acreditada #489) o `low_stock` con cantidad ≤ 0. | sospecha / verificable según la clase |
-| `public_signal_divergence` | La proyección pública resuelve una señal distinta a la que derivan los estantes de la ficha. | anomalía lógica verificable |
+| `public_signal_divergence` | La proyección pública resuelve una señal distinta a la que deriva la ficha: los estantes en tiendas con inventario por niveles; la marca de disponibilidad en tiendas on_demand (#489). | anomalía lógica verificable |
 | `public_projection_missing` | Ficha publicada (con slug) sin documento público. | datos no trazables |
 
 ### Clasificación (tres valores, según la issue)
@@ -95,8 +95,19 @@ tipo; no filtra ni prioriza solo.
   transacción de guardado) y cancelación monetaria ya liberada con testigo.
 - Marcas consistentes con la cantidad (`sold_out` con 0/faltan, `low_stock`
   con pocas) y proyecciones públicas concordantes.
-- Mercancía sin seguimiento y fichas en borrador: no se comparan; el
-  desconocido nunca se rellena con cero ni con supuestos.
+- Mercancía sin seguimiento (#353/#785) y fichas en borrador: no se comparan;
+  el desconocido nunca se rellena con cero ni con supuestos. Una mercancía sin
+  seguimiento con pedido abierto (compromiso sin estante) es la modalidad
+  documentada — la propia producción omite su escritura de stock — y NO
+  produce hallazgo `committed_untraceable_dimension`: mismo criterio de
+  omisión que los renglones sin talla (#461).
+- **Tienda on_demand con estante rastreado heredado** (alcanzable desde el
+  formulario de ficha #361): la comparación pública resuelve la marca de
+  disponibilidad en ambos lados (#489); la señal derivada del estante que la
+  proyección arrastra en `stockSignal` no produce divergencia — republicar la
+  reescribiría idéntica — y la relación marca-cantidad es territorio de
+  `mark_stock_contradiction`. La única divergencia on_demand que se reporta es
+  una marca pública desactualizada, que republicar sí corrige.
 
 ## Remediación: sólo mecanismos existentes
 
