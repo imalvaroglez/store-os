@@ -154,6 +154,7 @@ const ITEM_QUERY = `
   query($owner: String!, $name: String!, $number: Int!) {
     repository(owner: $owner, name: $name) {
       issue(number: $number) {
+        id
         projectItems(first: 10) {
           nodes {
             id
@@ -172,6 +173,12 @@ const MOVE_MUTATION = `
     updateProjectV2ItemFieldValue(input: { projectId: $projectId, itemId: $itemId, fieldId: $fieldId, value: { singleSelectOptionId: $optionId } }) { clientMutationId }
   }`;
 
+// #900b: incorporación automática de historias ausentes del Project.
+const ADD_MUTATION = `
+  mutation($projectId: ID!, $contentId: ID!) {
+    addProjectV2ItemById(input: { projectId: $projectId, contentId: $contentId }) { item { id } }
+  }`;
+
 /** Resuelve (y cachea) el field Status y sus opciones de columna. */
 function resolveField(adapter, cache, persist = saveCache) {
   if (cache.field && cache.options && Object.keys(cache.options).length) return cache;
@@ -188,18 +195,27 @@ function resolveField(adapter, cache, persist = saveCache) {
   return cache;
 }
 
-/** Busca el ítem del proyecto para una issue (consulta específica, no volcado). */
+/** Busca el ítem del proyecto para una issue (consulta específica, no volcado).
+ * Devuelve { id, column, contentId }: id null cuando la issue aún no tiene
+ * ítem en este Project; contentId es el node id de la issue para añadirla. */
 function findItem(adapter, cache, number) {
   const [owner, name] = REPO.split("/");
   const data = runGraphql(adapter, ITEM_QUERY, { owner, name, number });
-  const node = (data.repository?.issue?.projectItems?.nodes ?? []).find(
-    (n) => n.project?.id === cache.project,
-  );
-  if (!node) return null;
-  const current = node.fieldValues.nodes
-    .map((v) => v.field && v.field.name === "Status" ? v.name : null)
-    .filter(Boolean)[0] ?? null;
-  return { id: node.id, column: current };
+  const issue = data.repository?.issue;
+  if (!issue) return null;
+  const node = (issue.projectItems?.nodes ?? []).find((n) => n.project?.id === cache.project);
+  const current = node
+    ? node.fieldValues.nodes
+        .map((v) => v.field && v.field.name === "Status" ? v.name : null)
+        .filter(Boolean)[0] ?? null
+    : null;
+  return { id: node?.id ?? null, column: current, contentId: issue.id };
+}
+
+/** Añade la issue al Project y devuelve el id del ítem creado (#900b). */
+function addItem(adapter, cache, contentId) {
+  const data = runGraphql(adapter, ADD_MUTATION, { projectId: cache.project, contentId });
+  return data.addProjectV2ItemById.item.id;
 }
 
 function moveItem(adapter, cache, itemId, key) {
@@ -234,7 +250,7 @@ export function enqueue(queue, entry) {
  * confirma con read-after-write y despacha. Devuelve el resumen de la pasada.
  */
 export function runOnce({ adapter, rest, queue, cache, max = 25 }) {
-  const results = { moved: [], skipped: [], kept: [], exhausted: false };
+  const results = { moved: [], added: [], skipped: [], kept: [], exhausted: false };
   let resolved;
   try {
     resolved = resolveField(adapter, cache);
@@ -258,6 +274,13 @@ export function runOnce({ adapter, rest, queue, cache, max = 25 }) {
       results.skipped.push({ issue: entry.issue, canonical });
       continue;
     }
+    if (!STATUS_LABELS[entry.target].column) {
+      // cancelado no tiene columna canónica: nada que sincronizar; se despacha
+      // como no-op para no acumular trabajo imposible (#900a).
+      queue.pending = queue.pending.filter((e) => e !== entry);
+      results.skipped.push({ issue: entry.issue, reason: "sin columna canónica" });
+      continue;
+    }
     let item;
     try {
       item = findItem(adapter, resolved, entry.issue);
@@ -268,8 +291,29 @@ export function runOnce({ adapter, rest, queue, cache, max = 25 }) {
       }
       throw error;
     }
-    if (!item) {
-      results.skipped.push({ issue: entry.issue, reason: "sin ítem en el tablero" });
+    if (item === null) {
+      results.skipped.push({ issue: entry.issue, reason: "issue no encontrada" });
+      continue;
+    }
+    if (!item.id) {
+      // #900b: historia ausente del Project → incorporación automática,
+      // colocación en su columna y confirmación por read-after-write.
+      try {
+        const itemId = addItem(adapter, resolved, item.contentId);
+        moveItem(adapter, resolved, itemId, entry.target);
+        const after = findItem(adapter, resolved, entry.issue);
+        if (after?.column !== STATUS_LABELS[entry.target].column) {
+          throw new Error(`read-after-write falló en #${entry.issue}`);
+        }
+      } catch (error) {
+        if (error instanceof RateLimitExhausted) {
+          results.exhausted = true;
+          break;
+        }
+        throw error;
+      }
+      queue.pending = queue.pending.filter((e) => e !== entry);
+      results.added.push({ issue: entry.issue, column: STATUS_LABELS[entry.target].column });
       continue;
     }
     if (item.column === STATUS_LABELS[entry.target].column) {
@@ -307,7 +351,7 @@ export function runOnce({ adapter, rest, queue, cache, max = 25 }) {
  * `listIssues()` devuelve [{number, labels}] de las issues ABIERTAS.
  */
 export function syncFromCanonical({ adapter, rest, cache, listIssues, max = 100 }) {
-  const results = { moved: [], skipped: [], exhausted: false, checked: 0 };
+  const results = { moved: [], added: [], skipped: [], exhausted: false, checked: 0 };
   let resolved;
   try {
     resolved = resolveField(adapter, cache);
@@ -331,8 +375,23 @@ export function syncFromCanonical({ adapter, rest, cache, listIssues, max = 100 
       if (error instanceof RateLimitExhausted) { results.exhausted = true; break; }
       throw error;
     }
-    if (!item) {
-      results.skipped.push({ issue: issue.number, reason: "sin ítem en el tablero" });
+    if (item === null) {
+      results.skipped.push({ issue: issue.number, reason: "issue no encontrada" });
+      continue;
+    }
+    if (!item.id) {
+      // #900b: historia ausente del Project → incorporación automática con
+      // colocación en su columna canónica y confirmación por read-after-write.
+      try {
+        const itemId = addItem(adapter, resolved, item.contentId);
+        moveItem(adapter, resolved, itemId, canonical);
+        const after = findItem(adapter, resolved, issue.number);
+        if (after?.column !== expected) throw new Error(`read-after-write falló en #${issue.number}`);
+      } catch (error) {
+        if (error instanceof RateLimitExhausted) { results.exhausted = true; break; }
+        throw error;
+      }
+      results.added.push({ issue: issue.number, column: expected });
       continue;
     }
     if (item.column === expected) { results.checked += 1; continue; }
@@ -349,17 +408,41 @@ export function syncFromCanonical({ adapter, rest, cache, listIssues, max = 100 
   return results;
 }
 
-function listOpenIssues() {
+/**
+ * Listado para sync (#900a): issues ABIERTAS (paginación completa, como antes)
+ * más CERRADAS con alguna etiqueta de estado con columna — consulta acotada
+ * por etiqueta, nunca un volcado completo de cerradas. El caso #784: cerrada
+ * con status:done que seguía en Testing porque el listado previo ignoraba
+ * cerradas. `cancelado` se excluye porque no tiene columna canónica.
+ */
+export function listIssuesWithStatus(fetchPage = defaultFetchIssuesPage) {
   const issues = [];
+  const seen = new Set();
+  const push = (raw) => {
+    if (!raw || raw.pull_request) return;
+    if (seen.has(raw.number)) return; // cierre concurrente durante el listado
+    seen.add(raw.number);
+    issues.push({ number: raw.number, labels: raw.labels.map((l) => l.name), state: raw.state });
+  };
   for (let page = 1; ; page += 1) {
-    const batch = JSON.parse(sh("gh", ["api", `repos/${REPO}/issues?state=open&per_page=100&page=${page}`]));
+    const batch = fetchPage(`repos/${REPO}/issues?state=open&per_page=100&page=${page}`);
     if (!batch.length) break;
-    for (const issue of batch) {
-      if (issue.pull_request) continue;
-      issues.push({ number: issue.number, labels: issue.labels.map((l) => l.name) });
+    for (const raw of batch) push(raw);
+  }
+  for (const key of Object.keys(STATUS_LABELS)) {
+    if (!STATUS_LABELS[key].column) continue;
+    const label = encodeURIComponent(STATUS_LABELS[key].label);
+    for (let page = 1; ; page += 1) {
+      const batch = fetchPage(`repos/${REPO}/issues?state=closed&labels=${label}&per_page=100&page=${page}`);
+      if (!batch.length) break;
+      for (const raw of batch) push(raw);
     }
   }
   return issues;
+}
+
+function defaultFetchIssuesPage(restPath) {
+  return JSON.parse(sh("gh", ["api", restPath]));
 }
 
 // ---- CLI -------------------------------------------------------------------
@@ -421,23 +504,26 @@ try {
     });
     saveQueue(queue);
     for (const m of results.moved) console.log(`movida #${m.issue} → ${m.column}${m.confirmed ? " (ya confirmada)" : ""}`);
+    for (const a of results.added) console.log(`añadida al tablero #${a.issue} → ${a.column}`);
     for (const s of results.skipped) console.log(`omitida #${s.issue}: ${s.reason ?? `canónico ${s.canonical}`}`);
     if (results.exhausted) {
       console.error(`rate limit de GraphQL alcanzado; ${queue.pending.length} pendientes conservadas para la siguiente ejecución`);
     }
     console.log(`cola restante: ${queue.pending.length}`);
   } else if (command === "sync") {
-    // Recuperación stateless: no depende de la cola local.
+    // Recuperación stateless: no depende de la cola local. Cobertura de
+    // abiertas y cerradas (#900a) con incorporación de ausentes (#900b).
     const cache = loadCache();
     const results = syncFromCanonical({
       adapter: realAdapter,
       rest: restGh,
       cache,
-      listIssues: listOpenIssues,
+      listIssues: listIssuesWithStatus,
       max: Number(opts.max || 100),
     });
     saveCache(cache);
     for (const m of results.moved) console.log(`movida #${m.issue} → ${m.column}`);
+    for (const a of results.added) console.log(`añadida al tablero #${a.issue} → ${a.column}`);
     for (const sk of results.skipped) console.log(`omitida #${sk.issue}: ${sk.reason ?? sk.canonical}`);
     console.log(`ya sincronizadas: ${results.checked}`);
     if (results.exhausted) console.error("rate limit de GraphQL alcanzado; la siguiente ejecución de sync reconvoca el pendiente (stateless)");

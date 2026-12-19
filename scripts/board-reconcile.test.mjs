@@ -16,8 +16,10 @@ const {
   enqueue,
   enqueueOnDisk,
   saveQueueMerged,
+  listIssuesWithStatus,
   runOnce,
   syncFromCanonical,
+  verifyFromCanonical,
   RateLimitExhausted,
   runGraphql,
 } = await import("./board-reconcile.mjs");
@@ -58,7 +60,23 @@ function fakeAdapters({ labelsByIssue, items, columns }) {
     }
     if (query.includes("projectItems")) {
       const node = items[variables.number] ?? null;
-      return { repository: { issue: { projectItems: { nodes: node ? [{ id: node.id, project: { id: "PV_1" }, fieldValues: { nodes: [{ __typename: "ProjectV2ItemFieldSingleSelectValue", field: { name: "Status" }, name: node.column }] } }] : [] } } } };
+      const values = node && node.column
+        ? [{ __typename: "ProjectV2ItemFieldSingleSelectValue", field: { name: "Status" }, name: node.column }]
+        : [];
+      return {
+        repository: {
+          issue: {
+            id: `ISSUE_${variables.number}`,
+            projectItems: { nodes: node ? [{ id: node.id, project: { id: "PV_1" }, fieldValues: { nodes: values } }] : [] },
+          },
+        },
+      };
+    }
+    if (query.includes("addProjectV2ItemById")) {
+      const number = Number(String(variables.contentId).replace("ISSUE_", ""));
+      if (items[number]) throw new Error(`# ${number} ya tiene ítem en el Project`);
+      items[number] = { id: `ITEM_${number}`, column: null }; // el ítem nuevo entra sin columna Status
+      return { addProjectV2ItemById: { item: { id: items[number].id } } };
     }
     if (query.includes("updateProjectV2ItemFieldValue")) {
       const option = columns.find((o) => o.id === variables.optionId);
@@ -292,6 +310,131 @@ describe("syncFromCanonical (stateless)", () => {
     const results = syncFromCanonical({ adapter, rest, cache: {}, listIssues: () => [{ number: 632, labels: ["status:por-liberar"] }] });
     expect(results.exhausted).toBe(true);
     expect(results.moved).toEqual([]);
+  });
+});
+
+// #900a: cobertura de issues ABIERTAS y CERRADAS. El caso #784: issue cerrada
+// con status:done que seguía apareciendo en Testing porque `sync` sólo
+// enumeraba abiertas. La etiqueta sigue siendo canónica; la columna debe
+// alcanzar también a las cerradas (incluida Done).
+describe("cobertura de issues cerradas (#900a)", () => {
+  it("sync mueve una issue cerrada con status:done atascada en una columna previa", () => {
+    const state = baseState();
+    state.items[784] = { id: "ITEM_784", column: "Testing" }; // cerrada como done, tablero atascado
+    const { adapter, rest } = fakeAdapters(state);
+    const results = syncFromCanonical({
+      adapter, rest, cache: {},
+      listIssues: () => [{ number: 784, labels: ["status:done"], state: "closed" }],
+    });
+    expect(results.moved).toEqual([{ issue: 784, column: "Done" }]);
+    expect(state.items[784].column).toBe("Done");
+  });
+
+  it("confirma una issue cerrada ya sincronizada sin mutar el tablero", () => {
+    const state = baseState();
+    state.items[784] = { id: "ITEM_784", column: "Done" };
+    const { adapter, rest } = fakeAdapters(state);
+    const results = syncFromCanonical({
+      adapter, rest, cache: {},
+      listIssues: () => [{ number: 784, labels: ["status:done"], state: "closed" }],
+    });
+    expect(results.moved).toEqual([]);
+    expect(results.checked).toBe(1);
+    expect(state.items[784].column).toBe("Done");
+  });
+});
+
+// #900a: el listado para sync cubre abiertas (paginadas) y cerradas por
+// consulta acotada por etiqueta de estado — nunca un volcado completo de
+// cerradas; `cancelado` se excluye porque no tiene columna canónica.
+describe("listIssuesWithStatus (#900a)", () => {
+  const openIssue = { number: 1, state: "open", labels: [{ name: "status:en-progreso" }] };
+  const closedDone = { number: 784, state: "closed", labels: [{ name: "status:done" }] };
+  const closedBlocked = { number: 700, state: "closed", labels: [{ name: "status:bloqueado" }] };
+  const pr = { number: 5, state: "open", pull_request: {}, labels: [] };
+
+  it("lista abiertas y cerradas por etiqueta, sin PRs y sin volcado de cerradas", () => {
+    const paths = [];
+    const isPage1 = (restPath) => /[?&]page=1$/.test(restPath); // exacto: evita page=10/100...
+    const fetchPage = (restPath) => {
+      paths.push(restPath);
+      if (restPath.includes("state=open")) return isPage1(restPath) ? [openIssue, pr] : [];
+      if (isPage1(restPath)) {
+        if (restPath.includes("labels=status%3Abloqueado")) return [closedBlocked];
+        if (restPath.includes("labels=status%3Adone")) return [closedDone];
+      }
+      return [];
+    };
+    const issues = listIssuesWithStatus(fetchPage);
+    expect(issues).toEqual([
+      { number: 1, state: "open", labels: ["status:en-progreso"] },
+      { number: 700, state: "closed", labels: ["status:bloqueado"] },
+      { number: 784, state: "closed", labels: ["status:done"] },
+    ]);
+    // cada consulta cerrada está acotada por una etiqueta de estado concreta
+    expect(paths.filter((p) => p.includes("state=closed")).every((p) => p.includes("labels="))).toBe(true);
+    // cancelado no se consulta: sin columna canónica, fuera del alcance del tablero
+    expect(paths.some((p) => p.includes("labels=status%3Acancelado"))).toBe(false);
+  });
+
+  it("deduplica una issue listada dos veces (cierre concurrente durante el listado)", () => {
+    let doneCalls = 0;
+    const fetchPage = (restPath) => {
+      if (restPath.includes("state=open")) return /[?&]page=1$/.test(restPath) ? [{ ...closedDone, state: "open" }] : [];
+      if (restPath.includes("labels=status%3Adone") && /[?&]page=1$/.test(restPath) && (doneCalls += 1) === 1) return [closedDone];
+      return [];
+    };
+    const issues = listIssuesWithStatus(fetchPage);
+    expect(issues.filter((i) => i.number === 784)).toHaveLength(1);
+  });
+});
+
+// #900b: incorporación automática de historias ausentes del Project (#784 se
+// agregó a mano durante la reconciliación del 19-dic; ahora es automática).
+describe("incorporación automática de historias ausentes (#900b)", () => {
+  it("sync añade al Project una historia con estado canónico sin ítem y la coloca en su columna", () => {
+    const state = baseState(); // 999 tiene estado canónico pero NO existe en el tablero
+    const { adapter, rest } = fakeAdapters(state);
+    const results = syncFromCanonical({
+      adapter, rest, cache: {},
+      listIssues: () => [{ number: 999, labels: ["status:testing"], state: "open" }],
+    });
+    expect(results.added).toEqual([{ issue: 999, column: "Testing" }]);
+    expect(state.items[999]).toMatchObject({ id: "ITEM_999", column: "Testing" });
+  });
+
+  it("runOnce incorpora la historia ausente y despacha la entrada", () => {
+    const state = baseState();
+    state.labelsByIssue[999] = ["status:testing"]; // canónico verificable por REST
+    const { adapter, rest } = fakeAdapters(state);
+    const queue = { pending: [{ issue: 999, target: "testing", evidence: "e" }] };
+    const results = runOnce({ adapter, rest, queue, cache: {} });
+    expect(results.added).toEqual([{ issue: 999, column: "Testing" }]);
+    expect(state.items[999].column).toBe("Testing");
+    expect(queue.pending).toHaveLength(0);
+  });
+
+  it("no incorpora una historia cancelada ausente (sin columna canónica)", () => {
+    const state = baseState();
+    const { adapter, rest } = fakeAdapters(state);
+    const results = syncFromCanonical({
+      adapter, rest, cache: {},
+      listIssues: () => [{ number: 998, labels: ["status:cancelado"], state: "open" }],
+    });
+    expect(results.added).toEqual([]);
+    expect(state.items[998]).toBeUndefined();
+  });
+
+  it("despacha como no-op una entrada con destino cancelado (sin columna)", () => {
+    const state = baseState();
+    state.labelsByIssue[998] = ["status:cancelado"];
+    const { adapter, rest } = fakeAdapters(state);
+    const queue = { pending: [{ issue: 998, target: "cancelado", evidence: "e" }] };
+    const results = runOnce({ adapter, rest, queue, cache: {} });
+    expect(results.moved).toEqual([]);
+    expect(results.skipped).toEqual([{ issue: 998, reason: "sin columna canónica" }]);
+    expect(queue.pending).toHaveLength(0);
+    expect(state.items[998]).toBeUndefined();
   });
 });
 
