@@ -1,0 +1,41 @@
+import {writeFileSync} from 'node:fs'
+import {paper} from '../../design-system/theme/paper'
+import {luxury} from '../../design-system/theme/luxury'
+it.each(['partial','current','complete','sealed','loss','empty','error'])('matrix903 %s',async state=>{
+ const past=['complete','sealed'].includes(state)
+ const period=past?previousMonthKey():currentMonthIso(10).slice(0,7)
+ const day=period+'-10'
+ const date=day+'T12:00:00.000Z'
+ const order={...contractOrder,deliveries:[{...contractOrder.deliveries![0],deliveredAt:date,recordedAt:date}],items:[{...contractOrder.items[0],unitPrice:11000,subtotal:11000,cost:state==='loss'?18000:6000}]}
+ mocks.state.orders=state==='empty'?[]:[order]
+ if(state!=='empty'){
+ mocks.state.pointOperations=[{id:'cut',storeId:'s1',pointId:'point',kind:'corte',confirmedBy:'u1',confirmedAt:date,status:'pendiente_de_cobro',effectiveDate:day,totals:{grossSaleCents:400000,commissionCents:0,netCents:400000,soldCostCents:state==='partial'?null:100000,pendingCostUnits:state==='partial'?1:0,writeOffCostCents:0,writeOffPendingUnits:0,resultCents:state==='partial'?null:300000,remainingUnits:0}}]
+ mocks.state.expenses=[{id:'rent',storeId:'s1',amount:1250,date:day,category:'rent',description:'Renta',createdAt:date,updatedAt:date}]
+ }
+ if(state==='sealed')mocks.loadLatestClose.mockResolvedValue({id:'sealed',storeId:'s1',period,version:1,authorizedByUid:'owner',authorizedAt:date,coverageComplete:true,totals:{salesCents:1500000,costCents:700000,grossMarginCents:800000,expensesCents:125000,operatingResultCents:675000,collectionsCents:0}})
+ if(state==='error')mocks.loadCloseCore.mockRejectedValue(new Error('offline'))
+ render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>)
+ if(past){await screen.findByRole('button',{name:'Mes anterior'});fireEvent.click(screen.getByRole('button',{name:'Mes anterior'}))}
+ const expected={partial:'Sin determinar',current:'$6,750.00',complete:'$6,750.00',sealed:'Resultado sellado',loss:'−$5,250.00',empty:'Todavía no hay entregas',error:'Información no disponible'}
+ await waitFor(()=>expect(document.body.textContent).toContain(expected[state]))
+ if(state==='partial'){
+   expect(document.querySelectorAll('path.flow-guide')).toHaveLength(3)
+   expect(document.querySelector('g.flow-margin,g.flow-result')).toBeNull()
+   for(const token of ['$15,000.00','$11,000.00','$4,000.00','−$6,000.00','−$1,250.00','Falta acreditar costos','Ver cortes']) expect(document.body.textContent).toContain(token)
+   expect(document.body.textContent).not.toMatch(/9,000|7,750/)
+ }
+ if(state==='error')expect(document.body.textContent).not.toContain('$0.00')
+ if(state==='sealed')expect(document.querySelector('.financial-flow button')).toBeNull()
+ if(['empty','loss','error'].includes(state))expect(document.querySelector('.financial-flow')).toBeNull()
+ writeFileSync(process.env.MATRIX_DIR+'/'+state+'.json',JSON.stringify({html:document.body.innerHTML,text:document.body.textContent,paper:paper.vars,luxury:luxury.vars}))
+ if(['current','complete','partial'].includes(state)){
+   const button=document.querySelector('button.flow-sales')!
+   fireEvent.click(button)
+   const sheet=await screen.findByRole('dialog')
+   expect(sheet).toHaveTextContent('$15,000.00')
+   fireEvent.click(within(sheet).getByRole('button',{name:'Cerrar'}))
+   await waitFor(()=>expect(screen.queryByRole('dialog')).toBeNull())
+   expect(document.body.textContent).toContain(expected[state])
+   expect(mocks.authorizeMonthlyClose).not.toHaveBeenCalled()
+ }
+})
