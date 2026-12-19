@@ -431,6 +431,17 @@ export type PublicAvailabilityRecord = {
  * the public doc exists for (storeId, productSlug). Anything else stays
  * unflagged: a comparison built on assumed inputs would fabricate facts.
  * The join is by slug (stable identity), not by name.
+ *
+ * On-demand stores (#489: the manual availability mark is authoritative there)
+ * compare MARK against MARK: the projection stores the mark in `availability`,
+ * and the shelf-derived stockSignal it also carries is rewritten identically
+ * by republicación, so a "divergence" driven by that signal has no remediation
+ * (the qa-20261218-01 false positive on on_demand fichas with a tracked shelf,
+ * reachable via ProductForm #361). The mark-vs-quantity relation for on_demand
+ * is markStockContradictions' scope — its "available with zero stock" state is
+ * that detector's documented out-of-scope legacy default, and this detector
+ * now agrees. The surviving on_demand divergence is a stale public MARK, which
+ * republicar actually fixes; its evidence cites the mark, never the shelves.
  */
 export function divergentPublicSignals(
   products: Product[],
@@ -464,7 +475,13 @@ export function divergentPublicSignals(
       continue;
     }
     const expected = designPublicStockSignal(product, storeType);
-    const observed = publicAvailabilitySignal(publicRecord, storeType);
+    const markOnly = storeType === "on_demand";
+    // On-demand: strip the shelf-derived fields so the observed side resolves
+    // from the stored availability mark alone — the mirror's on_demand branch
+    // is mark-only, so both sides of the comparison speak the same truth.
+    const observed = markOnly
+      ? publicAvailabilitySignal({ ...publicRecord, stockSignal: null, variants: undefined }, storeType)
+      : publicAvailabilitySignal(publicRecord, storeType);
     if (expected === observed) continue;
     findings.push({
       kind: "public_signal_divergence",
@@ -472,9 +489,15 @@ export function divergentPublicSignals(
       severity: "medium",
       storeId: product.storeId,
       ids: [product.id],
-      expected: `Señal pública "${expected}" según los estantes de la ficha.`,
-      observed: `Proyección pública resuelve "${observed}" (stockSignal/availability de publicProducts).`,
-      evidencePath: `publicProducts/${slug} (stockSignal, availability, variants[].stockSignal) vs products/${product.id} (estantes)`,
+      expected: markOnly
+        ? `Señal pública "${expected}" según la marca de disponibilidad de la ficha (en on_demand la marca manual es la verdad, #489).`
+        : `Señal pública "${expected}" según los estantes de la ficha.`,
+      observed: markOnly
+        ? `Proyección pública resuelve "${observed}" (availability de publicProducts; la marca manda en on_demand).`
+        : `Proyección pública resuelve "${observed}" (stockSignal/availability de publicProducts).`,
+      evidencePath: markOnly
+        ? `publicProducts/${slug} (availability) vs products/${product.id}.availability (marca de disponibilidad)`
+        : `publicProducts/${slug} (stockSignal, availability, variants[].stockSignal) vs products/${product.id} (estantes)`,
       remediation:
         "Republicar la proyección desde la ficha (flujo de republicación #229). Si la divergencia persiste tras republicar con datos frescos, tratarla como excepción visible — nunca editar el documento público a mano.",
     });
@@ -521,7 +544,9 @@ function variantPublicStockSignalMirror(variant: ProductVariant): PublicStockSig
 /** The signal the canonical shelves SHOULD project, per store type. */
 function designPublicStockSignal(product: Product, storeType: Store["type"]): PublicStockSignalMirror {
   if (storeType === "on_demand") {
-    // On-demand stores: the availability mark is the truth on both sides.
+    // #489: on-demand stores decide availability with the manual mark, and the
+    // public comparison resolves the mark on BOTH sides (qa-20261218-01). The
+    // mark-vs-quantity relation is markStockContradictions' scope.
     if (product.availability === "sold_out") return "agotado";
     if (product.availability === "low_stock") return "pocas";
     return "disponible";

@@ -562,6 +562,48 @@ describe("divergentPublicSignals", () => {
     expect(findings[0].kind).toBe("public_signal_divergence");
   });
 
+  it("zero findings for an on_demand store with a tracked shelf (reachable via ProductForm #361, qa-20261218-01)", () => {
+    // The reviewer's exact scenario: an on_demand store whose ficha carries an
+    // inherited tracked shelf. The projection stores the manual mark in
+    // `availability` plus a shelf-derived stockSignal ("agotado" for the shelf
+    // at 0). Resolving the observed side from that signal fabricated a
+    // divergence whose remediation ("republicar") rewrites the IDENTICAL
+    // shelf-derived signal — a dead end — while the mark-vs-quantity relation
+    // is markStockContradictions' scope ("available with zero stock" is its
+    // documented out-of-scope legacy default). Both sides resolve the mark.
+    const onDemand = storeOf("on_demand");
+    const empty = baseProduct({ slug: "producto-de-prueba", status: "published", quantityOnHand: 0 });
+    expect(
+      divergentPublicSignals([empty], [pub({ availability: "available", stockSignal: "agotado" })], [onDemand]),
+    ).toEqual([]);
+    // A positive inherited shelf with no mark is the same normal state.
+    const stocked = baseProduct({ slug: "producto-de-prueba", status: "published", quantityOnHand: 5 });
+    expect(
+      divergentPublicSignals([stocked], [pub({ availability: "available", stockSignal: "disponible" })], [onDemand]),
+    ).toEqual([]);
+  });
+
+  it("on_demand divergences cite the mark, not the shelves (qa-20261218-01 text fix)", () => {
+    // The only on_demand divergence that survives is a stale public MARK,
+    // which republicar actually fixes. Its expected text must therefore cite
+    // the availability mark — the mirror for on_demand never reads shelves.
+    const onDemand = storeOf("on_demand");
+    const product = baseProduct({
+      slug: "producto-de-prueba",
+      status: "published",
+      availability: "sold_out",
+      quantityOnHand: 5,
+    });
+    const findings = divergentPublicSignals(
+      [product],
+      [pub({ availability: "available", stockSignal: "disponible" })],
+      [onDemand],
+    );
+    expect(findings).toHaveLength(1);
+    expect(findings[0].expected).toContain("marca de disponibilidad");
+    expect(findings[0].expected).not.toContain("estantes");
+  });
+
   it("flags a published ficha whose public projection is missing entirely", () => {
     const product = baseProduct({ slug: "producto-de-prueba", status: "published", quantityOnHand: 5 });
     const findings = divergentPublicSignals([product], [], [storeOf("inventory_tiered")]);
