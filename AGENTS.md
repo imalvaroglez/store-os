@@ -1,5 +1,9 @@
 # Store OS agent instructions
 
+## Local review pilot · PO decision 2026-12-20
+
+Use [QB](docs/delivery/QB.md) when resuming #880/#903 on PR #904. The existing Astra session coordinates. For this pilot only, the PO chose Claude Code with the existing GLM subscription for scoped, tool-free static analysis. This is the narrow exception to older session assignment and cross-family defaults below. Never change the active Codex model, assume quota from an API key, add paid capacity, start recursive agents, or turn advisory output into approval. Keep independent Testing and Release. No change to other stories.
+
 Read this file before work. It is the concise, shared policy for Codex and other agents. Detailed procedures remain mandatory where referenced below; this file does not waive them.
 
 ## Delivery authority — 2026-12-19

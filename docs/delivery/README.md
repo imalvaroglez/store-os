@@ -39,6 +39,8 @@ Medir desde Ready hasta verificación, intervenciones del PO, aceptación inicia
 
 ## Continuidad
 
+Para #904, cuando el diagnóstico indique `compare-903`, aplicar [QB local](QB.md) en la misma misión. Recoger resultados antes de corregir. El análisis estático no sustituye ninguna aprobación. `next.mjs` conserva su modo de solo lectura.
+
 Al iniciar o retomar, ejecutar desde main confiable `node docs/delivery/next.mjs`. El diagnóstico REST incluye altas y trabajo anterior al corte, vuelve a consultar una fusión indeterminada una vez y conserva las lecturas incompletas. La tarea diaria de elegibilidad reutiliza este diagnóstico. No concede autorizaciones. Releer la cabeza, la base y cualquier retención antes de actuar. El reconciliador único deriva Projects de las etiquetas. No agregar un segundo escritor.
 
 El Engineer conserva en el registro de responsabilidad la siguiente acción y su condición de cierre. Al terminar un paso, ejecuta el siguiente dentro de la misma misión. Si requiere independencia o juicio externo, registra la dependencia y sigue los casos disponibles. Un PR abierto, un borrador, una consulta fallida o una espera de CI no justifican devolver el control al PO. Ante tres fallos equivalentes, aislar la causa y cambiar de estrategia. Una petición de reanudación evitable se contabiliza como defecto de autonomía.
