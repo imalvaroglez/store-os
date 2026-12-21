@@ -11,7 +11,9 @@ function fixture(t){
   t.after(()=>rmSync(repo,{force:true,recursive:true}))
   const git=(...args)=>execFileSync('git',args,{cwd:repo,encoding:'utf8'}).trim()
   git('init','-q')
-  git('-c','user.name=fixture','-c','user.email=test@example.invalid','commit','--allow-empty','-qm','base')
+  writeFileSync(join(repo,'.gitignore'),'.env\n.env.local\n')
+  git('-c','user.name=fixture','-c','user.email=test@example.invalid','add','.gitignore')
+  git('-c','user.name=fixture','-c','user.email=test@example.invalid','commit','-qm','base')
   const sha=git('rev-parse','HEAD')
   const job={issue:15,sha,contract:'v1',files:['src.ts']}
   const opts={repo,root:join(repo,'.git','astra'),check:async()=>true,run:async dir=>{
@@ -44,4 +46,18 @@ test('holds, scope escapes, wrong SHA and unrelated changes block delivery',asyn
   await assert.rejects(develop({...job,files:['../outside']},opts),/scope/)
   await assert.rejects(develop(job,{...opts,run:async dir=>({...await opts.run(dir),sha:'b'.repeat(40)})}),/identity/)
   await assert.rejects(develop({...job,contract:'v2',files:['different']},opts),/scope/)
+})
+test('gitignored files left by a worker fail closed instead of vanishing',async t=>{
+  const {job,opts}=fixture(t)
+  await assert.rejects(develop(job,{...opts,run:async dir=>{
+    const done=await opts.run(dir)
+    writeFileSync(join(dir,'.env'),'SECRET=1')
+    return done
+  }}),/Ignored files present/)
+  // Known build artifacts stay usable while real debris still blocks.
+  await assert.rejects(develop({...job,contract:'v2'},{...opts,run:async dir=>{
+    const done=await opts.run(dir)
+    writeFileSync(join(dir,'.env.local'),'x=1')
+    return done
+  }}),/Ignored files present/)
 })

@@ -5,8 +5,14 @@ import {join} from 'node:path'
 
 const hash=value=>createHash('sha256').update(value).digest('hex')
 const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',stdio:'pipe',timeout:60000})
+const artifacts=new Set(['node_modules','dist'])
 function inspect(path,{files,sha}){
   if(git(path,'rev-parse','HEAD').trim()!==sha)throw Error('Worktree identity changed')
+  // --exclude-standard hides gitignored debris: a worker leaving .env or
+  // secrets.local would escape both the scope check and the evidence record.
+  const ignored=git(path,'ls-files','-z','--others','--ignored','--exclude-standard')
+    .split('\0').filter(Boolean).filter(p=>!artifacts.has(p))
+  if(ignored.length)throw Error('Ignored files present in worktree')
   const paths=[git(path,'diff','--name-only','-z','HEAD'),git(path,'ls-files','-z','--others','--exclude-standard')]
     .join('').split('\0').filter(Boolean).sort()
   if(!paths.length||paths.some(p=>!files.includes(p)))throw Error('Changed files outside scope')
