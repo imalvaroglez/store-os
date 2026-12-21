@@ -134,6 +134,28 @@ beforeEach(() => {
 });
 
 describe("MonthlyCloseScreen (vista previa, solo lectura)", () => {
+  it.each(["consulta", "incompleto", "error", "edición"])("#911 conserva columnas de consulta en %s", async (mode) => {
+    if (mode === "edición") mocks.activeStore.ownerUid = "u_owner";
+    if (mode === "incompleto") mocks.state.orders = [{ ...contractOrder, items: [{ ...contractOrder.items[0], cost: undefined }] }];
+    if (mode === "error") mocks.loadCloseCore.mockRejectedValue(new Error("offline"));
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await screen.findByText(mode === "error" ? /No se pudieron verificar todas las fuentes financieras/i
+      : mode === "incompleto" ? "Falta acreditar costos" : "RESULTADO OPERATIVO ESTIMADO");
+    const collections = screen.getByRole("region", { name: "Cobros y conciliación" });
+    const layout = collections.parentElement!;
+    expect(layout.children).toHaveLength(2);
+    expect(layout).toHaveClass("grid", "lg:grid-cols-2");
+    expect(layout).not.toHaveClass("grid-cols-2");
+    if (mode === "edición") {
+      fireEvent.click(screen.getByRole("button", { name: "Revisar conciliación" }));
+      expect(layout).not.toHaveClass("lg:grid-cols-2");
+      fireEvent.click(screen.getByRole("button", { name: "Ocultar captura" }));
+      expect(layout).toHaveClass("lg:grid-cols-2");
+    } else {
+      expect(screen.queryByRole("button", { name: "Revisar conciliación" })).toBeNull();
+    }
+  });
+
   it("comunica la liquidación total como reconocimiento y no la fecha de entrega", async () => {
     const currentMonth = currentMonthIso(1).slice(0, 7);
     mocks.state.orders = [contractOrder, {
@@ -934,6 +956,62 @@ describe("#594 — el cierre sella la revisión que se vio en la vista previa", 
     expect(detail.getByText("#123456")).toBeInTheDocument();
     fireEvent.click(detail.getByRole("button", { name: "Ver pedido #123456" }));
     expect(window.location.pathname).toBe("/pedidos/order_abcdef-123456/ver");
+  });
+
+  it.each([
+    ["Ventas de productos entregados", 2], ["Costo de venta", 2], ["Gastos operativos", 4],
+    ["Margen bruto", 4], ["Resultado operativo", 8],
+  ] as const)(
+    "#911 distingue cortes iguales y abre su origen desde %s", async (label, count) => {
+      asOwnerOfLastMonth([lastMonthCut("corte_a"), lastMonthCut("corte_b")]);
+      fireEvent.click(screen.getByRole("button", { name: "Mes anterior" }));
+      await screen.findByRole("button", { name: /Cerrar / });
+      fireEvent.click(screen.getByText(label).closest("button")!);
+      const sheet = within(await screen.findByRole("dialog"));
+      const actions = sheet.getAllByRole("button", { name: /Ver corte/i });
+      expect(actions).toHaveLength(count);
+      expect(actions.filter(action => action.getAttribute("aria-label")?.includes("06:00:00 · 2"))).toHaveLength(count / 2);
+      expect(sheet.getAllByText(/Corte · 06:00:00 · 2/).length).toBeGreaterThan(0);
+      expect(sheet.queryByText(/corte_[ab]/)).toBeNull();
+      for (const action of actions) {
+        fireEvent.click(action);
+        expect(window.location.pathname).toBe("/ventas/puntos/s1__mostrador");
+        expect(window.location.search).toBe(action.getAttribute("aria-label")?.includes("06:00:00 · 2") ? "?corte=corte_a" : "?corte=corte_b");
+      }
+      cleanup();
+      render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+      await screen.findByRole("button", { name: /Cerrar / });
+      expect(mocks.loadLatestClose).toHaveBeenLastCalledWith("s1", PREV_MONTH, true);
+    },
+  );
+
+  it("#911 conserva el pedido y el subtotal al buscar un corte en ventas mixtas", async () => {
+    const cut = { ...lastMonthCut("corte_a"), effectiveDate: currentMonthIso(10).slice(0, 10) };
+    asOwnerOfLastMonth([cut]);
+    fireEvent.click((await screen.findByText("Ventas de productos entregados")).closest("button")!);
+    const sheet = within(await screen.findByRole("dialog"));
+    expect(sheet.getByText("$1,860.00")).toBeTruthy();
+    const search = sheet.getByLabelText(/Buscar por folio/);
+    fireEvent.change(search, { target: { value: "06:00:00" } });
+    expect(sheet.getByText("Subtotal filtrado").parentElement).toHaveTextContent("$1,360.00");
+    expect(sheet.queryByRole("button", { name: /Ver pedido/ })).toBeNull();
+    fireEvent.change(search, { target: { value: "" } });
+    fireEvent.click(sheet.getByRole("button", { name: /Ver pedido #O1/ }));
+    expect(window.location.pathname).toBe("/pedidos/o1/ver");
+  });
+
+  it("#911 no ofrece los cortes vivos de un periodo sellado", async () => {
+    mocks.loadLatestClose.mockImplementation(async (storeId, period) => period === PREV_MONTH ? {
+      id: "sealed", storeId, period, version: 1, coverageComplete: true,
+      authorizedByUid: "u_owner", authorizedAt: "2026-12-01T00:00:00.000Z",
+      totals: { salesCents: 136000, costCents: 90000, expensesCents: 27200, operatingResultCents: 18800, collectionsCents: 0 },
+    } : null);
+    asOwnerOfLastMonth([lastMonthCut("corte_a")]);
+    fireEvent.click(screen.getByRole("button", { name: "Mes anterior" }));
+    await screen.findByText("Ventas selladas");
+    expect(screen.getByText("Ventas selladas").closest("button")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Ver corte/ })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Cobros y conciliación" })).toBeNull();
   });
 
   it("el detalle de ventas usa una referencia legible y oculta IDs internos de cortes", async () => {
@@ -1952,8 +2030,10 @@ describe("#904 point evidence in provisional results", () => {
     fireEvent.click(screen.getByRole("button", { name: "Gastos acreditados · parcial · −$123.45" }));
     const sheet = screen.getByRole("dialog");
     expect(sheet).toHaveTextContent("Suma parcial");
-    expect(sheet).toHaveTextContent("cut904");
+    expect(sheet).toHaveTextContent("Corte · 06:00:00");
     expect(sheet).toHaveTextContent("Comisión");
+    fireEvent.click(within(sheet).getByRole("button", { name: /Ver corte/ }));
+    expect(window.location.pathname + window.location.search).toBe("/ventas/puntos/point1?corte=cut904");
   });
 
   it.each([160000.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])("keeps the result accessible for invalid cents %s", async value => {

@@ -1252,7 +1252,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             <p className="text-xs text-on-surface-soft">Vuelve a entrar antes de confirmar el cierre de este periodo.</p>
           </Card>
         )}
-        <div className={!existingClose && !reviewing && canPrepareReconciliation ? "grid gap-4 items-start lg:grid-cols-2" : "grid gap-4"}>
+        <div className={!existingClose && !(reviewing && canPrepareReconciliation) ? "grid gap-4 items-start lg:grid-cols-2" : "grid gap-4"}>
         <div className="space-y-4">
         {/* #458: Revisión antes de cerrar — the formal act, owner-only. */}
         {official.state === "cerrado" && existingClose && !hasCompleteSealedTotals(existingClose) ? (
