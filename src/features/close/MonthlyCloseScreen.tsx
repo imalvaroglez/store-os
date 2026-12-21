@@ -1143,7 +1143,6 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     expensesCents: sealed.expensesCents!, operatingResultCents: sealed.operatingResultCents!,
   } : close;
   const incomplete = !sealed && (!liveSourcesComplete || !c.complete);
-  const showFlow = !sealedCloseResultUnavailable && !incomplete && supportsFinancialFlow(flowTotals);
   const thirdPartyExcluded = c.thirdPartyCollections?.reduce((sum, row) => sum + row.amountCents, 0);
   const shippingExcluded = c.customerPaidShipping?.reduce((sum, row) =>
     sum + (row.excludedFromSales ? row.amountCents : 0), 0) ?? 0;
@@ -1161,7 +1160,13 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   const expensesPending = !Number.isSafeInteger(close.expensesCents)
     || c.pointCortesWithoutCost.some(gap => gap.field === "writeOffCostCents" || gap.field === "commissionCents")
     || loading || !!(sourcesIssue && !paymentsFailed) || !!(c.unreadableExpenses.length || c.pendingPointAdjustments.length || otherGaps);
-  const progress = !sourcesIssue && !existingClose && !loading && !sealedCloseResultUnavailable && incomplete && !!financial;
+  // #903 (PO 21-dic): only FORMULA gaps hide the result — a cobro-only gap
+  // (p. ej. una fecha por confirmar) never propagates uncertainty to the
+  // ventas/costo/margen/gastos/resultado composition, which does not depend
+  // on cobros.
+  const formulaIncomplete = !sealed && (marginPending || expensesPending);
+  const showFlow = !sealedCloseResultUnavailable && (sealed || (liveSourcesComplete && !formulaIncomplete)) && supportsFinancialFlow(flowTotals);
+  const progress = !sourcesIssue && !existingClose && !loading && !sealedCloseResultUnavailable && formulaIncomplete && !!financial;
   const channels = close.salesByChannel.filter(channel => channel.totalCents > 0);
   const knownSales = progress && close.salesCents > 0
     && [close.salesCents, close.costCents, close.grossMarginCents, close.expensesCents, close.operatingResultCents].every(Number.isSafeInteger)
@@ -1169,13 +1174,20 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     && channels.reduce((sum, channel) => sum + channel.totalCents, 0) === close.salesCents;
   const partialCost = costPending && progress && Number.isSafeInteger(close.costCents) && close.details.costs.some(row => row.amountCents !== 0);
   const partialExpenses = expensesPending && progress && Number.isSafeInteger(close.expensesCents) && close.details.expenses.some(row => row.amountCents !== 0);
-  const missingResult = close.costCoverage.partialByMissingCost ? "Falta acreditar costos" : "Resultado pendiente";
+  // #903 (PO 21-dic): the motivo names the concrete accreditation gap —
+  // cost evidence, expense evidence, or the pending partidas that define it.
+  const missingResult = close.costCoverage.partialByMissingCost ? "Falta acreditar costos"
+    : marginPending ? "Partidas pendientes de acreditar"
+    : "Falta acreditar gastos";
   const awaitingReview = verified && !reviewing && canPrepareReconciliation && !loading && !paymentsFailed
     && !reconError && !reconciliationStale && !reconciliation && savedView.media.every(row => row.observedCents == null);
   const showChecks = isCurrentMonth && !existingClose && !incomplete && verified && !needsAttention && official.impediments.length === 0;
+  // #903 (PO 21-dic): the running month and the concluded-but-unauthorized
+  // month get DISTINCT headers — Fer must never read December's advance as a
+  // finished result, nor November's pending close as a running month.
   const heroLabel = sealedCloseResultUnavailable ? "RESULTADO NO DISPONIBLE"
     : existingClose ? "RESULTADO OPERATIVO AUTORIZADO"
-    : incomplete ? "AVANCE DEL MES"
+    : formulaIncomplete ? (isCurrentMonth ? "AVANCE DEL MES" : "CIERRE POR PREPARAR")
     : reconciled ? "RESULTADO OPERATIVO CONCILIADO"
     : displayedResultCents < 0 ? "PÉRDIDA OPERATIVA ESTIMADA" : "RESULTADO OPERATIVO ESTIMADO";
 
@@ -1225,7 +1237,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         <div>
           <h1 className="serif-display text-[1.7rem] md:text-[2.125rem] leading-tight font-semibold text-ink">Cierre mensual</h1>
           <div className="flex flex-wrap gap-2 items-center text-sm text-ink-soft">
-            <span>{isCurrentMonth && !existingClose ? `Periodo en curso · Corte al ${formatDate(cdmxToday())} (CDMX)` : existingClose ? (sealed ? "Cerrado · importes de la versión sellada" : "Cierre registrado · versión incompleta") : "Vista preliminar"}</span>
+            <span>{isCurrentMonth && !existingClose ? `Periodo en curso · Corte al ${formatDate(cdmxToday())} (CDMX)` : existingClose ? (sealed ? "Cerrado · importes de la versión sellada" : "Cierre registrado · versión incompleta") : "Mes concluido · Cierre no autorizado"}</span>
             {!existingClose && <Badge tone={needsAttention ? "warning" : loading || distributionsUnknown || (!isCurrentMonth && !reconciled) ? "neutral" : "success"}>{preparationLabel}</Badge>}
           </div>
         </div>
@@ -1252,10 +1264,11 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                 cost: partialCost ? "partial" : costPending ? "pending" : "known",
                 expenses: partialExpenses ? "partial" : expensesPending ? "pending" : "known",
                 marginPending, reason: missingResult,
+                subtotal: isCurrentMonth ? "parcial" : "aritmético",
               }} />
           ) : (
             <p className={`serif-display tnum text-4xl leading-tight mt-1 ${resultTone === "success" ? "text-success" : resultTone === "danger" ? "text-danger" : "text-ink"}`}>
-              {(loading && !sealed) || sealedCloseResultUnavailable ? "—" : incomplete ? missingResult : signedMoney(displayedResultCents)}
+              {(loading && !sealed) || sealedCloseResultUnavailable ? "—" : formulaIncomplete ? missingResult : signedMoney(displayedResultCents)}
             </p>
           )}
           {!existingClose && !loading && !showFlow && !knownSales && (
@@ -1264,7 +1277,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
               <FormulaRow label={partialCost ? "Costo acreditado · parcial" : "Costo de venta"} cents={costPending && !partialCost ? null : -close.costCents} signed onOpen={() => setDetail("costs")} />
               <FormulaRow label="Margen bruto" cents={marginPending ? null : close.grossMarginCents} strong onOpen={() => setDetail("margin")} />
               <FormulaRow label={partialExpenses ? "Gastos acreditados · parcial" : "Gastos operativos"} cents={expensesPending && !partialExpenses ? null : -close.expensesCents} signed onOpen={() => setDetail("expenses")} />
-              <FormulaRow label="Resultado operativo" cents={incomplete ? null : close.operatingResultCents} strong onOpen={() => setDetail("result")} />
+              <FormulaRow label="Resultado operativo" cents={formulaIncomplete ? null : close.operatingResultCents} strong onOpen={() => setDetail("result")} />
             </div>
           )}
           {!existingClose && !loading && !salesPending && (!paymentsFailed || !close.settlement) && close.salesCents === 0 && !close.details.sales.some(row => row.amountCents !== 0) && (
@@ -1946,8 +1959,8 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         rows={expenseRows} {...sourceActions} rowNoun="gasto" rowNounPlural="gastos"
       />
       <BreakdownSheet
-        open={!existingClose && detail === "result"} partial={incomplete} onClose={() => setDetail(null)}
-        title={incomplete ? "Resultado operativo · Incompleto" : "Resultado operativo"}
+        open={!existingClose && detail === "result"} partial={formulaIncomplete} onClose={() => setDetail(null)}
+        title={formulaIncomplete ? "Resultado operativo · Incompleto" : "Resultado operativo"}
         concept="Resultado operativo (ventas − costo − gastos)" period={monthName}
         rows={[...salesRows, ...costRows, ...expenseRows]} {...sourceActions} kindFilter groupBy="kind"
         rowNoun="movimiento" rowNounPlural="movimientos"

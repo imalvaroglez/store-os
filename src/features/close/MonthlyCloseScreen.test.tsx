@@ -1158,7 +1158,7 @@ describe("#629 — preparación del mes y referencia estimada", () => {
     expect(screen.getByText(/Referencia: fecha prometida/i)).toBeTruthy();
     openHelp("Ayuda: pedidos heredados");
     expect(screen.getByText(/venta estimada, fuera del resultado verificado/i)).toBeTruthy();
-    expect(screen.getByText("Resultado pendiente")).toBeTruthy();
+    expect(screen.getByText("Partidas pendientes de acreditar")).toBeTruthy();
   });
 
   it("el mes revisado se conserva al volver de un origen (ida y vuelta con sessionStorage)", async () => {
@@ -1832,7 +1832,7 @@ describe("#866 — caché segura entre periodos", () => {
     await screen.findByText("Ventas de productos entregados");
     expect(mocks.loadCloseCore).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Mes anterior" }));
-    await screen.findByText(/Vista preliminar|Cierre registrado|Cerrado/);
+    await screen.findByText(/Vista preliminar|Mes concluido|Cierre registrado|Cerrado/);
     expect(mocks.loadCloseCore).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole("button", { name: "Mes siguiente" }));
     // The revisit renders the SAME figures from the period cache — no third query round.
@@ -1865,7 +1865,7 @@ describe("#866 — caché segura entre periodos", () => {
     // reconciliation, not the pre-save read (the bug showed «Cotejo
     // pendiente» and empty fields for a just-saved cotejo).
     fireEvent.click(screen.getByRole("button", { name: "Mes anterior" }));
-    await screen.findByText(/Vista preliminar|Cierre registrado|Cerrado/);
+    await screen.findByText(/Vista preliminar|Mes concluido|Cierre registrado|Cerrado/);
     fireEvent.click(screen.getByRole("button", { name: "Mes siguiente" }));
     await screen.findByText("$500.00");
     fireEvent.click(await screen.findByRole("button", { name: "Revisar conciliación" }));
