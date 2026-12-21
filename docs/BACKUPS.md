@@ -16,14 +16,139 @@
 > las decisiones históricas de esa herramienta; sus procedimientos ya no
 > describen el mecanismo de protección vigente.
 >
-> Pendiente para la protección integral (según #647 y #693): estrategia aprobada
-> para Auth y Storage, restauración aislada comprobada de la vía nativa (con el
-> límite de costo registrado) y el comprobante de custodia independiente que
-> exige la compuerta de release.
+> Actualización 18 de diciembre de 2026 (#647): la restauración aislada de la
+> vía nativa quedó **acreditada** el 16 de diciembre de 2026. Para Auth y
+> Storage existe ahora un **mecanismo de copias mensuales cifradas por
+> componente** (`scripts/backups/component-cli.mjs`), probado sólo contra
+> emuladores locales con datos sintéticos; la captura sobre producción es
+> **sólo plan** y requiere la autorización exacta del PO descrita en
+> «Protección por componente: Auth y Storage». La supervisión diaria local
+> vive en `daily-status` y sólo lee estado local.
+>
+> Pendiente para cerrar el P0: primera captura mensual autorizada (identidad
+> de lectura dedicada y aprobación exacta), comprobante de custodia
+> independiente del archivo cifrado y verificación de recuperación de los
+> tres servicios con supervisión entregada.
 
 Herramienta interna para Firestore, Firebase Auth y Storage. No cambia la app ni
 instala tareas al hacer merge. Refs #182. Su aceptación operativa requiere una
 copia real restaurada por el propio script y una ejecución programada. La descarga remota de iCloud queda fuera del alcance por indicación del usuario.
+
+## Protección por componente: Auth y Storage (#647)
+
+Mecanismo local y reversible para copias **mensuales cifradas por componente**,
+aprobado por el PO el 14 de diciembre de 2026 («reutilizando únicamente
+componentes necesarios», sin reactivar el runtime integral retirado). El código
+reusa la disciplina ya probada del respaldo integrado: manifiesto con SHA-256
+por archivo, cifrado `age` con destinatario permanente más una identidad de
+verificación desechable, publicación atómica `.partial → renombrar`, retención
+por libro local de archivos propios (las últimas doce copias) y un comprobante
+de verificación que sólo se emite si la copia descifrada se **restaura** en
+emuladores dedicados, vacíos y en puertos de bucle propio (18080/19099/19199),
+sin datos personales en el comprobante.
+
+Alcance probado hoy: **emuladores locales del proyecto `store-os-dev` en
+127.0.0.1 con datos sintéticos**. La captura contra producción es **sólo plan**:
+`validateTarget` exige credenciales dedicadas, `productionReadApproved` y se
+niega a restaurar en producción; este repositorio no contiene credenciales y
+ninguna captura productiva se ha ejecutado.
+
+### Comandos
+
+Todos exigen `--config` explícito (nunca adoptan la configuración del runtime
+retirado) y trabajan sobre un `home` privado 0700. Flujo mensual por componente:
+
+```sh
+node scripts/backups/component-cli.mjs check-key --config /ruta/config.json --identity /ruta/privada/identity.txt
+node scripts/backups/component-cli.mjs preflight --component auth --config /ruta/config.json
+# Revisar el reporte (conteos, estimaciones) y aprobar techos en la configuración:
+#   "reviewedPreflightSha256": "<approvalSha256>", "maxUsers": <tope>   (auth)
+#   "reviewedPreflightSha256": "<approvalSha256>", "maxStorageBytes": <tope> (storage)
+node scripts/backups/component-cli.mjs capture --component auth --config /ruta/config.json
+node scripts/backups/component-cli.mjs capture --component storage --config /ruta/config.json
+node scripts/backups/component-cli.mjs status --component auth --config /ruta/config.json
+```
+
+`capture` completa el ciclo completo o no registra éxito: captura cuentas
+(`auth.json` + parámetros SCRYPT en `auth-config.json`) u objetos con
+generación fijada y SHA-256 (`storage.json` + `objects/`), cifra, publica sólo
+si el candidato se restaura y compara en emuladores propios, y recién entonces
+renombra el archivo final `backup-auth-<fecha UTC>.tar.gz.age` (o
+`backup-storage-…`), guarda el comprobante en `<home>/<componente>-state.json`
+y poda el exceso. Si la verificación falla, no se publica copia nueva, la
+anterior y su comprobante se conservan, y el estado registra el código seguro
+(`verificationFailure`). `verify` y `restore` operan con `--archive` e
+`--identity` sobre emuladores locales **vacíos**; `restore` nunca escribe
+producción. Sin credenciales de producción no hay lectura de cuentas ni objetos
+reales; sin captura no hay consumo de cuota.
+
+Archivos: los archivos cifrados viven en `<destination>/auth/` y
+`<destination>/storage/`; el estado y los reportes de preflight en
+`<home>/auth-state.json`, `<home>/storage-state.json`,
+`<home>/auth-preflight.json` y `<home>/storage-preflight.json`. No borrar el
+estado: contiene el inventario propio y el comprobante vigente.
+
+### Supervisión diaria local (sin APIs de nube)
+
+```sh
+node scripts/backups/component-cli.mjs daily-status --config /ruta/config.json
+```
+
+Devuelve un resumen JSON con `healthy` global y el último buen estado por
+componente. Salida 1 cuando algo no está sano, para que una revisión recurrente
+lo detecte sin servicios nuevos:
+
+- **firestore** (`native-managed`): lee `<home>/firestore-native.json`, un
+  registro local que una persona o sesión escribe **después** de una consulta
+  administrativa autorizada de metadatos de las copias nativas (`gcloud
+  firestore backups list`). Nunca llama a APIs de nube. Se considera sano con
+  instantánea de menos de 26 horas, retención observada ≥ 14 días y copia no
+  vencida; reporta `SNAPSHOT_STALE`, `RETENTION_BELOW_POLICY`,
+  `SNAPSHOT_EXPIRED`, `FIRESTORE_LEDGER_INVALID` o
+  `FIRESTORE_LEDGER_MISSING` (desconocido nunca se reporta como sano).
+- **auth** y **storage** (`monthly-archive`): comprobante de restauración
+  vigente, existencia local del archivo y coincidencia de SHA-256; vencido si
+  supera `maxComponentAgeHours` (744 por defecto, ~un mes).
+
+Después de una consulta administrativa autorizada, registrar la evidencia con:
+
+```sh
+node scripts/backups/component-cli.mjs record-firestore --config /ruta/config.json --report /ruta/informe-revisado.json
+```
+
+donde el informe contiene `snapshotAt`, `expireAt`, `checkedAt`,
+`retentionDays` y opcionalmente `readyCopies` y `backupId`; `record-firestore`
+valida campos y coherencia (vencimiento posterior a la instantánea) antes de
+escribir el registro. Fabricar o editar ese registro a mano anula su valor de
+supervisión.
+
+### Pruebas y límites del entorno local
+
+`npm run test:backup` cubre con `node:test` la captura, validación de carga,
+restauración y verificación de recibos, retención, compuertas de revisión y
+supervisión con clientes sintéticos, sin nube ni `age`. Los roundtrips reales
+de componentes viven en `npm run test:backup:emulator` (suite de CI, junto a
+las pruebas integradas). En el entorno local de desarrollo de diciembre de
+2026 esa suite no pudo ejecutarse: los puertos 8080/9099/9199/4000/4400 están
+ocupados por emuladores de otra sesión (el sistema falla cerrado y nunca
+reutiliza servidores ajenos) y los binarios `age`/`age-keygen` locales
+instalados presentan una build deficiente que devuelve destinatarios
+inválidos, lo que explica también las 4 fallas `INVALID_RECIPIENT`
+preexistentes de `core.test.mjs`. Ambas condiciones son del entorno, no del
+código.
+
+### Autorización pendiente para producción (sólo plan)
+
+Para la primera captura productiva se requiere, sin costo y antes de ejecutar:
+(1) identidad de sólo lectura dedicada (`store-os-backup-reader` con
+`scripts/backups/reader-role.json`, `roles/storage.objectViewer` sólo en el
+bucket) y su credencial bajo custodia humana fuera de Git/iCloud; (2)
+confirmación de costo incremental cero (exportación de cuentas y descarga de
+objetos dentro de capa gratuita); (3) destinatario `age` permanente con
+custodia separada y prueba `check-key`; (4) techos revisados en preflight;
+(5) ventana sin releases activos; (6) verificación de recuperación en
+emuladores y registro del comprobante en el issue. La captura no borra datos,
+no mueve el bucket (`us-east1`) ni habilita servicios nuevos.
 
 ## Papelera y alcance de aceptación
 

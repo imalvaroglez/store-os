@@ -60,10 +60,9 @@ export async function temporaryIdentity(config, directory, session) {
   assertRecipient(recipient);
   return { identity, recipient };
 }
-export async function verifyCandidate(config, archive, identity, workspace, sourceDirectory, session) {
-  await privateDirectory(workspace);
-  // All emulator state, keys and logs remain outside iCloud and are removed by the caller.
-  const temporary = path.join(workspace, 'tmp'); await privateDirectory(temporary);
+// Isolated verification emulator runtime on dedicated loopback ports, shared by the
+// integrated and the component-scoped verifications (refs #647).
+export async function writeVerificationRuntime(workspace) {
   const localConfig = path.join(workspace, 'firebase.json');
   await json(localConfig, {
     firestore: { rules: 'firestore.rules' }, storage: { rules: 'storage.rules' },
@@ -76,6 +75,13 @@ export async function verifyCandidate(config, archive, identity, workspace, sour
   });
   await writeFile(path.join(workspace, 'firestore.rules'), "rules_version = '2'; service cloud.firestore { match /databases/{database}/documents { match /{document=**} { allow read, write: if false; } } }", { mode: 0o600 });
   await writeFile(path.join(workspace, 'storage.rules'), "rules_version = '2'; service firebase.storage { match /b/{bucket}/o { match /{object=**} { allow read, write: if false; } } }", { mode: 0o600 });
+  return localConfig;
+}
+export async function verifyCandidate(config, archive, identity, workspace, sourceDirectory, session) {
+  await privateDirectory(workspace);
+  // All emulator state, keys and logs remain outside iCloud and are removed by the caller.
+  const temporary = path.join(workspace, 'tmp'); await privateDirectory(temporary);
+  const localConfig = await writeVerificationRuntime(workspace);
   const source = sourceDirectory ? await verifyDirectory(sourceDirectory) : null;
   const archiveSha256 = await fileHash(archive);
   const sourceManifestSha256 = sourceDirectory ? await fileHash(path.join(sourceDirectory, 'manifest.json')) : null;
