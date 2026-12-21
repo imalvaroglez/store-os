@@ -59,7 +59,7 @@ export function detect(issues,comments,state,{po=PO_LOGIN}={}){
     const contract=digest(comment.body)
     const key='cambio:'+comment.issue+':'+comment.id+':'+contract
     if(state.mandates[key])continue
-    const mandate={key,kind:'cambio',issue:comment.issue,fields:parsed,contract,
+    const mandate={key,kind:'cambio',issue:comment.issue,fields:parsed,contract,text:comment.body,
       created_at:comment.created_at,received:null,ack:null,attempts:0,phase:'pendiente'}
     state.mandates[key]=mandate
     detected.push(mandate)
@@ -97,7 +97,7 @@ export function claim(number,{gh}){
   return setIssueStatus({gh,number,to:'en-progreso'})
 }
 
-const alive=pid=>{try{process.kill(pid,0);return true}catch(e){return e?.code==='EPERM'}}
+export const alive=pid=>{try{process.kill(pid,0);return true}catch(e){return e?.code==='EPERM'}}
 const references=(item,n)=>new RegExp('#'+n+'\\b').test((item.title||'')+'\n'+(item.body||''))
 
 // Escritor activo: reserva local viva, evidencia local, árbol preservado o PR abierto.

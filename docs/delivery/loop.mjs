@@ -1,15 +1,18 @@
 // Lazo local de continuación (#913): consulta el diagnóstico next.mjs, aplica
 // inbox.mjs (detectar → acusar → reclamar), despacha al trabajador CLI elegible
 // (GLM vía qb.mjs; cero costo), registra la siguiente acción y sobrevive al fin
-// del trabajador reanudando por SHA/rama/PR. Un solo coordinador: no abrir otro.
-// Se levanta explícitamente y consulta con pacing >= 300 s fuera de simulación.
+// del trabajador reanudando por SHA/rama/PR. Se levanta explícitamente y
+// consulta con pacing >= 300 s fuera de simulación.
+// Coordinador único: UN solo loop.mjs por máquina. Una segunda instancia no
+// compite: detecta la reserva activa del titular (lock con PID vivo) y espera;
+// sólo archiva reservas huérfanas cuyo proceso ya no existe (protocolo QB).
 import {execFileSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
-import {existsSync,mkdtempSync,readdirSync,readFileSync,renameSync,rmSync} from 'node:fs'
+import {existsSync,mkdtempSync,readdirSync,readFileSync,renameSync,rmSync,unlinkSync} from 'node:fs'
 import {homedir,tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
-import {detect,ack,claim,writerOf,inboxDir,loadState,saveState,appendLedger,readLedger,github,labelsGh,PO_LOGIN} from './inbox.mjs'
+import {detect,ack,claim,writerOf,alive,inboxDir,loadState,saveState,appendLedger,readLedger,github,labelsGh,PO_LOGIN} from './inbox.mjs'
 import {develop} from './work.mjs'
 import {inventory} from './next.mjs'
 import {provider as glmProviderConfig,checkCli} from './qb.mjs'
@@ -22,7 +25,9 @@ export function classify(failure){
   const text=String(failure?.message??failure??'')
   if(/(?:quota|rate.?limit|exceed|payment|insufficient|usage.?limit|plan.?limit|\b402\b|\b429\b|credit)/i.test(text))return 'quota'
   if(/(?:ETIMEDOUT|ENOTFOUND|ECONNRESET|EAI_AGAIN|ECONNREFUSED|EPIPE|timed?\s?out|network|temporar|unavailable|\b503\b|reset by peer)/i.test(text))return 'transient'
-  if(/(?:interrupt|SIGKILL|killed|aborted)/i.test(text))return 'interrupted'
+  // Pausa o retención (check fallido, reserva ajena): interrupción, no fatal,
+  // y no quema intentos del mandato.
+  if(/(?:interrupt|SIGKILL|killed|aborted|stale or held)/i.test(text))return 'interrupted'
   return 'fatal'
 }
 
@@ -77,7 +82,11 @@ function invokeClaude(input,cwd,config,{timeoutMs,maxTurns,worker=false}){
   const home=mkdtempSync(join(tmpdir(),'astra-worker-'))
   const args=['-p','--bare','--strict-mcp-config','--disallowedTools','mcp__*','--no-session-persistence',
     '--max-turns',String(maxTurns),'--output-format','json','--model',config.ANTHROPIC_MODEL]
-  if(worker)args.push('--dangerously-skip-permissions') // worktree aislado, sin tokens en el entorno
+  // El entorno del trabajador aísla HOME/config y no lleva credenciales de
+  // GitHub; sí transporta el token GLM del modelo (parte de ...config). Las
+  // entradas que recibe provienen sólo del PO y work.mjs verifica el alcance
+  // entregado (archivos permitidos, sin secretos ni residuo ignorado).
+  if(worker)args.push('--dangerously-skip-permissions')
   try{
     return execFileSync('claude',args,{input,cwd,timeout:timeoutMs,encoding:'utf8',maxBuffer:4000000,
       killSignal:'SIGKILL',env:{HOME:home,PATH:process.env.PATH,CLAUDE_CONFIG_DIR:home,
@@ -101,6 +110,38 @@ export function archivePreserved(root,issue,repo,now=Date.now()){
   return archived
 }
 
+// Reserva huérfana «active»: sólo se archiva si su PID ya no vive (protocolo
+// QB). Una reserva con proceso vivo pertenece al titular y no se toca.
+function orphanArchived(root,issue,repo){
+  const lock=join(root,'development',String(issue),'active')
+  if(!existsSync(lock))return false
+  let pid=null
+  try{pid=JSON.parse(readFileSync(lock,'utf8')).pid}catch{}
+  if(alive(pid))return false
+  archivePreserved(root,issue,repo)
+  unlinkSync(lock)
+  return true
+}
+
+// develop con recuperación: EEXIST de lock huérfano (PID muerto) e incertidumbre
+// de árbol preservado se resuelven por protocolo y se reintenta una vez.
+export async function developResilient(job,options,note){
+  try{return await develop(job,options)}
+  catch(e){
+    const message=String(e?.message??e)
+    if(/EEXIST/.test(message)&&orphanArchived(options.root,job.issue,options.repo)){
+      note?.('reanudacion',{issue:job.issue,protocolo:'reserva-huerfana-archivada'})
+      return await develop(job,options)
+    }
+    if(/uncertain/i.test(message)){
+      archivePreserved(options.root,job.issue,options.repo)
+      note?.('reanudacion',{issue:job.issue,protocolo:'arbol-preservado-archivado'})
+      return await develop(job,options)
+    }
+    throw e
+  }
+}
+
 // Despacho real: plan → develop (worktree aislado con evidencia) → rama + PR draft.
 async function realDispatch(mandate,provider,cfg){
   const probed=provider.probe()
@@ -116,13 +157,8 @@ async function realDispatch(mandate,provider,cfg){
     new RegExp('#'+issue+'\\b').test((p.title||'')+'\n'+(p.body||'')))
   const check=async()=>owned()&&!existsSync(join(cfg.reservationRoot,'PAUSE'))
   const runJob=async dir=>provider.work(dir,job,probed.config)
-  let report
-  try{report=await develop(job,{repo:cfg.repo,root:cfg.reservationRoot,check,run:runJob})}
-  catch(e){
-    if(!/uncertain/i.test(String(e.message)))throw e
-    archivePreserved(cfg.reservationRoot,issue,cfg.repo)
-    report=await develop(job,{repo:cfg.repo,root:cfg.reservationRoot,check,run:runJob})
-  }
+  const report=await developResilient(job,{repo:cfg.repo,root:cfg.reservationRoot,check,run:runJob},
+    (kind,data)=>appendLedger(cfg.inboxDir,{kind,...data}))
   // Integración ordinaria: rama task + PR draft; nunca fusión ni publicación.
   const branch='codex/astra-'+issue+'-'+contract
   const wt=join(cfg.reservationRoot,'development',String(issue),branch.replace(/\//g,'-'))
@@ -171,18 +207,24 @@ export async function step(cfg){
   state.mandates??={}
   const found=prioritize(detect(issues,comments,state,{po:cfg.po}))
   const bodies=new Map(issues.map(i=>[i.number,i.body]))
+  // Contrato del trabajador por ruta: alta → cuerpo de la issue del PO;
+  // cambio → texto del comentario MANDATO del PO (nunca el body, que puede
+  // ser de un tercero).
+  const contractText=m=>m.kind==='cambio'?(m.text??JSON.stringify(m.fields??{})):bodies.get(m.issue)
   for(const mandate of found){
-    mandate.contractBody=bodies.get(mandate.issue)
+    mandate.contractBody=contractText(mandate)
     record('detectado',{issue:mandate.issue,tipo:mandate.kind,key:mandate.key})
   }
   for(const mandate of found){
     const number=mandate.issue
     const issue=issues.find(i=>i.number===number)
     const writer=writerOf(number,{pulls,root:cfg.reservationRoot})
+    const providers=cfg.providers??[]
+    const sinEjecutor=!providers.length||providers.every(p=>state.providers[p.id]?.until>cfg.now())
     await ack(mandate,{api:cfg.api,state,actor:cfg.actor,
-      action:writer?'entregar-al-titular':'reclamar-y-despachar',
+      action:writer?'entregar-al-titular':(sinEjecutor?'reclamar-y-esperar-ejecutor':'reclamar-y-despachar'),
       estado:writer?'escritor activo ('+writer.via+'); cambio registrado sin duplicar rama'
-        :'sin escritor activo; reclamado por el lazo local'+((cfg.providers?.length)?'':' (sin ejecutor disponible: queda pendiente, sin promesa de ejecución)'),
+        :'sin escritor activo; reclamado por el lazo local'+(sinEjecutor?' (sin ejecutor disponible: queda pendiente, sin promesa de ejecución)':''),
       now:cfg.now(),persist:()=>saveState(cfg.inboxDir,state)})
     record('acuse',{issue:number,key:mandate.key,registroAAcuseMs:mandate.metrics.registroAAcuseMs})
     if(writer){
@@ -204,13 +246,12 @@ export async function step(cfg){
   for(const mandate of Object.values(state.mandates)){
     if(mandate.phase!=='pendiente')continue
     if(!issues.some(i=>i.number===mandate.issue)){mandate.phase='cerrado';continue}
-    mandate.contractBody??=bodies.get(mandate.issue)
+    mandate.contractBody??=contractText(mandate)
     const writer=writerOf(mandate.issue,{pulls,root:cfg.reservationRoot})
     if(writer?.via==='reserva'){record('titular-activo-local',{issue:mandate.issue,pid:writer.pid});continue}
     if(writer?.via==='pr'){mandate.phase='despachado';record('reanudado',{issue:mandate.issue,via:'pr',pr:writer.pr});continue}
     if(writer?.via==='evidencia'){mandate.phase='con-evidencia';record('siguiente-accion',{issue:mandate.issue,accion:'evaluacion-independiente'});continue}
     if((mandate.attempts??0)>=3){mandate.phase='inspeccion';record('impedimento',{issue:mandate.issue,causa:'intentos-agotados',recuperable:false});continue}
-    mandate.attempts=(mandate.attempts??0)+1
     const cooldowns=state.providers
     const eligible=(cfg.providers??[]).filter(p=>!(cooldowns[p.id]?.until>cfg.now()))
     if(!eligible.length){
@@ -219,7 +260,7 @@ export async function step(cfg){
       continue
     }
     saveState(cfg.inboxDir,state)
-    let done=false,sawQuota=false
+    let done=false,sawQuota=false,attemptUsed=false
     for(const provider of eligible){
       try{
         const result=await cfg.dispatch(mandate,provider,cfg)
@@ -232,16 +273,25 @@ export async function step(cfg){
         const kind=classify(e)
         if(kind==='quota'){
           sawQuota=true
+          attemptUsed=true
           cooldowns[provider.id]={until:cfg.now()+30*60000,causa:'quota'}
           record('impedimento',{issue:mandate.issue,causa:'quota',proveedor:provider.id,recuperable:true})
           continue // siguiente proveedor elegible
         }
-        if(kind==='transient')record('impedimento',{issue:mandate.issue,causa:'transitorio',proveedor:provider.id,recuperable:true,detalle:String(e.message??e).slice(0,160)})
-        else if(kind==='interrupted')record('interrupcion',{issue:mandate.issue,proveedor:provider.id,recuperable:true})
-        else record('impedimento',{issue:mandate.issue,causa:'fatal',proveedor:provider.id,detalle:String(e.message??e).slice(0,160),recuperable:false})
+        if(kind==='transient'){
+          attemptUsed=true
+          record('impedimento',{issue:mandate.issue,causa:'transitorio',proveedor:provider.id,recuperable:true,detalle:String(e.message??e).slice(0,160)})
+        }else if(kind==='interrupted'){
+          // Pausa o retención: no quema intentos del mandato.
+          record('interrupcion',{issue:mandate.issue,proveedor:provider.id,recuperable:true})
+        }else{
+          attemptUsed=true
+          record('impedimento',{issue:mandate.issue,causa:'fatal',proveedor:provider.id,detalle:String(e.message??e).slice(0,160),recuperable:false})
+        }
         break
       }
     }
+    if(attemptUsed)mandate.attempts=(mandate.attempts??0)+1
     if(!done&&sawQuota&&(cfg.providers??[]).every(p=>cooldowns[p.id]?.until>cfg.now()))
       record('impedimento',{issue:mandate.issue,causa:'sin-ejecutor',recuperable:true,promesa:false})
     saveState(cfg.inboxDir,state)

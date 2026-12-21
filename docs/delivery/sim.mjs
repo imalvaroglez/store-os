@@ -7,9 +7,8 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {fileURLToPath,pathToFileURL} from 'node:url'
 import {appendLedger} from './inbox.mjs'
-import {step,archivePreserved} from './loop.mjs'
+import {step,developResilient} from './loop.mjs'
 import {route} from './next.mjs'
-import {develop} from './work.mjs'
 
 export const FIXTURES=new URL('./fixtures/inbox/',import.meta.url)
 const git=(cwd,...args)=>execFileSync('git',['-C',cwd,...args],{encoding:'utf8',stdio:'pipe',timeout:60000})
@@ -77,7 +76,7 @@ export function simDispatch(){
     if(outcome==='transient')throw Error('network error: connection reset by peer (simulado)')
     const sha=git(cfg.repo,'rev-parse','HEAD').trim()
     const job={issue:mandate.issue,sha,contract:'sim-'+String(mandate.contract).slice(0,10),files:['sim/entrega.txt']}
-    const attempt=async()=>develop(job,{repo:cfg.repo,root:cfg.reservationRoot,
+    const report=await developResilient(job,{repo:cfg.repo,root:cfg.reservationRoot,
       check:async()=>!existsSync(join(cfg.reservationRoot,'PAUSE')),
       run:async dir=>{
         if(outcome==='interrupted'){
@@ -86,15 +85,7 @@ export function simDispatch(){
         }
         writeFileSync(join(dir,'sim','entrega.txt'),'entrega del mandato #'+mandate.issue+'\n')
         return {sha,tests:['node --test sim (simulado): 1 passed'],summary:'entrega sintetica del mandato'}
-      }})
-    let report
-    try{report=await attempt()}
-    catch(e){
-      if(!/uncertain/i.test(String(e.message)))throw e
-      archivePreserved(cfg.reservationRoot,mandate.issue,cfg.repo)
-      appendLedger(cfg.inboxDir,{kind:'reanudacion',issue:mandate.issue,protocolo:'arbol-preservado-archivado'})
-      report=await attempt()
-    }
+      }},(kind,data)=>appendLedger(cfg.inboxDir,{kind,...data}))
     const pr=await cfg.api.createPR({branch:'codex/sim-'+mandate.issue,sha,
       title:'[sim] Entrega del mandato #'+mandate.issue,body:'Refs #'+mandate.issue+' · astra-acuse:'+mandate.key})
     return {sha,branch:pr.head.ref,pr:pr.number}

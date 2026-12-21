@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {step,run,classify} from './loop.mjs'
-import {loadState,readLedger} from './inbox.mjs'
+import {loadState,saveState,readLedger} from './inbox.mjs'
 import {simServer,simRepo,scriptedProviders,simDispatch,FIXTURES} from './sim.mjs'
 
 test('clasificación: cuota, transitorio, interrupción, fatal',()=>{
@@ -16,6 +16,7 @@ test('clasificación: cuota, transitorio, interrupción, fatal',()=>{
   assert.equal(classify('network error: connection reset by peer'),'transient')
   assert.equal(classify('temporarily unavailable (503)'),'transient')
   assert.equal(classify('worker interrupted by signal'),'interrupted')
+  assert.equal(classify('Stale or held assignment'),'interrupted','una pausa no es fatal')
   assert.equal(classify('plan-invalido'),'fatal')
 })
 
@@ -164,4 +165,60 @@ test('lazo: parada segura entre pasos y pacing mínimo de 300 s fuera de simulac
   const simulated={...s.cfg,sim:true,interval:500,stop:()=>++simStops>1}
   await run(simulated)
   assert.deepEqual(slept,[300000,500])
+})
+
+test('H1: en la ruta cambio el contrato del trabajador es el texto del MANDATO, no el body',async t=>{
+  const s=setup(t)
+  s.server.register(996,'imalvaroglez','MANDATO\nprioridad: P1\naccion: atender la solicitud con el contrato vigente','2026-12-21T11:55:00Z')
+  const contracts={}
+  const original=s.cfg.dispatch
+  s.cfg.dispatch=async(mandate,provider,cfg)=>{contracts[mandate.issue]??=mandate.contractBody;return original(mandate,provider,cfg)}
+  await step(s.cfg)
+  assert.equal(contracts[996],'MANDATO\nprioridad: P1\naccion: atender la solicitud con el contrato vigente')
+  assert.ok(!String(contracts[996]).includes('Issue de tercero'),'el body de tercero nunca es el contrato')
+  assert.ok(String(contracts[997]).includes('Contrato sintético'),'la alta sí usa el body del PO')
+})
+
+test('H3: reserva huérfana con PID muerto se archiva por protocolo y se reintenta',async t=>{
+  const s=setup(t,{glm:['interrupted','ok'],codex:[]})
+  await step(s.cfg)
+  const dir=join(s.cfg.reservationRoot,'development','997')
+  // un proceso matado (SIGKILL) no pasa por el finally que libera el lock
+  writeFileSync(join(dir,'active'),JSON.stringify({pid:4000000,key:'x',path:dir}))
+  await step(s.cfg)
+  assert.ok(s.events('reanudacion').some(e=>e.issue===997&&e.protocolo==='reserva-huerfana-archivada'))
+  assert.ok(s.events('despacho').some(e=>e.issue===997),'reintento exitoso tras archivar la huérfana')
+  assert.equal(existsSync(join(dir,'active')),false,'lock huérfano retirado')
+  // con PID vivo la reserva pertenece al titular y no se toca
+  const st=s.state()
+  const mandate=Object.values(st.mandates).find(m=>m.issue===997)
+  mandate.phase='pendiente'
+  saveState(s.cfg.inboxDir,st)
+  writeFileSync(join(dir,'active'),JSON.stringify({pid:process.pid}))
+  s.cfg.providers=scriptedProviders({glm:['ok'],codex:[]})
+  await step(s.cfg)
+  assert.ok(s.events('titular-activo-local').some(e=>e.issue===997),'reserva viva respeta al titular')
+  assert.equal(existsSync(join(dir,'active')),true,'lock vivo intacto')
+})
+
+test('H4: «Stale or held assignment» es interrupción y no quema intentos',async t=>{
+  const s=setup(t)
+  s.cfg.dispatch=async()=>{throw Error('Stale or held assignment')}
+  await step(s.cfg)
+  await step(s.cfg)
+  assert.equal(s.events('interrupcion').length,2,'registrada como interrupción recuperable')
+  const mandate=Object.values(s.state().mandates).find(m=>m.issue===997)
+  assert.equal(mandate.attempts,0,'la pausa no quema intentos')
+  assert.equal(mandate.phase,'pendiente')
+})
+
+test('H5: el acuse no anuncia despacho con todos los proveedores en enfriamiento',async t=>{
+  const s=setup(t,{glm:['quota'],codex:['quota']})
+  await step(s.cfg) // agota la cuota de ambos: enfriamiento activo
+  s.server.register(996,'imalvaroglez','MANDATO\nprioridad: P1\naccion: atender la solicitud','2026-12-21T11:55:00Z')
+  await step(s.cfg)
+  const ack=s.outbox().find(c=>c.issue===996)
+  assert.ok(ack.body.includes('sin promesa de ejecución'),'usa el descargo de sin-ejecutor')
+  assert.ok(!ack.body.includes('reclamar-y-despachar'),'no anuncia despacho sin ejecutor')
+  assert.ok(ack.body.includes('reclamar-y-esperar-ejecutor'))
 })
