@@ -26,7 +26,7 @@ export async function review(spec,{root,inspect,ask,pin}){
     const live=inspect(spec)
     return !live.wait&&fingerprint(live)===pin
   }
-  return execute({pr,role,sha,base,contract},{root,check,run:()=>ask(initial,role,acceptance)})
+  return execute({pr,role,sha,base,contract:expected},{root,check,run:()=>ask(initial,role,acceptance)})
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){

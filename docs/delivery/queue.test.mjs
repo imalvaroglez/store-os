@@ -68,3 +68,16 @@ test('deny uninspected patches, base changes and parallel pilot adapter',async t
   }
   await assert.rejects(review({...spec,pr:904},{...opts,inspect,ask:opts.run}),/pilot/)
 })
+
+test('reinspection of different patch bytes cannot reuse an earlier report',async t=>{
+  const {review}=await import('./review.mjs')
+  const opts=setup(t)
+  const spec={pr:42,role:'code',acceptance:{id:'case-v1',scope:'sample',risk:'F1',states:{ok:'visible'}}}
+  let calls=0
+  for(const patch of ['first','other']){
+    const inspect=()=>({...job,patches:[patch]})
+    const {pin}=await review(spec,{...opts,inspect})
+    await review(spec,{...opts,inspect,pin,ask:j=>{calls++;return opts.run(j)}})
+  }
+  assert.equal(calls,2)
+})
