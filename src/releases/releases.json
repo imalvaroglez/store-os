@@ -1,5 +1,16 @@
 [
   {
+    "version": "1.41.0",
+    "date": "2026.12.21",
+    "title": "Los gastos se revisan antes de guardar, sin duplicados y con borrador",
+    "notes": [
+      "Al capturar un gasto o ticket, la app te sugiere posibles duplicados (mismo comercio, fecha cercana e importe igual al centavo) y te muestra el efecto en caja o adeudo antes de guardar; tú decides si es el mismo o uno nuevo.",
+      "Puedes dejar una captura a medias como borrador y retomarla después; los filtros por tipo conservan siempre visible el total pendiente, con el subtotal exacto de lo que filtras.",
+      "Quitar el comprobante de un gasto ahora lo quita de verdad, y borrar un gasto ya no deja comprobantes huérfanos.",
+      "Por dentro: detección temprana de errores de inventario, respaldos más robustos de tu información y protección de datos en producción. No hay botones nuevos fuera de Gastos."
+    ]
+  },
+  {
     "version": "1.40.0",
     "date": "2026.12.19",
     "title": "Cancelar pregunta qué se entregó, y el avance del mes se consulta sin cerrar",
