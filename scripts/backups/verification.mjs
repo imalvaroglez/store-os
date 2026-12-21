@@ -52,10 +52,23 @@ export async function recoveryKeyProof(config) {
   if (proof.version !== 1 || proof.projectId !== config.projectId || proof.recipient !== config.recipient || !Number.isFinite(Date.parse(proof.verifiedAt))) throw new Error('RECOVERY_KEY_CHECK_REQUIRED');
   return proof;
 }
+// age >= 1.4 defaults to post-quantum hybrid identities whose recipients the
+// classic guard rejects (and which older age builds cannot restore). Probe
+// once whether the classic-scheme flag exists; age 1.0 knows only bare calls.
+let classicSchemeFlag;
+async function classicScheme(keygen) {
+  if (classicSchemeFlag === undefined) {
+    try { await command(keygen, ['-pq=false', '--version']); classicSchemeFlag = true; }
+    catch { classicSchemeFlag = false; }
+  }
+  return classicSchemeFlag;
+}
 export async function temporaryIdentity(config, directory, session) {
   await privateDirectory(directory);
   const identity = path.join(directory, 'identity.txt'); const keygen = path.join(path.dirname(config.age), 'age-keygen');
-  await supervisedCommand(session, keygen, ['-o', identity], { cwd: directory, env: verificationEnvironment() });
+  await supervisedCommand(session, keygen,
+    (await classicScheme(keygen) ? ['-pq=false', '-o', identity] : ['-o', identity]),
+    { cwd: directory, env: verificationEnvironment() });
   const recipient = (await readFile(identity, 'utf8')).match(/^# public key: (age1[0-9a-z]+)$/m)?.[1];
   assertRecipient(recipient);
   return { identity, recipient };
