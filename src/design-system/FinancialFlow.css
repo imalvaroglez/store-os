@@ -43,6 +43,12 @@
   color: var(--ink);
   font-weight: 700;
 }
+/* #903: arithmetic subtotals — legible, never affirmed as result. */
+.flow-node .flow-subtotal,
+.flow-node .flow-residual {
+  color: var(--ink-soft);
+  font-weight: 500;
+}
 .flow-sales {
   grid-area: sales;
 }
