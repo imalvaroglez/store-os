@@ -998,6 +998,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
         coverage.pointCortesWithoutCost.push({ ...source, pointName, field: "netCents", issue: "amount", pendingUnits: 0 });
       }
       if (typeof totals?.resultCents === "number" && evidence.resultCents === null
+        && evidence.netCents !== null
         && [sale, commission, soldCost, writeOff].every(part => part !== null)) {
         coverage.pointCortesWithoutCost.push({ ...source, pointName, field: "resultCents", issue: "amount", pendingUnits: 0 });
       }

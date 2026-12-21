@@ -800,6 +800,18 @@ describe("monthlyClose + puntos de venta (#524)", () => {
       expect(status.impediments[0].reason).toContain("cantidades ilegibles y costo de 2 piezas pendientes");
     });
 
+  it.each([["netCents", 40001], ["resultCents", 10001]] as const)(
+    "reports a single named gap for a one-cent contradiction in %s", (field, value) => {
+      const month = { year: 2026, month: 11 };
+      const close = monthlyClose(baseInputs(month, [corteOp({ totals: { ...corteOp().totals!, [field]: value } })]));
+      const gaps = close.coverage.pointCortesWithoutCost.filter(gap => gap.issue === "amount");
+      expect(gaps).toHaveLength(1);
+      expect(gaps[0].field).toBe(field);
+      const queues = pendingQueues({ storeId: "s1", month, coverage: close.coverage, orders: [], customers: [] });
+      const label = field === "netCents" ? "neto no verificable" : "resultado no verificable";
+      expect(queues.cortesSinCosto.rows[0].concept).toContain(label);
+    });
+
   it("#904 sealed fingerprints ignore the added cut identity keys", () => {
     const month = { year: 2026, month: 11 };
     const close = monthlyClose(baseInputs(month, [corteOp()]));

@@ -147,10 +147,14 @@ export function pendingQueues(inputs: QueueInputs): {
   const cortesSinCosto: QueueRow[] = coverage.pointCortesWithoutCost.map((corte) => {
     const reason = cutGapReason(corte);
     const units = corte.pendingUnits;
+    // Name the exact unreadable figure: a derived contradiction is its own
+    // cause, distinct from a base amount the engine rejected.
+    const amountLabel = corte.field === "netCents" ? "neto no verificable"
+      : corte.field === "resultCents" ? "resultado no verificable" : "importe no verificable";
     const description = {
       effectiveDate: "fecha efectiva ausente o ilegible · periodo por determinar",
       pendingUnits: "cantidad ilegible",
-      amount: "importe no verificable",
+      amount: amountLabel,
       pieces: `${units} ${units === 1 ? "pieza" : "piezas"} sin costo conocido`,
     }[reason];
     return {
