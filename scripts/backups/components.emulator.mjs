@@ -15,6 +15,12 @@ import { DEV, fileHash, json } from './core.mjs';
 import { connect, EMULATORS, validateTarget } from './cloud.mjs';
 import { checkRecoveryIdentity } from './verification.mjs';
 
+function keygen(output) {
+  try { execFileSync('age-keygen', ['-pq=false', '-o', output], { stdio: 'ignore' }); }
+  catch { execFileSync('age-keygen', ['-o', output]); }
+}
+const recipientOf = (key) => execFileSync('age-keygen', ['-y', key], { encoding: 'utf8' }).trim();
+
 const cli = fileURLToPath(new URL('./component-cli.mjs', import.meta.url));
 const password = 'SyntheticRecovery123!';
 async function runNode(args, env = process.env) {
@@ -55,8 +61,8 @@ test('auth component copy captures, verifies in dedicated emulators and restores
   await client.auth.setCustomUserClaims('fixture-owner', { fixtureRole: 'owner' });
   await client.auth.createUser({ uid: 'fixture-member', email: 'member@example.test' });
   const key = path.join(root, 'identity');
-  execFileSync('age-keygen', ['-o', key]);
-  config.recipient = execFileSync('age-keygen', ['-y', key], { encoding: 'utf8' }).trim();
+  keygen(key);
+  config.recipient = recipientOf(key);
   await checkRecoveryIdentity(config, key);
   const configFile = path.join(root, 'config.json');
   const writeConfig = async extra => json(configFile, { ...config, ...extra });
@@ -108,8 +114,8 @@ test('storage component copy inventories objects, verifies bytes and restores me
   await client.bucket.file('folder/photo.txt').save(Buffer.from('sample photo'), { metadata: { contentType: 'text/plain', cacheControl: 'private, max-age=60', customTime: '2026-12-18T12:00:00Z', metadata: { storeId: 'fixture' } } });
   await client.bucket.file('folder/compressed.txt.gz').save(compressed, { metadata: { contentType: 'text/plain', contentEncoding: 'gzip' } });
   const key = path.join(root, 'identity');
-  execFileSync('age-keygen', ['-o', key]);
-  config.recipient = execFileSync('age-keygen', ['-y', key], { encoding: 'utf8' }).trim();
+  keygen(key);
+  config.recipient = recipientOf(key);
   await checkRecoveryIdentity(config, key);
   const configFile = path.join(root, 'config.json');
   const writeConfig = async extra => json(configFile, { ...config, ...extra });
