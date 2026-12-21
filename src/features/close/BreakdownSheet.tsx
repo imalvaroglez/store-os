@@ -44,7 +44,10 @@ function rowDate(date: string): string {
 type Source = Pick<BreakdownRow, "reference" | "orderId" | "pointId" | "corteId">;
 
 export function isPointCut(row: Source): boolean {
-  return !row.orderId && (!!row.corteId?.trim() || !!row.pointId?.trim() || /^corte_/i.test(row.reference));
+  // Explicit cut identity wins even when a view adapter reuses orderId to
+  // enable the row action (#911) — an order never carries corteId/pointId.
+  return !!row.corteId?.trim() || !!row.pointId?.trim()
+    || (!row.orderId && /^corte_/i.test(row.reference));
 }
 
 export function customerGroup(row: BreakdownRow) {

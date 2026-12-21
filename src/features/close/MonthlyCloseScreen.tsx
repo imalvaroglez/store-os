@@ -27,11 +27,12 @@ import {
   type PersonalCardCharge,
   type PriorDistributionTransfer,
 } from "../../lib/collectionReconciliation";
+import type { PointOperation } from "../../types";
 import type { ProfitDistributionDoc } from "../../lib/profitDistribution";
 import { parseAmount } from "../../lib/money";
 import { uid } from "../../lib/ids";
 import { formatDate, todayIso } from "../../lib/dates";
-import { cdmxMonthKey, cdmxToday, monthlyClose, type CloseMonth } from "../../lib/monthlyClose";
+import { cdmxMonthKey, cdmxToday, monthlyClose, type CloseMonth, type CloseContribution } from "../../lib/monthlyClose";
 import { pendingQueues, type Queue, type QueueRow } from "../../lib/closeQueues";
 import { buildCloseSnapshot, CloseSourcesConflict, closeStatus, collectionsSourcesFingerprint, nextCloseVersion, snapshotFingerprint, type ExistingClose } from "../../lib/closeAuthorization";
 import { Dialog } from "../../design-system/Dialog";
@@ -39,9 +40,9 @@ import { useStore } from "../../app/StoreProvider";
 import { formatMoneyExact, moneyToCents } from "../../lib/money";
 import { setReturnOrigin } from "../../lib/returnOrigin";
 import { signedAmountCents } from "../orders/payments";
-import { SalesBreakdown } from "./SalesBreakdown";
+import { SalesBreakdown, groupSales, saleDetail } from "./SalesBreakdown";
 // #864: the ONE drilldown pattern for every figure of the close.
-import { BreakdownSheet } from "./BreakdownSheet";
+import { BreakdownList, BreakdownSheet, type BreakdownRow } from "./BreakdownSheet";
 // #869: the compact waterfall of the SAME formula figures.
 
 import { orderFolioLabel } from "../../lib/orders";
@@ -349,6 +350,33 @@ async function loadCloseSources(storeId: string, period: string) {
 
 type CloseSourceReads = Awaited<ReturnType<typeof loadCloseSources>>;
 const resultOf = <T,>(result?: PromiseSettledResult<T>) => result?.status === "fulfilled" ? result.value : undefined;
+
+type CutReference = { pointId: string; corteId: string; date: string; label: string };
+type TraceRow = BreakdownRow & { cut?: CutReference };
+
+// PointsOfSaleScreen numbers equal confirmation times per point before filtering archived cuts or months.
+function pointCutReferences(operations: PointOperation[], storeId: string) {
+  const cuts = operations.filter(op => op.storeId === storeId && op.kind === "corte").sort((a, b) =>
+    (b.effectiveDate ?? b.confirmedAt ?? "").localeCompare(a.effectiveDate ?? a.confirmedAt ?? "")
+    || (b.confirmedAt ?? "").localeCompare(a.confirmedAt ?? "") || b.id.localeCompare(a.id));
+  const clock = new Intl.DateTimeFormat("es-MX", {
+    timeZone: "America/Mexico_City", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  });
+  const counts = new Map<string, number>();
+  const references = new Map<string, CutReference>();
+  for (const cut of cuts) {
+    const timestamp = Date.parse(cut.confirmedAt);
+    const time = Number.isFinite(timestamp) ? clock.format(timestamp) : "hora no disponible";
+    const key = JSON.stringify([cut.pointId, time]);
+    const index = (counts.get(key) ?? 0) + 1;
+    counts.set(key, index);
+    if (cut.status !== "anulado" && cut.effectiveDate && cut.pointId && cut.id) {
+      references.set(cut.id, { pointId: cut.pointId, corteId: cut.id, date: cut.effectiveDate,
+        label: `Corte · ${time}${index === 1 ? "" : ` · ${index}`}` });
+    }
+  }
+  return references;
+}
 
 export function MonthlyCloseScreen({ suspended = false }: { suspended?: boolean } = {}) {
 
@@ -1148,6 +1176,45 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     : reconciled ? "RESULTADO OPERATIVO CONCILIADO"
     : displayedResultCents < 0 ? "PÉRDIDA OPERATIVA ESTIMADA" : "RESULTADO OPERATIVO ESTIMADO";
 
+  const livePeriod = sources?.existing.status === "fulfilled" && existingClose === null;
+  const showCutSources = livePeriod && !!detail && detail !== "collections" && detail !== "checks";
+  const cutReferences = useMemo(() => showCutSources && financial
+    ? pointCutReferences(financial.pointOperations, activeStoreId) : null, [showCutSources, financial, activeStoreId]);
+  const traceRows = (rows: CloseContribution[]): TraceRow[] => !cutReferences?.size ? rows : rows.map(row => {
+    const cut = cutReferences.get(row.reference);
+    if (!cut || row.orderId || row.sourceId || row.evidence !== "verified" || row.date !== cut.date) return row;
+    // As in closeQueues, the shared list uses orderId to enable an action.
+    // Only this view adapter carries it. Route cuts exclusively by their source.
+    const concept = `${row.concept} · ${cut.label}`;
+    return {
+      ...row, cut, orderId: cut.corteId, concept, detail: concept, customerName: "Puntos de venta",
+      reference: /^corte_/i.test(row.reference) ? row.reference : `Corte del ${formatDate(row.date)}`,
+    };
+  });
+  const sourceActions = {
+    hideDate: (row: TraceRow) => !!row.cut,
+    verLabel: (row: TraceRow) => row.cut ? `Ver corte · ${row.concept}`
+      : `Ver pedido ${row.reference}${detail === "sales" && row.customerName ? ` de ${row.customerName}` : ""}`,
+    onVer: ({ cut, orderId }: TraceRow) => {
+      if (cut) {
+        if (!livePeriod) return;
+        navigate(`/ventas/puntos/${encodeURIComponent(cut.pointId)}?corte=${encodeURIComponent(cut.corteId)}`);
+      } else if (orderId) {
+        setReturnOrigin(orderId, "/productos/cierre");
+        navigate(`/pedidos/${encodeURIComponent(orderId)}/ver`);
+      }
+    },
+  };
+  const salesRows = traceRows(close.details.sales);
+  const costRows = traceRows(close.details.costs);
+  const expenseRows = traceRows(close.details.expenses);
+  const salesCuts = detail === "sales" ? salesRows.filter(row => row.cut).length : 0;
+  const salesClients = salesCuts ? new Set(salesRows.filter(row => !row.cut && row.customerName &&
+    row.customerName !== "Sin clienta").map(row => row.customerName)).size : 0;
+  const salesSubtitle = `${salesLabel} · ${monthName} · hora Centro de México` +
+    (thirdPartyExcluded ? ` · Cobros por cuenta de terceros excluidos de ventas: ${signedMoney(thirdPartyExcluded)}` : "") +
+    (shippingExcluded ? ` · Envíos por cuenta de la clienta excluidos de ventas: ${signedMoney(shippingExcluded)}` : "");
+
   if (suspended) return null;
   return (
     <Screen className="px-3! py-4! md:px-7! md:py-6!">
@@ -1837,44 +1904,49 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       {/* #456 drilldowns — the same-task detail for every figure. */}
       <Sheet
         className="flex flex-col overflow-hidden! md:max-w-[35rem]!" contentClassName="flex min-h-0 flex-col w-full"
-        open={detail === "sales"} onClose={() => setDetail(null)}
+        open={!existingClose && detail === "sales"} onClose={() => setDetail(null)}
         title={salesPending ? "Ventas · Incompleto" : "Ventas"}
       >
-        <SalesBreakdown
-          partial={salesPending}
-          rows={close.details.sales}
-          subtitle={`${salesLabel} · ${monthName} · hora Centro de México` +
-            (thirdPartyExcluded ? ` · Cobros por cuenta de terceros excluidos de ventas: ${signedMoney(thirdPartyExcluded)}` : "") +
-            (shippingExcluded ? ` · Envíos por cuenta de la clienta excluidos de ventas: ${signedMoney(shippingExcluded)}` : "")}
-        />
+        {salesCuts > 0 ? (
+          <BreakdownList {...sourceActions} partial={salesPending} subtitle={salesSubtitle}
+            rows={salesRows.map(row => ({ ...row, detail: saleDetail(row) }))}
+            groupBy="customer" groupCount={rows => groupSales(rows)[0].count}
+            sortGroups={(a, b) => Number(["Puntos de venta", "Sin clienta"].includes(a.name)) -
+              Number(["Puntos de venta", "Sin clienta"].includes(b.name)) || b.totalCents - a.totalCents || a.name.localeCompare(b.name)}
+            hideDate={(row: TraceRow) => !!row.cut || saleDetail(row) !== row.concept || row.date.length === 7}
+            footerSummary={({ rows }) => `${rows} ${rows === 1 ? "venta" : "ventas"}` +
+              (salesClients ? ` · ${salesClients} ${salesClients === 1 ? "clienta" : "clientas"}` : "") +
+              ` · ${salesCuts} ${salesCuts === 1 ? "corte" : "cortes"} de punto de venta — cuadra con la cifra del panel.`}
+            rowNoun="venta" rowNounPlural="ventas" shownWord="mostradas" listLabel="Ventas del periodo" />
+        ) : <SalesBreakdown partial={salesPending} rows={close.details.sales} subtitle={salesSubtitle} />}
       </Sheet>
       <BreakdownSheet
-        open={detail === "costs"} partial={costPending} onClose={() => setDetail(null)}
+        open={!existingClose && detail === "costs"} partial={costPending} onClose={() => setDetail(null)}
         title={costPending ? "Costo de venta · Incompleto" : "Costo de venta"}
         concept={c.customerPaidShipping?.length
           ? "Costo de los productos vendidos · excluye envíos pagados por la clienta"
           : "Costo de los productos vendidos"} period={monthName}
-        rows={close.details.costs} groupBy="customer" rowNoun="costo" rowNounPlural="costos"
-        verText="Ver pedido"
+        rows={costRows} {...sourceActions} groupBy="customer" rowNoun="costo" rowNounPlural="costos"
+        verText={costRows.some(row => row.cut) ? "Ver" : "Ver pedido"}
       />
       <BreakdownSheet
-        open={detail === "margin"} partial={marginPending} onClose={() => setDetail(null)}
+        open={!existingClose && detail === "margin"} partial={marginPending} onClose={() => setDetail(null)}
         title={marginPending ? "Margen bruto · Incompleto" : "Margen bruto"}
         concept="Ganancia antes de gastos (ventas − costo)" period={monthName}
-        rows={[...close.details.sales, ...close.details.costs]} kindFilter groupBy="kind"
+        rows={[...salesRows, ...costRows]} {...sourceActions} kindFilter groupBy="kind"
         rowNoun="movimiento" rowNounPlural="movimientos"
       />
       <BreakdownSheet
-        open={detail === "expenses"} partial={expensesPending} onClose={() => setDetail(null)}
+        open={!existingClose && detail === "expenses"} partial={expensesPending} onClose={() => setDetail(null)}
         title={expensesPending ? "Gastos operativos · Incompleto" : "Gastos operativos"}
         concept="Gastos operativos del mes" period={monthName}
-        rows={close.details.expenses} rowNoun="gasto" rowNounPlural="gastos"
+        rows={expenseRows} {...sourceActions} rowNoun="gasto" rowNounPlural="gastos"
       />
       <BreakdownSheet
-        open={detail === "result"} partial={incomplete} onClose={() => setDetail(null)}
+        open={!existingClose && detail === "result"} partial={incomplete} onClose={() => setDetail(null)}
         title={incomplete ? "Resultado operativo · Incompleto" : "Resultado operativo"}
         concept="Resultado operativo (ventas − costo − gastos)" period={monthName}
-        rows={[...close.details.sales, ...close.details.costs, ...close.details.expenses]} kindFilter groupBy="kind"
+        rows={[...salesRows, ...costRows, ...expenseRows]} {...sourceActions} kindFilter groupBy="kind"
         rowNoun="movimiento" rowNounPlural="movimientos"
       />
       {/* #457 review queues — same task, filtered and searchable. */}
@@ -1930,7 +2002,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       </Dialog>
 
       <BreakdownSheet
-        open={detail === "collections" && !loading && !paymentsFailed} onClose={() => setDetail(null)}
+        open={!existingClose && detail === "collections" && !loading && !paymentsFailed} onClose={() => setDetail(null)}
         title="Cobros"
         concept="Dinero recibido durante el mes" period={monthName}
         rows={close.details.collections} rowNoun="cobro" rowNounPlural="cobros"
