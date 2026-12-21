@@ -242,7 +242,11 @@ describe("#915 inc.1 — empaques en pedido entregado", () => {
       id: "exp2-915supply",
       supply: { quantityInitial: 10, consumptions: [] },
     });
-    await setDoc(doc(holder.db, "orders/exp2-915order"), deliveredOrder);
+    // El pedido entregado lleva evidencia de entrega (deny-list de create):
+    // se siembra sin reglas, como el cierre del caso sellado.
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "orders/exp2-915order"), deliveredOrder);
+    });
     await consumeSupplyTx({
       expenseId: "exp2-915supply", storeId: "exp2-store",
       consumption: { id: "con915-a", at: "2026-12-21T21:00:00Z", by: "u1", quantity: 2, orderId: "exp2-915order" },
