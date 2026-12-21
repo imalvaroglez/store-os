@@ -102,12 +102,15 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
     const newConsumed: Record<string, boolean> = { ...consumed };
     const newProblems: Record<string, string> = {};
     let okCount = 0;
-    // B4 (devolución 13-dic): only a CONFIRMED order admits physical
+    // B4 (devolución 13-dic): only a sale-committed order admits physical
     // consumption — asked/quoted are commercial states whose sale is not
-    // committed yet. The status is re-read here (fresh prop) and the
-    // transaction re-checks cancelled races server-side.
+    // committed yet. #915 inc.1: a DELIVERED order also admits the forgotten
+    // packaging; the transaction guards the delivery month (sealed close /
+    // unverifiable date reject there, fail-closed). The status is re-read
+    // here (fresh prop) and the transaction re-checks cancelled races
+    // server-side.
     const status = effectiveOrderStatus(order);
-    if (status !== "confirmed" && status !== "preparing" && status !== "ready") {
+    if (status !== "confirmed" && status !== "preparing" && status !== "ready" && status !== "delivered") {
       setBusy(false);
       toast.error("Confirma el pedido antes de registrar empaques.");
       return;
@@ -328,7 +331,9 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
             <p className="text-sm text-on-surface-soft">
               {prepView.status === "registered" || order.convertedToPointId
                 ? "Consulta de materiales. Los cargos registrados conservan su costo original."
-                : "Confirma solo las unidades que usaste. Deja en cero los materiales pendientes."}
+                : effectiveOrderStatus(order) === "delivered"
+                  ? "Confirma solo las unidades que usaste de los empaques que faltaron."
+                  : "Confirma solo las unidades que usaste. Deja en cero los materiales pendientes."}
             </p>
             {/* UX (devolución 13-dic): a registered-but-unverifiable cost
                 stays visible for reconciliation — an empty/invisible consult
@@ -433,7 +438,9 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                   disabled={busy || !pendingEstimate.known}
                   onClick={() => void run()}
                 >
-                  {busy ? "Consumiendo…" : pendingEstimate.known ? "Confirmar preparación" : "Confirma solo materiales con costo verificable"}
+                  {busy ? "Consumiendo…" : effectiveOrderStatus(order) === "delivered"
+                    ? "Registrar empaques"
+                    : pendingEstimate.known ? "Confirmar preparación" : "Confirma solo materiales con costo verificable"}
                 </Button>
               </div>
             )}
