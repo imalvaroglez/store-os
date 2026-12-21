@@ -14,6 +14,8 @@ test('runtime changes retain both gates even with agent configuration changes',(
   for(const [files,expected] of [
     ['.codex/agents/store-os-explorer.toml','false false'],
     ['.codex/agents/store-os-explorer.toml\nsrc/app.tsx','true true'],
+    ['scripts/rules-test-manifest.mjs','true false'],
+    ['scripts/rules-test-manifest.test.mjs\nsrc/lib/orders.ts','true true'],
     ['.github/workflows/ci.yml','false false'],
     ['.github/workflows/ci.yml\nsrc/lib/orders.ts','true true']
   ]){

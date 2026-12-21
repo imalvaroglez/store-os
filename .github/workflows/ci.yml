@@ -93,6 +93,10 @@ jobs:
           while IFS= read -r file; do
             case "$file" in
               docs/*|*.md) ;;
+              scripts/rules-test-manifest.mjs|scripts/rules-test-manifest.test.mjs)
+                # Exercise the full emulator gate but do not deploy test tooling.
+                app_changed=true
+                ;;
               .github/workflows/ci.yml|scripts/migrate-backlog-to-projects.cjs|.codex/agents/store-os-reviewer.toml|.codex/agents/store-os-explorer.toml)
                 # Validate these workflow, board, and agent-guidance changes
                 # before merge, but don't run app suites or deploy the dev
