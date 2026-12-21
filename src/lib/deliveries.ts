@@ -158,19 +158,64 @@ export function deliveryEvidenceError(
     const where = `${line?.productName ?? "La pieza"}${line?.variantColor ? ` · ${line.variantColor}` : ""}${line?.variantSize ? ` · talla ${line.variantSize}` : ""}`;
     return `«${where}» ya tiene ${quantity} ${quantity === 1 ? "pieza entregada" : "piezas entregadas"}: no se puede quitar la línea ni bajar la cantidad por debajo de lo entregado, porque la entrega quedaría sin respaldo. Si esas piezas no se entregaron, registra la diferencia desde la incidencia del pedido.`;
   }
-  // Preserve the exact inputs read by the close. The quantity guard above
-  // cannot detect repricing, recosting or reordering same-product lines.
+  // Preserve the exact COST inputs read by the close (the quantity guard above
+  // cannot detect recosting or reordering same-product lines). #914: the SALE
+  // PRICE may now be corrected — delivered or paid orders get their price
+  // fixed through the signed, append-only `priceCorrections` trail, with the
+  // sealed-period barrier enforced by the saving transaction (this pure
+  // function cannot read closes). The COST stays frozen: it is catalog data
+  // the editor never captures, and the close values delivered pieces with it.
   for (const event of previous.deliveries ?? []) {
     for (const line of event.lines) {
       const before = deliveryValuationItem(savedItems, line);
       const after = deliveryValuationItem(nextItems, line);
       if (!before || !after) continue;
-      if (before.unitPrice !== after.unitPrice || before.cost !== after.cost) {
-        return `«${before.productName}» tiene una entrega registrada. El precio y el costo de esa entrega deben conservarse. Registra cualquier ajuste desde la incidencia del pedido.`;
+      if (before.cost !== after.cost) {
+        return `«${before.productName}» tiene una entrega registrada. El costo de esa entrega debe conservarse; el precio se corrige dejando el motivo registrado.`;
       }
     }
   }
   return null;
+}
+
+/**
+ * #914: delivered lines whose SALE PRICE this edit would reprice — the inputs
+ * the saving transaction needs to (a) refuse the change when the delivery's
+ * month already has an authorized close and (b) append one signed
+ * `priceCorrections` entry per repriced line. Resolution mirrors the close's
+ * own valuation (`deliveryValuationItem`: product + variant), so a correction
+ * and the close can never disagree about which line's price moved. Each
+ * change carries the DISTINCT "YYYY-MM" periods of the delivery events that
+ * value the repriced line (the sealed-period barrier's read list).
+ */
+export function deliveredPriceChanges(
+  previous: Pick<Order, "items" | "deliveries"> | undefined,
+  nextItems: OrderItem[]
+): Array<{ before: OrderItem; after: OrderItem; periods: string[] }> {
+  if (!previous) return [];
+  const savedItems = orderItems(previous);
+  const changes: Array<{ before: OrderItem; after: OrderItem; periods: string[] }> = [];
+  const byKey = new Map<string, { before: OrderItem; after: OrderItem; periods: Set<string> }>();
+  for (const event of previous.deliveries ?? []) {
+    for (const line of event.lines) {
+      const before = deliveryValuationItem(savedItems, line);
+      const after = deliveryValuationItem(nextItems, line);
+      if (!before || !after) continue;
+      if (before.unitPrice === after.unitPrice) continue;
+      // One entry per repriced saved line, never one per delivery event.
+      const key = `${before.productId ?? ""}:${before.variantId ?? ""}:${before.lineId ?? ""}`;
+      const existing = byKey.get(key);
+      if (existing) {
+        existing.periods.add(event.deliveredAt.slice(0, 7));
+        continue;
+      }
+      byKey.set(key, { before, after, periods: new Set([event.deliveredAt.slice(0, 7)]) });
+    }
+  }
+  for (const { before, after, periods } of byKey.values()) {
+    changes.push({ before, after, periods: Array.from(periods) });
+  }
+  return changes;
 }
 
 /** The effective delivery date of record for a fully delivered order: the

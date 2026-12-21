@@ -109,6 +109,31 @@ export function orderItems(order: Partial<Order> & Record<string, unknown>): Ord
   }];
 }
 
+/**
+ * #914: the exact line pairs whose SALE PRICE changes between the saved order
+ * and the candidate — the inputs of each signed priceCorrections entry (the
+ * editor's motive prompt and the saving transaction share this one source).
+ * Lines match by their stable `lineId` (migrateOrder stamps a deterministic
+ * one on legacy docs, so every comparable line carries one); a line without
+ * identity never claims a change (unknown is not a correction).
+ */
+export function changedPriceLines(
+  previous: Partial<Order> & Record<string, unknown> | undefined,
+  next: Partial<Order> & Record<string, unknown>
+): Array<{ before: OrderItem; after: OrderItem }> {
+  if (!previous) return [];
+  const saved = new Map(
+    orderItems(previous).filter((line) => line.lineId).map((line) => [line.lineId as string, line])
+  );
+  const changes: Array<{ before: OrderItem; after: OrderItem }> = [];
+  for (const item of orderItems(next)) {
+    if (item.lineId == null) continue;
+    const before = saved.get(item.lineId);
+    if (before != null && before.unitPrice !== item.unitPrice) changes.push({ before, after: item });
+  }
+  return changes;
+}
+
 export type OrderTotals = {
   estimatedTotal: number;
   /** Real money received on THIS order (credit is never "received" here). */
@@ -522,6 +547,10 @@ export function migrateOrder(rawOrder: unknown, now = new Date().toISOString()):
     // carried verbatim, never rebuilt or dropped.
     ...(Array.isArray(raw.saleExpenses) && raw.saleExpenses.length > 0
       ? { saleExpenses: raw.saleExpenses.filter(isWellFormedSaleExpense) } : {}),
+    // #914: the signed price-corrections trail is append-only evidence —
+    // carried verbatim, never rebuilt or dropped.
+    ...(Array.isArray(raw.priceCorrections) && raw.priceCorrections.length > 0
+      ? { priceCorrections: raw.priceCorrections as Order["priceCorrections"] } : {}),
     // #773: the declared commercial date and its audit trail are evidence —
     // carried verbatim when well-formed, never repaired or invented.
     ...(isValidCommercialDate(raw.commercialDate) ? { commercialDate: raw.commercialDate } : {}),

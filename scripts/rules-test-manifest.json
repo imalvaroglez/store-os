@@ -7,6 +7,11 @@
       "required": true
     },
     {
+      "file": "src/app/firebase/priceCorrections.rules.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
       "file": "src/app/firebase/adoptedCostBases.emulator.test.ts",
       "runner": "firestore",
       "required": true

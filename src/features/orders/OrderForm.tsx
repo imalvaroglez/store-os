@@ -23,7 +23,7 @@ import { combinationSku, isVariantProduct, variantHasSizes, variantStock } from 
 import { lineNeedsSize, lineSoldWithoutSize } from "../../lib/inventory";
 import { variantEffectivePrice } from "../../lib/variantPrice";
 import { formatMoney, moneyToCents, parseAmount, sanitizeDecimalInput, sanitizeIntegerInput } from "../../lib/money";
-import { effectiveOrderStatus, orderFolioLabel, orderItems, orderTotals, paymentStatusForOrder, tierWarning } from "../../lib/orders";
+import { changedPriceLines, effectiveOrderStatus, orderFolioLabel, orderItems, orderTotals, paymentStatusForOrder, tierWarning } from "../../lib/orders";
 import { attributeProjectedShortageToLines, orderWillHoldPieces, stockDimensionKey } from "../../lib/inventory";
 import {
   cancelDeliveryConfirmationRequired,
@@ -36,7 +36,7 @@ import {
 import { formatOrderUnitPrice, orderAmountCents } from "../../lib/orderMoney";
 import { itemsProfitBreakdown } from "../../lib/saleProfit";
 import { uid } from "../../lib/ids";
-import { CancelDeliveryConfirmationError, CreditCoverageError, CreditCustomerChangeError, DeliveryWithBalanceError, InsufficientStockError, OrderAlreadySavedError, StaleOrderError } from "../../app/firebase/firestoreData";
+import { CancelDeliveryConfirmationError, CreditCoverageError, CreditCustomerChangeError, DeliveryWithBalanceError, InsufficientStockError, OrderAlreadySavedError, PriceCorrectionError, StaleOrderError } from "../../app/firebase/firestoreData";
 import { IncidentEvidenceError, incidentClosedNoChange } from "./incidents";
 import { DeliveryEvidenceError, deliveredByDimension, deliveryEvidenceError, pendingDeliveries } from "../../lib/deliveries";
 import { orderDraftKey, loadOrderDraft, saveOrderDraft, clearOrderDraft, type OrderDraftSnapshot } from "./orderDraft";
@@ -242,6 +242,23 @@ export function OrderForm({
   // #271 (PO 2026-11-09): lowering the anticipo with payment evidence needs a
   // SIGNED motive — a silent edit erased real money from the view.
   const [depositCorrectionNote, setDepositCorrectionNote] = useState("");
+  // #914: correcting a line price on a delivered/paid order needs the SAME
+  // signed motive — the correction lands as append-only evidence.
+  const [priceCorrectionNote, setPriceCorrectionNote] = useState("");
+  const orderHasDeliveryEvidence = (order.deliveries?.length ?? 0) > 0;
+  const savedUnitPrices = useMemo(() => {
+    const saved = new Map<string, number>();
+    for (const item of orderItems(order)) {
+      if (item.lineId) saved.set(item.lineId, item.unitPrice);
+    }
+    return saved;
+  }, [order]);
+  // Live draft-vs-saved repricing detection (the same lineId match the
+  // transaction uses), so the motive prompt appears the moment a price moves.
+  const priceCorrectionPending = (orderHasDeliveryEvidence || hasPaymentEvidence)
+    && lines.some((line) => line.lineId != null
+      && savedUnitPrices.has(line.lineId)
+      && numberFromText(line.unitPriceText) !== savedUnitPrices.get(line.lineId));
   const [deposit, setDeposit] = useState(hasPaymentEvidence ? String(order.deposit ?? 0) : restoredDraft?.deposit ?? String(order.deposit ?? 0));
   // #165 installment capture. Nothing is defaulted: the count, the frequency
   // and the first due date are the operator's agreement, per order.
@@ -974,6 +991,20 @@ export function OrderForm({
       toast.error("Escribe el motivo de la corrección del anticipo: queda como registro firmado de quién, cuánto y por qué.");
       return;
     }
+    // #914: repricing a line on a delivered or paid order needs its signed
+    // motive — the correction lands as append-only evidence and the summary
+    // above already shows the resulting total/received/saldo before saving.
+    // The transaction re-derives the change against the FRESH doc, so this
+    // pre-check is fast feedback, never the authority.
+    if (
+      (orderHasDeliveryEvidence || hasPaymentEvidence)
+      && changedPriceLines(order, { items: normalizedItems }).length > 0
+      && !priceCorrectionNote.trim()
+    ) {
+      recordOperational({ type: "order_validation_rejected", reason: "price_correction_reason" }); void flushOperational();
+      toast.error("Escribe el motivo de la corrección del precio: queda como registro firmado de quién, de cuánto a cuánto y por qué.");
+      return;
+    }
     // #165: validate the whole agreement before saving anything. Errors are
     // the operator's exact reason, in Spanish.
     let installments: Order["installments"];
@@ -1053,13 +1084,13 @@ export function OrderForm({
       setCancelConfirm({ rows, values: Object.fromEntries(rows.map((row) => [row.key, "0"])), armed: false });
       return;
     }
-    await persist(next, false, loweringWithEvidence ? depositCorrectionNote.trim() : undefined);
+    await persist(next, false, loweringWithEvidence ? depositCorrectionNote.trim() : undefined, undefined, priceCorrectionNote.trim() || undefined);
   }
 
   /** Shared persistence tail: one place for the success path and the
    * delivery-with-balance confirmation (PO 2026-11-03 R9). The #886
    * cancellation delivery confirmation rides the same save. */
-  async function persist(next: Order, confirmDeliveredWithBalance = false, depositCorrectionNote?: string, cancelDeliveryConfirmation?: CancelDeliveryIntent) {
+  async function persist(next: Order, confirmDeliveredWithBalance = false, depositCorrectionNote?: string, cancelDeliveryConfirmation?: CancelDeliveryIntent, priceCorrectionNote?: string) {
     try {
       savingRef.current = true;
       setSaving(true);
@@ -1073,6 +1104,7 @@ export function OrderForm({
         ...(confirmDeliveredWithBalance ? { confirmDeliveredWithBalance: true } : {}),
         ...(depositCorrectionNote ? { depositCorrectionNote } : {}),
         ...(cancelDeliveryConfirmation ? { cancelDeliveryConfirmation } : {}),
+        ...(priceCorrectionNote ? { priceCorrectionNote } : {}),
         diagnosticContext: operationalContext.current,
       });
       const cleared = clearOrderDraft(draftKey);
@@ -1080,6 +1112,7 @@ export function OrderForm({
       saveStartedAt.current = null;
       void flushOperational();
       setDepositCorrectionNote("");
+      setPriceCorrectionNote("");
       pendingDepositNoteRef.current = null;
       toast.success("Pedido guardado");
       if (!cleared) toast.error("No se pudo borrar el borrador de este dispositivo.");
@@ -1163,6 +1196,13 @@ export function OrderForm({
       // it, instead of a generic save-failure note left over from the
       // unmounted dialog. The capture stays as a local draft either way.
       if (error instanceof CancelDeliveryConfirmationError) {
+        toast.error(error.message);
+        return;
+      }
+      // #914: the price-correction gate explains itself (missing signed
+      // motive, or a delivery month whose close is already authorized) — the
+      // capture stays here as a draft.
+      if (error instanceof PriceCorrectionError) {
         toast.error(error.message);
         return;
       }
@@ -1713,6 +1753,22 @@ export function OrderForm({
             />
           </div>
         )}
+      {priceCorrectionPending && (
+        <div className="space-y-1 rounded-xl bg-surface p-3 ring-1 ring-edge">
+          <p className="text-xs text-on-surface-soft">
+            Estás corrigiendo el precio de un pedido{orderHasDeliveryEvidence ? " entregado" : ""}
+            {orderHasDeliveryEvidence && hasPaymentEvidence ? " o" : ""}{hasPaymentEvidence ? " con cobros" : ""}. El
+            resumen de arriba ya muestra el total, lo cobrado y el saldo resultantes; la corrección queda como registro
+            firmado (quién, de cuánto a cuánto, por qué) y las piezas, entregas y cobros recibidos no cambian.
+          </p>
+          <TextField
+            label="Motivo de la corrección del precio"
+            value={priceCorrectionNote}
+            onChange={(event) => setPriceCorrectionNote(event.target.value)}
+            placeholder="p. ej. el precio acordado era $10 más"
+          />
+        </div>
+      )}
       <TextArea label="Notas" value={notes} onChange={(event) => setNotes(event.target.value)} />
 
       <div role="group" aria-label="Resumen detallado del pedido" className="rounded-xl border border-edge bg-paper/95 p-4 shadow-lift">

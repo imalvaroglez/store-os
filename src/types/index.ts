@@ -538,6 +538,14 @@ export type Order = {
    * creation. Ordinary saves carry it verbatim; the rules reject a change of
    * `commercialDate` without exactly one consistent new entry. */
   commercialDateEdits?: OrderCommercialDateEdit[];
+  /** #914: signed evidence of every line-price correction made on an order
+   * that already carries delivery or payment evidence — who, from → to unit
+   * price (exact pesos), the line-total delta in cents, why and when. The
+   * saving transaction derives `from`/`to` from the FRESH doc, so a record can
+   * never disagree with the write it describes; the rules keep the trail
+   * append-only. Corrections never touch quantities, deliveries, costs or the
+   * payment records themselves. */
+  priceCorrections?: OrderPriceCorrection[];
 
   // Read-only compatibility for one migration pass and old local fixtures.
   // New writes never include these fields.
@@ -768,6 +776,28 @@ export type OrderDepositCorrection = {
 export type OrderCommercialDateEdit = {
   from: string | null;
   to: string;
+  reason: string;
+  by: string;
+  at: string;
+};
+
+/** #914: one SIGNED line-price correction — the operator corrected the sale
+ * price of a line on an order that already carries delivery and/or payment
+ * evidence. `fromUnitPrice`/`toUnitPrice` are the line's decimal pesos
+ * before/after (derived by the transaction from the fresh doc); `deltaCents`
+ * is the exact line-total change in integer cents. Append-only evidence:
+ * quantities, deliveries, costs and payment records stay untouched. */
+export type OrderPriceCorrection = {
+  id: string;
+  /** Stable line identity when the line carries one (legacy lines omit it). */
+  lineId?: string;
+  productName: string;
+  variantColor?: string;
+  variantSize?: string;
+  quantity: number;
+  fromUnitPrice: number;
+  toUnitPrice: number;
+  deltaCents: number;
   reason: string;
   by: string;
   at: string;

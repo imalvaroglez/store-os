@@ -133,3 +133,63 @@ describe("#584 — la línea con entrega registrada queda protegida en el editor
     rendered.unmount();
   });
 });
+
+describe("#914 — corregir el precio de un pedido con entrega registrada", () => {
+  it("cambiar el precio de la línea entregada pide el motivo firmado", async () => {
+    localStorage.clear();
+    mockUpsertOrder.mockReset().mockResolvedValue(undefined);
+    const rendered = mount();
+    expect(screen.queryByLabelText("Motivo de la corrección del precio")).toBeNull();
+    fireEvent.change(screen.getByDisplayValue("100"), { target: { value: "110" } });
+    await waitFor(() => expect(screen.getByLabelText("Motivo de la corrección del precio")).toBeInTheDocument());
+    // Sin motivo: el guardado se rechaza y nada se escribe.
+    fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
+    await waitFor(() => expect(screen.getByText(/Escribe el motivo de la corrección del precio/)).toBeInTheDocument());
+    expect(mockUpsertOrder).not.toHaveBeenCalled();
+    rendered.unmount();
+  });
+
+  it("con el motivo guarda y viaja la nota firmada hacia la transacción", async () => {
+    localStorage.clear();
+    mockUpsertOrder.mockReset().mockResolvedValue(undefined);
+    const rendered = mount();
+    fireEvent.change(screen.getByDisplayValue("100"), { target: { value: "110" } });
+    fireEvent.change(await screen.findByLabelText("Motivo de la corrección del precio"), { target: { value: "El precio acordado era $10 más" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
+    await waitFor(() => expect(mockUpsertOrder).toHaveBeenCalledTimes(1));
+    const options = mockUpsertOrder.mock.calls[0][1] as { priceCorrectionNote?: string };
+    expect(options.priceCorrectionNote).toBe("El precio acordado era $10 más");
+    rendered.unmount();
+  });
+
+  it("el precio de una línea sin entrega TAMBIÉN pide motivo: el pedido ya movió mercancía", async () => {
+    localStorage.clear();
+    mockUpsertOrder.mockReset().mockResolvedValue(undefined);
+    const rendered = mount();
+    fireEvent.change(screen.getByDisplayValue("80"), { target: { value: "95" } });
+    await waitFor(() => expect(screen.getByLabelText("Motivo de la corrección del precio")).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText("Motivo de la corrección del precio"), { target: { value: "Guante recalculado" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
+    await waitFor(() => expect(mockUpsertOrder).toHaveBeenCalledTimes(1));
+    const options = mockUpsertOrder.mock.calls[0][1] as { priceCorrectionNote?: string };
+    expect(options.priceCorrectionNote).toBe("Guante recalculado");
+    rendered.unmount();
+  });
+
+  it("un pedido SIN evidencia (ni entregas ni cobros) edita precio sin fricción", async () => {
+    localStorage.clear();
+    mockUpsertOrder.mockReset().mockResolvedValue(undefined);
+    const rendered = render(
+      <ToastProvider>
+        <OrderForm order={{ ...order, deliveries: undefined } as Order} onDone={() => {}} />
+      </ToastProvider>
+    );
+    fireEvent.change(screen.getByDisplayValue("100"), { target: { value: "110" } });
+    expect(screen.queryByLabelText("Motivo de la corrección del precio")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
+    await waitFor(() => expect(mockUpsertOrder).toHaveBeenCalledTimes(1));
+    const options = mockUpsertOrder.mock.calls[0][1] as { priceCorrectionNote?: string };
+    expect(options.priceCorrectionNote).toBeUndefined();
+    rendered.unmount();
+  });
+});
