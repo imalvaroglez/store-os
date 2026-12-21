@@ -42,7 +42,7 @@ on:
         type: boolean
 
 jobs:
-  # Tests always use Preview credentials, which point to store-os-dev.
+  # Tests use local fixtures or loopback emulators only.
   env-select:
     runs-on: ubuntu-latest
     outputs:
@@ -84,12 +84,16 @@ jobs:
             echo "deploy-changed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          git diff --name-only "$BASE_SHA" "$GITHUB_SHA" -- docs/delivery/ .github/workflows/ci.yml > "$RUNNER_TEMP/delivery-files"
+          if [ -s "$RUNNER_TEMP/delivery-files" ]; then
+            node --test docs/delivery/*.test.mjs
+          fi
           app_changed=false
           deploy_changed=false
           while IFS= read -r file; do
             case "$file" in
               docs/*|*.md) ;;
-              .github/workflows/ci.yml|scripts/migrate-backlog-to-projects.cjs|.codex/agents/store-os-reviewer.toml)
+              .github/workflows/ci.yml|scripts/migrate-backlog-to-projects.cjs|.codex/agents/store-os-reviewer.toml|.codex/agents/store-os-explorer.toml)
                 # Validate these workflow, board, and agent-guidance changes
                 # before merge, but don't run app suites or deploy the dev
                 # runtime from a tooling-only main push.
