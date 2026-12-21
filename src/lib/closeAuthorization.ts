@@ -167,6 +167,31 @@ export function closeDocId(storeId: string, month: { year: number; month: number
   return `${storeId}__${periodKey(month)}__v${version}`;
 }
 
+/**
+ * #917 (PO, 21-dic): the CANONICAL per-store-per-period reference to the
+ * latest authorized close — `closeRefs/{storeId}__{YYYY-MM}`. The
+ * authorization transaction advances it ATOMICALLY with every new version,
+ * so period-sealed barriers read ONE doc instead of scanning version ids
+ * (no artificial version horizon). Absence is NEVER evidence that a period
+ * is open: the barriers fall back to the legacy version scan for periods
+ * closed before the reference existed (bounded transition, removable once
+ * references are backfilled with their own authorization).
+ */
+export function closeReferenceDocId(storeId: string, month: { year: number; month: number }): string {
+  return `${storeId}__${periodKey(month)}`;
+}
+
+/** The canonical reference document's shape. */
+export type CloseReferenceDoc = {
+  id: string;
+  storeId: string;
+  period: string;
+  latestVersion: number;
+  latestCloseId: string;
+  authorizedAt: string;
+  authorizedBy: string;
+};
+
 export function nextCloseVersion(latest?: number): number {
   return (latest ?? 0) + 1;
 }

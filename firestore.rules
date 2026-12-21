@@ -316,6 +316,35 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // #917 (PO, 21-dic): the canonical per-store-per-period reference to the
+    // latest authorized close. The authorization transaction writes it
+    // ATOMICALLY with the new close version (rules see the PRE-commit state,
+    // so the paired close's existence cannot be checked here — the
+    // transaction's all-or-nothing commit owns that guarantee; the rules own
+    // ownership, deterministic identity, shape and advance-only monotonicity).
+    // Any existing reference seals the period for every barrier; a missing
+    // one is NEVER read as "open" (the transaction falls back to the legacy
+    // version scan). Delete is forever denied — the history stays intact.
+    match /closeRefs/{id} {
+      function wellFormedCloseReference(data) {
+        return data.id == id
+          && id == data.storeId + '__' + data.period
+          && data.period is string && data.period.matches('[0-9]{4}-(0[1-9]|1[0-2])')
+          && data.latestVersion is int && data.latestVersion > 0
+          && data.latestCloseId == data.storeId + '__' + data.period + '__v' + string(data.latestVersion)
+          && data.authorizedBy == request.auth.uid
+          && data.authorizedAt is string && data.authorizedAt.size() > 0;
+      }
+      allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
+      allow list: if canOperateStore(resource.data.storeId);
+      allow create: if isOwner(request.resource.data.storeId) && wellFormedCloseReference(request.resource.data);
+      allow update: if isOwner(request.resource.data.storeId)
+        && wellFormedCloseReference(request.resource.data)
+        && request.resource.data.period == resource.data.period
+        && request.resource.data.latestVersion > resource.data.latestVersion;
+      allow delete: if false;
+    }
+
     match /adminStores/{storeId}/pointCloseRevisions/{period} {
       allow get: if canOperateStore(storeId);
       allow list, create, update, delete: if false;

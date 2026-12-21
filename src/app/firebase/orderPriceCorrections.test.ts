@@ -125,6 +125,28 @@ describe("#914 corrección de precio en pedidos entregados o pagados", () => {
     expect(tx.set).not.toHaveBeenCalled();
   });
 
+  it("E-917) la referencia canónica sella con UNA lectura (sin docs de versiones)", async () => {
+    // Sólo existe closeRefs/s1__2026-12 — la barrera la lee primero.
+    tx.get.mockImplementation(async (ref: { path: string }) => {
+      if (ref.path === "orders/o914") return { exists: () => true, data: () => fixture() };
+      if (ref.path === "closeRefs/s1__2026-12") {
+        return { exists: () => true, data: () => ({ latestVersion: 1, period: "2026-12" }) };
+      }
+      return { exists: () => false, data: () => undefined };
+    });
+    await expect(saveOrderWithStockTx(user, reprice(fixture(), 885), 0, "edit-917a", {
+      priceCorrectionNote: "Con referencia canónica",
+    })).rejects.toThrow(/cierre autorizado/);
+  });
+
+  it("E-917b) sin referencia NI cierres legados: el periodo está abierto (ausencia ≠ sellado por omisión)", async () => {
+    seed(fixture(), false);
+    const result = await saveOrderWithStockTx(user, reprice(fixture(), 885), 0, "edit-917b", {
+      priceCorrectionNote: "Mes abierto con referencia ausente",
+    });
+    expect(result.order.items[0].unitPrice).toBe(885);
+  });
+
   it("F) reintentos: re-guardar precios ya corregidos no duplica entradas", async () => {
     seed(fixture());
     const first = await saveOrderWithStockTx(user, reprice(fixture(), 885), 0, "edit-8", {

@@ -81,7 +81,7 @@ import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../feature
 import { DeliveryEvidenceError, deliveredPriceChanges, deliveryEvidenceError, deliveryValidationError, effectiveDeliveryDate, orderFullyDelivered } from "../../lib/deliveries";
 import { resolveCancelDeliveryConfirmation, type CancelDeliveryIntent } from "../../lib/cancelDeliveryConfirmation";
 import { buildManualPriceEvents, priceChangeEvent, type PriceChangeEvent, type RuleChangeEvent } from "../../lib/priceDiagnostics";
-import { buildCloseSnapshot, CloseSourcesConflict, closeDocId, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
+import { buildCloseSnapshot, CloseSourcesConflict, closeDocId, closeReferenceDocId, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
 import { cdmxToday, paymentDateConfirmationDocId, type HistoricalFinancialAdjustment, type UndatedPaymentDateConfirmation } from "../../lib/monthlyClose";
 import { validPeriod, type SettlementCloseEvidence } from "../../lib/orderSettlement";
 import type { ProfitDistributionDoc } from "../../lib/profitDistribution";
@@ -752,23 +752,13 @@ export async function editOrderCommercialDate(
       [order.commercialDate?.slice(0, 7), to.slice(0, 7)].filter((p): p is string => !!p)
     ));
     for (const period of periods) {
-      // B1: the barrier reads INSIDE the transaction. The web SDK's
-      // Transaction.get only accepts DocumentReferences (no queries), so the
-      // deterministic close-doc id makes the exact doc readable: any version
-      // is an authorized close (state: "closed" by construction — same
-      // semantics as loadLatestClose). Versions start at 1 and retrying the
-      // same intent keeps the same id; a doc that appears between read and
-      // commit aborts the transaction and the edit lands nowhere.
-      // period is "YYYY-MM"; closeDocId expects {year, month}. Retry of
-      // the same intent keeps the same id and versions are contiguous from
-      // 1, so scanning a FIXED 12-version horizon covers every snapshot the
-      // store can have — a large scan trips the emulator's 1000-expression
-      // CEL cap.
-      const [year, month] = period.split("-").map(Number);
-      const ids = Array.from({ length: 12 }, (_, i) => closeDocId(order.storeId, { year, month }, 12 - i));
-      for (const id of ids) {
-        const closeSnap = await tx.get(doc(db, "closes", id));
-        if (closeSnap.exists()) throw commercialDatePeriodClosedError(period);
+      // B1: the barrier reads INSIDE the transaction (a close appearing
+      // between read and commit aborts the transaction — the edit lands
+      // nowhere). #917: ONE canonical closeRefs read; the legacy version
+      // scan survives only as the transition fallback for pre-reference
+      // periods (absence is never "open").
+      if (await periodHasAuthorizedClose(tx, db, order.storeId, period)) {
+        throw commercialDatePeriodClosedError(period);
       }
     }
     const edited = applyCommercialDateEdit(order, { to, reason, by: user.uid, at });
@@ -1146,6 +1136,18 @@ export async function authorizeMonthlyClose(
     await runTransaction(db, async (tx) => {
       if (!isReviewCurrent()) throw new CloseSourcesConflict();
       tx.set(doc(db, "closes", snapshot.id), { ...snapshot, pointRevision });
+      // #917: the canonical per-store-per-period reference advances ATOMICALLY
+      // with every authorized version — barriers read ONE doc instead of
+      // scanning version ids, and the full versioned history stays untouched.
+      tx.set(doc(db, "closeRefs", closeReferenceDocId(snapshot.storeId, { year: Number(snapshot.period.slice(0, 4)), month: Number(snapshot.period.slice(5, 7)) })), {
+        id: closeReferenceDocId(snapshot.storeId, { year: Number(snapshot.period.slice(0, 4)), month: Number(snapshot.period.slice(5, 7)) }),
+        storeId: snapshot.storeId,
+        period: snapshot.period,
+        latestVersion: snapshot.version,
+        latestCloseId: snapshot.id,
+        authorizedAt: snapshot.authorizedAt,
+        authorizedBy: snapshot.authorizedByUid,
+      });
     });
   } catch (error) {
     if ((error as { code?: string })?.code === "permission-denied") {
@@ -1475,6 +1477,31 @@ export class CreditCoverageError extends Error {}
 export class CreditCustomerChangeError extends Error {}
 
 /**
+ * #917 (PO, 21-dic): does this store+period carry an AUTHORIZED close? The
+ * canonical `closeRefs/{storeId}__{period}` reference — advanced atomically
+ * by every authorization — answers with ONE read. Its ABSENCE is never
+ * evidence of an open period: the bounded legacy version scan runs as the
+ * transition fallback for periods closed before the reference existed
+ * (removable once references are backfilled under their own authorization).
+ * Centralizes every period-sealed barrier (#773, #914, #915 inc.1).
+ */
+async function periodHasAuthorizedClose(
+  tx: { get: (ref: ReturnType<typeof doc>) => Promise<{ exists: () => boolean }> },
+  db: ReturnType<typeof getFirebase>["db"],
+  storeId: string,
+  period: string,
+): Promise<boolean> {
+  const [year, month] = period.split("-").map(Number);
+  const reference = await tx.get(doc(db, "closeRefs", closeReferenceDocId(storeId, { year, month })));
+  if (reference.exists()) return true;
+  const ids = Array.from({ length: 12 }, (_, i) => closeDocId(storeId, { year, month }, 12 - i));
+  for (const id of ids) {
+    if ((await tx.get(doc(db, "closes", id))).exists()) return true;
+  }
+  return false;
+}
+
+/**
  * #914: a price correction on an order with delivery/payment evidence was
  * attempted without its signed motive, or the delivery's month already has
  * an authorized close (sealed period — its valuation cannot be rewritten).
@@ -1693,14 +1720,11 @@ export async function saveOrderWithStockTx(
       }
       for (const change of closeValuationChanges) {
         for (const period of change.periods) {
-          const [year, month] = period.split("-").map(Number);
-          const ids = Array.from({ length: 12 }, (_, i) => closeDocId(order.storeId, { year, month }, 12 - i));
-          for (const id of ids) {
-            if ((await tx.get(doc(db, "closes", id))).exists()) {
-              throw new PriceCorrectionError(
-                `«${change.before.productName}» se entregó en ${period} y ese mes ya tiene un cierre autorizado: su precio queda sellado. La corrección se registra por la vía del ajuste de cierre, no editando el pedido.`
-              );
-            }
+          // #917: canonical one-read barrier (legacy scan only as fallback).
+          if (await periodHasAuthorizedClose(tx, db, order.storeId, period)) {
+            throw new PriceCorrectionError(
+              `«${change.before.productName}» se entregó en ${period} y ese mes ya tiene un cierre autorizado: su precio queda sellado. La corrección se registra por la vía del ajuste de cierre, no editando el pedido.`
+            );
           }
         }
       }
@@ -5000,14 +5024,11 @@ export async function consumeSupplyTx(params: {
             throw new Error("El pedido está entregado pero su fecha de entrega no es verificable; registra la evidencia de entrega antes de consumir empaques.");
           }
           const period = deliveryDate.slice(0, 7);
-          const [year, month] = period.split("-").map(Number);
-          const closeIds = Array.from({ length: 12 }, (_, i) => closeDocId(storeId, { year, month }, 12 - i));
-          for (const id of closeIds) {
-            if ((await tx.get(doc(db, "closes", id))).exists()) {
-              throw new Error(
-                `El pedido se entregó en ${period} y ese mes ya tiene un cierre autorizado: el cargo de empaques se registra por la vía del ajuste de cierre, no aquí.`
-              );
-            }
+          // #917: canonical one-read barrier (legacy scan only as fallback).
+          if (await periodHasAuthorizedClose(tx, db, storeId, period)) {
+            throw new Error(
+              `El pedido se entregó en ${period} y ese mes ya tiene un cierre autorizado: el cargo de empaques se registra por la vía del ajuste de cierre, no aquí.`
+            );
           }
         } else {
           throw new Error("Solo un pedido confirmado admite consumo de empaques.");
