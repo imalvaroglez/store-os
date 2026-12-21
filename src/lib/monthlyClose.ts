@@ -45,6 +45,8 @@ export type MonthlyCloseCoverage = {
   pointCortesWithoutCost: Array<{
     corteId: string; pointId?: string; pointName?: string; pendingUnits: number;
     field?: CutField;
+    /** A zero count on these exceptions carries no piece estimate. */
+    issue?: "effectiveDate" | "pendingUnits";
   }>;
   /** Closed-period cut corrections awaiting one explicit booking in an open month. */
   pendingPointAdjustments: Array<{ correctionId: string; sourcePeriod: string; pointId: string }>;
@@ -70,6 +72,9 @@ export type CloseContribution = {
   kind: "sale" | "cost" | "expense" | "collection";
   reference: string;
   orderId?: string;
+  /** Ordinary live cuts carry both keys independently of the display reference. */
+  pointId?: string;
+  corteId?: string;
   /** Exact source identity for a collection; not displayed in the close UI. */
   sourceId?: string;
   /** Per-source medium so compensating changes still invalidate a cotejo. */
@@ -922,18 +927,30 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
         amountCents: -delta.writeOffCostCents!, evidence: "verified",
       });
     }
-    if (op.kind === "corte" && op.status !== "anulado" && op.effectiveDate && cdmxMonthKey(op.effectiveDate) === monthKey) {
+    if (op.kind === "corte" && op.status !== "anulado") {
+      const source = { pointId: op.pointId, corteId: op.id };
       const pointName = pointNameOf(op.pointId) ?? "punto";
       const totals = op.totals;
       const date = op.effectiveDate;
+      if (!isCutDate(date)) {
+        coverage.pointCortesWithoutCost.push({ ...source, pointName, issue: "effectiveDate", pendingUnits: 0 });
+        continue;
+      }
+      if (cdmxMonthKey(date) !== monthKey) continue;
       const evidence = pointCutEvidence(totals);
-      function verified(field: CutField, subtotal: number, pendingUnits = 0): number | null {
+      function verified(field: CutField, subtotal: number, pendingUnits?: number): number | null {
         const cents = evidence[field];
         if (cents !== null && Number.isSafeInteger(subtotal + cents)
           && (field !== "grossSaleCents" || Number.isSafeInteger(pointSalesCents + cents))) {
           return cents;
         }
-        coverage.pointCortesWithoutCost.push({ corteId: op.id, pointId: op.pointId, pointName, field, pendingUnits });
+        const costField = field === "soldCostCents" || field === "writeOffCostCents";
+        const gap = { ...source, pointName, field };
+        if (costField && (pendingUnits === undefined || !Number.isSafeInteger(pendingUnits) || pendingUnits < 0)) {
+          coverage.pointCortesWithoutCost.push({ ...gap, issue: "pendingUnits", pendingUnits: 0 });
+        } else {
+          coverage.pointCortesWithoutCost.push({ ...gap, pendingUnits: pendingUnits ?? 0 });
+        }
         return null;
       }
       const sale = verified("grossSaleCents", salesCents);
@@ -941,7 +958,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
         salesCents += sale;
         pointSalesCents += sale;
         details.sales.push({
-          date, kind: "sale", reference: op.id, concept: `Punto · ${pointName}`,
+          ...source, date, kind: "sale", reference: op.id, concept: `Punto · ${pointName}`,
           amountCents: sale, evidence: "verified",
         });
       }
@@ -949,7 +966,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       if (soldCost !== null) {
         costCents += soldCost;
         details.costs.push({
-          date, kind: "cost", reference: op.id, concept: `Costo de venta en punto · ${pointName}`,
+          ...source, date, kind: "cost", reference: op.id, concept: `Costo de venta en punto · ${pointName}`,
           amountCents: -soldCost, evidence: "verified",
         });
       }
@@ -957,7 +974,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       if (commission !== null) {
         expensesCents += commission;
         details.expenses.push({
-          date, kind: "expense", reference: op.id, concept: `Comisión de punto · ${pointName}`,
+          ...source, date, kind: "expense", reference: op.id, concept: `Comisión de punto · ${pointName}`,
           amountCents: -commission, evidence: "verified",
         });
       }
@@ -965,7 +982,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       if (writeOff !== null) {
         expensesCents += writeOff;
         details.expenses.push({
-          date, kind: "expense", reference: op.id, concept: `Pérdida por bajas en punto · ${pointName}`,
+          ...source, date, kind: "expense", reference: op.id, concept: `Pérdida por bajas en punto · ${pointName}`,
           amountCents: -writeOff, evidence: "verified",
         });
       }
@@ -1159,6 +1176,13 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       { channel: "puntos_fisicos", label: "Puntos de venta", totalCents: pointSalesCents },
     ],
   };
+}
+
+// Preserve zoned historical instants, but reject calendar rollover and local-time guesses.
+function isCutDate(value: unknown): value is string {
+  if (typeof value !== "string" || !isDateOnlyString(value.slice(0, 10))) return false;
+  return value.length === 10 || (/^T([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i.test(value.slice(10))
+    && Number.isFinite(Date.parse(value)));
 }
 
 function isDateOnlyString(value: unknown): value is string {

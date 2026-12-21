@@ -147,6 +147,8 @@ describe("#458 r2 — mayores de revisión", () => {
 
 describe("#524 M2 — costo de punto pendiente impide el cierre", () => {
   it.each([
+    { units: [-1], expected: "cantidades ilegibles" },
+    { units: [2, -2, 0, 1], expected: "importes ilegibles y cantidades ilegibles y costo de 3 piezas pendientes" },
     { units: [0], expected: "importes ilegibles" },
     { units: [2, 0, 1], expected: "importes ilegibles y costo de 3 piezas pendientes" },
   ])("bloquea cortes con importes ilegibles y piezas pendientes $units", ({ units, expected }) => {

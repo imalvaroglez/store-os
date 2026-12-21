@@ -1,3 +1,4 @@
+import { pendingQueues } from "./closeQueues";
 import { closeStatus } from "./closeAuthorization";
 import { migrateOrder, orderTotals, validateThirdPartyCollections } from "./orders";
 import { describe, expect, it } from "vitest";
@@ -755,6 +756,56 @@ describe("monthlyClose + puntos de venta (#524)", () => {
       storeId: "s1", month, orders: [], paymentsByOrder: {}, expenses: [],
       pointOperations: ops,
       points: [{ id: "pt1", name: "Mostrador centro" }],
+    });
+
+  it.each([undefined, "", "ilegible", "2026-11-31", "2026-02-29", "2026-11", "2026-11-31T12:00:00Z"])(
+    "keeps a live cut with date %s unassigned and reachable", effectiveDate => {
+      for (const month of [{ year: 2026, month: 11 }, { year: 2026, month: 10 }]) {
+        const input = baseInputs(month, [corteOp({ id: "cut?", pointId: "a/b", effectiveDate })]);
+        const close = monthlyClose(input);
+        expect(close.coverage.complete).toBe(false);
+        expect([close.salesCents, close.costCents, close.expensesCents]).toEqual([0, 0, 0]);
+        const status = closeStatus({ month, today: "2026-12-01", close });
+        expect(status.canClose).toBe(false);
+        expect(status.impediments).toContainEqual({ queue: "cortes", reason: expect.stringContaining("periodo por determinar") });
+        const queue = pendingQueues({ ...input, coverage: close.coverage, customers: [] }).cortesSinCosto;
+        expect(queue).toMatchObject({ total: 1, mesDesconocido: 1, atribuidosAlMes: 0, rows: [{
+          reference: "cut?", affectsMonth: "desconocido", linkPath: "/ventas/puntos/a%2Fb?corte=cut%3F",
+          concept: expect.stringContaining("periodo por determinar"),
+        }] });
+        expect(queue.rows[0].quantity).toBeUndefined();
+      }
+    });
+
+  it("ignores cancelled, foreign and other-period cuts and keeps dated instants in CDMX", () => {
+    const close = monthlyClose(baseInputs({ year: 2026, month: 11 }, [
+      corteOp({ status: "anulado", effectiveDate: undefined }), corteOp({ storeId: "other", effectiveDate: "?" }),
+      corteOp({ effectiveDate: "2026-10-31" }), corteOp({ id: "cut", effectiveDate: "2026-12-01T01:00:00Z" }),
+    ]));
+    expect(close.coverage.complete).toBe(true);
+    const rows = [...close.details.sales, ...close.details.costs, ...close.details.expenses];
+    expect(rows.map(row => row.amountCents)).toEqual([50000, -25000, -10000, -5000]);
+    for (const row of rows) expect(row).toMatchObject({ pointId: "pt1", corteId: "cut", reference: "cut" });
+  });
+
+  it.each([-1, NaN, Infinity, 1.5, Number.MAX_SAFE_INTEGER + 1, undefined])(
+    "flags unreadable pending units %s alongside known pieces", value => {
+      const month = { year: 2026, month: 11 };
+      const close = monthlyClose(baseInputs(month, [corteOp({ totals: {
+        ...corteOp().totals!, pendingCostUnits: value as number, writeOffPendingUnits: 2,
+      } })]));
+      expect(close.coverage.complete).toBe(false);
+      const status = closeStatus({ month, today: "2026-12-01", close });
+      expect(status.canClose).toBe(false);
+      expect(status.impediments[0].reason).toContain("cantidades ilegibles y costo de 2 piezas pendientes");
+    });
+
+  // Known gap for Astra (#911). Remove .fails when reconciliation is in scope.
+  it.fails.each([["netCents", 40001], ["resultCents", 10001]] as const)(
+    "must block a one-cent contradiction in %s", (field, value) => {
+      const month = { year: 2026, month: 11 };
+      const close = monthlyClose(baseInputs(month, [corteOp({ totals: { ...corteOp().totals!, [field]: value } })]));
+      expect([close.coverage.complete, closeStatus({ month, today: "2026-12-01", close }).canClose]).toEqual([false, false]);
     });
 
   it("noviembre: venta por canal puntos, comisión como gasto, costo una vez y pérdida identificable; sin cobro", () => {

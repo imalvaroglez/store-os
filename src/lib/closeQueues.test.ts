@@ -191,6 +191,18 @@ describe("#633 B3 — colas propias de evidencia y cortes", () => {
     expect(queues.evidenciaPendiente.rows.some((row) => row.quantity === 3)).toBe(true);
   });
 
+  it("counts mixed exceptions as rows and only reports verified piece counts", () => {
+    const input = inputs();
+    input.coverage.pointCortesWithoutCost = [3, -2, NaN, 0].map((pendingUnits, index) => ({
+      corteId: String(index), pendingUnits,
+    }));
+    const queue = pendingQueues(input).cortesSinCosto;
+    expect(queue.total).toBe(4);
+    expect(queue.rows.map(row => row.quantity)).toEqual([3, undefined, undefined, undefined]);
+    for (const row of queue.rows.slice(1, 3)) expect(row.concept).toContain("cantidad ilegible");
+    expect(queue.rows[3].concept).toContain("importe");
+  });
+
   it("cortesSinCosto lista cada corte con punto y piezas pendientes", () => {
     const inputs: QueueInputs = {
       storeId: "s1", month: { year: 2026, month: 11 },
