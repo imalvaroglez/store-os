@@ -8,24 +8,29 @@ import {createHash} from 'node:crypto'
 import {snapshot,provider,checkCli,invoke,validate} from './qb.mjs'
 import {execute} from './queue.mjs'
 
-export async function review(spec,{root,inspect,ask}){
+export async function review(spec,{root,inspect,ask,pin}){
   const {pr,acceptance,role}=spec
   if(!['code','finance'].includes(role)||!acceptance?.id||!acceptance.scope||!acceptance.states||
     !/^F[0-3]$/.test(acceptance.risk))throw Error('Incomplete review contract')
+  if(pr===904)throw Error('Reserved for pilot adapter')
   const contract=createHash('sha256').update(JSON.stringify(spec)).digest('hex')
   const initial=inspect(spec)
-  if(initial.wait||!ask)return {pr,role,sha:initial.sha,base:initial.base,wait:initial.wait,contract}
+  if(initial.wait)return {pr,role,wait:initial.wait}
+  const fingerprint=job=>createHash('sha256').update(JSON.stringify([contract,job.sha,job.base,job.patches])).digest('hex')
+  const expected=fingerprint(initial)
+  if(!ask)return {pr,role,sha:initial.sha,base:initial.base,contract,pin:expected}
+  if(pin!==expected)throw Error('New inspection required')
   const {sha,base}=initial
   const check=()=>{
     if(existsSync(join(root,'PAUSE')))return false
     const live=inspect(spec)
-    return !live.wait&&live.sha===sha&&live.base===base
+    return !live.wait&&fingerprint(live)===pin
   }
   return execute({pr,role,sha,base,contract},{root,check,run:()=>ask(initial,role,acceptance)})
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
-  const [mode,path]=process.argv.slice(2)
+  const [mode,path,pin]=process.argv.slice(2)
   if(!['--plan','--run'].includes(mode)||!path)throw Error('Expected --plan or --run and a trusted manifest')
   const spec=JSON.parse(readFileSync(path,'utf8'))
   const root=join(homedir(),'.local','state','store-os','reviews')
@@ -36,5 +41,5 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
     checkCli(execFileSync('claude',['--help'],{encoding:'utf8',cwd:tmpdir(),timeout:10000}))
     ask=(job,role,acceptance)=>validate(invoke(job,role,config,acceptance),job,role)
   }
-  console.log(JSON.stringify(await review(spec,{root,inspect:s=>snapshot(undefined,s),ask})))
+  console.log(JSON.stringify(await review(spec,{root,inspect:s=>snapshot(undefined,s),ask,pin})))
 }

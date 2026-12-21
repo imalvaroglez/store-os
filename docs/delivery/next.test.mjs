@@ -18,3 +18,10 @@ test('invalid status stays visible and other work continues',()=>{
  const result=inventory([{number:1,labels:[]},{number:2,labels:[{name:'status:testing'}]}],[],{issues:{testing:[2]},openPRs:[]})
  assert.deepEqual(result.issues.map(i=>i.action),['repair-status','evaluate'])
 })
+
+test('resume procedure uses current route',async()=>{
+ const {readFileSync}=await import('node:fs')
+ const guide=readFileSync(new URL('./README.md',import.meta.url),'utf8')
+ assert.ok(guide.includes('`'+route(pr,checks)+'`'))
+ assert.ok(!guide.includes('compare-903'))
+})

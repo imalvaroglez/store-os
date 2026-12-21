@@ -47,11 +47,24 @@ test('trusted manifest routes arbitrary candidate and invalidates cached evidenc
   const spec={pr:42,role:'code',acceptance:{id:'case-v1',scope:'sample',risk:'F1',states:{ok:'visible'}}}
   const inspect=()=>job
   const ask=j=>{calls++;return opts.run(j)}
-  await review(spec,{root:opts.root,inspect})
+  const {pin}=await review(spec,{root:opts.root,inspect})
   assert.equal(calls,0)
-  await review(spec,{...opts,inspect,ask})
-  await review(spec,{...opts,inspect,ask})
+  await review(spec,{...opts,inspect,ask,pin})
+  await review(spec,{...opts,inspect,ask,pin})
   spec.acceptance.scope='other'
-  await review(spec,{...opts,inspect,ask})
+  const next=await review(spec,{...opts,inspect})
+  await review(spec,{...opts,inspect,ask,pin:next.pin})
   assert.equal(calls,2)
+})
+
+test('deny uninspected patches, base changes and parallel pilot adapter',async t=>{
+  const {review}=await import('./review.mjs')
+  const opts=setup(t)
+  const spec={pr:42,role:'code',acceptance:{id:'v1',scope:'sample',risk:'F1',states:{ok:'visible'}}}
+  const inspect=()=>({...job,patches:['first']})
+  const plan=await review(spec,{...opts,inspect})
+  for(const change of [{patches:['other']},{base:'f'.repeat(40)},{sha:'d'.repeat(40)}]){
+    await assert.rejects(review(spec,{...opts,inspect:()=>({...inspect(),...change}),ask:opts.run,pin:plan.pin}),/inspection/)
+  }
+  await assert.rejects(review({...spec,pr:904},{...opts,inspect,ask:opts.run}),/pilot/)
 })

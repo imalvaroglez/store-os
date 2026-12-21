@@ -1,4 +1,5 @@
 // Run from trusted main only. No candidate checkout, GitHub writes or model tools.
+import {createHash} from 'node:crypto'
 import {execFileSync} from 'node:child_process'
 import {readFileSync,writeFileSync,existsSync,mkdirSync,mkdtempSync,rmSync,renameSync} from 'node:fs'
 import {homedir,tmpdir} from 'node:os'
@@ -133,8 +134,10 @@ async function main(){
     }
     const job=snapshot()
     if(!job.wait&&!seen.has(job.sha)){
-      console.log(JSON.stringify({sha:job.sha,base:job.base,files:job.patches.length,roles:Object.keys(roles),contract:contract.id}))
+      const pin=createHash("sha256").update(JSON.stringify([contract,job])).digest("hex")
+      console.log(JSON.stringify({pin,sha:job.sha,base:job.base,files:job.patches.length,roles:Object.keys(roles),contract:contract.id}))
       if(mode==='--plan')return
+      requireThat(process.env.OLIVIA_REVIEW_PIN===pin,'New inspection required')
       requireThat(process.env.OLIVIA_GLM_PLAN==='confirmed','Confirm existing GLM plan coverage before live use')
       const file=join(homedir(),'.claude','settings.json')
       let config

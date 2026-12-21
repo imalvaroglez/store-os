@@ -85,7 +85,9 @@ test('CLI simulation: no tools, isolated secrets, two roles, no repeat',t=>{
     console.log((${reply.toString()})({sha:'${sha}'},role))
   `)
   const call=mode=>execFileSync(process.execPath,[fileURLToPath(new URL('./qb.mjs',import.meta.url)),mode],{env,encoding:'utf8'})
-  call('--plan')
+  const plan=JSON.parse(call('--plan'))
+  assert.throws(()=>call('--run'))
+  env.OLIVIA_REVIEW_PIN=plan.pin
   assert.ok(!existsSync(join(path,'calls')))
   call('--run')
   call('--run')

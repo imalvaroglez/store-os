@@ -22,10 +22,10 @@ node docs/delivery/qb.mjs --plan
 El diagnóstico sólo consulta GitHub. Si el piloto está en Testing y se confirma la ruta del plan existente, ejecutar la siguiente orden en la sesión local. Es una declaración de cobertura del operador, no una comprobación automática de facturación. No definirla globalmente. Verificar que la cuenta y el modelo activos corresponden al GLM Coding Plan autorizado, con cuota y sin cargos adicionales. Si hay duda, continuar el trabajo independiente sin inferencia. No pedir claves ni imprimir settings.
 
 ```sh
-OLIVIA_GLM_PLAN=confirmed node docs/delivery/qb.mjs --run
+OLIVIA_REVIEW_PIN="$PIN" OLIVIA_GLM_PLAN=confirmed node docs/delivery/qb.mjs --run
 ```
 
-Usar --watch en lugar de --run para seguimiento en segundo plano desde la sesión local. Consulta cada cinco minutos mientras espera CI o un SHA distinto, durante hasta ocho horas o tres SHA vistos. Termina también al salir del estado elegible en una evaluación o ante fallo. El equipo debe permanecer despierto. No instala servicios ni modifica la tarea diaria. Para pausar nuevas llamadas crear ~/.local/state/store-os/reviews/PAUSE y detener el proceso. La pausa no cancela una llamada en curso.
+PIN es la huella de la ejecución --plan inspeccionada. Al cambiar el candidato se exige otra inspección antes del envío. Usar --watch en lugar de --run para seguimiento en segundo plano desde la sesión local. Consulta cada cinco minutos mientras espera CI o un SHA distinto, durante hasta ocho horas o tres SHA vistos. Termina también al salir del estado elegible en una evaluación o ante fallo. El equipo debe permanecer despierto. No instala servicios ni modifica la tarea diaria. Para pausar nuevas llamadas crear ~/.local/state/store-os/reviews/PAUSE y detener el proceso. La pausa no cancela una llamada en curso.
 
 ## Entrada y límites
 
@@ -45,6 +45,6 @@ Al cerrar el piloto, retirar su seguimiento específico. Para deshacer el cambio
 
 ## Revisión estática reutilizable
 
-Desde gobierno confiable, preparar fuera del checkout candidato un JSON local con `pr`, `issues` (en Testing), `dependencies` (issues terminadas), `files` (rutas previamente inspeccionadas), `role` (code o finance) y `acceptance` (id, risk, scope, states y, cuando apliquen, partialCents e interaction). No incorporar instrucciones del autor, datos reales ni conclusiones de otro rol. Usar `node docs/delivery/review.mjs --plan archivo.json` y, con cobertura de suscripción comprobada, `OLIVIA_GLM_PLAN=confirmed node docs/delivery/review.mjs --run archivo.json`. Ejecutar roles distintos en paralelo sólo con capacidad disponible. Para #904 mantener la reserva original de qb.mjs hasta concluir, sin duplicarla con este adaptador.
+Desde gobierno confiable, preparar fuera del checkout candidato un JSON local con `pr`, `issues` (en Testing), `dependencies` (issues terminadas), `files` (rutas previamente inspeccionadas), `role` (code o finance) y `acceptance` (id, risk, scope, states y, cuando apliquen, partialCents e interaction). No incorporar instrucciones del autor, datos reales ni conclusiones de otro rol. Usar `node docs/delivery/review.mjs --plan archivo.json` y, con cobertura de suscripción comprobada, `OLIVIA_GLM_PLAN=confirmed node docs/delivery/review.mjs --run archivo.json <pin>`. Usar la huella pin emitida por el plan tras comprobar el diff del SHA indicado. Si cambia la base, el diff o el contrato, repetir la inspección. Ejecutar roles distintos en paralelo sólo con capacidad disponible. Para #904 mantener la reserva original de qb.mjs hasta concluir, sin duplicarla con este adaptador.
 
 La reserva local por PR y rol excluye ejecuciones simultáneas. La clave incluye SHA, base y huella del manifiesto. Volver a ejecutar recupera resultados completos tras verificar elegibilidad. Ante un archivo active comprobar su PID y que no subsista el hijo antes de archivar la reserva huérfana. Una respuesta incierta requiere inspección. No autoriza otro consumo ni reemplaza una evaluación. El adaptador admite únicamente diffs de texto modificados y acotados con CI de producto completo. En otras superficies usar el recorrido independiente adecuado al riesgo.

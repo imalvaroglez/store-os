@@ -27,6 +27,7 @@ import {ToastProvider} from '../../design-system'
 import {MonthlyCloseScreen} from './MonthlyCloseScreen'
 import {paper} from '../../design-system/theme/paper'
 import {luxury} from '../../design-system/theme/luxury'
+const originalURL=location.href
 const params=new URLSearchParams(location.search)
 const state=params.get('state')||'partial'
 const theme=params.get('theme')==='Lujo'?luxury:paper
@@ -42,6 +43,7 @@ function Journey(){
   const route=useRoute()
   if(route.name==='admin' && route.params.pointId)
     return <PointsOfSaleScreen openPointId={route.params.pointId}/>
+  if(location.href!==originalURL) throw new Error('Unexpected preview route')
   return <MonthlyCloseScreen/>
 }
 createRoot(document.getElementById('root')).render(<ToastProvider><Journey /></ToastProvider>)
@@ -96,9 +98,17 @@ createRoot(document.getElementById('root')).render(<ToastProvider><Journey /></T
   );
 }
 
+export function checkGross(text) {
+  assert.match(text, /^Venta bruta\s*\n\s*\$4,000\.00\s*$/im);
+}
+export function checkReturn(original, current) {
+  assert.equal(current, original);
+}
+
 export async function exercise(page, state, width, out, key) {
   const activate = (locator) =>
     width < 768 ? locator.tap() : locator.press("Enter");
+  const original = page.url();
   const before = await page.locator("header").first().innerText();
   const sheet = page.getByRole("dialog");
   const close = async () => {
@@ -134,11 +144,13 @@ export async function exercise(page, state, width, out, key) {
     assert.equal(url.searchParams.get("corte"), "cut");
     await sheet.getByText("Detalle del corte", {exact:true}).waitFor();
     assert.equal(await page.locator(".financial-flow").count(), 0);
-    assert.match(await sheet.innerText(), /Venta bruta/i);
+    checkGross(await sheet.innerText());
     assert.match(await sheet.innerText(), /Costo pendiente/);
-    assert.match(await sheet.innerText(), /4,000\.00/);
+
     await page.screenshot({animations:"disabled",path:out + "/cut-" + key + ".png"});
     await page.goBack();
+    checkReturn(original, page.url());
+    await sheet.waitFor({state:"hidden"});
     await page.locator(".flow-result").getByText("Sin determinar").waitFor();
     await page.locator(".flow-sales").getByText("$15,000.00",{exact:true}).waitFor();
   }
