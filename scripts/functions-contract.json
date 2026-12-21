@@ -76,6 +76,16 @@
       "project": "store-os-dev",
       "name": "submitPublicOrderRequest",
       "reason": "Dev-only experimental callable explicitly preserved by the deploy workflow while another front is in progress; report it outside this source contract."
+    },
+    {
+      "project": "store-os-f7cf8",
+      "name": "recordDevelopmentIncident",
+      "reason": "Presente en produccion por despliegue manual fuera de banda (origen #683, 18-dic); runtime-inerte: param STORE_OS_DIAGNOSTICS_ENABLED=false aplicado por cada deploy de CI, guard de servidor exige store-os-dev y membresia, efecto solo logs. Declarada pendiente de la disposicion final del PO (retiro autorizado vs declaracion permanente)."
+    },
+    {
+      "project": "store-os-f7cf8",
+      "name": "recordDevelopmentOperationalEvents",
+      "reason": "Presente en produccion por despliegue manual fuera de banda (origen #683, 18-dic); runtime-inerte: param STORE_OS_DIAGNOSTICS_ENABLED=false aplicado por cada deploy de CI, guard de servidor exige store-os-dev y membresia, efecto solo logs. Declarada pendiente de la disposicion final del PO (retiro autorizado vs declaracion permanente)."
     }
   ],
   "allowedDifferences": [

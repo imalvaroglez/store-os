@@ -6,6 +6,7 @@ import { LOOSE_EXPENSE_CATEGORY_LABEL } from "../types";
 import { incidentSaleAdjustmentCents } from "./orderMoney";
 import { stockDimensionKey } from "./inventory";
 import { deliveryValuationItem } from "./deliveries";
+import { effectiveTicketMethod } from "./financialMethodQueue";
 import { orderSettlement, type SettlementCloseEvidence } from "./orderSettlement";
 
 // #129 — etapa lista: vista previa de cierre mensual (SOLO LECTURA).
@@ -855,8 +856,9 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     if (purchase.paymentMethod !== undefined && !purchase.tickets?.some(ticket =>
       (purchase.ticketPaymentMethods?.[ticket.id] ?? ticket.paymentMethod) !== undefined)) continue;
     for (const ticket of purchase.tickets ?? []) {
-      const effective = purchase.ticketPaymentMethods?.[ticket.id] ?? ticket.paymentMethod;
-      if (effective !== undefined) continue;
+      // Testing menor: ONE canonical precedence (evidence overlay → ticket
+      // field) — the same function the pending queue and position use.
+      if (effectiveTicketMethod(purchase, ticket) !== undefined) continue;
       coverage.purchaseTicketsWithoutMethod.push({
         purchaseId: purchase.id ?? "",
         ticketId: ticket.id,

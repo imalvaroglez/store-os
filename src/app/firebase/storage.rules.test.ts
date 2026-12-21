@@ -67,6 +67,16 @@ describe.skipIf(!process.env.FIREBASE_STORAGE_EMULATOR_HOST)(
       await assertFails(getBytes(ref(st, "purchases/s1/order.pdf"), MAX));
     });
 
+    it("#655 anonymous CANNOT read expense receipts (private evidence)", async () => {
+      await env.withSecurityRulesDisabled(async (ctx) => {
+        await uploadBytes(ref(ctx.storage(), "expenses/s1/exp-1/recibo.pdf"), new Uint8Array([1]), {
+          contentType: "application/pdf",
+        });
+      });
+      const st = env.unauthenticatedContext().storage();
+      await assertFails(getBytes(ref(st, "expenses/s1/exp-1/recibo.pdf"), MAX));
+    });
+
     it("anonymous CANNOT write or delete anything, public paths included", async () => {
       const st = env.unauthenticatedContext().storage();
       const bytes = new Uint8Array([1]);

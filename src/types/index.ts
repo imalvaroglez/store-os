@@ -1266,6 +1266,11 @@ export type LooseExpense = {
   simplifiedOperation?: boolean;
   /** #279: captured once when the expense is recorded. */
   paymentMethod?: PurchasePaymentMethod;
+  /** #655: private receipt evidence for the origin correction — Storage PATH
+   * (never a URL; those carry a reusable token) plus the original file name
+   * the operator recognizes. Attaching it never mutates amount/date. */
+  receiptPath?: string;
+  receiptName?: string;
   createdAt: string;
   updatedAt: string;
 };

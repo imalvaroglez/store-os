@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { auditProject, isIncomplete } from "./audit-cloud-functions.mjs";
 import { AUDIT_STATUSES, compareEffectiveReports, sanitizeIamPolicy } from "./audit-cloud-functions-core.mjs";
@@ -72,5 +73,25 @@ describe("auditoría de permisos de Cloud Functions", () => {
     expect(report.functions[contract.callables[0]].status).toBe(AUDIT_STATUSES.INACCESSIBLE);
     expect(report.status).toBe(AUDIT_STATUSES.INACCESSIBLE);
     expect(isIncomplete(report)).toBe(true);
+  });
+
+  it("#683 declara las dos functions de desarrollo presentes en produccion como diferencia conocida", () => {
+    const contractOnDisk = JSON.parse(readFileSync(new URL("./functions-contract.json", import.meta.url), "utf8"));
+    const exceptions = contractOnDisk.environmentExceptions.filter(
+      (entry) => entry.project === "store-os-f7cf8" && contractOnDisk.developmentCallables.includes(entry.name),
+    );
+    expect(exceptions).toHaveLength(2);
+    for (const entry of exceptions) expect(entry.reason.length).toBeGreaterThan(20);
+
+    const report = auditProject("store-os-f7cf8", (args) => ({
+      status: AUDIT_STATUSES.VERIFIED,
+      value: args[0] === "functions"
+        ? exceptions.map((entry) => ({ name: `projects/store-os-f7cf8/locations/us-east1/functions/${entry.name}` }))
+        : [],
+    }));
+    expect(report.outsideContract).toHaveLength(2);
+    for (const finding of report.outsideContract) {
+      expect(finding.status).toBe("known-environment-difference");
+    }
   });
 });
