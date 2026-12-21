@@ -667,10 +667,13 @@ describe("bloque Preparación (#427)", () => {
     expect(screen.getByText(/No incluye empaques pendientes/)).toBeTruthy();
   });
 
-  it("no reclama materiales actuales a pedidos entregados", () => {
+  it("no reclama materiales actuales a pedidos entregados (#915: botón Empaques de consulta/captura, sin reclamo)", () => {
     render(<ToastProvider><OrderCard order={{ ...prepOrder, orderStatus: "delivered" }} onEdit={() => {}} /></ToastProvider>);
     expect(screen.queryByText("Preparación")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Empaques" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Registrar empaques" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Continuar preparación" })).toBeNull();
+    // #915 inc.1: el botón fantasma queda alcanzable para los empaques olvidados.
+    expect(screen.getByRole("button", { name: "Empaques" })).toBeTruthy();
   });
 
   it("resta el estimado solo con costo completo y muestra el cargo histórico", () => {

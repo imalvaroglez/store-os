@@ -78,7 +78,7 @@ import { uid } from "../../lib/ids";
 import { applyCommercialDateEdit, changedPriceLines, creditFieldCents, DEFAULT_ORDER_FOLIO_PREFIX, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, normalizeOrderFolioPrefix, orderItems, orderTotals, paymentStatusForOrder, validateThirdPartyCollections } from "../../lib/orders";
 import { rulesSignature } from "../../lib/pricingRules";
 import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../features/orders/installments";
-import { DeliveryEvidenceError, deliveredPriceChanges, deliveryEvidenceError, deliveryValidationError, orderFullyDelivered } from "../../lib/deliveries";
+import { DeliveryEvidenceError, deliveredPriceChanges, deliveryEvidenceError, deliveryValidationError, effectiveDeliveryDate, orderFullyDelivered } from "../../lib/deliveries";
 import { resolveCancelDeliveryConfirmation, type CancelDeliveryIntent } from "../../lib/cancelDeliveryConfirmation";
 import { buildManualPriceEvents, priceChangeEvent, type PriceChangeEvent, type RuleChangeEvent } from "../../lib/priceDiagnostics";
 import { buildCloseSnapshot, CloseSourcesConflict, closeDocId, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
@@ -4986,11 +4986,32 @@ export async function consumeSupplyTx(params: {
       assertOrderNotConverted(orderData);
       // #840 B4/N2 (devolución Testing 13-dic): only a sale-committed order
       // admits a physical consumption — the in-tx re-check covers races and
-      // the legacy `status` field (asked/quoted/delivered/cancelled inherit).
+      // the legacy `status` field (asked/quoted/cancelled inherit).
+      // #915 inc.1: a DELIVERED order also admits the forgotten packaging —
+      // but the saleExpense charge lands on the close's delivery month, so
+      // the month must be provable AND open: an authorized close seals the
+      // valuation and the correction travels the close-adjustment path.
       const { effectiveOrderStatus } = await import("../../lib/orders");
       const orderStatus = effectiveOrderStatus(orderData);
       if (orderStatus !== "confirmed" && orderStatus !== "preparing" && orderStatus !== "ready") {
-        throw new Error("Solo un pedido confirmado admite consumo de empaques.");
+        if (orderStatus === "delivered") {
+          const deliveryDate = effectiveDeliveryDate(orderData as Order);
+          if (!deliveryDate) {
+            throw new Error("El pedido está entregado pero su fecha de entrega no es verificable; registra la evidencia de entrega antes de consumir empaques.");
+          }
+          const period = deliveryDate.slice(0, 7);
+          const [year, month] = period.split("-").map(Number);
+          const closeIds = Array.from({ length: 12 }, (_, i) => closeDocId(storeId, { year, month }, 12 - i));
+          for (const id of closeIds) {
+            if ((await tx.get(doc(db, "closes", id))).exists()) {
+              throw new Error(
+                `El pedido se entregó en ${period} y ese mes ya tiene un cierre autorizado: el cargo de empaques se registra por la vía del ajuste de cierre, no aquí.`
+              );
+            }
+          }
+        } else {
+          throw new Error("Solo un pedido confirmado admite consumo de empaques.");
+        }
       }
     }
     const updatedAt = consumption.at;

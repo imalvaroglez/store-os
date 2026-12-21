@@ -38,9 +38,12 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
   // N6 (devolución 13-dic): outside confirmed|preparing|ready (and on a
   // cancelled/converted order) the sheet is CONSULT-ONLY — no capture, no
   // confirm button promising a write the transaction rejects.
+  // #915 inc.1: a DELIVERED order re-opens capture for the forgotten
+  // packaging — the transaction guards the delivery month (no authorized
+  // close) and rejects sealed months with the close-adjustment path.
   const consultOnly =
     effectiveOrderStatus(order) === "cancelled"
-    || ![ "confirmed", "preparing", "ready" ].includes(effectiveOrderStatus(order));
+    || ![ "confirmed", "preparing", "ready", "delivered" ].includes(effectiveOrderStatus(order));
   const suggestion = useMemo(
     () =>
       suggestOrderPackaging({
@@ -99,12 +102,15 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
     const newConsumed: Record<string, boolean> = { ...consumed };
     const newProblems: Record<string, string> = {};
     let okCount = 0;
-    // B4 (devolución 13-dic): only a CONFIRMED order admits physical
+    // B4 (devolución 13-dic): only a sale-committed order admits physical
     // consumption — asked/quoted are commercial states whose sale is not
-    // committed yet. The status is re-read here (fresh prop) and the
-    // transaction re-checks cancelled races server-side.
+    // committed yet. #915 inc.1: a DELIVERED order also admits the forgotten
+    // packaging; the transaction guards the delivery month (sealed close /
+    // unverifiable date reject there, fail-closed). The status is re-read
+    // here (fresh prop) and the transaction re-checks cancelled races
+    // server-side.
     const status = effectiveOrderStatus(order);
-    if (status !== "confirmed" && status !== "preparing" && status !== "ready") {
+    if (status !== "confirmed" && status !== "preparing" && status !== "ready" && status !== "delivered") {
       setBusy(false);
       toast.error("Confirma el pedido antes de registrar empaques.");
       return;
@@ -287,19 +293,23 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
             revisa la conciliación antes de cerrar el periodo; el costo queda por verificar.
           </p>
         )}
-        {effectiveOrderStatus(order) === "delivered" ? (
+        {/* #915 inc.1: a delivered order keeps its capture open for the
+            forgotten packaging; the N5 warnings stay visible and the
+            transaction guards the delivery month (sealed → ajuste de cierre). */}
+        {effectiveOrderStatus(order) === "delivered" && (
           <div className="space-y-2">
-            <p className="text-sm">Pedido entregado. Solo se muestran cargos registrados.</p>
+            <p className="text-sm">Pedido entregado: registra aquí los empaques que faltaron al preparar; el cargo baja la ganancia del pedido.</p>
             {/* N5: consumption evidence without its matching charge — or with
-                an unreadable charge — stays visible on the delivered consult
-                sheet; never an empty, silent (or corrupt) view. */}
+                an unreadable charge — stays visible on the delivered sheet;
+                never an empty, silent (or corrupt) view. */}
             {(orphanConsumptions > 0 || (consumptionCount > 0 && !chargesCompleteForConsult())) && (
               <p className="text-xs text-warning">
                 Hay consumos cuyo cargo no se puede verificar. Revisa la conciliación antes de cerrar el periodo; el costo queda por verificar.
               </p>
             )}
           </div>
-        ) : effectiveOrderStatus(order) === "cancelled" ? (
+        )}
+        {effectiveOrderStatus(order) === "cancelled" ? (
           <div className="space-y-2">
             <p className="text-sm">Pedido cancelado. La hoja es de consulta: no se registran consumos nuevos.</p>
             {/* B5: orphan consumptions (registered without their matching
@@ -321,7 +331,9 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
             <p className="text-sm text-on-surface-soft">
               {prepView.status === "registered" || order.convertedToPointId
                 ? "Consulta de materiales. Los cargos registrados conservan su costo original."
-                : "Confirma solo las unidades que usaste. Deja en cero los materiales pendientes."}
+                : effectiveOrderStatus(order) === "delivered"
+                  ? "Confirma solo las unidades que usaste de los empaques que faltaron."
+                  : "Confirma solo las unidades que usaste. Deja en cero los materiales pendientes."}
             </p>
             {/* UX (devolución 13-dic): a registered-but-unverifiable cost
                 stays visible for reconciliation — an empty/invisible consult
@@ -361,8 +373,9 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                     </div>
                     <div className="flex flex-wrap items-end gap-2">
                       {/* N6 (devolución 13-dic): capture exists ONLY while the
-                          sale is committed (confirmed/preparing/ready) — on
-                          asked/quoted/delivered the sheet is read-only consult,
+                          sale is committed (confirmed/preparing/ready) or, per
+                          #915 inc.1, on a delivered order with an open delivery
+                          month — on asked/quoted the sheet is read-only consult,
                           never a capture promising a write the tx rejects. */}
                       {!order.convertedToPointId && prepView.status !== "registered" && consultOnly === false && !prepLine?.rotatedLot && (
                         <div className="w-28">
@@ -425,7 +438,9 @@ export function PackagingSheet({ order, onClose }: { order: Order; onClose: () =
                   disabled={busy || !pendingEstimate.known}
                   onClick={() => void run()}
                 >
-                  {busy ? "Consumiendo…" : pendingEstimate.known ? "Confirmar preparación" : "Confirma solo materiales con costo verificable"}
+                  {busy ? "Consumiendo…" : effectiveOrderStatus(order) === "delivered"
+                    ? "Registrar empaques"
+                    : pendingEstimate.known ? "Confirmar preparación" : "Confirma solo materiales con costo verificable"}
                 </Button>
               </div>
             )}

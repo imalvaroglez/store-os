@@ -466,8 +466,10 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
             N6 (devolución 13-dic): existing records keep the button visible
             on EVERY status (cancelled/delivered/asked/quoted included) so
             the consult sheet stays reachable; the sheet itself is read-only
-            outside confirmed|preparing|ready. */}
-        {(orderHasPackagingRecords || supplyCharges.length > 0 || prepPending) && (
+            outside confirmed|preparing|ready|delivered (#915 inc.1: a
+            delivered order re-opens capture for the forgotten packaging;
+            the transaction guards the delivery month). */}
+        {(orderHasPackagingRecords || supplyCharges.length > 0 || prepPending || status === "delivered") && (
           <Button variant={prepPending ? "secondary" : "ghost"} onClick={() => setPackagingOpen(true)}>
             {prepPending ? (prepView.status === "partial" ? "Continuar preparación" : "Registrar empaques") : "Empaques"}
           </Button>

@@ -177,9 +177,12 @@ it("#840 N1: un lote con costo ilegible rechaza el consumo sin escribir — carg
 });
 
 // #840 N2 (devolución 13-dic): only confirmed|preparing|ready admits a
-// physical consumption — asked/quoted/delivered reject in-transaction with
-// zero writes, including the legacy `status` field inheritance.
-it("#840 N2: pedidos asked/quoted/delivered y status heredado rechazan el consumo sin escribir nada", async () => {
+// physical consumption — asked/quoted reject in-transaction with zero
+// writes, including the legacy `status` field inheritance. #915 inc.1: a
+// delivered order ALSO admits the forgotten packaging when its delivery
+// month is provable and open (below); without verifiable evidence it still
+// rejects, with the reason that names what is missing.
+it("#840 N2: pedidos asked/quoted y status heredado rechazan el consumo sin escribir nada", async () => {
   await setDoc(doc(holder.db, "expenses/exp2-n2"), {
     ...expense("exp2-n2", { amount: 15, category: "supplies", description: "Bolsas N2" }),
     id: "exp2-n2",
@@ -188,7 +191,6 @@ it("#840 N2: pedidos asked/quoted/delivered y status heredado rechazan el consum
   for (const [orderId, orderDoc] of [
     ["exp2-asked", { orderStatus: "asked" }],
     ["exp2-quoted", { orderStatus: "quoted" }],
-    ["exp2-delivered", { orderStatus: "delivered" }],
     ["exp2-legacy", { status: "asked" }],
   ] as const) {
     await setDoc(doc(holder.db, `orders/${orderId}`), {
@@ -202,8 +204,74 @@ it("#840 N2: pedidos asked/quoted/delivered y status heredado rechazan el consum
     const order = (await getDoc(doc(holder.db, `orders/${orderId}`))).data()!;
     expect(order.saleExpenses ?? []).toHaveLength(0);
   }
+  // #915 inc.1: delivered WITHOUT delivery evidence cannot prove the month
+  // to protect — fail closed, zero writes, actionable reason.
+  await setDoc(doc(holder.db, "orders/exp2-delivered"), {
+    id: "exp2-delivered", storeId: "exp2-store", items: [{ productId: "p1", productName: "Aro", quantity: 1, unitPrice: 100, subtotal: 100 }],
+    orderStatus: "delivered", createdAt: "2026-11-01T00:00:00Z", updatedAt: "2026-11-01T00:00:00Z",
+  });
+  await expect(consumeSupplyTx({
+    expenseId: "exp2-n2", storeId: "exp2-store",
+    consumption: { id: "con-exp2-delivered", at: "2026-12-21T20:00:00Z", by: "exp2-user", quantity: 1, orderId: "exp2-delivered" },
+  })).rejects.toThrow(/fecha de entrega no es verificable/i);
+  const bare = (await getDoc(doc(holder.db, "orders/exp2-delivered"))).data()!;
+  expect(bare.saleExpenses ?? []).toHaveLength(0);
   const stash = (await getDoc(doc(holder.db, "expenses/exp2-n2"))).data()!;
   expect(stash.supply.consumptions).toHaveLength(0);
+});
+
+// #915 inc.1: the forgotten packaging on a DELIVERED order — the charge
+// lands as append-only saleExpenses (profit drops) when the delivery month
+// is open, and fails closed (zero writes) when that month has an authorized
+// close.
+describe("#915 inc.1 — empaques en pedido entregado", () => {
+  const deliveredOrder = {
+    id: "exp2-915order", storeId: "exp2-store",
+    items: [{ productId: "p1", productName: "Aro", quantity: 2, unitPrice: 100, subtotal: 200, lineId: "exp2-915order_L0" }],
+    deposit: 0, orderStatus: "delivered", paymentStatus: "unpaid",
+    deliveries: [{
+      id: "d1", orderId: "exp2-915order", storeId: "exp2-store",
+      deliveredAt: "2026-12-05", recordedAt: "2026-12-05T20:00:00.000Z", by: "u1",
+      lines: [{ productId: "p1", quantity: 2 }],
+    }],
+    createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-05T00:00:00Z",
+  };
+  it("mes abierto: el consumo carga el gasto de venta y baja la ganancia exacta", async () => {
+    await setDoc(doc(holder.db, "expenses/exp2-915supply"), {
+      ...expense("exp2-915supply", { amount: 20, category: "supplies", description: "Cajas" }),
+      id: "exp2-915supply",
+      supply: { quantityInitial: 10, consumptions: [] },
+    });
+    // El pedido entregado lleva evidencia de entrega (deny-list de create):
+    // se siembra sin reglas, como el cierre del caso sellado.
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "orders/exp2-915order"), deliveredOrder);
+    });
+    await consumeSupplyTx({
+      expenseId: "exp2-915supply", storeId: "exp2-store",
+      consumption: { id: "con915-a", at: "2026-12-21T21:00:00Z", by: "u1", quantity: 2, orderId: "exp2-915order" },
+    });
+    const order = (await getDoc(doc(holder.db, "orders/exp2-915order"))).data()!;
+    expect(order.saleExpenses).toHaveLength(1);
+    expect(order.saleExpenses[0]).toMatchObject({ supplyConsumptionId: "con915-a", by: "u1", amountCents: 400 });
+    const stash = (await getDoc(doc(holder.db, "expenses/exp2-915supply"))).data()!;
+    expect(stash.supply.consumptions).toHaveLength(1);
+  });
+  it("mes sellado: rechazo fail-closed sin efectos parciales", async () => {
+    const { closeDocId } = await import("../../lib/closeAuthorization");
+    const sealedId = closeDocId("exp2-store", { year: 2026, month: 12 }, 1);
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), `closes/${sealedId}`), { id: sealedId, storeId: "exp2-store", period: "2026-12" });
+    });
+    await expect(consumeSupplyTx({
+      expenseId: "exp2-915supply", storeId: "exp2-store",
+      consumption: { id: "con915-b", at: "2026-12-21T21:30:00Z", by: "u1", quantity: 1, orderId: "exp2-915order" },
+    })).rejects.toThrow(/cierre autorizado/);
+    const order = (await getDoc(doc(holder.db, "orders/exp2-915order"))).data()!;
+    expect(order.saleExpenses).toHaveLength(1); // sólo el consumo del caso abierto
+    const stash = (await getDoc(doc(holder.db, "expenses/exp2-915supply"))).data()!;
+    expect(stash.supply.consumptions).toHaveLength(1);
+  });
 });
 
   it("#427: a preparation retry with the SAME stable id never double-charges and materialId persists", async () => {

@@ -475,12 +475,14 @@ describe("#840 — devolución N1–N7 (13-dic)", () => {
     expect((button as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("N2 — pedido delivered: hoja en modo consulta, sin captura ni confirmación", () => {
+  it("N2 — #915 inc.1: pedido delivered con captura abierta para los empaques olvidados", () => {
     state.expenses.push(supplyExpense("exp_bolsas", 600, "Bolsas"));
     const delivered = { ...iconicOrder(1), orderStatus: "delivered" } as never;
     render(<ToastProvider><PackagingSheet order={delivered} onClose={() => {}} /></ToastProvider>);
-    expect(screen.queryByLabelText(/Unidades/i)).toBeNull();
-    expect(screen.queryByRole("button", { name: /Confirmar preparación/i })).toBeNull();
+    // La captura reabre: unidades visibles y el botón nombra el caso entregado.
+    expect(screen.getAllByLabelText(/Unidades/i).length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: /Registrar empaques/i })).toBeTruthy();
+    expect(screen.getByText(/Pedido entregado: registra aquí los empaques que faltaron/)).toBeTruthy();
   });
 
   it("N2 — pedido quoted con registros: hoja de consulta, no promete una escritura", () => {
@@ -515,10 +517,10 @@ describe("#840 — devolución N1–N7 (13-dic)", () => {
       saleExpenses: [{ id: "sup_c9", at: "2026-11-08T02:30:00.000Z", by: "u1", amountCents: -100, description: "Bolsas", expenseId: "exp_bolsas", supplyConsumptionId: "c9" }],
     } as never;
     render(<ToastProvider><PackagingSheet order={entregado} onClose={() => {}} /></ToastProvider>);
-    expect(screen.getByText(/costo por verificar/)).toBeTruthy();
+    expect(screen.getAllByText(/costo por verificar/).length).toBeGreaterThan(0);
     expect(screen.queryByText(/-\$1\.00/)).toBeNull();
     expect(screen.queryByText(/\$NaN/)).toBeNull();
-    expect(screen.getByText(/Hay consumos cuyo cargo no se puede verificar/)).toBeTruthy();
+    expect(screen.getAllByText(/Hay consumos cuyo cargo no se puede verificar/).length).toBeGreaterThan(0);
   });
 
   it("N5 — cargo con amountCents ilegible: «costo por verificar», sin $NaN", () => {
