@@ -99,3 +99,13 @@ test('hidden max-turns remains mandatory at invocation', async()=>{
   assert.throws(()=>checkCli(help.replace('--bare','')))
   assert.match(String(invoke),/'--max-turns','1'/)
 })
+
+test('another PR uses its own issues and allowlist, including dependency gates',()=>{
+  const spec={pr:17,issues:[12],dependencies:[11],files:['src/other.ts']}
+  const other=p=>p==='pulls/17'?{...pr,number:17}:p==='issues/11'?{state:'closed',labels:[{name:'status:done'}]}:
+    p==='issues/12'?api()(p):p.startsWith('commits/')?api()(p):[{...row,filename:'src/other.ts'}]
+  assert.equal(snapshot(other,spec).sha,sha)
+  assert.ok(snapshot(p=>p==='issues/11'?api()(p):other(p),spec).wait)
+  assert.throws(()=>snapshot(other,{...spec,files:[]}))
+  assert.throws(()=>snapshot(other,{...spec,issues:[]}))
+})

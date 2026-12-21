@@ -4,7 +4,7 @@ import {route, inventory} from './next.mjs'
 
 const pr={number:904,head:{sha:'a'.repeat(40)},base:{sha:'b'.repeat(40)},mergeable:true,mergeable_state:'clean',draft:false}
 const checks=[{name:'ci-required',conclusion:'success',head_sha:pr.head.sha,app:{slug:'github-actions'}}]
-test('green CI never grants acceptance',()=>assert.equal(route(pr,checks),'compare-903'))
+test('green CI never grants acceptance',()=>assert.equal(route(pr,checks),'verify-independent-evidence'))
 for(const [key,change,want] of [
   ['conflict',{mergeable:false},'resolve-conflict'],
   ['unknown',{mergeable:null},'verify-mergeability'],
