@@ -582,7 +582,25 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
             amountCents: orderAmountCents(item.unitPrice, line.quantity),
             evidence: "verified",
           });
-          if (typeof item.cost === "number" && Number.isFinite(item.cost)) {
+          // #918: the delivery event's SEALED historical cost is the backend
+          // truth — read it first, never the mutable `items[].cost` (a direct
+          // SDK recost must not move recognized costs). Legacy events without
+          // a seal keep the line-snapshot and transition paths below.
+          if (typeof line.unitCostCents === "number" && Number.isSafeInteger(line.unitCostCents) && line.unitCostCents >= 0) {
+            const costAmount = line.unitCostCents * line.quantity;
+            costCents += costAmount;
+            details.costs.push({
+              date: delivery.deliveredAt.slice(0, 10),
+              kind: "cost",
+              reference: orderReference(order),
+              orderId: order.id,
+              customerName: customerNameOf(order.customerId),
+              concept: `Costo de ${item.productName}`,
+              productName: item.productName,
+              amountCents: -costAmount,
+              evidence: "verified",
+            });
+          } else if (typeof item.cost === "number" && Number.isFinite(item.cost)) {
             const costAmount = orderAmountCents(item.cost, line.quantity);
             costCents += costAmount;
             details.costs.push({

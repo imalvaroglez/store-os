@@ -78,7 +78,7 @@ import { uid } from "../../lib/ids";
 import { applyCommercialDateEdit, changedPriceLines, creditFieldCents, DEFAULT_ORDER_FOLIO_PREFIX, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, normalizeOrderFolioPrefix, orderItems, orderTotals, paymentStatusForOrder, validateThirdPartyCollections } from "../../lib/orders";
 import { rulesSignature } from "../../lib/pricingRules";
 import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../features/orders/installments";
-import { DeliveryEvidenceError, deliveredPriceChanges, deliveryEvidenceError, deliveryValidationError, effectiveDeliveryDate, orderFullyDelivered } from "../../lib/deliveries";
+import { DeliveryEvidenceError, deliveredPriceChanges, deliveryEvidenceError, deliveryValuationItem, deliveryValidationError, effectiveDeliveryDate, orderFullyDelivered } from "../../lib/deliveries";
 import { resolveCancelDeliveryConfirmation, type CancelDeliveryIntent } from "../../lib/cancelDeliveryConfirmation";
 import { buildManualPriceEvents, priceChangeEvent, type PriceChangeEvent, type RuleChangeEvent } from "../../lib/priceDiagnostics";
 import { buildCloseSnapshot, CloseSourcesConflict, closeDocId, closeReferenceDocId, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
@@ -5094,7 +5094,16 @@ export async function registerDeliveryTx(params: {
     const fresh = migrateOrder({ ...data, id: orderId });
     const validation = deliveryValidationError(fresh, delivery);
     if (validation) throw new Error(validation);
-    deliveries.push(delivery);
+    // #918: seal each delivered line's HISTORICAL cost at delivery time —
+    // the close reads the cost from this append-only evidence (backend
+    // truth), never from the mutable `items[].cost` a direct SDK write could
+    // recost. Unknown cost stays absent, never invented as zero.
+    const sealedLines = delivery.lines.map((line) => {
+      const item = deliveryValuationItem(orderItems(fresh), line);
+      const cost = item && typeof item.cost === "number" && Number.isFinite(item.cost) && item.cost >= 0 ? item.cost : undefined;
+      return cost === undefined ? line : { ...line, unitCostCents: orderAmountCents(cost, 1) };
+    });
+    deliveries.push({ ...delivery, lines: sealedLines });
     const next: Record<string, unknown> = {
       deliveries: stripUndefined(deliveries),
       updatedAt: new Date().toISOString(),
