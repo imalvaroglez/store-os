@@ -306,10 +306,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 conversión «Usar c
     const order = (await getDoc(doc(holder.db, "orders/order-entregado"))).data()!;
     expect(order.convertedToPointId).toBe("pt-store__vitrina");
     expect(order.deliveries).toHaveLength(1);
-    // #918: el evento sella el costo histórico por pieza al registrarse.
+    // Evento legado SEMBRADO (no pasa por registerDeliveryTx): sin sello #918.
     expect(order.deliveries[0].lines).toEqual([
-      { productId: "p1", quantity: 2, unitCostCents: 40000 },
-      { productId: "p2", variantId: "v-cafe", quantity: 3, unitCostCents: 30000 },
+      { productId: "p1", quantity: 2 },
+      { productId: "p2", variantId: "v-cafe", quantity: 3 },
     ]);
 
     // Cada pieza se cuenta UNA sola vez: entradas completas (5) y el almacén
