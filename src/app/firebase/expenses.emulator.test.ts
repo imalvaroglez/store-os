@@ -226,46 +226,46 @@ it("#840 N2: pedidos asked/quoted y status heredado rechazan el consumo sin escr
 // close.
 describe("#915 inc.1 — empaques en pedido entregado", () => {
   const deliveredOrder = {
-    id: "exp915-order", storeId: "exp915-store",
-    items: [{ productId: "p1", productName: "Aro", quantity: 2, unitPrice: 100, subtotal: 200, lineId: "exp915-order_L0" }],
+    id: "exp2-915order", storeId: "exp2-store",
+    items: [{ productId: "p1", productName: "Aro", quantity: 2, unitPrice: 100, subtotal: 200, lineId: "exp2-915order_L0" }],
     deposit: 0, orderStatus: "delivered", paymentStatus: "unpaid",
     deliveries: [{
-      id: "d1", orderId: "exp915-order", storeId: "exp915-store",
+      id: "d1", orderId: "exp2-915order", storeId: "exp2-store",
       deliveredAt: "2026-12-05", recordedAt: "2026-12-05T20:00:00.000Z", by: "u1",
       lines: [{ productId: "p1", quantity: 2 }],
     }],
     createdAt: "2026-12-01T00:00:00Z", updatedAt: "2026-12-05T00:00:00Z",
   };
   it("mes abierto: el consumo carga el gasto de venta y baja la ganancia exacta", async () => {
-    await setDoc(doc(holder.db, "expenses/exp915-supply"), {
-      ...expense("exp915-supply", { amount: 20, category: "supplies", description: "Cajas" }),
-      id: "exp915-supply",
+    await setDoc(doc(holder.db, "expenses/exp2-915supply"), {
+      ...expense("exp2-915supply", { amount: 20, category: "supplies", description: "Cajas" }),
+      id: "exp2-915supply",
       supply: { quantityInitial: 10, consumptions: [] },
     });
-    await setDoc(doc(holder.db, "orders/exp915-order"), deliveredOrder);
+    await setDoc(doc(holder.db, "orders/exp2-915order"), deliveredOrder);
     await consumeSupplyTx({
-      expenseId: "exp915-supply", storeId: "exp915-store",
-      consumption: { id: "con915-a", at: "2026-12-21T21:00:00Z", by: "u1", quantity: 2, orderId: "exp915-order" },
+      expenseId: "exp2-915supply", storeId: "exp2-store",
+      consumption: { id: "con915-a", at: "2026-12-21T21:00:00Z", by: "u1", quantity: 2, orderId: "exp2-915order" },
     });
-    const order = (await getDoc(doc(holder.db, "orders/exp915-order"))).data()!;
+    const order = (await getDoc(doc(holder.db, "orders/exp2-915order"))).data()!;
     expect(order.saleExpenses).toHaveLength(1);
     expect(order.saleExpenses[0]).toMatchObject({ supplyConsumptionId: "con915-a", by: "u1", amountCents: 400 });
-    const stash = (await getDoc(doc(holder.db, "expenses/exp915-supply"))).data()!;
+    const stash = (await getDoc(doc(holder.db, "expenses/exp2-915supply"))).data()!;
     expect(stash.supply.consumptions).toHaveLength(1);
   });
   it("mes sellado: rechazo fail-closed sin efectos parciales", async () => {
     const { closeDocId } = await import("../../lib/closeAuthorization");
-    const sealedId = closeDocId("exp915-store", { year: 2026, month: 12 }, 1);
+    const sealedId = closeDocId("exp2-store", { year: 2026, month: 12 }, 1);
     await env.withSecurityRulesDisabled(async (ctx) => {
-      await setDoc(doc(ctx.firestore(), `closes/${sealedId}`), { id: sealedId, storeId: "exp915-store", period: "2026-12" });
+      await setDoc(doc(ctx.firestore(), `closes/${sealedId}`), { id: sealedId, storeId: "exp2-store", period: "2026-12" });
     });
     await expect(consumeSupplyTx({
-      expenseId: "exp915-supply", storeId: "exp915-store",
-      consumption: { id: "con915-b", at: "2026-12-21T21:30:00Z", by: "u1", quantity: 1, orderId: "exp915-order" },
+      expenseId: "exp2-915supply", storeId: "exp2-store",
+      consumption: { id: "con915-b", at: "2026-12-21T21:30:00Z", by: "u1", quantity: 1, orderId: "exp2-915order" },
     })).rejects.toThrow(/cierre autorizado/);
-    const order = (await getDoc(doc(holder.db, "orders/exp915-order"))).data()!;
+    const order = (await getDoc(doc(holder.db, "orders/exp2-915order"))).data()!;
     expect(order.saleExpenses).toHaveLength(1); // sólo el consumo del caso abierto
-    const stash = (await getDoc(doc(holder.db, "expenses/exp915-supply"))).data()!;
+    const stash = (await getDoc(doc(holder.db, "expenses/exp2-915supply"))).data()!;
     expect(stash.supply.consumptions).toHaveLength(1);
   });
 });
