@@ -80,3 +80,15 @@ test("manifest paths cannot inject shell syntax into the emulator runner", () =>
 
   assert.match(result.errors.join("\n"), /invalid suite file path/);
 });
+
+test("CLI lists the full manifest even through a symlinked checkout", async t => {
+  const {mkdtemp, symlink, rm} = await import("node:fs/promises");
+  const {tmpdir} = await import("node:os");
+  const {execFileSync} = await import("node:child_process");
+  const {join} = await import("node:path");
+  const root = await mkdtemp(join(tmpdir(), "manifest-link-"));
+  t.after(() => rm(root, {recursive:true,force:true}));
+  await symlink(new URL(".", import.meta.url), join(root,"scripts"), "dir");
+  const lines = execFileSync(process.execPath,[join(root,"scripts","rules-test-manifest.mjs"),"--list"],{encoding:"utf8"});
+  assert.equal(lines.trim().split("\n").length, JSON.parse(await readFile(manifestUrl)).suites.length);
+});
