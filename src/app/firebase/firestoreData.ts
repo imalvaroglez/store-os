@@ -355,6 +355,18 @@ export async function saveEntity(
     && Object.prototype.hasOwnProperty.call(data, "paymentMethod") && data.paymentMethod === undefined) {
     clean.paymentMethod = deleteField();
   }
+  // #655 (qa-20261218-01 B1): "Quitar comprobante" must actually REMOVE the
+  // stored receipt fields — stripping undefined alone kept the stale path in
+  // the merged doc, so the receipt "reappeared" after its object was deleted
+  // and «Eliminar gasto» aborted forever on the dangling ref. Same
+  // deleteField() pattern as paymentMethod above.
+  if (name === "expenses") {
+    for (const field of ["receiptPath", "receiptName"] as const) {
+      if (Object.prototype.hasOwnProperty.call(data, field) && data[field] === undefined) {
+        clean[field] = deleteField();
+      }
+    }
+  }
   // #355: a "se vende por color" transition must actually swap the shelf
   // canonically. Enabling colors discards the design-level stock (each color
   // owns its own); disabling discards the color array. Without deleteField,
