@@ -43,6 +43,10 @@ export function weekOf(date) {
 }
 export const BACKUP_NAME = /^backup-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)\.tar\.gz\.age$/;
 export function backupTime(name) { return name.match(BACKUP_NAME)?.[1].replace(/T(\d\d)-(\d\d)-(\d\d)-(\d\d\d)Z/, 'T$1:$2:$3.$4Z'); }
+// Component-scoped copies (auth/storage monthly archives, refs #647) share the archive
+// layout and timestamp encoding of the integrated backup under a component prefix.
+export const COMPONENT_ARCHIVE_NAME = /^backup-(auth|storage)-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)\.tar\.gz\.age$/;
+export function componentArchiveTime(name) { return name.match(COMPONENT_ARCHIVE_NAME)?.[2].replace(/T(\d\d)-(\d\d)-(\d\d)-(\d\d\d)Z/, 'T$1:$2:$3.$4Z'); }
 export function retention(names) {
   const ordered = names.filter(n => BACKUP_NAME.test(n)).sort().reverse();
   const days = new Map(); const weeks = new Map();
@@ -142,8 +146,8 @@ export async function decryptArchive(input, dir, identity, age = 'age') {
     return await verifyDirectory(dir);
   } finally { await trash(archive); }
 }
-export async function publish(encrypted, destination, name, verify) {
-  if (!BACKUP_NAME.test(name)) throw new Error('INVALID_BACKUP_NAME');
+export async function publish(encrypted, destination, name, verify, namePattern = BACKUP_NAME) {
+  if (!namePattern.test(name)) throw new Error('INVALID_BACKUP_NAME');
   await privateDirectory(destination);
   const encryptedHash = await fileHash(encrypted);
   const partial = path.join(destination, `${name}.partial`);

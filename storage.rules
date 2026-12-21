@@ -41,6 +41,20 @@ service firebase.storage {
       allow delete: if isStoreOwner(storeId);
     }
 
+    // #655: loose-expense receipts (comprobante privado) — private evidence
+    // for the store's members, never part of a public projection. Same
+    // philosophy as supplier PDFs: create-only (nobody rewrites a receipt;
+    // a correction uploads a new one), the owner removes a wrong one.
+    match /expenses/{storeId}/{expenseId}/{fileName} {
+      allow read: if isStoreMember(storeId);
+      allow create: if isStoreMember(storeId)
+        && (validImage()
+            || (request.resource.size < 10 * 1024 * 1024
+                && request.resource.contentType == 'application/pdf'
+                && request.resource.name.matches('.*\\.pdf')));
+      allow delete: if isStoreOwner(storeId);
+    }
+
     // The recursive path covers both legacy product photos and gallery photos.
     match /products/{storeId}/{path=**} {
       allow read: if true;
