@@ -132,6 +132,39 @@ describe("monthlyClose (#129 etapa lista)", () => {
     expect(ene.collectionsCents).toBe(0);
   });
 
+  it("#918: el costo reconocido lee el SELLO del evento, no el costo mutable de la línea", () => {
+    // La línea fue recosteada por escritura directa ($999) DESPUÉS de una
+    // entrega sellada a $150: el cierre reconoce el sello (15000¢), no 99900¢.
+    const sealed = order({
+      id: "o918",
+      orderStatus: "delivered",
+      items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 500, subtotal: 500, cost: 999 }],
+      deliveries: [{
+        id: "d1", orderId: "o918", storeId: "s1",
+        deliveredAt: "2026-12-10", recordedAt: "2026-12-10T12:00:00.000Z", by: "u1",
+        lines: [{ productId: "p1", quantity: 1, unitCostCents: 15000 }],
+      }],
+    });
+    const dic = monthlyClose(inputs({ orders: [sealed] }));
+    expect(dic.salesCents).toBe(50000);
+    expect(dic.costCents).toBe(15000);
+    expect(dic.grossMarginCents).toBe(35000);
+
+    // Evento legado sin sello: respaldo en el costo de la línea (compatibilidad).
+    const legacy = order({
+      id: "o918b",
+      orderStatus: "delivered",
+      items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 500, subtotal: 500, cost: 200 }],
+      deliveries: [{
+        id: "d1", orderId: "o918b", storeId: "s1",
+        deliveredAt: "2026-12-10", recordedAt: "2026-12-10T12:00:00.000Z", by: "u1",
+        lines: [{ productId: "p1", quantity: 1 }],
+      }],
+    });
+    const dicLegacy = monthlyClose(inputs({ orders: [legacy] }));
+    expect(dicLegacy.costCents).toBe(20000);
+  });
+
   it("el caso EXACTO del contrato: anticipo noviembre, entrega diciembre, cobro final enero", () => {
     const o = order({
       id: "o1",

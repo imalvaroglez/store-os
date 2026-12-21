@@ -815,6 +815,12 @@ export type OrderDeliveryLine = {
   variantSizeId?: string;
   /** Integer pieces delivered in THIS event; strictly positive. */
   quantity: number;
+  /** #918: the HISTORICAL cost per piece, sealed by the registering
+   * transaction at delivery time (exact integer cents). The close reads the
+   * COST from this seal — never from the mutable `items[].cost`, which a
+   * direct SDK write could recost. Absent = legacy event (pre-#918) or cost
+   * unknown at delivery (never invented as zero). */
+  unitCostCents?: number;
 };
 
 /** #333: one delivery event — append-only, id-idempotent evidence.
