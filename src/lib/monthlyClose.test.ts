@@ -1,5 +1,5 @@
 import { pendingQueues } from "./closeQueues";
-import { closeStatus } from "./closeAuthorization";
+import { closeStatus, snapshotFingerprint } from "./closeAuthorization";
 import { migrateOrder, orderTotals, validateThirdPartyCollections } from "./orders";
 import { describe, expect, it } from "vitest";
 import { cdmxMonthKey, cdmxToday, monthKeyOf, monthlyClose, type CloseInputs } from "./monthlyClose";
@@ -800,8 +800,22 @@ describe("monthlyClose + puntos de venta (#524)", () => {
       expect(status.impediments[0].reason).toContain("cantidades ilegibles y costo de 2 piezas pendientes");
     });
 
-  // Known gap for Astra (#911). Remove .fails when reconciliation is in scope.
-  it.fails.each([["netCents", 40001], ["resultCents", 10001]] as const)(
+  it("#904 sealed fingerprints ignore the added cut identity keys", () => {
+    const month = { year: 2026, month: 11 };
+    const close = monthlyClose(baseInputs(month, [corteOp()]));
+    // A sealed month recomputed after this PR must keep its stored fingerprint:
+    // pointId/corteId are display identity, not financial content.
+    const strip = (rows: typeof close.details.sales) =>
+      rows.map(({ pointId: _p, corteId: _c, ...rest }) => rest);
+    const legacy = { ...close, details: {
+      sales: strip(close.details.sales), costs: strip(close.details.costs),
+      expenses: strip(close.details.expenses), collections: strip(close.details.collections),
+      excludedCollections: close.details.excludedCollections,
+    } };
+    expect(snapshotFingerprint(close)).toBe(snapshotFingerprint(legacy));
+  });
+
+  it.each([["netCents", 40001], ["resultCents", 10001]] as const)(
     "must block a one-cent contradiction in %s", (field, value) => {
       const month = { year: 2026, month: 11 };
       const close = monthlyClose(baseInputs(month, [corteOp({ totals: { ...corteOp().totals!, [field]: value } })]));

@@ -24,6 +24,8 @@ import { orderSettlement, type SettlementCloseEvidence } from "./orderSettlement
 export type CloseMonth = { year: number; month: number };
 
 type CutField = "soldCostCents" | "writeOffCostCents" | "grossSaleCents" | "commissionCents";
+// Stored derived totals whose contradiction with verified bases is itself a gap.
+type CutContradiction = "netCents" | "resultCents";
 
 export type MonthlyCloseCoverage = {
   /** Entregados legados sin evidencia de fecha: NO entran a las ventas. */
@@ -44,9 +46,9 @@ export type MonthlyCloseCoverage = {
   /** Keep the cut identity for the authorization gate and the review queue. */
   pointCortesWithoutCost: Array<{
     corteId: string; pointId?: string; pointName?: string; pendingUnits: number;
-    field?: CutField;
+    field?: CutField | CutContradiction;
     /** A zero count on these exceptions carries no piece estimate. */
-    issue?: "effectiveDate" | "pendingUnits";
+    issue?: "effectiveDate" | "pendingUnits" | "amount";
   }>;
   /** Closed-period cut corrections awaiting one explicit booking in an open month. */
   pendingPointAdjustments: Array<{ correctionId: string; sourcePeriod: string; pointId: string }>;
@@ -985,6 +987,19 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
           ...source, date, kind: "expense", reference: op.id, concept: `Pérdida por bajas en punto · ${pointName}`,
           amountCents: -writeOff, evidence: "verified",
         });
+      }
+
+      // No tolerance hides a difference: a stored derived total that disagrees
+      // with its own verified bases is an unreadable amount, not a value (#911).
+      // Judge against what THIS close accredited, so an already-reported base
+      // gap never duplicates itself as a derived contradiction.
+      if (typeof totals?.netCents === "number" && evidence.netCents === null
+        && sale !== null && commission !== null) {
+        coverage.pointCortesWithoutCost.push({ ...source, pointName, field: "netCents", issue: "amount", pendingUnits: 0 });
+      }
+      if (typeof totals?.resultCents === "number" && evidence.resultCents === null
+        && [sale, commission, soldCost, writeOff].every(part => part !== null)) {
+        coverage.pointCortesWithoutCost.push({ ...source, pointName, field: "resultCents", issue: "amount", pendingUnits: 0 });
       }
     }
     if (op.kind === "cobro" && op.date && cdmxMonthKey(op.date) === monthKey && typeof op.amountCents === "number") {

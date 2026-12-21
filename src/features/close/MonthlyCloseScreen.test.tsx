@@ -1975,11 +1975,20 @@ describe("#904 point evidence in provisional results", () => {
       id: "cut904", storeId: "s1", pointId: "point1", kind: "corte", confirmedBy: "u1",
       confirmedAt: currentMonthIso(10), effectiveDate: currentMonthIso(10).slice(0, 10),
       status: "pendiente_de_cobro",
-      totals: {
-        grossSaleCents: 400000, commissionCents: 0, netCents: 400000, soldCostCents: 160000,
-        pendingCostUnits: 0, writeOffCostCents: 0, writeOffPendingUnits: 0, resultCents: null, remainingUnits: 0,
-        ...overrides,
-      },
+      totals: (() => {
+        const base = {
+          grossSaleCents: 400000, commissionCents: 0, netCents: 400000, soldCostCents: 160000,
+          pendingCostUnits: 0, writeOffCostCents: 0, writeOffPendingUnits: 0, resultCents: null, remainingUnits: 0,
+          ...overrides,
+        };
+        // The trusted callable writes consistent derived totals; keep the
+        // fixture equally coherent when a base amount is overridden.
+        if (overrides.commissionCents !== undefined && overrides.netCents === undefined
+          && typeof base.grossSaleCents === "number") {
+          base.netCents = base.grossSaleCents - overrides.commissionCents;
+        }
+        return base;
+      })(),
     }];
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
   }
