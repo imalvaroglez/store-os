@@ -62,8 +62,9 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#917 closeRefs (referenci
   it("RECHAZA firma ajena y dueñas de OTRA tienda", async () => {
     const db = env.authenticatedContext("u1").firestore();
     await assertFails(setDoc(doc(db, "closeRefs/s1__2026-11"), reference({ authorizedBy: "u2" })));
+    // u3 es dueña de s2, NO de s1: escribir la referencia de s1 se niega.
     const foreign = env.authenticatedContext("u3").firestore();
-    await assertFails(setDoc(doc(foreign, "closeRefs/s2__2026-11"), reference({ storeId: "s2", id: "s2__2026-11", latestCloseId: "s2__2026-11__v1", authorizedBy: "u3" })));
+    await assertFails(setDoc(doc(foreign, "closeRefs/s1__2026-11"), reference({ authorizedBy: "u3" })));
   });
 
   it("la dueña AVANZA la referencia monótonamente; retroceder o repetir versión se rechaza", async () => {
