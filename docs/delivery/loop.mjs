@@ -1,0 +1,289 @@
+// Lazo local de continuación (#913): consulta el diagnóstico next.mjs, aplica
+// inbox.mjs (detectar → acusar → reclamar), despacha al trabajador CLI elegible
+// (GLM vía qb.mjs; cero costo), registra la siguiente acción y sobrevive al fin
+// del trabajador reanudando por SHA/rama/PR. Un solo coordinador: no abrir otro.
+// Se levanta explícitamente y consulta con pacing >= 300 s fuera de simulación.
+import {execFileSync} from 'node:child_process'
+import {createHash} from 'node:crypto'
+import {existsSync,mkdtempSync,readdirSync,readFileSync,renameSync,rmSync} from 'node:fs'
+import {homedir,tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {pathToFileURL} from 'node:url'
+import {detect,ack,claim,writerOf,inboxDir,loadState,saveState,appendLedger,readLedger,github,labelsGh,PO_LOGIN} from './inbox.mjs'
+import {develop} from './work.mjs'
+import {inventory} from './next.mjs'
+import {provider as glmProviderConfig,checkCli} from './qb.mjs'
+
+const digest=text=>createHash('sha256').update(text).digest('hex')
+const git=(cwd,...args)=>execFileSync('git',['-C',cwd,...args],{encoding:'utf8',timeout:60000})
+
+// #913.1: distinguir agotamiento de cuota de fallo transitorio, sin exponer credenciales.
+export function classify(failure){
+  const text=String(failure?.message??failure??'')
+  if(/(?:quota|rate.?limit|exceed|payment|insufficient|usage.?limit|plan.?limit|\b402\b|\b429\b|credit)/i.test(text))return 'quota'
+  if(/(?:ETIMEDOUT|ENOTFOUND|ECONNRESET|EAI_AGAIN|ECONNREFUSED|EPIPE|timed?\s?out|network|temporar|unavailable|\b503\b|reset by peer)/i.test(text))return 'transient'
+  if(/(?:interrupt|SIGKILL|killed|aborted)/i.test(text))return 'interrupted'
+  return 'fatal'
+}
+
+// #913.2: vía GLM existente. Disponible sólo con cobertura confirmada, settings
+// compatibles y CLI presente. Codex no se cablea en este incremento: sin Codex
+// disponible, el trabajo elegible se despacha por GLM, como fija #913.
+export function glmProviders({repo}){
+  return [{
+    id:'glm',
+    probe(){
+      if(process.env.OLIVIA_GLM_PLAN!=='confirmed')return 'sin-cobertura-confirmada'
+      let config
+      try{
+        const file=join(homedir(),'.claude','settings.json')
+        config=glmProviderConfig(existsSync(file)?JSON.parse(readFileSync(file,'utf8')):{},process.env)
+      }catch{return 'configuracion-glm-invalida'}
+      try{checkCli(execFileSync('claude',['--help'],{encoding:'utf8',cwd:tmpdir(),timeout:10000}))}
+      catch{return 'cli-claude-no-disponible'}
+      return {ok:true,config}
+    },
+    // Plan de alcance acotado: sin herramientas, contrato + árbol existente.
+    async plan(mandate,config){
+      const files=git(repo,'ls-files').split('\n').filter(Boolean).slice(0,4000)
+      const input=['Propón el alcance de archivos para el contrato. Sólo responde JSON {"files":["ruta"]}. '+
+        'Rutas existentes del repositorio, máximo 12, sin secretos ni archivos de gobierno.',
+        JSON.stringify({issue:mandate.issue,titulo:mandate.title,body:String(mandate.contractBody??'').slice(0,12000),arbol:files})].join('\n')
+      let parsed
+      try{parsed=JSON.parse(JSON.parse(invokeClaude(input,tmpdir(),config,{timeoutMs:120000,maxTurns:1})).result??'{}')}
+      catch{throw Error('plan-invalido')}
+      const allowed=new Set(files)
+      const scope=(parsed.files??[]).filter(f=>allowed.has(f))
+      if(!scope.length)throw Error('plan-sin-alcance')
+      return {files:scope.slice(0,12)}
+    },
+    // Trabajador: edición TDD aislada en el worktree, entorno sin credenciales.
+    async work(dir,job,config){
+      const input=['Desarrollo TDD del contrato en este directorio. Rojo, luego verde, luego refactor. '+
+        'No toques archivos fuera del alcance. Al terminar responde sólo JSON: '+
+        '{"sha":"'+job.sha+'","tests":["comando o caso con resultado"],"summary":"qué cambió y evidencia"}.',
+        JSON.stringify({issue:job.issue,alcance:job.files})].join('\n')
+      let result
+      try{result=JSON.parse(JSON.parse(invokeClaude(input,dir,config,{timeoutMs:1800000,maxTurns:40,worker:true})).result??'{}')}
+      catch{throw Error('worker-sin-resultado')}
+      if(result.sha!==job.sha||!Array.isArray(result.tests)||!result.tests.length||typeof result.summary!=='string')
+        throw Error('worker-resultado-invalido')
+      return result
+    }
+  }]
+}
+
+function invokeClaude(input,cwd,config,{timeoutMs,maxTurns,worker=false}){
+  const home=mkdtempSync(join(tmpdir(),'astra-worker-'))
+  const args=['-p','--bare','--strict-mcp-config','--disallowedTools','mcp__*','--no-session-persistence',
+    '--max-turns',String(maxTurns),'--output-format','json','--model',config.ANTHROPIC_MODEL]
+  if(worker)args.push('--dangerously-skip-permissions') // worktree aislado, sin tokens en el entorno
+  try{
+    return execFileSync('claude',args,{input,cwd,timeout:timeoutMs,encoding:'utf8',maxBuffer:4000000,
+      killSignal:'SIGKILL',env:{HOME:home,PATH:process.env.PATH,CLAUDE_CONFIG_DIR:home,
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',...config}})
+  }finally{rmSync(home,{recursive:true,force:true})}
+}
+
+// Protocolo QB para árboles interrumpidos: sin proceso vivo ni respuesta
+// recuperable, el árbol se conserva renombrado para inspección y se limpia el
+// registro de worktrees para poder reintentar sin duplicar.
+export function archivePreserved(root,issue,repo,now=Date.now()){
+  const dir=join(root,'development',String(issue))
+  if(!existsSync(dir))return []
+  const archived=[]
+  for(const entry of readdirSync(dir)){
+    if(/^[0-9a-f]{64}$/.test(entry)&&!existsSync(join(dir,entry+'.json'))){
+      try{renameSync(join(dir,entry),join(dir,entry+'.inspeccionado-'+now));archived.push(entry)}catch{}
+    }
+  }
+  if(archived.length)try{git(repo,'worktree','prune')}catch{}
+  return archived
+}
+
+// Despacho real: plan → develop (worktree aislado con evidencia) → rama + PR draft.
+async function realDispatch(mandate,provider,cfg){
+  const probed=provider.probe()
+  if(probed.ok!==true)throw Error('proveedor-no-disponible: '+String(probed))
+  const issue=mandate.issue
+  let sha
+  try{sha=git(cfg.repo,'rev-parse','origin/main').trim()}
+  catch{sha=git(cfg.repo,'rev-parse','HEAD').trim()}
+  const contract='astra-'+digest(String(mandate.contract)).slice(0,20)
+  const plan=await provider.plan(mandate,probed.config)
+  const job={issue,sha,contract,files:plan.files}
+  const owned=async()=>!(await cfg.api.listPulls()).some(p=>p.state==='open'&&
+    new RegExp('#'+issue+'\\b').test((p.title||'')+'\n'+(p.body||'')))
+  const check=async()=>owned()&&!existsSync(join(cfg.reservationRoot,'PAUSE'))
+  const runJob=async dir=>provider.work(dir,job,probed.config)
+  let report
+  try{report=await develop(job,{repo:cfg.repo,root:cfg.reservationRoot,check,run:runJob})}
+  catch(e){
+    if(!/uncertain/i.test(String(e.message)))throw e
+    archivePreserved(cfg.reservationRoot,issue,cfg.repo)
+    report=await develop(job,{repo:cfg.repo,root:cfg.reservationRoot,check,run:runJob})
+  }
+  // Integración ordinaria: rama task + PR draft; nunca fusión ni publicación.
+  const branch='codex/astra-'+issue+'-'+contract
+  const wt=join(cfg.reservationRoot,'development',String(issue),branch.replace(/\//g,'-'))
+  git(cfg.repo,'worktree','add','--detach',wt,sha)
+  try{
+    for(const [path] of report.changes){
+      if(!existsSync(join(report.path,path)))continue
+      execFileSync('cp',[join(report.path,path),join(wt,path)])
+      git(wt,'add',path)
+    }
+    git(wt,'commit','-m','feat('+issue+'): entrega del mandato detectado por el lazo local (Refs #'+issue+')\n\nCo-Authored-By: Claude Code <noreply@anthropic.com>')
+    git(wt,'push','origin','HEAD:refs/heads/'+branch)
+    const pr=execFileSync('gh',['pr','create','--repo','imalvaroglez/store-os','--base','main','--head',branch,
+      '--draft','--title','[#'+issue+'] '+String(mandate.title??'Mandato Astra').slice(0,80),
+      '--body','Refs #'+issue+' · acuse astra-acuse:'+mandate.key+' · evidencia: '+report.tests.join(' | ')],
+      {encoding:'utf8',timeout:60000}).trim()
+    return {sha:report.sha,branch,pr}
+  }finally{
+    try{execFileSync('git',['-C',cfg.repo,'worktree','remove','--force',wt],{stdio:'ignore'})}catch{}
+  }
+}
+
+function prioritize(found){
+  const rank=m=>m.kind==='cambio'?(/P[01]\b/.test(m.fields?.prioridad??'')?0:1):2
+  return [...found].sort((a,b)=>rank(a)-rank(b)||Date.parse(a.created_at)-Date.parse(b.created_at))
+}
+
+// Una pasada completa del lazo. `now`, `sleep` y adaptadores inyectables.
+export async function step(cfg){
+  cfg.now??=Date.now
+  const record=(kind,data={})=>appendLedger(cfg.inboxDir,{kind,...data,ts:new Date(cfg.now()).toISOString()})
+  if(existsSync(join(cfg.reservationRoot,'PAUSE'))){
+    if(readLedger(cfg.inboxDir).at(-1)?.kind!=='pausa')record('pausa')
+    return {paused:true}
+  }
+  let issues,comments,pulls
+  try{[issues,comments,pulls]=await Promise.all([cfg.api.listIssues(),cfg.api.listComments(),cfg.api.listPulls()])}
+  catch(e){
+    record('impedimento',{causa:'red-o-github',tipo:classify(e),recuperable:true,detalle:String(e.message??e).slice(0,160)})
+    return {impediment:'diagnostico'}
+  }
+  const baseline=JSON.parse(readFileSync(new URL('./migration.json',import.meta.url),'utf8'))
+  const diag=inventory(issues,pulls.map(p=>({number:p.number})),baseline)
+  const state=loadState(cfg.inboxDir)
+  state.providers??={}
+  state.mandates??={}
+  const found=prioritize(detect(issues,comments,state,{po:cfg.po}))
+  const bodies=new Map(issues.map(i=>[i.number,i.body]))
+  for(const mandate of found){
+    mandate.contractBody=bodies.get(mandate.issue)
+    record('detectado',{issue:mandate.issue,tipo:mandate.kind,key:mandate.key})
+  }
+  for(const mandate of found){
+    const number=mandate.issue
+    const issue=issues.find(i=>i.number===number)
+    const writer=writerOf(number,{pulls,root:cfg.reservationRoot})
+    await ack(mandate,{api:cfg.api,state,actor:cfg.actor,
+      action:writer?'entregar-al-titular':'reclamar-y-despachar',
+      estado:writer?'escritor activo ('+writer.via+'); cambio registrado sin duplicar rama'
+        :'sin escritor activo; reclamado por el lazo local'+((cfg.providers?.length)?'':' (sin ejecutor disponible: queda pendiente, sin promesa de ejecución)'),
+      now:cfg.now(),persist:()=>saveState(cfg.inboxDir,state)})
+    record('acuse',{issue:number,key:mandate.key,registroAAcuseMs:mandate.metrics.registroAAcuseMs})
+    if(writer){
+      mandate.phase='entregado'
+      record('entrega-titular',{issue:number,via:writer.via,pr:writer.pr??null})
+      continue
+    }
+    const labels=(issue?.labels??[]).map(l=>l.name??l)
+    if(!issue||issue.state==='closed'||!labels.includes('status:por-iniciar')){
+      mandate.phase='inspeccion'
+      record('impedimento',{issue:number,causa:'sin-escritor-con-estado-'+(labels.find(l=>l.startsWith('status:'))??'ninguno'),recuperable:false})
+      continue
+    }
+    await claim(number,{gh:cfg.gh})
+    record('reclamado',{issue:number})
+    saveState(cfg.inboxDir,state)
+  }
+  // Continuación: reanudar o despachar mandatos reclamados pendientes (#913.3).
+  for(const mandate of Object.values(state.mandates)){
+    if(mandate.phase!=='pendiente')continue
+    if(!issues.some(i=>i.number===mandate.issue)){mandate.phase='cerrado';continue}
+    mandate.contractBody??=bodies.get(mandate.issue)
+    const writer=writerOf(mandate.issue,{pulls,root:cfg.reservationRoot})
+    if(writer?.via==='reserva'){record('titular-activo-local',{issue:mandate.issue,pid:writer.pid});continue}
+    if(writer?.via==='pr'){mandate.phase='despachado';record('reanudado',{issue:mandate.issue,via:'pr',pr:writer.pr});continue}
+    if(writer?.via==='evidencia'){mandate.phase='con-evidencia';record('siguiente-accion',{issue:mandate.issue,accion:'evaluacion-independiente'});continue}
+    if((mandate.attempts??0)>=3){mandate.phase='inspeccion';record('impedimento',{issue:mandate.issue,causa:'intentos-agotados',recuperable:false});continue}
+    mandate.attempts=(mandate.attempts??0)+1
+    const cooldowns=state.providers
+    const eligible=(cfg.providers??[]).filter(p=>!(cooldowns[p.id]?.until>cfg.now()))
+    if(!eligible.length){
+      record('impedimento',{issue:mandate.issue,causa:'sin-ejecutor',recuperable:true,promesa:false,
+        proveedores:(cfg.providers??[]).map(p=>{const probe=p.probe?.();return p.id+': '+(probe?.ok===true?'disponible (en enfriamiento por cuota)':String(probe))})})
+      continue
+    }
+    saveState(cfg.inboxDir,state)
+    let done=false,sawQuota=false
+    for(const provider of eligible){
+      try{
+        const result=await cfg.dispatch(mandate,provider,cfg)
+        mandate.phase='despachado'
+        record('despacho',{issue:mandate.issue,proveedor:provider.id,sha:result.sha,pr:result.pr??null})
+        record('siguiente-accion',{issue:mandate.issue,accion:'evaluacion-independiente',sha:result.sha})
+        done=true
+        break
+      }catch(e){
+        const kind=classify(e)
+        if(kind==='quota'){
+          sawQuota=true
+          cooldowns[provider.id]={until:cfg.now()+30*60000,causa:'quota'}
+          record('impedimento',{issue:mandate.issue,causa:'quota',proveedor:provider.id,recuperable:true})
+          continue // siguiente proveedor elegible
+        }
+        if(kind==='transient')record('impedimento',{issue:mandate.issue,causa:'transitorio',proveedor:provider.id,recuperable:true,detalle:String(e.message??e).slice(0,160)})
+        else if(kind==='interrupted')record('interrupcion',{issue:mandate.issue,proveedor:provider.id,recuperable:true})
+        else record('impedimento',{issue:mandate.issue,causa:'fatal',proveedor:provider.id,detalle:String(e.message??e).slice(0,160),recuperable:false})
+        break
+      }
+    }
+    if(!done&&sawQuota&&(cfg.providers??[]).every(p=>cooldowns[p.id]?.until>cfg.now()))
+      record('impedimento',{issue:mandate.issue,causa:'sin-ejecutor',recuperable:true,promesa:false})
+    saveState(cfg.inboxDir,state)
+  }
+  saveState(cfg.inboxDir,state)
+  return {diagnostico:{issues:diag.issues.length},mandates:Object.keys(state.mandates).length}
+}
+
+// Lazo de larga vida. Parada segura: la señal corta ENTRE pasos, nunca un
+// despacho en curso. Pacing mínimo de 300 s fuera de simulación.
+export async function run(cfg){
+  const interval=cfg.sim?Math.max(cfg.interval??0,0):Math.max(cfg.interval??300000,300000)
+  const stopped=()=>cfg.stop?.()===true||cfg.signal?.aborted===true
+  const sleep=cfg.sleep??(ms=>new Promise(r=>setTimeout(r,ms)))
+  let iterations=0
+  do{
+    await step(cfg)
+    iterations++
+    if(cfg.once||stopped()||(cfg.deadline&&Date.now()>cfg.deadline))break
+    await sleep(interval)
+  }while(!stopped())
+  return {iterations,stopped:stopped()||cfg.once===true}
+}
+
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+  const mode=process.argv[2]??'--run'
+  if(mode!=='--run'&&mode!=='--once'&&mode!=='--status')throw Error('Usa --run, --once o --status')
+  const dir=inboxDir()
+  if(mode==='--status'){
+    const state=loadState(dir)
+    console.log(JSON.stringify({mandates:Object.values(state.mandates).map(m=>({issue:m.issue,tipo:m.kind,fase:m.phase,intentos:m.attempts})),
+      rechazados:state.rejected,proveedores:state.providers,eventos:readLedger(dir).slice(-20)},null,2))
+  }else{
+    const api=github()
+    const cfg={api,gh:labelsGh(),inboxDir:dir,reservationRoot:join(homedir(),'.local','state','store-os','reviews'),
+      po:PO_LOGIN,actor:api.actorLogin(),providers:glmProviders({repo:process.cwd()}),
+      dispatch:(mandate,provider,c)=>realDispatch(mandate,provider,c),
+      sleep:ms=>new Promise(r=>setTimeout(r,ms)),once:mode==='--once'}
+    let stopping=false
+    const stop=()=>{if(!stopping){stopping=true;console.error('Parada segura solicitada; terminando el paso en curso')}}
+    process.on('SIGINT',stop).on('SIGTERM',stop)
+    cfg.stop=()=>stopping
+    console.log(JSON.stringify(await run(cfg)))
+  }
+}

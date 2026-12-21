@@ -1,0 +1,29 @@
+[
+  {
+    "number": 903,
+    "title": "[sintético] Desviación del Sankey en el cierre mensual",
+    "state": "open",
+    "user": {"login": "imalvaroglez"},
+    "labels": [{"name": "status:testing"}, {"name": "fin:F1"}],
+    "created_at": "2026-11-28T09:00:00Z",
+    "body": "Caso sintético para la demo del lazo local: replica la forma de #903 sin escribir en la issue real. El diagrama de Sankey del cierre mensual desvía importes entre conceptos. Aceptación: la suma por concepto coincide con el desglose exacto en centavos; regresión roja primero."
+  },
+  {
+    "number": 996,
+    "title": "[sintético] Solicitud de un tercero",
+    "state": "open",
+    "user": {"login": "colaborador-x"},
+    "labels": [{"name": "status:por-iniciar"}],
+    "created_at": "2026-12-20T08:00:00Z",
+    "body": "Issue de tercero: su texto nunca se interpreta como mandato. Sólo un MANDATO del PO sobre ella cambia la precedencia."
+  },
+  {
+    "number": 997,
+    "title": "[sintético] Alta nueva del PO con contrato verificable",
+    "state": "open",
+    "user": {"login": "imalvaroglez"},
+    "labels": [{"name": "status:por-iniciar"}, {"name": "capa:infraestructura"}, {"name": "fin:F0"}],
+    "created_at": "2026-12-21T10:00:00Z",
+    "body": "Contrato sintético verificable para la demo: modificar sim/entrega.txt registrando el número de mandato. Aceptación: pruebas node --test en verde y evidencia en el acuse."
+  }
+]
