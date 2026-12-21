@@ -2,6 +2,9 @@
 // Todo el mecanismo opera por REST con un adaptador `gh` falsificable; las
 // pruebas no consumen cuota real de GitHub ni GraphQL.
 import { describe, expect, it } from "vitest";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import {
   ALLOWED_TRANSITIONS,
   STATUS_LABELS,
@@ -15,6 +18,15 @@ import {
   tryStatusFromLabels,
   validateTransition,
 } from "./issue-status-lib.mjs";
+
+// Aislar el estado del tablero (cola del reconciliador) en un directorio
+// temporal ANTES de importar el CLI (#900): aplicar una transición encola la
+// sincronización vía board-reconcile.mjs; las pruebas jamás tocan la cola real.
+const stateDir = mkdtempSync(path.join(tmpdir(), "issue-status-test-"));
+process.env.STORE_OS_STATE_DIR = stateDir;
+process.on("exit", () => rmSync(stateDir, { recursive: true, force: true }));
+const { applyTransition } = await import("./issue-status.mjs");
+const queueFile = path.join(stateDir, "board-queue.json");
 
 function fakeGh(scratch) {
   return {
@@ -212,5 +224,38 @@ describe("cierre de issues", () => {
     expect(statusForClosedIssue({ stateReason: "not_planned" })).toBe("cancelado");
     expect(statusForClosedIssue({ stateReason: "completed", labelNames: ["duplicate"] })).toBe("cancelado");
     expect(statusForClosedIssue({ stateReason: undefined })).toBe("done");
+  });
+});
+
+// #900: toda transición REST encola la sincronización del tablero en la misma
+// cola del reconciliador único; el fallo de encolado nunca falla la transición.
+describe("transición con encolado automático del tablero (#900)", () => {
+  it("encola en board-queue.json al cambiar el estado (sin corrida manual)", async () => {
+    const gh = fakeGh({ 901: ["status:testing"] });
+    const { result, board } = await applyTransition({ gh, number: 901, to: "por-liberar", evidence: "QA13" });
+    expect(result.changed).toBe(true);
+    expect(board).toEqual({ queued: true, updated: false });
+    const saved = JSON.parse(readFileSync(queueFile, "utf8"));
+    expect(saved.pending).toHaveLength(1);
+    expect(saved.pending[0]).toMatchObject({ issue: 901, target: "por-liberar", evidence: "QA13" });
+  });
+
+  it("no encola cuando la transición es no-op idempotente", async () => {
+    rmSync(queueFile, { force: true }); // aislamiento: sin cola previa
+    const gh = fakeGh({ 902: ["status:testing"] });
+    const { result, board } = await applyTransition({ gh, number: 902, to: "testing" });
+    expect(result.changed).toBe(false);
+    expect(board).toBeUndefined();
+    expect(existsSync(queueFile)).toBe(false);
+  });
+
+  it("falla suave: encolar que falla deja la transición aplicada y avisa", async () => {
+    const gh = fakeGh({ 903: ["status:testing"] });
+    writeFileSync(queueFile, "{corrupto", "utf8"); // cola ilegible: encolar debe fallar
+    const { result, board } = await applyTransition({ gh, number: 903, to: "por-liberar" });
+    expect(result.changed).toBe(true); // la transición quedó aplicada
+    expect(board.error).toMatch(/no se pudo encolar/);
+    // la cola corrupta NO se sobrescribe: queda consistente para diagnóstico
+    expect(readFileSync(queueFile, "utf8")).toBe("{corrupto");
   });
 });

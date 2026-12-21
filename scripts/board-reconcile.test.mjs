@@ -3,7 +3,7 @@
 // verificación canónica previa, read-after-write, mutaciones obsoletas y el
 // corte ordenado ante rate limit real sin consumir cuota.
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -12,7 +12,22 @@ import path from "node:path";
 const stateDir = mkdtempSync(path.join(tmpdir(), "board-reconcile-test-"));
 process.env.STORE_OS_STATE_DIR = stateDir;
 process.on("exit", () => rmSync(stateDir, { recursive: true, force: true }));
-const { enqueue, runOnce, syncFromCanonical, RateLimitExhausted, runGraphql } = await import("./board-reconcile.mjs");
+const {
+  enqueue,
+  enqueueOnDisk,
+  saveQueueMerged,
+  listIssuesWithStatus,
+  runOnce,
+  syncFromCanonical,
+  verifyFromCanonical,
+  RateLimitExhausted,
+  runGraphql,
+} = await import("./board-reconcile.mjs");
+
+const queueFile = path.join(stateDir, "board-queue.json");
+function readQueueFile() {
+  return JSON.parse(readFileSync(queueFile, "utf8"));
+}
 
 function fakeAdapters({ labelsByIssue, items, columns }) {
   const calls = [];
@@ -45,7 +60,23 @@ function fakeAdapters({ labelsByIssue, items, columns }) {
     }
     if (query.includes("projectItems")) {
       const node = items[variables.number] ?? null;
-      return { repository: { issue: { projectItems: { nodes: node ? [{ id: node.id, project: { id: "PV_1" }, fieldValues: { nodes: [{ __typename: "ProjectV2ItemFieldSingleSelectValue", field: { name: "Status" }, name: node.column }] } }] : [] } } } };
+      const values = node && node.column
+        ? [{ __typename: "ProjectV2ItemFieldSingleSelectValue", field: { name: "Status" }, name: node.column }]
+        : [];
+      return {
+        repository: {
+          issue: {
+            id: `ISSUE_${variables.number}`,
+            projectItems: { nodes: node ? [{ id: node.id, project: { id: "PV_1" }, fieldValues: { nodes: values } }] : [] },
+          },
+        },
+      };
+    }
+    if (query.includes("addProjectV2ItemById")) {
+      const number = Number(String(variables.contentId).replace("ISSUE_", ""));
+      if (items[number]) throw new Error(`# ${number} ya tiene ítem en el Project`);
+      items[number] = { id: `ITEM_${number}`, column: null }; // el ítem nuevo entra sin columna Status
+      return { addProjectV2ItemById: { item: { id: items[number].id } } };
     }
     if (query.includes("updateProjectV2ItemFieldValue")) {
       const option = columns.find((o) => o.id === variables.optionId);
@@ -107,6 +138,47 @@ describe("cola", () => {
     expect(enqueue(queue, { issue: 632, target: "done", evidence: "e2" })).toEqual({ queued: false, updated: true });
     expect(queue.pending).toHaveLength(1);
     expect(queue.pending[0].target).toBe("done");
+  });
+});
+
+// #900: encolar directamente en disco desde issue-status.mjs, sin GraphQL ni
+// corrida manual del reconciliador; escritura atómica tolerante a enqueues
+// concurrentes.
+describe("cola en disco (encolado automático desde issue-status)", () => {
+  it("enqueueOnDisk persiste la entrada y es idempotente por issue", () => {
+    expect(enqueueOnDisk({ issue: 900, target: "en-progreso", evidence: "transición REST", session: "test" }))
+      .toEqual({ queued: true, updated: false });
+    expect(enqueueOnDisk({ issue: 900, target: "testing", evidence: "transición REST 2", session: "test" }))
+      .toEqual({ queued: false, updated: true });
+    const saved = readQueueFile();
+    expect(saved.pending).toHaveLength(1);
+    expect(saved.pending[0]).toMatchObject({ issue: 900, target: "testing", session: "test", evidence: "transición REST 2" });
+    expect(saved.pending[0].createdAt).toBeTruthy();
+  });
+
+  it("saveQueueMerged conserva entradas ajenas encoladas durante la operación y no revive las despachadas", () => {
+    writeFileSync(queueFile, JSON.stringify({ pending: [] }), "utf8"); // aislamiento: cola vacía
+    enqueueOnDisk({ issue: 801, target: "en-progreso", evidence: "e", session: "test" });
+    // La operación cargó con #801 conocido y la despachó (pending vacío)...
+    const known = new Set([801]);
+    // ...mientras otra sesión encolaba #802 concurrentemente al archivo.
+    enqueueOnDisk({ issue: 802, target: "testing", evidence: "concurrente", session: "otra" });
+    saveQueueMerged({ pending: [] }, known);
+    const saved = readQueueFile();
+    expect(saved.pending.map((e) => e.issue)).toEqual([802]); // 801 despachada no revive; 802 ajena se conserva
+  });
+
+  it("la escritura de la cola es atómica: sin archivos temporales residuales", () => {
+    enqueueOnDisk({ issue: 803, target: "por-iniciar", evidence: "", session: "t" });
+    expect(readQueueFile().pending.map((e) => e.issue)).toContain(803);
+    expect(readdirSync(stateDir).filter((f) => f.includes(".tmp"))).toEqual([]);
+  });
+
+  it("ante una cola corrupta en disco falla sin sobrescribirla (consistencia)", () => {
+    writeFileSync(queueFile, "{corrupto", "utf8");
+    expect(() => enqueueOnDisk({ issue: 804, target: "testing", evidence: "", session: "t" })).toThrow();
+    expect(readFileSync(queueFile, "utf8")).toBe("{corrupto"); // intacta para diagnóstico
+    expect(existsSync(queueFile)).toBe(true);
   });
 });
 
@@ -238,6 +310,295 @@ describe("syncFromCanonical (stateless)", () => {
     const results = syncFromCanonical({ adapter, rest, cache: {}, listIssues: () => [{ number: 632, labels: ["status:por-liberar"] }] });
     expect(results.exhausted).toBe(true);
     expect(results.moved).toEqual([]);
+  });
+});
+
+// #900a: cobertura de issues ABIERTAS y CERRADAS. El caso #784: issue cerrada
+// con status:done que seguía apareciendo en Testing porque `sync` sólo
+// enumeraba abiertas. La etiqueta sigue siendo canónica; la columna debe
+// alcanzar también a las cerradas (incluida Done).
+describe("cobertura de issues cerradas (#900a)", () => {
+  it("sync mueve una issue cerrada con status:done atascada en una columna previa", () => {
+    const state = baseState();
+    state.items[784] = { id: "ITEM_784", column: "Testing" }; // cerrada como done, tablero atascado
+    state.labelsByIssue[784] = ["status:done"]; // canónico consistente para la re-verificación previa a mutar
+    const { adapter, rest } = fakeAdapters(state);
+    const results = syncFromCanonical({
+      adapter, rest, cache: {},
+      listIssues: () => [{ number: 784, labels: ["status:done"], state: "closed" }],
+    });
+    expect(results.moved).toEqual([{ issue: 784, column: "Done" }]);
+    expect(state.items[784].column).toBe("Done");
+  });
+
+  it("confirma una issue cerrada ya sincronizada sin mutar el tablero", () => {
+    const state = baseState();
+    state.items[784] = { id: "ITEM_784", column: "Done" };
+    const { adapter, rest } = fakeAdapters(state);
+    const results = syncFromCanonical({
+      adapter, rest, cache: {},
+      listIssues: () => [{ number: 784, labels: ["status:done"], state: "closed" }],
+    });
+    expect(results.moved).toEqual([]);
+    expect(results.checked).toBe(1);
+    expect(state.items[784].column).toBe("Done");
+  });
+});
+
+// #900a: el listado para sync cubre abiertas (paginadas) y cerradas por
+// consulta acotada por etiqueta de estado — nunca un volcado completo de
+// cerradas; `cancelado` se excluye porque no tiene columna canónica.
+describe("listIssuesWithStatus (#900a)", () => {
+  const openIssue = { number: 1, state: "open", labels: [{ name: "status:en-progreso" }] };
+  const closedDone = { number: 784, state: "closed", labels: [{ name: "status:done" }] };
+  const closedBlocked = { number: 700, state: "closed", labels: [{ name: "status:bloqueado" }] };
+  const pr = { number: 5, state: "open", pull_request: {}, labels: [] };
+
+  it("lista abiertas y cerradas por etiqueta, sin PRs y sin volcado de cerradas", () => {
+    const paths = [];
+    const isPage1 = (restPath) => /[?&]page=1$/.test(restPath); // exacto: evita page=10/100...
+    const fetchPage = (restPath) => {
+      paths.push(restPath);
+      if (restPath.includes("state=open")) return isPage1(restPath) ? [openIssue, pr] : [];
+      if (isPage1(restPath)) {
+        if (restPath.includes("labels=status%3Abloqueado")) return [closedBlocked];
+        if (restPath.includes("labels=status%3Adone")) return [closedDone];
+      }
+      return [];
+    };
+    const issues = listIssuesWithStatus(fetchPage);
+    expect(issues).toEqual([
+      { number: 1, state: "open", labels: ["status:en-progreso"] },
+      { number: 700, state: "closed", labels: ["status:bloqueado"] },
+      { number: 784, state: "closed", labels: ["status:done"] },
+    ]);
+    // cada consulta cerrada está acotada por una etiqueta de estado concreta
+    expect(paths.filter((p) => p.includes("state=closed")).every((p) => p.includes("labels="))).toBe(true);
+    // cancelado no se consulta: sin columna canónica, fuera del alcance del tablero
+    expect(paths.some((p) => p.includes("labels=status%3Acancelado"))).toBe(false);
+  });
+
+  it("deduplica una issue listada dos veces (cierre concurrente durante el listado)", () => {
+    let doneCalls = 0;
+    const fetchPage = (restPath) => {
+      if (restPath.includes("state=open")) return /[?&]page=1$/.test(restPath) ? [{ ...closedDone, state: "open" }] : [];
+      if (restPath.includes("labels=status%3Adone") && /[?&]page=1$/.test(restPath) && (doneCalls += 1) === 1) return [closedDone];
+      return [];
+    };
+    const issues = listIssuesWithStatus(fetchPage);
+    expect(issues.filter((i) => i.number === 784)).toHaveLength(1);
+  });
+});
+
+// #900b: incorporación automática de historias ausentes del Project (#784 se
+// agregó a mano durante la reconciliación del 19-dic; ahora es automática).
+describe("incorporación automática de historias ausentes (#900b)", () => {
+  it("sync añade al Project una historia con estado canónico sin ítem y la coloca en su columna", () => {
+    const state = baseState(); // 999 tiene estado canónico pero NO existe en el tablero
+    state.labelsByIssue[999] = ["status:testing"]; // canónico consistente para la re-verificación previa a mutar
+    const { adapter, rest } = fakeAdapters(state);
+    const results = syncFromCanonical({
+      adapter, rest, cache: {},
+      listIssues: () => [{ number: 999, labels: ["status:testing"], state: "open" }],
+    });
+    expect(results.added).toEqual([{ issue: 999, column: "Testing" }]);
+    expect(state.items[999]).toMatchObject({ id: "ITEM_999", column: "Testing" });
+  });
+
+  it("runOnce incorpora la historia ausente y despacha la entrada", () => {
+    const state = baseState();
+    state.labelsByIssue[999] = ["status:testing"]; // canónico verificable por REST
+    const { adapter, rest } = fakeAdapters(state);
+    const queue = { pending: [{ issue: 999, target: "testing", evidence: "e" }] };
+    const results = runOnce({ adapter, rest, queue, cache: {} });
+    expect(results.added).toEqual([{ issue: 999, column: "Testing" }]);
+    expect(state.items[999].column).toBe("Testing");
+    expect(queue.pending).toHaveLength(0);
+  });
+
+  it("no incorpora una historia cancelada ausente (sin columna canónica)", () => {
+    const state = baseState();
+    const { adapter, rest } = fakeAdapters(state);
+    const results = syncFromCanonical({
+      adapter, rest, cache: {},
+      listIssues: () => [{ number: 998, labels: ["status:cancelado"], state: "open" }],
+    });
+    expect(results.added).toEqual([]);
+    expect(state.items[998]).toBeUndefined();
+  });
+
+  it("despacha como no-op una entrada con destino cancelado (sin columna)", () => {
+    const state = baseState();
+    state.labelsByIssue[998] = ["status:cancelado"];
+    const { adapter, rest } = fakeAdapters(state);
+    const queue = { pending: [{ issue: 998, target: "cancelado", evidence: "e" }] };
+    const results = runOnce({ adapter, rest, queue, cache: {} });
+    expect(results.moved).toEqual([]);
+    expect(results.skipped).toEqual([{ issue: 998, reason: "sin columna canónica" }]);
+    expect(queue.pending).toHaveLength(0);
+    expect(state.items[998]).toBeUndefined();
+  });
+});
+
+// #900c: la cola drena sin perder entradas ante interrupciones transitorias de
+// GraphQL (no confundidas con rate limit); la pasada continúa con el resto y
+// la entrada afectada se reintenta en la siguiente corrida (fail-closed).
+describe("drenado resiliente de la cola (#900c)", () => {
+  it("runOnce conserva la entrada ante un fallo GraphQL transitorio y la siguiente pasada la drena", () => {
+    const state = baseState();
+    const { adapter, rest } = fakeAdapters(state);
+    let graphqlCalls = 0;
+    const healthy = adapter.exec.bind(adapter);
+    adapter.exec = (...args) => {
+      graphqlCalls += 1;
+      if (graphqlCalls === 2) { // primera consulta de ítem: interrupción transitoria
+        const error = new Error("gh: connection reset by peer");
+        error.stderr = "connection reset by peer";
+        throw error;
+      }
+      return healthy(...args);
+    };
+    const queue = { pending: [{ issue: 632, target: "por-liberar", evidence: "e" }] };
+    const results = runOnce({ adapter, rest, queue, cache: {} });
+    expect(results.exhausted).toBe(false);
+    expect(results.errors).toEqual([{ issue: 632, message: expect.stringMatching(/connection reset/) }]);
+    expect(queue.pending).toHaveLength(1); // fail-closed: sin pérdida
+    expect(state.items[632].column).toBe("Testing"); // tablero intacto
+    const retry = runOnce({ adapter, rest, queue, cache: {} });
+    expect(retry.moved).toEqual([{ issue: 632, column: "Por liberar" }]);
+    expect(queue.pending).toHaveLength(0); // drenada
+    expect(retry.errors).toEqual([]);
+  });
+
+  it("sync registra el error por issue y completa el resto de la pasada", () => {
+    const state = baseState();
+    state.labelsByIssue[806] = ["status:por-liberar"]; // 806 divergente también
+    const { adapter, rest } = fakeAdapters(state);
+    let itemQueries = 0;
+    const healthy = adapter.exec.bind(adapter);
+    adapter.exec = (...execArgs) => {
+      const argv = execArgs[1] ?? [];
+      const query = typeof argv[3] === "string" ? argv[3] : "";
+      if (query.includes("projectItems") && (itemQueries += 1) === 1) {
+        const error = new Error("gh: connection reset by peer");
+        error.stderr = "connection reset by peer";
+        throw error;
+      }
+      return healthy(...execArgs);
+    };
+    const results = syncFromCanonical({
+      adapter, rest, cache: {},
+      listIssues: () => [
+        { number: 632, labels: state.labelsByIssue[632] },
+        { number: 806, labels: state.labelsByIssue[806] },
+      ],
+    });
+    expect(results.errors).toEqual([{ issue: 632, message: expect.stringMatching(/connection reset/) }]);
+    expect(results.moved).toEqual([{ issue: 806, column: "Por liberar" }]); // la pasada continúa
+    expect(state.items[806].column).toBe("Por liberar");
+  });
+});
+
+// #900d: transiciones concurrentes durante la reconciliación no corrompen el
+// estado: re-verificación canónica inmediatamente antes de cada mutación
+// (último-canónico-gana) y conservación de la entrada sin mutación obsoleta.
+describe("concurrencia durante la reconciliación (#900d)", () => {
+  it("runOnce re-verifica la etiqueta justo antes de mutar y no aplica una mutación pisada", () => {
+    const state = baseState();
+    state.labelsByIssue[632] = ["status:por-liberar"];
+    const { adapter, rest } = fakeAdapters(state);
+    let labelReads = 0;
+    const healthy = rest.getIssueLabels.bind(rest);
+    rest.getIssueLabels = (number) => {
+      labelReads += 1;
+      if (labelReads === 2) return ["status:done"]; // Release aplicó done entre lectura y mutación
+      return healthy(number);
+    };
+    const queue = { pending: [{ issue: 632, target: "por-liberar", evidence: "e" }] };
+    const results = runOnce({ adapter, rest, queue, cache: {} });
+    expect(results.moved).toEqual([]);
+    expect(state.items[632].column).toBe("Testing"); // sin regresión del tablero
+    expect(queue.pending).toHaveLength(1);
+    expect(queue.pending[0].target).toBe("done"); // re-objetivo al canónico vigente
+  });
+});
+
+// #900e: verificación efectiva del tablero tras cada sync — relectura de
+// diferencia contra las etiquetas canónicas; se reporta la deriva con un
+// informe legible por máquina en vez de declarar éxito sin evidencia.
+describe("verificación post-sync (#900e)", () => {
+  it("detecta la deriva sembrada: etiqueta done con tablero en Testing", () => {
+    const state = baseState();
+    state.labelsByIssue[632] = ["status:done", "fin:F3"]; // tablero sigue en Testing: deriva
+    const { adapter, rest } = fakeAdapters(state);
+    const report = verifyFromCanonical({
+      adapter, rest, cache: {},
+      listIssues: () => [
+        { number: 632, labels: state.labelsByIssue[632] },
+        { number: 806, labels: state.labelsByIssue[806] },
+      ],
+    });
+    expect(report.ok).toBe(false);
+    expect(report.checked).toBe(2);
+    expect(report.drifts).toEqual([
+      { issue: 632, canonical: "done", expected: "Done", actual: "Testing" },
+    ]);
+  });
+
+  it("confirma el tablero sincronizado (ok sin deriva) tras un sync exitoso", () => {
+    const state = baseState();
+    state.labelsByIssue[632] = ["status:testing"]; // coincide con la columna
+    const { adapter, rest } = fakeAdapters(state);
+    const report = verifyFromCanonical({
+      adapter, rest, cache: {},
+      listIssues: () => [
+        { number: 632, labels: state.labelsByIssue[632] },
+        { number: 806, labels: state.labelsByIssue[806] },
+      ],
+    });
+    expect(report).toMatchObject({ ok: true, checked: 2, drifts: [], exhausted: false });
+  });
+
+  it("reporta como deriva una historia canónica ausente del tablero", () => {
+    const state = baseState();
+    const { adapter, rest } = fakeAdapters(state);
+    const report = verifyFromCanonical({
+      adapter, rest, cache: {},
+      listIssues: () => [{ number: 999, labels: ["status:testing"] }],
+    });
+    expect(report.ok).toBe(false);
+    expect(report.drifts).toEqual([
+      { issue: 999, canonical: "testing", expected: "Testing", actual: "sin ítem" },
+    ]);
+  });
+
+  it("excluye del alcance lo sin estado canónico y lo cancelado (sin columna)", () => {
+    const state = baseState();
+    state.labelsByIssue[632] = ["fin:F3"]; // sin estado: dominio de la auditoría
+    state.labelsByIssue[806] = ["status:cancelado"]; // sin columna
+    const { adapter, rest } = fakeAdapters(state);
+    const report = verifyFromCanonical({
+      adapter, rest, cache: {},
+      listIssues: () => [
+        { number: 632, labels: state.labelsByIssue[632] },
+        { number: 806, labels: state.labelsByIssue[806] },
+      ],
+    });
+    expect(report).toMatchObject({ ok: true, checked: 0, drifts: [] });
+  });
+
+  it("corta ordenadamente ante rate limit y no afirma éxito sin evidencia", () => {
+    const state = baseState();
+    const { adapter, rest, probe } = fakeAdapters(state);
+    probe.setBudget(0);
+    const report = verifyFromCanonical({
+      adapter, rest, cache: {},
+      listIssues: () => [{ number: 632, labels: ["status:testing"] }],
+    });
+    expect(report.exhausted).toBe(true);
+    expect(report.checked).toBe(0);
+    expect(report.drifts).toEqual([]);
+    expect(report.ok).toBe(false); // sin verificación completa no hay "ok"
   });
 });
 
