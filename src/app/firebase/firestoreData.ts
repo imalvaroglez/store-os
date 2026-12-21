@@ -1716,7 +1716,9 @@ export async function saveOrderWithStockTx(
           quantity: after.quantity,
           fromUnitPrice: before.unitPrice,
           toUnitPrice: after.unitPrice,
-          deltaCents: orderAmountCents(after.unitPrice, after.quantity) - orderAmountCents(before.unitPrice, before.quantity),
+          // Pure price effect on the line's surviving quantity — a simultaneous
+          // quantity change is its own (guarded) fact, never mixed in here.
+          deltaCents: orderAmountCents(after.unitPrice, after.quantity) - orderAmountCents(before.unitPrice, after.quantity),
           reason: note,
           by: user.uid,
           at,

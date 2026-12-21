@@ -785,8 +785,10 @@ export type OrderCommercialDateEdit = {
  * price of a line on an order that already carries delivery and/or payment
  * evidence. `fromUnitPrice`/`toUnitPrice` are the line's decimal pesos
  * before/after (derived by the transaction from the fresh doc); `deltaCents`
- * is the exact line-total change in integer cents. Append-only evidence:
- * quantities, deliveries, costs and payment records stay untouched. */
+ * is the pure PRICE effect in integer cents — (to − from) × the line's
+ * surviving quantity; a simultaneous quantity change is its own guarded
+ * fact and never rides into this figure. Append-only evidence: deliveries,
+ * costs and payment records stay untouched. */
 export type OrderPriceCorrection = {
   id: string;
   /** Stable line identity when the line carries one (legacy lines omit it). */

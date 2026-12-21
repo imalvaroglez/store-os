@@ -995,10 +995,13 @@ service cloud.firestore {
     // #914: the price-corrections trail is append-only audit evidence of every
     // line repriced on an order that already carries delivery or payment
     // evidence. A write touching it must keep the previous entries VERBATIM
-    // (deep-equality) or APPEND well-formed entries signed by the caller,
-    // only alongside a real items change on an evidenced order. Per-entry
-    // from/to derivation lives in the saving transaction (it reads the fresh
-    // doc); the rules guarantee the audit shape of every trail that lands.
+    // (deep-equality) or APPEND entries only alongside a real items change on
+    // an evidenced order. Per-entry from/to derivation lives in the saving
+    // transaction (it reads the fresh doc); CEL cannot iterate a list, so the
+    // rules validate the LAST appended entry's shape and signature and the
+    // prefix by membership (hasAll) — entries before the last in a burst rely
+    // on the transaction's own construction (ponytail: same limit as the
+    // depositCorrections/commercialDate ledgers).
     function validPriceCorrectionAppend(before, after) {
       let prev = before.get('priceCorrections', []);
       let next = after.get('priceCorrections', []);

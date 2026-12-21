@@ -82,7 +82,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("credit edit invariants wi
 
   it("an in-limit edit of the ORIGIN still saves (surplus keeps covering the consumption)", async () => {
     // Total $10 → $9: surplus $600 ≥ the $500 consumed — must save.
-    const saved = await saveOrderWithStockTx({ uid: "inv366-user" } as never, asOrder("inv366-o1", [line("o1-a", 900)]), 3, "mut-366-b");
+    // #914: the repricing rides its signed motive like the editor does.
+    const saved = await saveOrderWithStockTx({ uid: "inv366-user" } as never, asOrder("inv366-o1", [line("o1-a", 900)]), 3, "mut-366-b", { priceCorrectionNote: "Ajuste dentro del margen del saldo" });
     expect(saved.order.revision).toBe(4);
     const after = (await getDoc(doc(holder.db, "orders/inv366-o1"))).data();
     expect(after?.paymentsReceivedCents).toBe(150000); // money fields verbatim
@@ -100,7 +101,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("credit edit invariants wi
   });
 
   it("raising the DESTINATION total saves fine (no over-coverage)", async () => {
-    const saved = await saveOrderWithStockTx({ uid: "inv366-user" } as never, asOrder("inv366-o2", [line("o2-a", 1200)]), 1, "mut-366-d");
+    const saved = await saveOrderWithStockTx({ uid: "inv366-user" } as never, asOrder("inv366-o2", [line("o2-a", 1200)]), 1, "mut-366-d", { priceCorrectionNote: "Sube el total del pedido receptor" });
     expect(saved.order.revision).toBe(2);
   });
 

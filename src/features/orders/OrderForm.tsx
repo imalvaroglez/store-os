@@ -1304,7 +1304,7 @@ export function OrderForm({
     }
     setCancelConfirm(null);
     cancelSaveRef.current = null;
-    void persist(draft, false, undefined, intent);
+    void persist(draft, false, undefined, intent, priceCorrectionNote.trim() || undefined);
   }
 
   return (
@@ -1758,7 +1758,7 @@ export function OrderForm({
           <p className="text-xs text-on-surface-soft">
             Estás corrigiendo el precio de un pedido{orderHasDeliveryEvidence ? " entregado" : ""}
             {orderHasDeliveryEvidence && hasPaymentEvidence ? " o" : ""}{hasPaymentEvidence ? " con cobros" : ""}. El
-            resumen de arriba ya muestra el total, lo cobrado y el saldo resultantes; la corrección queda como registro
+            resumen del pedido ya muestra el total, lo cobrado y el saldo resultantes; la corrección queda como registro
             firmado (quién, de cuánto a cuánto, por qué) y las piezas, entregas y cobros recibidos no cambian.
           </p>
           <TextField
@@ -1881,7 +1881,7 @@ export function OrderForm({
               disabled={saving}
               onClick={() => {
                 const order = pendingOrderRef.current;
-                if (order) void persist(order, true, pendingDepositNoteRef.current ?? undefined);
+                if (order) void persist(order, true, pendingDepositNoteRef.current ?? undefined, undefined, priceCorrectionNote.trim() || undefined);
               }}
             >
               Entregar con saldo
