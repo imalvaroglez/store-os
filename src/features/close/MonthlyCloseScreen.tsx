@@ -721,8 +721,28 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     });
   }
 
-  if (queues.cortesSinCosto.total) pendings.push({
-    count: queues.cortesSinCosto.total, label: queues.cortesSinCosto.total === 1 ? "pieza de corte sin costo" : "piezas de corte sin costo",
+  const cutFields = {
+    soldCostCents: "Costo de venta", writeOffCostCents: "Baja de punto",
+    grossSaleCents: "Venta de punto", commissionCents: "Comisión de punto",
+  };
+  const countPieces = c.pointCortesWithoutCost.every(gap => Number.isSafeInteger(gap.pendingUnits) && gap.pendingUnits > 0);
+  const cutQueue = {
+    ...queues.cortesSinCosto,
+    total: countPieces ? queues.cortesSinCosto.total : c.pointCortesWithoutCost.length,
+    rows: queues.cortesSinCosto.rows.map((row, index) => {
+      const { field, pendingUnits } = c.pointCortesWithoutCost[index];
+      const concept = field ? cutFields[field] : "Costo de corte";
+      const reason = Number.isSafeInteger(pendingUnits) && pendingUnits > 0
+        ? `${pendingUnits} ${pendingUnits === 1 ? "pieza" : "piezas"} sin costo conocido`
+        : "importe no verificable";
+      return { ...row, concept: `${concept} · ${reason}` };
+    }),
+  };
+  if (cutQueue.total) pendings.push({
+    count: cutQueue.total,
+    label: countPieces
+      ? cutQueue.total === 1 ? "pieza de corte sin costo" : "piezas de corte sin costo"
+      : cutQueue.total === 1 ? "importe de corte por verificar" : "importes de cortes por verificar",
     actionLabel: "Ver cortes", onOpen: () => setQueue("cortes"),
   });
   const [ticketsOpen, setTicketsOpen] = useState(false);
@@ -1097,20 +1117,27 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   const shippingExcluded = c.customerPaidShipping?.reduce((sum, row) =>
     sum + (row.excludedFromSales ? row.amountCents : 0), 0) ?? 0;
   const salesLabel = close.settlement ? "Ventas de pedidos liquidados y puntos" : "Ventas de productos entregados";
-  const salesPending = loading || !!(paymentsFailed && close.settlement) || !!(sourcesIssue && !paymentsFailed) || sources?.adjustments.status === "rejected"
+  const salesSourcesPending = loading || !!(paymentsFailed && close.settlement) || !!(sourcesIssue && !paymentsFailed) || sources?.adjustments.status === "rejected"
     || !!(c.unreadableData.length || c.pendingPointAdjustments.length || c.deliveredWithoutLine.length || c.deliveredWithoutDate.length);
+  const salesPending = salesSourcesPending || !Number.isSafeInteger(close.salesCents)
+    || c.pointCortesWithoutCost.some(gap => gap.field === "grossSaleCents");
   const shippingInReceipts = c.unreadableData.some(item => item.shippingChargeCents !== undefined);
   const otherGaps = c.unreadableData.some(item => item.shippingChargeCents === undefined);
-  const costPending = close.costCoverage.partialByMissingCost || (salesPending && (
+  const costPending = !Number.isSafeInteger(close.costCents) || close.costCoverage.partialByMissingCost || (salesSourcesPending && (
     !shippingInReceipts || otherGaps || !!sourcesIssue || loading || !!c.pendingPointAdjustments.length
     || !!c.deliveredWithoutLine.length || !!c.deliveredWithoutDate.length));
-  const marginPending = salesPending || costPending;
-  const expensesPending = loading || !!(sourcesIssue && !paymentsFailed) || !!(c.unreadableExpenses.length || c.pendingPointAdjustments.length || otherGaps);
+  const marginPending = salesPending || costPending || !Number.isSafeInteger(close.grossMarginCents);
+  const expensesPending = !Number.isSafeInteger(close.expensesCents)
+    || c.pointCortesWithoutCost.some(gap => gap.field === "writeOffCostCents" || gap.field === "commissionCents")
+    || loading || !!(sourcesIssue && !paymentsFailed) || !!(c.unreadableExpenses.length || c.pendingPointAdjustments.length || otherGaps);
   const progress = !sourcesIssue && !existingClose && !loading && !sealedCloseResultUnavailable && incomplete && !!financial;
   const channels = close.salesByChannel.filter(channel => channel.totalCents > 0);
-  const knownSales = progress && close.salesCents > 0 && channels.reduce((sum, channel) => sum + channel.totalCents, 0) === close.salesCents;
-  const partialCost = costPending && progress && close.details.costs.length > 0;
-  const partialExpenses = expensesPending && progress && close.details.expenses.length > 0;
+  const knownSales = progress && close.salesCents > 0
+    && [close.salesCents, close.costCents, close.grossMarginCents, close.expensesCents, close.operatingResultCents].every(Number.isSafeInteger)
+    && close.salesByChannel.every(channel => Number.isSafeInteger(channel.totalCents))
+    && channels.reduce((sum, channel) => sum + channel.totalCents, 0) === close.salesCents;
+  const partialCost = costPending && progress && Number.isSafeInteger(close.costCents) && close.details.costs.some(row => row.amountCents !== 0);
+  const partialExpenses = expensesPending && progress && Number.isSafeInteger(close.expensesCents) && close.details.expenses.some(row => row.amountCents !== 0);
   const missingResult = close.costCoverage.partialByMissingCost ? "Falta acreditar costos" : "Resultado pendiente";
   const awaitingReview = verified && !reviewing && canPrepareReconciliation && !loading && !paymentsFailed
     && !reconError && !reconciliationStale && !reconciliation && savedView.media.every(row => row.observedCents == null);
@@ -1872,7 +1899,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       <QueueSheet open={queue === "costo"} onClose={() => setQueue(null)} title={c.linesWithoutCost.some(item => item.unclassified) ? "Renglones por verificar" : "Productos sin costo"} queue={queues.sinCosto} periodKey={periodKey} />
       {/* #633 B3: every impediment button opens a sheet WITH its own rows. */}
       <QueueSheet open={queue === "evidencia"} onClose={() => setQueue(null)} title="Evidencia pendiente de verificar" queue={queues.evidenciaPendiente} periodKey={periodKey} />
-      <QueueSheet open={queue === "cortes"} onClose={() => setQueue(null)} title="Cortes de puntos sin costo" queue={queues.cortesSinCosto} periodKey={periodKey} />
+      <QueueSheet open={queue === "cortes"} onClose={() => setQueue(null)} title="Cortes de puntos por verificar" queue={cutQueue} periodKey={periodKey} />
 
       <Dialog
         open={!!dateConfirmationRow}

@@ -1,3 +1,4 @@
+import { closeStatus } from "./closeAuthorization";
 import { migrateOrder, orderTotals, validateThirdPartyCollections } from "./orders";
 import { describe, expect, it } from "vitest";
 import { cdmxMonthKey, cdmxToday, monthKeyOf, monthlyClose, type CloseInputs } from "./monthlyClose";
@@ -789,6 +790,51 @@ describe("monthlyClose + puntos de venta (#524)", () => {
     expect(close.salesCents).toBe(0);
     expect(close.expensesCents).toBe(0);
     expect(close.costCents).toBe(0);
+  });
+
+  it.each([
+    [null, 5000, ["soldCostCents"], 0, 15000],
+    [25000, null, ["writeOffCostCents"], 25000, 10000],
+    [null, null, ["soldCostCents", "writeOffCostCents"], 0, 10000],
+  ] as const)("#904 distinguishes sold %s and written-off %s costs", (soldCostCents, writeOffCostCents, fields, cost, expenses) => {
+    const month = { year: 2026, month: 11 };
+    const close = monthlyClose(baseInputs(month, [corteOp({ totals: {
+      ...corteOp().totals!, soldCostCents, writeOffCostCents,
+      pendingCostUnits: soldCostCents === null ? 2 : 0, writeOffPendingUnits: writeOffCostCents === null ? 1 : 0,
+    } })]));
+    expect(close.coverage.pointCortesWithoutCost).toEqual(fields.map(field => ({
+      field, corteId: "corte_p1", pointId: "pt1", pointName: "Mostrador centro",
+      pendingUnits: field === "soldCostCents" ? 2 : 1,
+    })));
+    expect(close.costCoverage.partialByMissingCost).toBe(soldCostCents === null);
+    expect([close.costCents, close.expensesCents]).toEqual([cost, expenses]);
+    expect(close.coverage.complete).toBe(false);
+    expect(closeStatus({ month, today: "2026-12-01", close }).canClose).toBe(false);
+  });
+
+  it.each([160000.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])("#904 rejects invalid point cents %s before aggregation", value => {
+    const month = { year: 2026, month: 11 };
+    for (const field of ["soldCostCents", "writeOffCostCents", "commissionCents", "grossSaleCents"] as const) {
+      const close = monthlyClose(baseInputs(month, [corteOp({ totals: { ...corteOp().totals!, [field]: value } })]));
+      expect(closeStatus({ month, today: "2026-12-01", close }).canClose).toBe(false);
+      expect(close.coverage.complete).toBe(false);
+      expect(close.coverage.pointCortesWithoutCost).toMatchObject([{ corteId: "corte_p1", field }]);
+      expect(close.salesCents).toBe(field === "grossSaleCents" ? 0 : 50000);
+      expect(close.costCents).toBe(field === "soldCostCents" ? 0 : 25000);
+      expect(close.expensesCents).toBe(field === "commissionCents" ? 5000 : field === "writeOffCostCents" ? 10000 : 15000);
+      expect([...close.details.sales, ...close.details.costs, ...close.details.expenses]
+        .every(row => Number.isSafeInteger(row.amountCents))).toBe(true);
+    }
+  });
+
+  it("#904 keeps known expenses when adding a write-off exceeds safe cents", () => {
+    const month = { year: 2026, month: 11 };
+    const close = monthlyClose(baseInputs(month, [corteOp({ totals: {
+      ...corteOp().totals!, writeOffCostCents: Number.MAX_SAFE_INTEGER,
+    } })]));
+    expect(close.expensesCents).toBe(10000);
+    expect(close.coverage.pointCortesWithoutCost).toMatchObject([{ field: "writeOffCostCents", corteId: "corte_p1" }]);
+    expect(closeStatus({ month, today: "2026-12-01", close }).canClose).toBe(false);
   });
 
   it("costo de venta pendiente: la cobertura lo nombra y el resultado queda como estimado parcial", () => {

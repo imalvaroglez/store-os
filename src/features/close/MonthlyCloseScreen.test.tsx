@@ -1889,3 +1889,84 @@ it("keeps the cut in its effective month when only its cost is unknown", async (
   expect(screen.getByText("Sin determinar")).toBeTruthy();
   expect(mocks.authorizeMonthlyClose).not.toHaveBeenCalled();
 });
+
+describe("#904 point evidence in provisional results", () => {
+  function showCut(overrides: Partial<NonNullable<PointOperation["totals"]>>) {
+    mocks.state.orders = [];
+    mocks.state.pointOperations = [{
+      id: "cut904", storeId: "s1", pointId: "point1", kind: "corte", confirmedBy: "u1",
+      confirmedAt: currentMonthIso(10), effectiveDate: currentMonthIso(10).slice(0, 10),
+      status: "pendiente_de_cobro",
+      totals: {
+        grossSaleCents: 400000, commissionCents: 0, netCents: 400000, soldCostCents: 160000,
+        pendingCostUnits: 0, writeOffCostCents: 0, writeOffPendingUnits: 0, resultCents: null, remainingUnits: 0,
+        ...overrides,
+      },
+    }];
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+  }
+
+  it("keeps the verified margin and hides the percentage for a missing write-off", async () => {
+    showCut({ writeOffCostCents: null, writeOffPendingUnits: 1 });
+    await screen.findByText("Sin determinar");
+    expect(screen.getByRole("button", { name: "Costo de venta · −$1,600.00" })).toHaveTextContent("40.00%");
+    expect(screen.getByRole("button", { name: "Margen bruto · $2,400.00" })).toHaveTextContent("60.00%");
+    const expenses = screen.getByRole("button", { name: "Gastos operativos · Pendiente" });
+    expect(expenses).not.toHaveTextContent("%");
+    fireEvent.click(expenses);
+    expect(screen.getByRole("dialog")).toHaveTextContent("Gastos operativos · Incompleto");
+    expect(screen.getByRole("dialog")).toHaveTextContent("Suma parcial");
+  });
+
+  it("keeps expenses verified when only sold cost is missing", async () => {
+    showCut({ soldCostCents: null, pendingCostUnits: 1, writeOffCostCents: 20000 });
+    await screen.findByText("Sin determinar");
+    expect(screen.getByRole("button", { name: "Margen bruto · Pendiente" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Gastos operativos · −$200.00" })).toHaveTextContent("5.00%");
+    fireEvent.click(screen.getByRole("button", { name: "Ver cortes" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("Costo de venta");
+  });
+
+  it("preserves a partial expense and the cut link for an unreadable write-off", async () => {
+    showCut({ writeOffCostCents: Number.MAX_SAFE_INTEGER + 1, commissionCents: 12345 });
+    await screen.findByText("Sin determinar");
+    expect(screen.getByRole("button", { name: "Gastos acreditados · parcial · −$123.45" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Ver cortes" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("Baja");
+    expect(screen.getByRole("button", { name: "Ver corte" })).toBeTruthy();
+  });
+
+  it("keeps verified deductions and the result sheet when the sale is unreadable", async () => {
+    showCut({ grossSaleCents: NaN });
+    await screen.findByRole("button", { name: "Ver cortes" });
+    expect(screen.getByRole("button", { name: "Costo de venta · −$1,600.00" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Resultado operativo · Pendiente" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("Suma parcial");
+  });
+
+  it("keeps a commission partial when both costs are missing", async () => {
+    showCut({ soldCostCents: null, pendingCostUnits: 2, writeOffCostCents: null, writeOffPendingUnits: 1, commissionCents: 12345 });
+    await screen.findByText("Sin determinar");
+    expect(screen.getByRole("button", { name: "Costo de venta · Pendiente" })).toBeTruthy();
+    expect(screen.getByText("3 piezas de corte sin costo")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Gastos acreditados · parcial · −$123.45" }));
+    const sheet = screen.getByRole("dialog");
+    expect(sheet).toHaveTextContent("Suma parcial");
+    expect(sheet).toHaveTextContent("cut904");
+    expect(sheet).toHaveTextContent("Comisión");
+  });
+
+  it.each([160000.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])("keeps the result accessible for invalid cents %s", async value => {
+    mocks.state.expenses = [{ id: "bad-date", storeId: "s1", amount: 10, date: "?", category: "operation", createdAt: "", updatedAt: "" }];
+    showCut({ soldCostCents: value });
+    const result = await screen.findByRole("button", { name: "Resultado operativo · Sin determinar" });
+    expect(screen.getByRole("button", { name: "Costo de venta · Pendiente" })).not.toHaveTextContent("%");
+    fireEvent.click(result);
+    expect(screen.getByRole("dialog")).toHaveTextContent("Suma parcial");
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cerrar" }));
+    fireEvent.click(screen.getByRole("button", { name: "Ver cortes" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("cut904");
+    expect(screen.getByRole("dialog")).not.toHaveTextContent("0 piezas");
+    expect(mocks.authorizeMonthlyClose).not.toHaveBeenCalled();
+  });
+});

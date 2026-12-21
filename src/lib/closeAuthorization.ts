@@ -120,10 +120,17 @@ export function closeStatus(input: {
   // would freeze the gap: the closed month blocks annulling the cut.
   if (c.pointCortesWithoutCost.length > 0) {
     const units = c.pointCortesWithoutCost.reduce((sum, corte) => sum + corte.pendingUnits, 0);
+    const reasons = [];
+    if (c.pointCortesWithoutCost.some((corte) => corte.pendingUnits === 0)) {
+      reasons.push("importes ilegibles");
+    }
+    if (units > 0) {
+      reasons.push(`costo de ${units} ${units === 1 ? "pieza pendiente" : "piezas pendientes"}`);
+    }
     // #633 B3: the corte list is its OWN queue (point/corte/pieces) — the
     // generic "costo" queue derives from linesWithoutCost and stays empty
     // here, which read as "nothing to review".
-    impediments.push({ reason: `Cortes de puntos de venta con costo de ${units} ${units === 1 ? "pieza pendiente" : "piezas pendientes"} que podrían afectar ${monthName}`, queue: "cortes" });
+    impediments.push({ reason: `Cortes de puntos de venta con ${reasons.join(" y ")} que podrían afectar ${monthName}`, queue: "cortes" });
   }
   if (c.deliveredWithoutLine.length > 0 || c.unreadableData.length > 0) {
     // #633 B3: "pedidos" opens deliveredWithoutDate; these rows are their own

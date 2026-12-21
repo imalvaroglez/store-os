@@ -146,7 +146,24 @@ describe("#458 r2 — mayores de revisión", () => {
 });
 
 describe("#524 M2 — costo de punto pendiente impide el cierre", () => {
-  it("un mes con cortes de punto sin costo queda en revisión (cola costo), igual que linesWithoutCost", () => {
+  it.each([
+    { units: [0], expected: "importes ilegibles" },
+    { units: [2, 0, 1], expected: "importes ilegibles y costo de 3 piezas pendientes" },
+  ])("bloquea cortes con importes ilegibles y piezas pendientes $units", ({ units, expected }) => {
+    const close = baseClose();
+    close.coverage.complete = false;
+    close.coverage.pointCortesWithoutCost = units.map((pendingUnits, index) => ({
+      corteId: `corte_${index}`, pointName: "Mostrador centro", pendingUnits,
+    }));
+    const status = closeStatus({ month: NOV, today: "2026-12-02", close });
+    expect(status.state).toBe("en_revision");
+    expect(status.canClose).toBe(false);
+    const reason = status.impediments.find((item) => item.queue === "cortes")?.reason;
+    expect(reason).toContain(expected);
+    expect(reason).not.toContain("0 piezas");
+  });
+
+  it("un mes con cortes de punto sin costo queda en revisión (cola cortes)", () => {
     const close = baseClose({
       coverage: {
         deliveredWithoutDate: [], linesWithoutCost: [], unconfirmedCollections: [],
@@ -162,7 +179,9 @@ describe("#524 M2 — costo de punto pendiente impide el cierre", () => {
     const status = closeStatus({ month: NOV, today: "2026-12-02", close });
     expect(status.state).toBe("en_revision");
     expect(status.canClose).toBe(false);
-    expect(status.impediments.some((i) => /costo de punto|cortes de puntos/i.test(i.reason) && i.queue === "cortes")).toBe(true);
+    const reason = status.impediments.find((item) => item.queue === "cortes")?.reason;
+    expect(reason).toContain("costo de 3 piezas pendientes");
+    expect(reason).not.toContain("importes ilegibles");
   });
 
   it("una fecha de gasto ilegible bloquea el cierre sin inventar su periodo", () => {

@@ -21,6 +21,8 @@ import { orderSettlement, type SettlementCloseEvidence } from "./orderSettlement
 
 export type CloseMonth = { year: number; month: number };
 
+type CutField = "soldCostCents" | "writeOffCostCents" | "grossSaleCents" | "commissionCents";
+
 export type MonthlyCloseCoverage = {
   /** Entregados legados sin evidencia de fecha: NO entran a las ventas. */
   deliveredWithoutDate: Array<{ orderId: string; reference: string }>;
@@ -37,9 +39,11 @@ export type MonthlyCloseCoverage = {
   /** Expenses with an invalid stored date stay outside the period and block
    *  authorization until their source record can be reviewed. */
   unreadableExpenses: Array<{ expenseId: string; reason: string }>;
-  /** #524: cortes whose sold (or written-off) pieces carry no known cost —
-   * the sale counts, the cost/loss stays pending, never invented. */
-  pointCortesWithoutCost: Array<{ corteId: string; pointId?: string; pointName?: string; pendingUnits: number }>;
+  /** Keep the cut identity for the authorization gate and the review queue. */
+  pointCortesWithoutCost: Array<{
+    corteId: string; pointId?: string; pointName?: string; pendingUnits: number;
+    field?: CutField;
+  }>;
   /** Closed-period cut corrections awaiting one explicit booking in an open month. */
   pendingPointAdjustments: Array<{ correctionId: string; sourcePeriod: string; pointId: string }>;
   /** #630: lines that adopted the catalog cost as a TRANSITION base — the
@@ -918,51 +922,48 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     if (op.kind === "corte" && op.status !== "anulado" && op.effectiveDate && cdmxMonthKey(op.effectiveDate) === monthKey) {
       const pointName = pointNameOf(op.pointId) ?? "punto";
       const totals = op.totals;
-      if (!totals) continue;
-      salesCents += totals.grossSaleCents;
-      pointSalesCents += totals.grossSaleCents;
-      details.sales.push({
-        date: op.effectiveDate,
-        kind: "sale",
-        reference: op.id,
-        concept: `Punto · ${pointName}`,
-        amountCents: totals.grossSaleCents,
-        evidence: "verified",
-      });
-      if (typeof totals.soldCostCents === "number") {
-        costCents += totals.soldCostCents;
-        details.costs.push({
-          date: op.effectiveDate,
-          kind: "cost",
-          reference: op.id,
-          concept: `Costo de venta en punto · ${pointName}`,
-          amountCents: -totals.soldCostCents,
-          evidence: "verified",
-        });
-      } else {
-        coverage.pointCortesWithoutCost.push({ corteId: op.id, pointId: op.pointId, pointName, pendingUnits: totals.pendingCostUnits });
+      const date = op.effectiveDate;
+      function verified(field: CutField, subtotal: number, pendingUnits = 0): number | null {
+        const cents = totals?.[field];
+        if (typeof cents === "number" && Number.isSafeInteger(cents) && Number.isSafeInteger(subtotal + cents)
+          && pendingUnits === 0 && (field !== "grossSaleCents" || Number.isSafeInteger(pointSalesCents + cents))) {
+          return cents;
+        }
+        coverage.pointCortesWithoutCost.push({ corteId: op.id, pointId: op.pointId, pointName, field, pendingUnits });
+        return null;
       }
-      expensesCents += totals.commissionCents;
-      details.expenses.push({
-        date: op.effectiveDate,
-        kind: "expense",
-        reference: op.id,
-        concept: `Comisión de punto · ${pointName}`,
-        amountCents: -totals.commissionCents,
-        evidence: "verified",
-      });
-      if (typeof totals.writeOffCostCents === "number") {
-        expensesCents += totals.writeOffCostCents;
-        details.expenses.push({
-          date: op.effectiveDate,
-          kind: "expense",
-          reference: op.id,
-          concept: `Pérdida por bajas en punto · ${pointName}`,
-          amountCents: -totals.writeOffCostCents,
-          evidence: "verified",
+      const sale = verified("grossSaleCents", salesCents);
+      if (sale !== null) {
+        salesCents += sale;
+        pointSalesCents += sale;
+        details.sales.push({
+          date, kind: "sale", reference: op.id, concept: `Punto · ${pointName}`,
+          amountCents: sale, evidence: "verified",
         });
-      } else if (totals.writeOffPendingUnits > 0) {
-        coverage.pointCortesWithoutCost.push({ corteId: op.id, pointId: op.pointId, pointName, pendingUnits: totals.writeOffPendingUnits });
+      }
+      const soldCost = verified("soldCostCents", costCents, totals?.pendingCostUnits);
+      if (soldCost !== null) {
+        costCents += soldCost;
+        details.costs.push({
+          date, kind: "cost", reference: op.id, concept: `Costo de venta en punto · ${pointName}`,
+          amountCents: -soldCost, evidence: "verified",
+        });
+      }
+      const commission = verified("commissionCents", expensesCents);
+      if (commission !== null) {
+        expensesCents += commission;
+        details.expenses.push({
+          date, kind: "expense", reference: op.id, concept: `Comisión de punto · ${pointName}`,
+          amountCents: -commission, evidence: "verified",
+        });
+      }
+      const writeOff = verified("writeOffCostCents", expensesCents, totals?.writeOffPendingUnits);
+      if (writeOff !== null) {
+        expensesCents += writeOff;
+        details.expenses.push({
+          date, kind: "expense", reference: op.id, concept: `Pérdida por bajas en punto · ${pointName}`,
+          amountCents: -writeOff, evidence: "verified",
+        });
       }
     }
     if (op.kind === "cobro" && op.date && cdmxMonthKey(op.date) === monthKey && typeof op.amountCents === "number") {
@@ -1062,7 +1063,10 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     else coverage.unreadableData.push({ orderId: "", reference: exception.reference, reason: exception.reason });
   }
 
+  const grossMarginCents = salesCents - costCents;
+  const operatingResultCents = grossMarginCents - expensesCents;
   coverage.complete =
+    [salesCents, costCents, grossMarginCents, expensesCents, operatingResultCents].every(Number.isSafeInteger) &&
     coverage.deliveredWithoutDate.length === 0 &&
     coverage.linesWithoutCost.length === 0 &&
     (settlement !== undefined || coverage.unconfirmedCollections.length === 0) &&
@@ -1131,9 +1135,9 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     salesCents,
     posventaAdjustmentCents,
     costCents,
-    grossMarginCents: salesCents - costCents,
+    grossMarginCents,
     expensesCents,
-    operatingResultCents: salesCents - costCents - expensesCents,
+    operatingResultCents,
     collectionsCents,
     coverage,
     details,
@@ -1143,7 +1147,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       totalCents: bucket.totalCents,
       count: bucket.count,
     })),
-    costCoverage: { partialByMissingCost: coverage.linesWithoutCost.length > 0 || coverage.pointCortesWithoutCost.length > 0 },
+    costCoverage: { partialByMissingCost: coverage.linesWithoutCost.length > 0 || coverage.pointCortesWithoutCost.some(gap => gap.field === "soldCostCents") },
     estimatedLegacyDeliveries: estimatedLegacy,
     collectionsByMedium: { cashCents: cashCollectionsCents, transferCents: transferCollectionsCents, undatedCents: undatedCollectionsCents, adjustmentsCents: adjustmentsWithoutMediumCents },
     salesByChannel: [
