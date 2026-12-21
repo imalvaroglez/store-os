@@ -1,3 +1,5 @@
+import { pendingQueues } from "./closeQueues";
+import { closeStatus, snapshotFingerprint } from "./closeAuthorization";
 import { migrateOrder, orderTotals, validateThirdPartyCollections } from "./orders";
 import { describe, expect, it } from "vitest";
 import { cdmxMonthKey, cdmxToday, monthKeyOf, monthlyClose, type CloseInputs } from "./monthlyClose";
@@ -756,6 +758,82 @@ describe("monthlyClose + puntos de venta (#524)", () => {
       points: [{ id: "pt1", name: "Mostrador centro" }],
     });
 
+  it.each([undefined, "", "ilegible", "2026-11-31", "2026-02-29", "2026-11", "2026-11-31T12:00:00Z"])(
+    "keeps a live cut with date %s unassigned and reachable", effectiveDate => {
+      for (const month of [{ year: 2026, month: 11 }, { year: 2026, month: 10 }]) {
+        const input = baseInputs(month, [corteOp({ id: "cut?", pointId: "a/b", effectiveDate })]);
+        const close = monthlyClose(input);
+        expect(close.coverage.complete).toBe(false);
+        expect([close.salesCents, close.costCents, close.expensesCents]).toEqual([0, 0, 0]);
+        const status = closeStatus({ month, today: "2026-12-01", close });
+        expect(status.canClose).toBe(false);
+        expect(status.impediments).toContainEqual({ queue: "cortes", reason: expect.stringContaining("periodo por determinar") });
+        const queue = pendingQueues({ ...input, coverage: close.coverage, customers: [] }).cortesSinCosto;
+        expect(queue).toMatchObject({ total: 1, mesDesconocido: 1, atribuidosAlMes: 0, rows: [{
+          reference: "cut?", affectsMonth: "desconocido", linkPath: "/ventas/puntos/a%2Fb?corte=cut%3F",
+          concept: expect.stringContaining("periodo por determinar"),
+        }] });
+        expect(queue.rows[0].quantity).toBeUndefined();
+      }
+    });
+
+  it("ignores cancelled, foreign and other-period cuts and keeps dated instants in CDMX", () => {
+    const close = monthlyClose(baseInputs({ year: 2026, month: 11 }, [
+      corteOp({ status: "anulado", effectiveDate: undefined }), corteOp({ storeId: "other", effectiveDate: "?" }),
+      corteOp({ effectiveDate: "2026-10-31" }), corteOp({ id: "cut", effectiveDate: "2026-12-01T01:00:00Z" }),
+    ]));
+    expect(close.coverage.complete).toBe(true);
+    const rows = [...close.details.sales, ...close.details.costs, ...close.details.expenses];
+    expect(rows.map(row => row.amountCents)).toEqual([50000, -25000, -10000, -5000]);
+    for (const row of rows) expect(row).toMatchObject({ pointId: "pt1", corteId: "cut", reference: "cut" });
+  });
+
+  it.each([-1, NaN, Infinity, 1.5, Number.MAX_SAFE_INTEGER + 1, undefined])(
+    "flags unreadable pending units %s alongside known pieces", value => {
+      const month = { year: 2026, month: 11 };
+      const close = monthlyClose(baseInputs(month, [corteOp({ totals: {
+        ...corteOp().totals!, pendingCostUnits: value as number, writeOffPendingUnits: 2,
+      } })]));
+      expect(close.coverage.complete).toBe(false);
+      const status = closeStatus({ month, today: "2026-12-01", close });
+      expect(status.canClose).toBe(false);
+      expect(status.impediments[0].reason).toContain("cantidades ilegibles y costo de 2 piezas pendientes");
+    });
+
+  it.each([["netCents", 40001], ["resultCents", 10001]] as const)(
+    "reports a single named gap for a one-cent contradiction in %s", (field, value) => {
+      const month = { year: 2026, month: 11 };
+      const close = monthlyClose(baseInputs(month, [corteOp({ totals: { ...corteOp().totals!, [field]: value } })]));
+      const gaps = close.coverage.pointCortesWithoutCost.filter(gap => gap.issue === "amount");
+      expect(gaps).toHaveLength(1);
+      expect(gaps[0].field).toBe(field);
+      const queues = pendingQueues({ storeId: "s1", month, coverage: close.coverage, orders: [], customers: [] });
+      const label = field === "netCents" ? "neto no verificable" : "resultado no verificable";
+      expect(queues.cortesSinCosto.rows[0].concept).toContain(label);
+    });
+
+  it("#904 sealed fingerprints ignore the added cut identity keys", () => {
+    const month = { year: 2026, month: 11 };
+    const close = monthlyClose(baseInputs(month, [corteOp()]));
+    // A sealed month recomputed after this PR must keep its stored fingerprint:
+    // pointId/corteId are display identity, not financial content.
+    const strip = (rows: typeof close.details.sales) =>
+      rows.map(({ pointId: _p, corteId: _c, ...rest }) => rest);
+    const legacy = { ...close, details: {
+      sales: strip(close.details.sales), costs: strip(close.details.costs),
+      expenses: strip(close.details.expenses), collections: strip(close.details.collections),
+      excludedCollections: close.details.excludedCollections,
+    } };
+    expect(snapshotFingerprint(close)).toBe(snapshotFingerprint(legacy));
+  });
+
+  it.each([["netCents", 40001], ["resultCents", 10001]] as const)(
+    "must block a one-cent contradiction in %s", (field, value) => {
+      const month = { year: 2026, month: 11 };
+      const close = monthlyClose(baseInputs(month, [corteOp({ totals: { ...corteOp().totals!, [field]: value } })]));
+      expect([close.coverage.complete, closeStatus({ month, today: "2026-12-01", close }).canClose]).toEqual([false, false]);
+    });
+
   it("noviembre: venta por canal puntos, comisión como gasto, costo una vez y pérdida identificable; sin cobro", () => {
     const close = monthlyClose(baseInputs({ year: 2026, month: 11 }, [corteOp(), cobroOp()]));
     expect(close.salesCents).toBe(50000);
@@ -789,6 +867,77 @@ describe("monthlyClose + puntos de venta (#524)", () => {
     expect(close.salesCents).toBe(0);
     expect(close.expensesCents).toBe(0);
     expect(close.costCents).toBe(0);
+  });
+
+  it.each([
+    [null, 5000, ["soldCostCents"], 0, 15000],
+    [25000, null, ["writeOffCostCents"], 25000, 10000],
+    [null, null, ["soldCostCents", "writeOffCostCents"], 0, 10000],
+  ] as const)("#904 distinguishes sold %s and written-off %s costs", (soldCostCents, writeOffCostCents, fields, cost, expenses) => {
+    const month = { year: 2026, month: 11 };
+    const close = monthlyClose(baseInputs(month, [corteOp({ totals: {
+      ...corteOp().totals!, soldCostCents, writeOffCostCents,
+      pendingCostUnits: soldCostCents === null ? 2 : 0, writeOffPendingUnits: writeOffCostCents === null ? 1 : 0,
+    } })]));
+    expect(close.coverage.pointCortesWithoutCost).toEqual(fields.map(field => ({
+      field, corteId: "corte_p1", pointId: "pt1", pointName: "Mostrador centro",
+      pendingUnits: field === "soldCostCents" ? 2 : 1,
+    })));
+    expect(close.costCoverage.partialByMissingCost).toBe(soldCostCents === null);
+    expect([close.costCents, close.expensesCents]).toEqual([cost, expenses]);
+    expect(close.coverage.complete).toBe(false);
+    expect(closeStatus({ month, today: "2026-12-01", close }).canClose).toBe(false);
+  });
+
+  it.each([160000.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])("#904 rejects invalid point cents %s before aggregation", value => {
+    const month = { year: 2026, month: 11 };
+    for (const field of ["soldCostCents", "writeOffCostCents", "commissionCents", "grossSaleCents"] as const) {
+      const close = monthlyClose(baseInputs(month, [corteOp({ totals: { ...corteOp().totals!, [field]: value } })]));
+      expect(closeStatus({ month, today: "2026-12-01", close }).canClose).toBe(false);
+      expect(close.coverage.complete).toBe(false);
+      expect(close.coverage.pointCortesWithoutCost).toMatchObject([{ corteId: "corte_p1", field }]);
+      expect(close.salesCents).toBe(field === "grossSaleCents" ? 0 : 50000);
+      expect(close.costCents).toBe(field === "soldCostCents" ? 0 : 25000);
+      expect(close.expensesCents).toBe(field === "commissionCents" ? 5000 : field === "writeOffCostCents" ? 10000 : 15000);
+      expect([...close.details.sales, ...close.details.costs, ...close.details.expenses]
+        .every(row => Number.isSafeInteger(row.amountCents))).toBe(true);
+    }
+  });
+
+  it.each([
+    ["grossSaleCents", -50000, 0, 25000, 15000],
+    ["soldCostCents", -25000, 50000, 0, 15000],
+    ["commissionCents", -10000, 50000, 25000, 5000],
+    ["commissionCents", 50001, 50000, 25000, 5000],
+    ["writeOffCostCents", -5000, 50000, 25000, 10000],
+  ] as const)("blocks ordinary %s = %s, retaining independent amounts", (field, value, sales, costs, expenses) => {
+    const month = { year: 2026, month: 11 };
+    const close = monthlyClose(baseInputs(month, [corteOp({ totals: { ...corteOp().totals!, [field]: value } })]));
+    expect(closeStatus({ month, today: "2026-12-02", close }).canClose).toBe(false);
+    expect(close.coverage.complete).toBe(false);
+    expect(close.coverage.pointCortesWithoutCost).toMatchObject([{ field, corteId: "corte_p1" }]);
+    expect([close.salesCents, close.costCents, close.expensesCents]).toEqual([sales, costs, expenses]);
+  });
+
+  it("allows a real loss at 100% commission and preserves signed adjustments", () => {
+    const month = { year: 2026, month: 11 };
+    const loss = corteOp({ totals: { ...corteOp().totals!, commissionCents: 50000, netCents: 0, resultCents: -30000 } });
+    const adjustment = corteOp({ kind: "ajuste_financiero", id: "adjustment", date: "2026-11-22", totals: undefined,
+      delta: { complete: true, grossSaleCents: -50000, soldCostCents: -25000, commissionCents: -10000, writeOffCostCents: -5000 } });
+    const close = monthlyClose(baseInputs(month, [loss, adjustment]));
+    expect(close.operatingResultCents).toBe(-40000);
+    expect(close.details.costs.map(row => row.amountCents)).toEqual([-25000, 25000]);
+    expect(closeStatus({ month, today: "2026-12-02", close }).canClose).toBe(true);
+  });
+
+  it("#904 keeps known expenses when adding a write-off exceeds safe cents", () => {
+    const month = { year: 2026, month: 11 };
+    const close = monthlyClose(baseInputs(month, [corteOp({ totals: {
+      ...corteOp().totals!, writeOffCostCents: Number.MAX_SAFE_INTEGER,
+    } })]));
+    expect(close.expensesCents).toBe(10000);
+    expect(close.coverage.pointCortesWithoutCost).toMatchObject([{ field: "writeOffCostCents", corteId: "corte_p1" }]);
+    expect(closeStatus({ month, today: "2026-12-01", close }).canClose).toBe(false);
   });
 
   it("costo de venta pendiente: la cobertura lo nombra y el resultado queda como estimado parcial", () => {

@@ -45,6 +45,13 @@ function nameOf(customers: Customer[], customerId: string | undefined): string {
   return customers.find((c) => c.id === customerId)?.name ?? "Sin clienta";
 }
 
+/** Older coverage rows may carry invalid counts without an explicit issue. */
+export function cutGapReason(gap: MonthlyCloseCoverage["pointCortesWithoutCost"][number]) {
+  if (gap.issue) return gap.issue;
+  if (!Number.isSafeInteger(gap.pendingUnits) || gap.pendingUnits < 0) return "pendingUnits";
+  return gap.pendingUnits === 0 ? "amount" : "pieces";
+}
+
 /** Pure derivation of the three review queues from close coverage. */
 export function pendingQueues(inputs: QueueInputs): {
   pedidosSinFecha: Queue;
@@ -137,16 +144,32 @@ export function pendingQueues(inputs: QueueInputs): {
     affectsMonth: "desconocido" as const,
     linkPath: `/pedidos/${entry.orderId}/ver`,
   }));
-  const cortesSinCosto: QueueRow[] = coverage.pointCortesWithoutCost.map((corte) => ({
-    orderId: corte.corteId,
-    reference: corte.corteId,
-    customerName: corte.pointName ?? "Punto de venta",
-    concept: `Corte de punto de venta · ${corte.pendingUnits} ${corte.pendingUnits === 1 ? "pieza vendida/dada de baja sin costo conocido" : "piezas vendidas/dadas de baja sin costo conocido"} — el costo no se inventa`,
-    quantity: corte.pendingUnits,
-    status: "pendiente" as const,
-    affectsMonth: "desconocido" as const,
-    linkPath: corte.pointId ? `/ventas/puntos/${encodeURIComponent(corte.pointId)}?corte=${encodeURIComponent(corte.corteId)}` : "/ventas/puntos",
-  }));
+  const cortesSinCosto: QueueRow[] = coverage.pointCortesWithoutCost.map((corte) => {
+    const reason = cutGapReason(corte);
+    const units = corte.pendingUnits;
+    // Name the exact unreadable figure: a derived contradiction is its own
+    // cause, distinct from a base amount the engine rejected.
+    const amountLabel = corte.field === "netCents" ? "neto no verificable"
+      : corte.field === "resultCents" ? "resultado no verificable" : "importe no verificable";
+    const description = {
+      effectiveDate: "fecha efectiva ausente o ilegible · periodo por determinar",
+      pendingUnits: "cantidad ilegible",
+      amount: amountLabel,
+      pieces: `${units} ${units === 1 ? "pieza" : "piezas"} sin costo conocido`,
+    }[reason];
+    return {
+      orderId: corte.corteId,
+      reference: corte.corteId,
+      customerName: corte.pointName ?? "Punto de venta",
+      concept: `Corte de punto de venta · ${description}`,
+      quantity: reason === "pieces" ? units : undefined,
+      status: "pendiente",
+      affectsMonth: reason === "effectiveDate" ? "desconocido" : "si",
+      linkPath: corte.pointId ? `/ventas/puntos/${encodeURIComponent(corte.pointId)}?corte=${encodeURIComponent(corte.corteId)}` : "/ventas/puntos",
+    };
+  });
+  // Mixed exceptions count rows, never add an exception to a piece count.
+  const cutPieces = cortesSinCosto.reduce((sum, row) => sum + (row.quantity ?? NaN), 0);
 
   // #457 r2: "sin costo" counts PIECES (what the dashboard row shows), not
   // lines — one number, one meaning across surfaces.
@@ -163,6 +186,6 @@ export function pendingQueues(inputs: QueueInputs): {
     cobrosSinFecha: queue(cobros),
     sinCosto: queue(costos, sinCostoTotal),
     evidenciaPendiente: queue([...ilegibles, ...sinLinea]),
-    cortesSinCosto: queue(cortesSinCosto, cortesSinCosto.reduce((sum, row) => sum + (row.quantity ?? 1), 0)),
+    cortesSinCosto: queue(cortesSinCosto, Number.isSafeInteger(cutPieces) ? cutPieces : cortesSinCosto.length),
   };
 }

@@ -1,3 +1,4 @@
+import { cutGapReason } from "./closeQueues";
 import type { MediumReconciliation } from "./collectionReconciliation";
 import type { MonthlyClose } from "./monthlyClose";
 
@@ -119,11 +120,24 @@ export function closeStatus(input: {
   // is a PARTIAL calculation — same discipline as linesWithoutCost. Sealing it
   // would freeze the gap: the closed month blocks annulling the cut.
   if (c.pointCortesWithoutCost.length > 0) {
-    const units = c.pointCortesWithoutCost.reduce((sum, corte) => sum + corte.pendingUnits, 0);
+    const issues = new Set<string>();
+    let units = 0n;
+    for (const gap of c.pointCortesWithoutCost) {
+      const reason = cutGapReason(gap);
+      if (reason === "pieces") units += BigInt(gap.pendingUnits);
+      else issues.add(reason);
+    }
+    const reasons = [];
+    if (issues.has("effectiveDate")) reasons.push("fecha efectiva ausente o ilegible (periodo por determinar)");
+    if (issues.has("amount")) reasons.push("importes ilegibles");
+    if (issues.has("pendingUnits")) reasons.push("cantidades ilegibles");
+    if (units > 0n) {
+      reasons.push(`costo de ${units} ${units === 1n ? "pieza pendiente" : "piezas pendientes"}`);
+    }
     // #633 B3: the corte list is its OWN queue (point/corte/pieces) — the
     // generic "costo" queue derives from linesWithoutCost and stays empty
     // here, which read as "nothing to review".
-    impediments.push({ reason: `Cortes de puntos de venta con costo de ${units} ${units === 1 ? "pieza pendiente" : "piezas pendientes"} que podrían afectar ${monthName}`, queue: "cortes" });
+    impediments.push({ reason: `Cortes de puntos de venta con ${reasons.join(" y ")} que podrían afectar ${monthName}`, queue: "cortes" });
   }
   if (c.deliveredWithoutLine.length > 0 || c.unreadableData.length > 0) {
     // #633 B3: "pedidos" opens deliveredWithoutDate; these rows are their own
@@ -179,11 +193,14 @@ export function collectionsSourcesFingerprint(close: MonthlyClose): string {
 /** Stable fingerprint of the close's sources — changes when the underlying
  * contributions change (same inputs, same hash). */
 export function snapshotFingerprint(close: MonthlyClose): string {
+  // pointId/corteId are display identity added by #904/#911, not financial
+  // content: a sealed month recomputed after that change must keep its hash.
+  const row = ({ pointId: _p, corteId: _c, ...rest }: Record<string, unknown>) => rest;
   const source = JSON.stringify({
-    s: close.details.sales,
-    c: close.details.costs,
-    e: close.details.expenses,
-    p: close.details.collections,
+    s: close.details.sales.map(row),
+    c: close.details.costs.map(row),
+    e: close.details.expenses.map(row),
+    p: close.details.collections.map(row),
   });
   let hash = 0;
   for (let i = 0; i < source.length; i++) {

@@ -1812,7 +1812,8 @@ describe("#524 M1 — el reintento tras respuesta perdida reutiliza la intenció
     fireEvent.click(screen.getByLabelText("Seleccionar todas las filas visibles"));
     fireEvent.click(screen.getByRole("button", { name: "Retirar al almacén" }));
     expect(screen.getByRole("button", { name: "Confirmar retiro" })).toBeEnabled();
-  });
+  }, 60000); // Same 240-row stress render as the 250-row case above: CI runners
+  // need headroom while Vitest executes other files in parallel (#904 CI timeout).
 
   it("corte: 497 entregas de una misma variedad exceden el presupuesto de escrituras", async () => {
     withPoint();

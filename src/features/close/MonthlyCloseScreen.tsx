@@ -27,11 +27,12 @@ import {
   type PersonalCardCharge,
   type PriorDistributionTransfer,
 } from "../../lib/collectionReconciliation";
+import type { PointOperation } from "../../types";
 import type { ProfitDistributionDoc } from "../../lib/profitDistribution";
 import { parseAmount } from "../../lib/money";
 import { uid } from "../../lib/ids";
 import { formatDate, todayIso } from "../../lib/dates";
-import { cdmxMonthKey, cdmxToday, monthlyClose, type CloseMonth } from "../../lib/monthlyClose";
+import { cdmxMonthKey, cdmxToday, monthlyClose, type CloseMonth, type CloseContribution } from "../../lib/monthlyClose";
 import { pendingQueues, type Queue, type QueueRow } from "../../lib/closeQueues";
 import { buildCloseSnapshot, CloseSourcesConflict, closeStatus, collectionsSourcesFingerprint, nextCloseVersion, snapshotFingerprint, type ExistingClose } from "../../lib/closeAuthorization";
 import { Dialog } from "../../design-system/Dialog";
@@ -39,9 +40,9 @@ import { useStore } from "../../app/StoreProvider";
 import { formatMoneyExact, moneyToCents } from "../../lib/money";
 import { setReturnOrigin } from "../../lib/returnOrigin";
 import { signedAmountCents } from "../orders/payments";
-import { SalesBreakdown } from "./SalesBreakdown";
+import { SalesBreakdown, groupSales, saleDetail } from "./SalesBreakdown";
 // #864: the ONE drilldown pattern for every figure of the close.
-import { BreakdownSheet } from "./BreakdownSheet";
+import { BreakdownList, BreakdownSheet, type BreakdownRow } from "./BreakdownSheet";
 // #869: the compact waterfall of the SAME formula figures.
 
 import { orderFolioLabel } from "../../lib/orders";
@@ -164,7 +165,8 @@ function QueueSheet({
   return (
     <Sheet open={open} onClose={onClose} title={title} className={queue.total <= 1 ? "md:max-w-lg!" : ""}>
       <p className="text-xs text-on-surface-soft">
-        {queue.total} por revisar · {queue.mesDesconocido} con periodo por determinar (desconocido, no «fuera del mes»)
+        {queue.total} por revisar
+        {queue.mesDesconocido > 0 && <> · {queue.mesDesconocido} con periodo por determinar (desconocido, no «fuera del mes»)</>}
       </p>
       {(queue.total > 1 || (queue.mesDesconocido > 0 && queue.mesDesconocido < queue.total)) && (
         <div className="mt-3 grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2">
@@ -348,6 +350,33 @@ async function loadCloseSources(storeId: string, period: string) {
 
 type CloseSourceReads = Awaited<ReturnType<typeof loadCloseSources>>;
 const resultOf = <T,>(result?: PromiseSettledResult<T>) => result?.status === "fulfilled" ? result.value : undefined;
+
+type CutReference = { pointId: string; corteId: string; date: string; label: string };
+type TraceRow = BreakdownRow & { cut?: CutReference };
+
+// PointsOfSaleScreen numbers equal confirmation times per point before filtering archived cuts or months.
+function pointCutReferences(operations: PointOperation[], storeId: string) {
+  const cuts = operations.filter(op => op.storeId === storeId && op.kind === "corte").sort((a, b) =>
+    (b.effectiveDate ?? b.confirmedAt ?? "").localeCompare(a.effectiveDate ?? a.confirmedAt ?? "")
+    || (b.confirmedAt ?? "").localeCompare(a.confirmedAt ?? "") || b.id.localeCompare(a.id));
+  const clock = new Intl.DateTimeFormat("es-MX", {
+    timeZone: "America/Mexico_City", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  });
+  const counts = new Map<string, number>();
+  const references = new Map<string, CutReference>();
+  for (const cut of cuts) {
+    const timestamp = Date.parse(cut.confirmedAt);
+    const time = Number.isFinite(timestamp) ? clock.format(timestamp) : "hora no disponible";
+    const key = JSON.stringify([cut.pointId, time]);
+    const index = (counts.get(key) ?? 0) + 1;
+    counts.set(key, index);
+    if (cut.status !== "anulado" && cut.effectiveDate && cut.pointId && cut.id) {
+      references.set(cut.id, { pointId: cut.pointId, corteId: cut.id, date: cut.effectiveDate,
+        label: `Corte · ${time}${index === 1 ? "" : ` · ${index}`}` });
+    }
+  }
+  return references;
+}
 
 export function MonthlyCloseScreen({ suspended = false }: { suspended?: boolean } = {}) {
 
@@ -720,8 +749,31 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     });
   }
 
-  if (queues.cortesSinCosto.total) pendings.push({
-    count: queues.cortesSinCosto.total, label: queues.cortesSinCosto.total === 1 ? "pieza de corte sin costo" : "piezas de corte sin costo",
+  const cutFields = {
+    soldCostCents: "Costo de venta", writeOffCostCents: "Baja de punto",
+    grossSaleCents: "Venta de punto", commissionCents: "Comisión de punto",
+  };
+  const countPieces = c.pointCortesWithoutCost.every(gap => Number.isSafeInteger(gap.pendingUnits) && gap.pendingUnits > 0);
+  const cutQueue = {
+    ...queues.cortesSinCosto,
+    total: countPieces ? queues.cortesSinCosto.total : c.pointCortesWithoutCost.length,
+    rows: queues.cortesSinCosto.rows.map((row, index) => {
+      const { field, pendingUnits, issue } = c.pointCortesWithoutCost[index];
+      // Issue gaps (fecha/cantidad ilegible) already carry their exact cause
+      // from the queue; restating them as a cost gap hides the real reason.
+      if (issue) return row;
+      const concept = field && field in cutFields ? cutFields[field as keyof typeof cutFields] : "Costo de corte";
+      const reason = Number.isSafeInteger(pendingUnits) && pendingUnits > 0
+        ? `${pendingUnits} ${pendingUnits === 1 ? "pieza" : "piezas"} sin costo conocido`
+        : "importe no verificable";
+      return { ...row, concept: `${concept} · ${reason}` };
+    }),
+  };
+  if (cutQueue.total) pendings.push({
+    count: cutQueue.total,
+    label: countPieces
+      ? cutQueue.total === 1 ? "pieza de corte sin costo" : "piezas de corte sin costo"
+      : cutQueue.total === 1 ? "importe de corte por verificar" : "importes de cortes por verificar",
     actionLabel: "Ver cortes", onOpen: () => setQueue("cortes"),
   });
   const [ticketsOpen, setTicketsOpen] = useState(false);
@@ -1096,20 +1148,27 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   const shippingExcluded = c.customerPaidShipping?.reduce((sum, row) =>
     sum + (row.excludedFromSales ? row.amountCents : 0), 0) ?? 0;
   const salesLabel = close.settlement ? "Ventas de pedidos liquidados y puntos" : "Ventas de productos entregados";
-  const salesPending = loading || !!(paymentsFailed && close.settlement) || !!(sourcesIssue && !paymentsFailed) || sources?.adjustments.status === "rejected"
+  const salesSourcesPending = loading || !!(paymentsFailed && close.settlement) || !!(sourcesIssue && !paymentsFailed) || sources?.adjustments.status === "rejected"
     || !!(c.unreadableData.length || c.pendingPointAdjustments.length || c.deliveredWithoutLine.length || c.deliveredWithoutDate.length);
+  const salesPending = salesSourcesPending || !Number.isSafeInteger(close.salesCents)
+    || c.pointCortesWithoutCost.some(gap => gap.field === "grossSaleCents");
   const shippingInReceipts = c.unreadableData.some(item => item.shippingChargeCents !== undefined);
   const otherGaps = c.unreadableData.some(item => item.shippingChargeCents === undefined);
-  const costPending = close.costCoverage.partialByMissingCost || (salesPending && (
+  const costPending = !Number.isSafeInteger(close.costCents) || close.costCoverage.partialByMissingCost || (salesSourcesPending && (
     !shippingInReceipts || otherGaps || !!sourcesIssue || loading || !!c.pendingPointAdjustments.length
     || !!c.deliveredWithoutLine.length || !!c.deliveredWithoutDate.length));
-  const marginPending = salesPending || costPending;
-  const expensesPending = loading || !!(sourcesIssue && !paymentsFailed) || !!(c.unreadableExpenses.length || c.pendingPointAdjustments.length || otherGaps);
+  const marginPending = salesPending || costPending || !Number.isSafeInteger(close.grossMarginCents);
+  const expensesPending = !Number.isSafeInteger(close.expensesCents)
+    || c.pointCortesWithoutCost.some(gap => gap.field === "writeOffCostCents" || gap.field === "commissionCents")
+    || loading || !!(sourcesIssue && !paymentsFailed) || !!(c.unreadableExpenses.length || c.pendingPointAdjustments.length || otherGaps);
   const progress = !sourcesIssue && !existingClose && !loading && !sealedCloseResultUnavailable && incomplete && !!financial;
   const channels = close.salesByChannel.filter(channel => channel.totalCents > 0);
-  const knownSales = progress && close.salesCents > 0 && channels.reduce((sum, channel) => sum + channel.totalCents, 0) === close.salesCents;
-  const partialCost = costPending && progress && close.details.costs.length > 0;
-  const partialExpenses = expensesPending && progress && close.details.expenses.length > 0;
+  const knownSales = progress && close.salesCents > 0
+    && [close.salesCents, close.costCents, close.grossMarginCents, close.expensesCents, close.operatingResultCents].every(Number.isSafeInteger)
+    && close.salesByChannel.every(channel => Number.isSafeInteger(channel.totalCents))
+    && channels.reduce((sum, channel) => sum + channel.totalCents, 0) === close.salesCents;
+  const partialCost = costPending && progress && Number.isSafeInteger(close.costCents) && close.details.costs.some(row => row.amountCents !== 0);
+  const partialExpenses = expensesPending && progress && Number.isSafeInteger(close.expensesCents) && close.details.expenses.some(row => row.amountCents !== 0);
   const missingResult = close.costCoverage.partialByMissingCost ? "Falta acreditar costos" : "Resultado pendiente";
   const awaitingReview = verified && !reviewing && canPrepareReconciliation && !loading && !paymentsFailed
     && !reconError && !reconciliationStale && !reconciliation && savedView.media.every(row => row.observedCents == null);
@@ -1119,6 +1178,45 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     : incomplete ? "AVANCE DEL MES"
     : reconciled ? "RESULTADO OPERATIVO CONCILIADO"
     : displayedResultCents < 0 ? "PÉRDIDA OPERATIVA ESTIMADA" : "RESULTADO OPERATIVO ESTIMADO";
+
+  const livePeriod = sources?.existing.status === "fulfilled" && existingClose === null;
+  const showCutSources = livePeriod && !!detail && detail !== "collections" && detail !== "checks";
+  const cutReferences = useMemo(() => showCutSources && financial
+    ? pointCutReferences(financial.pointOperations, activeStoreId) : null, [showCutSources, financial, activeStoreId]);
+  const traceRows = (rows: CloseContribution[]): TraceRow[] => !cutReferences?.size ? rows : rows.map(row => {
+    const cut = cutReferences.get(row.reference);
+    if (!cut || row.orderId || row.sourceId || row.evidence !== "verified" || row.date !== cut.date) return row;
+    // As in closeQueues, the shared list uses orderId to enable an action.
+    // Only this view adapter carries it. Route cuts exclusively by their source.
+    const concept = `${row.concept} · ${cut.label}`;
+    return {
+      ...row, cut, orderId: cut.corteId, concept, detail: concept, customerName: "Puntos de venta",
+      reference: /^corte_/i.test(row.reference) ? row.reference : `Corte del ${formatDate(row.date)}`,
+    };
+  });
+  const sourceActions = {
+    hideDate: (row: TraceRow) => !!row.cut,
+    verLabel: (row: TraceRow) => row.cut ? `Ver corte · ${row.concept}`
+      : `Ver pedido ${row.reference}${detail === "sales" && row.customerName ? ` de ${row.customerName}` : ""}`,
+    onVer: ({ cut, orderId }: TraceRow) => {
+      if (cut) {
+        if (!livePeriod) return;
+        navigate(`/ventas/puntos/${encodeURIComponent(cut.pointId)}?corte=${encodeURIComponent(cut.corteId)}`);
+      } else if (orderId) {
+        setReturnOrigin(orderId, "/productos/cierre");
+        navigate(`/pedidos/${encodeURIComponent(orderId)}/ver`);
+      }
+    },
+  };
+  const salesRows = traceRows(close.details.sales);
+  const costRows = traceRows(close.details.costs);
+  const expenseRows = traceRows(close.details.expenses);
+  const salesCuts = detail === "sales" ? salesRows.filter(row => row.cut).length : 0;
+  const salesClients = salesCuts ? new Set(salesRows.filter(row => !row.cut && row.customerName &&
+    row.customerName !== "Sin clienta").map(row => row.customerName)).size : 0;
+  const salesSubtitle = `${salesLabel} · ${monthName} · hora Centro de México` +
+    (thirdPartyExcluded ? ` · Cobros por cuenta de terceros excluidos de ventas: ${signedMoney(thirdPartyExcluded)}` : "") +
+    (shippingExcluded ? ` · Envíos por cuenta de la clienta excluidos de ventas: ${signedMoney(shippingExcluded)}` : "");
 
   if (suspended) return null;
   return (
@@ -1148,36 +1246,24 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
               salesLabel={sealed ? "Ventas selladas" : close.settlement ? "Ventas reconocidas" : salesLabel}
               onOpen={sealed ? undefined : setDetail} />
           ) : knownSales ? (
-            <Button variant="ghost" full className="flex justify-between! items-baseline gap-x-3 gap-y-1 text-left px-0! flex-wrap" onClick={() => setDetail("sales")}>
-              <span>{shippingInReceipts ? "Ventas registradas · por conciliar" : salesPending ? "Ventas acreditadas · parcial" : salesLabel}</span>
-              <strong className="serif-display text-ink tnum text-3xl md:text-5xl">{signedMoney(close.salesCents)}</strong>
-            </Button>
+            <FinancialFlow totals={close} channels={channels} onOpen={setDetail}
+              salesLabel={shippingInReceipts ? "Ventas registradas · por conciliar" : salesPending ? "Ventas acreditadas · parcial" : salesLabel}
+              progress={{
+                cost: partialCost ? "partial" : costPending ? "pending" : "known",
+                expenses: partialExpenses ? "partial" : expensesPending ? "pending" : "known",
+                marginPending, reason: missingResult,
+              }} />
           ) : (
             <p className={`serif-display tnum text-4xl leading-tight mt-1 ${resultTone === "success" ? "text-success" : resultTone === "danger" ? "text-danger" : "text-ink"}`}>
               {(loading && !sealed) || sealedCloseResultUnavailable ? "—" : incomplete ? missingResult : signedMoney(displayedResultCents)}
             </p>
           )}
-          {knownSales && <div className="mt-2 mb-2" aria-label="Origen de ventas acreditadas">
-            <div className="flex flex-wrap justify-between gap-2 text-sm">
-              {channels.length > 1 && channels.map(channel => <span key={channel.channel}>{channel.label} <strong className="tnum">{signedMoney(channel.totalCents)}</strong></span>)}
-            </div>
-            <svg className="w-full h-14 mt-1" aria-hidden="true" viewBox="0 0 100 32" preserveAspectRatio="none">
-              {channels.map((channel, i) => {
-                const width = 96 * channel.totalCents / close.salesCents;
-                const x = i ? 100 - width : 0;
-                const dx = i ? -2 : 2;
-                return <path key={channel.channel} d={`M${x} 0 h${width} c0 16 ${dx} 16 ${dx} 32 h${-width} c0 -16 ${-dx} -16 ${-dx} -32Z`}
-                  fill="currentColor" className={i ? "text-ink" : "text-ink-soft"} opacity={i ? .55 : .82} />;
-              })}
-            </svg>
-          </div>}
-          {!existingClose && !loading && !showFlow && (
+          {!existingClose && !loading && !showFlow && !knownSales && (
             <div className="my-2">
-              {!knownSales && <FormulaRow label={salesLabel} cents={salesPending ? null : close.salesCents} onOpen={() => setDetail("sales")} />}
+              <FormulaRow label={salesLabel} cents={salesPending ? null : close.salesCents} onOpen={() => setDetail("sales")} />
               <FormulaRow label={partialCost ? "Costo acreditado · parcial" : "Costo de venta"} cents={costPending && !partialCost ? null : -close.costCents} signed onOpen={() => setDetail("costs")} />
               <FormulaRow label="Margen bruto" cents={marginPending ? null : close.grossMarginCents} strong onOpen={() => setDetail("margin")} />
               <FormulaRow label={partialExpenses ? "Gastos acreditados · parcial" : "Gastos operativos"} cents={expensesPending && !partialExpenses ? null : -close.expensesCents} signed onOpen={() => setDetail("expenses")} />
-              {knownSales && <p className="mt-2 text-xs text-on-surface-soft">{missingResult}</p>}
               <FormulaRow label="Resultado operativo" cents={incomplete ? null : close.operatingResultCents} strong onOpen={() => setDetail("result")} />
             </div>
           )}
@@ -1236,7 +1322,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             <p className="text-xs text-on-surface-soft">Vuelve a entrar antes de confirmar el cierre de este periodo.</p>
           </Card>
         )}
-        <div className={!existingClose && !reviewing && canPrepareReconciliation ? "grid gap-4 items-start lg:grid-cols-2" : "grid gap-4"}>
+        <div className={!existingClose && !(reviewing && canPrepareReconciliation) ? "grid gap-4 items-start lg:grid-cols-2" : "grid gap-4"}>
         <div className="space-y-4">
         {/* #458: Revisión antes de cerrar — the formal act, owner-only. */}
         {official.state === "cerrado" && existingClose && !hasCompleteSealedTotals(existingClose) ? (
@@ -1821,44 +1907,49 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       {/* #456 drilldowns — the same-task detail for every figure. */}
       <Sheet
         className="flex flex-col overflow-hidden! md:max-w-[35rem]!" contentClassName="flex min-h-0 flex-col w-full"
-        open={detail === "sales"} onClose={() => setDetail(null)}
+        open={!existingClose && detail === "sales"} onClose={() => setDetail(null)}
         title={salesPending ? "Ventas · Incompleto" : "Ventas"}
       >
-        <SalesBreakdown
-          partial={salesPending}
-          rows={close.details.sales}
-          subtitle={`${salesLabel} · ${monthName} · hora Centro de México` +
-            (thirdPartyExcluded ? ` · Cobros por cuenta de terceros excluidos de ventas: ${signedMoney(thirdPartyExcluded)}` : "") +
-            (shippingExcluded ? ` · Envíos por cuenta de la clienta excluidos de ventas: ${signedMoney(shippingExcluded)}` : "")}
-        />
+        {salesCuts > 0 ? (
+          <BreakdownList {...sourceActions} partial={salesPending} subtitle={salesSubtitle}
+            rows={salesRows.map(row => ({ ...row, detail: saleDetail(row) }))}
+            groupBy="customer" groupCount={rows => groupSales(rows)[0].count}
+            sortGroups={(a, b) => Number(["Puntos de venta", "Sin clienta"].includes(a.name)) -
+              Number(["Puntos de venta", "Sin clienta"].includes(b.name)) || b.totalCents - a.totalCents || a.name.localeCompare(b.name)}
+            hideDate={(row: TraceRow) => !!row.cut || saleDetail(row) !== row.concept || row.date.length === 7}
+            footerSummary={({ rows }) => `${rows} ${rows === 1 ? "venta" : "ventas"}` +
+              (salesClients ? ` · ${salesClients} ${salesClients === 1 ? "clienta" : "clientas"}` : "") +
+              ` · ${salesCuts} ${salesCuts === 1 ? "corte" : "cortes"} de punto de venta — cuadra con la cifra del panel.`}
+            rowNoun="venta" rowNounPlural="ventas" shownWord="mostradas" listLabel="Ventas del periodo" />
+        ) : <SalesBreakdown partial={salesPending} rows={close.details.sales} subtitle={salesSubtitle} />}
       </Sheet>
       <BreakdownSheet
-        open={detail === "costs"} partial={costPending} onClose={() => setDetail(null)}
+        open={!existingClose && detail === "costs"} partial={costPending} onClose={() => setDetail(null)}
         title={costPending ? "Costo de venta · Incompleto" : "Costo de venta"}
         concept={c.customerPaidShipping?.length
           ? "Costo de los productos vendidos · excluye envíos pagados por la clienta"
           : "Costo de los productos vendidos"} period={monthName}
-        rows={close.details.costs} groupBy="customer" rowNoun="costo" rowNounPlural="costos"
-        verText="Ver pedido"
+        rows={costRows} {...sourceActions} groupBy="customer" rowNoun="costo" rowNounPlural="costos"
+        verText={costRows.some(row => row.cut) ? "Ver" : "Ver pedido"}
       />
       <BreakdownSheet
-        open={detail === "margin"} partial={marginPending} onClose={() => setDetail(null)}
+        open={!existingClose && detail === "margin"} partial={marginPending} onClose={() => setDetail(null)}
         title={marginPending ? "Margen bruto · Incompleto" : "Margen bruto"}
         concept="Ganancia antes de gastos (ventas − costo)" period={monthName}
-        rows={[...close.details.sales, ...close.details.costs]} kindFilter groupBy="kind"
+        rows={[...salesRows, ...costRows]} {...sourceActions} kindFilter groupBy="kind"
         rowNoun="movimiento" rowNounPlural="movimientos"
       />
       <BreakdownSheet
-        open={detail === "expenses"} partial={expensesPending} onClose={() => setDetail(null)}
+        open={!existingClose && detail === "expenses"} partial={expensesPending} onClose={() => setDetail(null)}
         title={expensesPending ? "Gastos operativos · Incompleto" : "Gastos operativos"}
         concept="Gastos operativos del mes" period={monthName}
-        rows={close.details.expenses} rowNoun="gasto" rowNounPlural="gastos"
+        rows={expenseRows} {...sourceActions} rowNoun="gasto" rowNounPlural="gastos"
       />
       <BreakdownSheet
-        open={detail === "result"} partial={incomplete} onClose={() => setDetail(null)}
+        open={!existingClose && detail === "result"} partial={incomplete} onClose={() => setDetail(null)}
         title={incomplete ? "Resultado operativo · Incompleto" : "Resultado operativo"}
         concept="Resultado operativo (ventas − costo − gastos)" period={monthName}
-        rows={[...close.details.sales, ...close.details.costs, ...close.details.expenses]} kindFilter groupBy="kind"
+        rows={[...salesRows, ...costRows, ...expenseRows]} {...sourceActions} kindFilter groupBy="kind"
         rowNoun="movimiento" rowNounPlural="movimientos"
       />
       {/* #457 review queues — same task, filtered and searchable. */}
@@ -1883,7 +1974,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       <QueueSheet open={queue === "costo"} onClose={() => setQueue(null)} title={c.linesWithoutCost.some(item => item.unclassified) ? "Renglones por verificar" : "Productos sin costo"} queue={queues.sinCosto} periodKey={periodKey} />
       {/* #633 B3: every impediment button opens a sheet WITH its own rows. */}
       <QueueSheet open={queue === "evidencia"} onClose={() => setQueue(null)} title="Evidencia pendiente de verificar" queue={queues.evidenciaPendiente} periodKey={periodKey} />
-      <QueueSheet open={queue === "cortes"} onClose={() => setQueue(null)} title="Cortes de puntos sin costo" queue={queues.cortesSinCosto} periodKey={periodKey} />
+      <QueueSheet open={queue === "cortes"} onClose={() => setQueue(null)} title="Cortes de puntos por verificar" queue={cutQueue} periodKey={periodKey} />
 
       <Dialog
         open={!!dateConfirmationRow}
@@ -1914,7 +2005,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       </Dialog>
 
       <BreakdownSheet
-        open={detail === "collections" && !loading && !paymentsFailed} onClose={() => setDetail(null)}
+        open={!existingClose && detail === "collections" && !loading && !paymentsFailed} onClose={() => setDetail(null)}
         title="Cobros"
         concept="Dinero recibido durante el mes" period={monthName}
         rows={close.details.collections} rowNoun="cobro" rowNounPlural="cobros"

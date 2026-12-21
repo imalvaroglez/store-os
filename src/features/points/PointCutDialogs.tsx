@@ -4,6 +4,7 @@
 import { useEffect, useRef } from "react";
 import { Button, Dialog, Money, StatRow, TextField } from "../../design-system";
 import { commissionFromPercent, commissionPercentText } from "../../lib/pointCutCommission";
+import { pointCutEvidence } from "../../lib/pointCutEvidence";
 import { corteDetail, type CorteLot } from "../../lib/pointCutHistory";
 import { formatDate } from "../../lib/dates";
 import { formatMoneyExact } from "../../lib/money";
@@ -11,7 +12,7 @@ import type { PointSettlement } from "../../lib/pointSettlement";
 import type { PointEntry, PointOperation } from "../../types";
 
 /** Cents → pesos for the money formatters (exact cents kept). */
-const pesos = (cents: number): number => Math.round(cents) / 100;
+const pesos = (cents: number): number => cents / 100;
 const pieces = (count: number) => `${count} ${count === 1 ? "pieza" : "piezas"}`;
 
 /** «2 de la entrega del 12 nov 2026 · $300.00 por pieza» — the lot as saved. */
@@ -21,7 +22,10 @@ function lotLine(lot: CorteLot): string {
   return `${lot.quantity} ${delivery} · ${cost}`;
 }
 
-const PENDING_COST = "Costo pendiente";
+function cutAmount(cents: number | null, pending = false) {
+  if (cents === null) return pending ? "Costo pendiente" : "Importe no verificable";
+  return <Money exact amount={pesos(cents)} />;
+}
 
 /**
  * Explain a registered corte with what the trusted callable saved: each
@@ -53,18 +57,22 @@ export function PointCutDetailDialog({ corte, statusLabel, entryById, payments, 
 }) {
   const detail = corte ? corteDetail(corte, entryById, productNameOf) : null;
   const totals = corte?.totals;
+  const evidence = pointCutEvidence(totals);
+  const soldPending = totals?.soldCostCents === null;
+  const writeOffPending = totals?.writeOffCostCents === null;
 
   return (
     <Dialog
       open={corte !== null}
       title="Detalle del corte"
+      pinnedFooter
       wide
       onClose={onClose}
       footer={<Button variant="ghost" onClick={onClose}>Cerrar</Button>}
     >
       {corte && detail && (
         <div className="space-y-3">
-          <p>{formatDate(corte.effectiveDate ?? "")} · {statusLabel}</p>
+          <p tabIndex={0} data-autofocus>{formatDate(corte.effectiveDate ?? "")} · {statusLabel}</p>
           <p><span className="font-semibold">Observaciones:</span> {corte.observations?.trim() || "Sin observaciones."}</p>
           <ul className="space-y-2">
             {detail.sold.map((piece) => (
@@ -87,24 +95,24 @@ export function PointCutDetailDialog({ corte, statusLabel, entryById, payments, 
           </ul>
           {totals && (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <StatRow label="Venta bruta"><Money exact amount={pesos(totals.grossSaleCents)} /></StatRow>
+              <StatRow label="Venta bruta">{cutAmount(evidence.grossSaleCents)}</StatRow>
               <StatRow label={`Comisión${corte.commissionRate === undefined ? "" : ` (${commissionPercentText(corte.commissionRate, corte.commissionRateDecimal)}%)`}`}>
-                <Money exact amount={pesos(totals.commissionCents)} />
+                {cutAmount(evidence.commissionCents)}
               </StatRow>
-              <StatRow label={`Neto para ${storeName}`}><Money exact amount={pesos(totals.netCents)} /></StatRow>
+              <StatRow label={`Neto para ${storeName}`}>{cutAmount(evidence.netCents)}</StatRow>
               <StatRow label="Costo de mercancía vendida">
-                {totals.soldCostCents === null ? PENDING_COST : <Money exact amount={pesos(totals.soldCostCents)} />}
+                {cutAmount(evidence.soldCostCents, soldPending)}
               </StatRow>
               <StatRow label="Ganancia después de comisión">
-                {totals.soldCostCents === null ? PENDING_COST : <Money exact amount={pesos(totals.netCents - totals.soldCostCents)} />}
+                {cutAmount(evidence.profitCents, soldPending && evidence.netCents !== null)}
               </StatRow>
               {detail.bajas.length > 0 && (
                 <>
                   <StatRow label="Costo de las bajas">
-                    {totals.writeOffCostCents === null ? PENDING_COST : <Money exact amount={pesos(totals.writeOffCostCents)} />}
+                    {cutAmount(evidence.writeOffCostCents, writeOffPending)}
                   </StatRow>
                   <StatRow label="Resultado después de bajas">
-                    {totals.resultCents === null ? PENDING_COST : <Money exact amount={pesos(totals.resultCents)} />}
+                    {cutAmount(evidence.resultCents, (soldPending || writeOffPending) && evidence.netCents !== null)}
                   </StatRow>
                 </>
               )}
@@ -143,12 +151,13 @@ export function PointCutDetailDialog({ corte, statusLabel, entryById, payments, 
                   : event.kind;
               const date = event.date ?? event.effectiveDate ?? event.confirmedAt?.slice(0, 10);
               const amount = event.amountCents;
+              const net = event.kind === "corte" ? pointCutEvidence(event.totals).netCents : null;
               return (
                 <p key={event.id} className="text-sm">
                   {date ? `${formatDate(date)} · ` : ""}{label}
                   {amount === undefined ? "" : ` · ${formatMoneyExact(pesos(amount))}`}
                   {event.motive ? ` · ${event.motive}` : ""}
-                  {event.kind === "corte" && event.totals?.netCents !== undefined ? ` · Neto ${formatMoneyExact(pesos(event.totals.netCents))}` : ""}
+                  {net !== null ? ` · Neto ${formatMoneyExact(pesos(net))}` : ""}
                 </p>
               );
             })}

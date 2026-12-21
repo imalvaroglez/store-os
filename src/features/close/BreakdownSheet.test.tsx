@@ -126,3 +126,42 @@ describe("#864 QA — el pie siempre visible dentro del sheet (móviles bajos)",
     expect(screen.queryByText(/Mostrar más/)).toBeNull();
   });
 });
+
+describe("#911 — trazabilidad de cortes", () => {
+  const base = { date: "2026-11-10", pointId: "p/1 +", concept: "Costo de venta en punto · Centro", amountCents: -12001, kind: "cost" };
+  const first = { ...base, corteId: "corte_a?&", reference: "Corte · 10:15:00" };
+  const second = { ...base, corteId: "corte_b#2", reference: "Corte · 10:15:00 · 2" };
+
+  it("distingue cortes iguales, busca su referencia y abre el origen exacto sin perder el retorno", async () => {
+    history.replaceState({ month: "2026-11" }, "", "/productos/cierre");
+    render(<BreakdownSheet open onClose={() => {}} title="Detalle" concept="Costos" period="noviembre 2026"
+      rows={[first, second]} groupBy="customer" verText="Ver pedido" />);
+    const points = within(screen.getByRole("region", { name: "Puntos de venta" }));
+    expect(points.getByText(first.reference)).toBeInTheDocument();
+    expect(points.getByText(second.reference)).toBeInTheDocument();
+    expect(points.getAllByText("Ver corte")).toHaveLength(2);
+    expect(document.body.textContent).not.toMatch(/corte_a|corte_b|p\/1/);
+    fireEvent.change(screen.getByLabelText(/Buscar por folio/), { target: { value: second.reference } });
+    expect(screen.getByText("Subtotal filtrado").parentElement).toHaveTextContent("−$120.01");
+    expect(screen.getByText("Suma del detalle").parentElement).toHaveTextContent("−$240.02");
+    fireEvent.click(screen.getByRole("button", { name: /Ver corte.*10:15:00 · 2/ }));
+    expect(location.pathname + location.search).toBe("/ventas/puntos/p%2F1%20%2B?corte=corte_b%232");
+    const back = new Promise<void>(resolve => window.addEventListener("popstate", () => resolve(), { once: true }));
+    history.back();
+    await back;
+    expect(location.pathname).toBe("/productos/cierre");
+    expect(history.state).toEqual({ month: "2026-11" });
+  });
+
+  it("conserva grupos por tipo y solo enlaza gastos con ambas identidades", () => {
+    const expense = { ...first, kind: "expense", concept: "Comisión de punto · Centro", amountCents: -301 };
+    render(<BreakdownSheet open onClose={() => {}} title="Detalle" concept="Resultado" period="noviembre 2026"
+      groupBy="kind" kindFilter rows={[first, expense, { ...expense, pointId: undefined }, { ...expense, corteId: undefined },
+        { ...expense, pointId: " " }, ...expenseRows]} />);
+    const expenses = within(screen.getByRole("region", { name: "Gastos" }));
+    expect(expenses.getByText("−$1,006.37")).toBeInTheDocument();
+    fireEvent.click(expenses.getByRole("button", { name: /Ver corte/ }));
+    expect(location.search).toBe("?corte=corte_a%3F%26");
+    expect(screen.getByText("Suma del detalle").parentElement).toHaveTextContent("−$1,126.38");
+  });
+});
