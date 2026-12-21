@@ -193,11 +193,14 @@ export function collectionsSourcesFingerprint(close: MonthlyClose): string {
 /** Stable fingerprint of the close's sources — changes when the underlying
  * contributions change (same inputs, same hash). */
 export function snapshotFingerprint(close: MonthlyClose): string {
+  // pointId/corteId are display identity added by #904/#911, not financial
+  // content: a sealed month recomputed after that change must keep its hash.
+  const row = ({ pointId: _p, corteId: _c, ...rest }: Record<string, unknown>) => rest;
   const source = JSON.stringify({
-    s: close.details.sales,
-    c: close.details.costs,
-    e: close.details.expenses,
-    p: close.details.collections,
+    s: close.details.sales.map(row),
+    c: close.details.costs.map(row),
+    e: close.details.expenses.map(row),
+    p: close.details.collections.map(row),
   });
   let hash = 0;
   for (let i = 0; i < source.length; i++) {
