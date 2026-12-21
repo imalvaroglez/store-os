@@ -1,5 +1,7 @@
 # Modelo operativo Lean SDLC — Store OS
 
+**20-dic-2026 · Excepción de alcance limitado.** Para #904 el PO eligió [Astra como coordinador y Claude Code con GLM](delivery/QB.md) para análisis estático sin herramientas dentro de la suscripción existente. Esta asignación sustituye el requisito de elegir manualmente cada sesión efímera de este piloto. No presupone equivalencia entre familias, cambio de modelo del coordinador, activación de chats pausados, capacidad de pago ni permiso de Release. Las demás delegaciones conservan las restricciones vigentes.
+
 > **Vigencia 19-dic-2026.** [Entrega por resultado](delivery/README.md) sustituye la asignación por colas, los traspasos de responsabilidad y el draft obligatorio también para trabajo abierto. Los nombres de etapas que siguen describen funciones y compatibilidad técnica. Conservar controles independientes, pruebas y permisos. El contrato vigente enlazado desde la issue prevalece sobre interpretaciones del PR.
 
 La issue es el contrato de negocio. El [tablero Store OS](https://github.com/users/imalvaroglez/projects/1) registra el estado y [LOOPS.md](../LOOPS.md) define las transiciones y la evidencia del desarrollo de producto.

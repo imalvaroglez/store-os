@@ -1,5 +1,7 @@
 # Store OS — Lean SDLC
 
+**Piloto del 20-dic · #904.** Al iniciar o reanudar el trabajo, Astra aplica el [procedimiento de revisión local](docs/delivery/QB.md) desde main confiable. La autorización acotada en AGENTS.md permite dos análisis estáticos aislados por SHA mediante Claude Code y GLM. Se conservan la responsabilidad del Engineer, la reproducción de UX, los dictámenes independientes de Código e Integridad F3 y la publicación separada. La integración de gobierno no despliega producto.
+
 > **Vigencia 19-dic-2026.** [Entrega por resultado](docs/delivery/README.md) sustituye la asignación por colas, los traspasos de responsabilidad y el draft obligatorio también para trabajo abierto. Los nombres de etapas que siguen describen funciones y compatibilidad técnica. Conservar controles independientes, pruebas y permisos. El contrato vigente enlazado desde la issue prevalece sobre interpretaciones del PR.
 
 Estos procedimientos instrumentan el modelo de entrega. La issue identifica el contrato vigente y su etiqueta `status:*` es el estado operativo canónico ([modelo de estados](docs/STATUS-MODEL.md), PO 2026-12-12); el [tablero Store OS](https://github.com/users/imalvaroglez/projects/1) es una representación derivada sincronizada por el reconciliador único. Las transiciones se ejecutan por REST con `scripts/issue-status.mjs`, sin depender de GraphQL.
