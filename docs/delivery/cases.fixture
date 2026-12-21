@@ -2,6 +2,9 @@ import {writeFileSync} from 'node:fs'
 import {paper} from '../../design-system/theme/paper'
 import {luxury} from '../../design-system/theme/luxury'
 it.each(['partial','current','complete','sealed','loss','empty','error'])('matrix903 %s',async state=>{
+ mocks.activeStore.ownerUid="fixture_owner"
+ mocks.activeStore.memberUids=["fixture_operator"]
+ mocks.draftOwnerId="fixture_operator"
  const past=['complete','sealed'].includes(state)
  const period=past?previousMonthKey():currentMonthIso(10).slice(0,7)
  const day=period+'-10'

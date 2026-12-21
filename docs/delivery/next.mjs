@@ -10,7 +10,6 @@ export function route(pr, checks) {
   if (!current.some(c => c.name === 'ci-required' && c.app?.slug === 'github-actions' && c.conclusion === 'success')
       || current.some(c => !['success','skipped','neutral'].includes(c.conclusion))) return 'inspect-ci'
   if (!pr.draft && pr.mergeable_state !== 'clean') return 'inspect-protection'
-  if (pr.number === 904) return 'compare-903'
   if (pr.draft) return 'check-hold-and-readiness'
   return 'verify-independent-evidence'
 }

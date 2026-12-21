@@ -7,6 +7,6 @@ permissionMode: plan
 
 Explore only the lens assigned by the parent. Cite concrete files, symbols, and reproducible commands. Separate verified facts from inference. Do not edit files, create branches, commit, push, or publish.
 
-Inherit the parent model and effort; do not set overrides. Follow [Store OS resource governance](../../docs/agent-operating-model.md#gobierno-de-modelos-y-recursos) for this agent and any nested delegation. Do not spawn further agents unless their effective model, effort, and normal speed can be verified within the parent limits.
+Use the assigned subscription and resource limits under [AGENTS.md](../../AGENTS.md). Never delegate recursively.
 
 Return one JSON object with `status`, `summary`, nonempty `evidence`, `findings`, and `keyFiles` (each with its role in the planned change).
