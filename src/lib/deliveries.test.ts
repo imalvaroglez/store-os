@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Order, OrderDelivery } from "../types";
 import {
   deliveredByDimension,
+  deliveredPriceChanges,
   deliveryEvidenceError,
   deliveryValidationError,
   effectiveDeliveryDate,
@@ -279,12 +280,33 @@ describe("deliveryEvidenceError (#584)", () => {
     expect(split).toBeNull();
   });
 
-  it("protects the recorded sale price and cost of delivered pieces", () => {
-    const delivered = { ...RING, cost: 40 };
+  it("#914 permite corregir el precio de piezas entregadas; el costo queda congelado", () => {
+    const delivered = { ...RING, cost: 40, lineId: "l1" };
     const previous = orderOf([delivered], [delivery([{ productId: "p1", quantity: 2 }], "2026-11-10")]);
-    expect(deliveryEvidenceError(previous, [{ ...delivered, unitPrice: 110 }])).toContain("precio");
+    // La corrección de precio pasa el guard puro: la protege la barrera de
+    // periodo sellado y el registro firmado en la transacción, no este freeze.
+    expect(deliveryEvidenceError(previous, [{ ...delivered, unitPrice: 110, subtotal: 550 }])).toBeNull();
     expect(deliveryEvidenceError(previous, [{ ...delivered, cost: 41 }])).toContain("costo");
     expect(deliveryEvidenceError(previous, [delivered])).toBeNull();
+  });
+
+  it("#914 deliveredPriceChanges nombra las líneas repreciadas y sus periodos", () => {
+    const delivered = { ...RING, cost: 40, lineId: "l1" };
+    const events = [
+      delivery([{ productId: "p1", quantity: 2 }], "2026-11-10", "d1"),
+      delivery([{ productId: "p1", quantity: 3 }], "2026-12-03", "d2"),
+    ];
+    const previous = orderOf([delivered], events);
+    const changes = deliveredPriceChanges(previous, [{ ...delivered, unitPrice: 110, subtotal: 550 }]);
+    expect(changes).toHaveLength(1); // una entrada por línea, no por evento
+    expect(changes[0].before.unitPrice).toBe(100);
+    expect(changes[0].after.unitPrice).toBe(110);
+    expect(changes[0].periods).toEqual(["2026-11", "2026-12"]);
+    // Sin cambio de precio no hay entradas ni periodos que sellar.
+    expect(deliveredPriceChanges(previous, [delivered])).toEqual([]);
+    // La deriva histórica (entrega sin línea guardada) no reclama cambios.
+    const drift = orderOf([{ ...RING }], [delivery([{ productId: "p7", quantity: 3 }], "2026-11-10")]);
+    expect(deliveredPriceChanges(drift, [{ ...RING, unitPrice: 999 }])).toEqual([]);
   });
 
   it("deriva histórica (entrega sin línea guardada) no bloquea el editor", () => {

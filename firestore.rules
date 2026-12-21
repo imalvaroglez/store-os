@@ -985,12 +985,42 @@ service cloud.firestore {
           'creditAppliedCents', 'creditConsumedCents', 'creditLedger',
           'incidentRefundCommittedCents', 'incidentRefundCommitments',
           'paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision',
-          'deposit', 'depositCorrections', 'deliveries', 'cancelDeliveryConfirmations',
+          'deposit', 'depositCorrections', 'priceCorrections', 'deliveries', 'cancelDeliveryConfirmations',
           'deliveredWithBalanceCents', 'deliveredWithBalanceConfirmedAt', 'deliveredWithBalanceConfirmedBy',
           'installmentsReservedAt'
         ])
         && (!changed.hasAny(['incidents'])
           || 'incidentRefundCommittedCents' in before);
+    }
+    // #914: the price-corrections trail is append-only audit evidence of every
+    // line repriced on an order that already carries delivery or payment
+    // evidence. A write touching it must keep the previous entries VERBATIM
+    // (deep-equality) or APPEND entries only alongside a real items change on
+    // an evidenced order. Per-entry from/to derivation lives in the saving
+    // transaction (it reads the fresh doc); CEL cannot iterate a list, so the
+    // rules validate the LAST appended entry's shape and signature and the
+    // prefix by membership (hasAll) — entries before the last in a burst rely
+    // on the transaction's own construction (ponytail: same limit as the
+    // depositCorrections/commercialDate ledgers).
+    function validPriceCorrectionAppend(before, after) {
+      let prev = before.get('priceCorrections', []);
+      let next = after.get('priceCorrections', []);
+      let entry = next.size() > 0 ? next[next.size() - 1] : {};
+      return next is list && prev is list
+        && next.hasAll(prev)
+        && next.size() >= prev.size()
+        && next.size() <= prev.size() + 12
+        && ('deliveries' in before || 'paymentsReceivedCents' in before)
+        && after.get('items', []) != before.get('items', [])
+        && entry.get('reason', '') is string && !entry.get('reason', '').matches('^\\s*$')
+        && entry.get('fromUnitPrice', -1) is number && entry.get('fromUnitPrice', -1) >= 0
+        && entry.get('toUnitPrice', -1) is number && entry.get('toUnitPrice', -1) >= 0
+        && entry.get('fromUnitPrice', -1) != entry.get('toUnitPrice', -1)
+        && entry.get('deltaCents', 0) is int
+        && entry.get('quantity', 0) is int && entry.get('quantity', 0) > 0
+        && entry.get('productName', '') is string && entry.get('productName', '').size() > 0
+        && entry.get('at', '') is string && entry.get('at', '').size() > 0
+        && entry.get('by', '') == request.auth.uid;
     }
     // Keep the full client update policy in a helper so its expression count
     // stays below Firestore's per-rule evaluation limit.
@@ -1043,6 +1073,12 @@ service cloud.firestore {
             || after.get('depositCorrections', [])
                 == before.get('depositCorrections', [])
             || validDepositCorrection(before, after))
+        // #914: the price-corrections trail is append-only (verbatim carry or
+        // well-formed signed entries); ordinary edits can never rewrite it.
+        && (!('priceCorrections' in before) && !('priceCorrections' in after)
+            || after.get('priceCorrections', [])
+                == before.get('priceCorrections', [])
+            || validPriceCorrectionAppend(before, after))
         // #333: the delivery ledger is append-only (verbatim carry or one
         // signed event per write); ordinary edits can never rewrite history.
         && (!('deliveries' in before) && !('deliveries' in after)
@@ -1103,7 +1139,7 @@ service cloud.firestore {
       allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
       allow list: if canOperateStore(resource.data.storeId);
       allow create: if canOperateStore(request.resource.data.storeId)
-        && !request.resource.data.keys().hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision', 'depositCorrections', 'deliveries', 'cancelDeliveryConfirmations', 'convertedToPointId', 'incidents', 'incidentEvents', 'reservationRelease', 'installmentsReservedAt'])
+        && !request.resource.data.keys().hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision', 'depositCorrections', 'priceCorrections', 'deliveries', 'cancelDeliveryConfirmations', 'convertedToPointId', 'incidents', 'incidentEvents', 'reservationRelease', 'installmentsReservedAt'])
         // #380 (revisión r2, CRÍTICO): a fabricated create must not arrive
         // with credit either — cancellation would launder it into real,
         // spendable saldo a favor. Same deny-list discipline as money.

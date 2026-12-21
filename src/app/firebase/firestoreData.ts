@@ -75,10 +75,10 @@ import { variantEffectivePrice } from "../../lib/variantPrice";
 import { effectivePurchaseStatus, recalcPurchaseStatus, type PurchaseExpense } from "../../types";
 import { todayIso } from "../../lib/dates";
 import { uid } from "../../lib/ids";
-import { applyCommercialDateEdit, creditFieldCents, DEFAULT_ORDER_FOLIO_PREFIX, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, normalizeOrderFolioPrefix, orderItems, orderTotals, paymentStatusForOrder, validateThirdPartyCollections } from "../../lib/orders";
+import { applyCommercialDateEdit, changedPriceLines, creditFieldCents, DEFAULT_ORDER_FOLIO_PREFIX, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, normalizeOrderFolioPrefix, orderItems, orderTotals, paymentStatusForOrder, validateThirdPartyCollections } from "../../lib/orders";
 import { rulesSignature } from "../../lib/pricingRules";
 import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../features/orders/installments";
-import { DeliveryEvidenceError, deliveryEvidenceError, deliveryValidationError, orderFullyDelivered } from "../../lib/deliveries";
+import { DeliveryEvidenceError, deliveredPriceChanges, deliveryEvidenceError, deliveryValidationError, orderFullyDelivered } from "../../lib/deliveries";
 import { resolveCancelDeliveryConfirmation, type CancelDeliveryIntent } from "../../lib/cancelDeliveryConfirmation";
 import { buildManualPriceEvents, priceChangeEvent, type PriceChangeEvent, type RuleChangeEvent } from "../../lib/priceDiagnostics";
 import { buildCloseSnapshot, CloseSourcesConflict, closeDocId, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
@@ -1475,6 +1475,14 @@ export class CreditCoverageError extends Error {}
 export class CreditCustomerChangeError extends Error {}
 
 /**
+ * #914: a price correction on an order with delivery/payment evidence was
+ * attempted without its signed motive, or the delivery's month already has
+ * an authorized close (sealed period — its valuation cannot be rewritten).
+ * The editor surfaces the message verbatim; the capture stays as a draft.
+ */
+export class PriceCorrectionError extends Error {}
+
+/**
  * #563: a converted order is HISTORY — its merchandise, sale and cobro live
  * in the point of sale's cut. Every commercial/evidence transaction rejects
  * it with the same explanation (where it is administered), BEFORE writing
@@ -1542,6 +1550,10 @@ export async function saveOrderWithStockTx(
   options?: {
     confirmDeliveredWithBalance?: boolean;
     depositCorrectionNote?: string;
+    /** #914: the operator's mandatory motive when a line price changes on an
+     * order with delivery/payment evidence — lands as the signed reason of
+     * each appended priceCorrections entry. */
+    priceCorrectionNote?: string;
     /** #886: the operator's delivery confirmation at cancellation — the
      * transaction resolves it against the FRESH doc (never the session copy)
      * and appends the delta event + confirmation record atomically with the
@@ -1648,6 +1660,71 @@ export async function saveOrderWithStockTx(
         { from: rawDeposit, to: depositPinned, note, by: user.uid, at: new Date().toISOString() },
       ];
     }
+    // #914: correcting a line price on an order that already carries delivery
+    // or payment evidence is a REAL money correction. It lands only with the
+    // operator's motive and as one SIGNED `priceCorrections` entry per
+    // repriced line (the #271 depositCorrections discipline); the entries'
+    // from/to are derived from THIS fresh doc, so the trail can never
+    // disagree with the write it describes. Delivered lines are guarded by
+    // the sealed-period barrier first: the close values delivery events with
+    // the line's CURRENT price, so repricing a delivered line whose month has
+    // an authorized close would rewrite a sealed period — fail closed before
+    // any money/stock math runs. Quantities, costs, deliveries, payment
+    // records and the received-money truth stay untouched.
+    const carriedPriceCorrections = Array.isArray(docData?.priceCorrections)
+      ? (docData.priceCorrections as Order["priceCorrections"])
+      : undefined;
+    const orderHasMoneyEvidence = (previous?.deliveries?.length ?? 0) > 0
+      || typeof docData?.paymentsReceivedCents === "number"
+      || docData?.inheritedDepositMaterialized === true;
+    const repricedLines = orderHasMoneyEvidence && previous
+      ? changedPriceLines(previous, order)
+      : [];
+    const closeValuationChanges = orderHasMoneyEvidence && previous
+      ? deliveredPriceChanges(previous, orderItems(order))
+      : [];
+    let priceCorrections = carriedPriceCorrections;
+    if (repricedLines.length > 0) {
+      const note = options?.priceCorrectionNote?.trim();
+      if (!note) {
+        throw new PriceCorrectionError(
+          "Corregir el precio de un pedido entregado o con cobros requiere el motivo de la corrección: queda como registro firmado de quién, de cuánto a cuánto y por qué."
+        );
+      }
+      for (const change of closeValuationChanges) {
+        for (const period of change.periods) {
+          const [year, month] = period.split("-").map(Number);
+          const ids = Array.from({ length: 12 }, (_, i) => closeDocId(order.storeId, { year, month }, 12 - i));
+          for (const id of ids) {
+            if ((await tx.get(doc(db, "closes", id))).exists()) {
+              throw new PriceCorrectionError(
+                `«${change.before.productName}» se entregó en ${period} y ese mes ya tiene un cierre autorizado: su precio queda sellado. La corrección se registra por la vía del ajuste de cierre, no editando el pedido.`
+              );
+            }
+          }
+        }
+      }
+      const at = new Date().toISOString();
+      priceCorrections = [
+        ...(carriedPriceCorrections ?? []),
+        ...repricedLines.map(({ before, after }) => ({
+          id: uid("price-correction-"),
+          ...(after.lineId ? { lineId: after.lineId } : {}),
+          productName: before.productName,
+          ...(before.variantColor ? { variantColor: before.variantColor } : {}),
+          ...(before.variantSize ? { variantSize: before.variantSize } : {}),
+          quantity: after.quantity,
+          fromUnitPrice: before.unitPrice,
+          toUnitPrice: after.unitPrice,
+          // Pure price effect on the line's surviving quantity — a simultaneous
+          // quantity change is its own (guarded) fact, never mixed in here.
+          deltaCents: orderAmountCents(after.unitPrice, after.quantity) - orderAmountCents(before.unitPrice, after.quantity),
+          reason: note,
+          by: user.uid,
+          at,
+        })),
+      ];
+    }
     const next: Order = {
       ...order,
       deposit: depositPinned,
@@ -1702,6 +1779,10 @@ export async function saveOrderWithStockTx(
       // #271: deposit corrections are append-only signed evidence; a form
       // save carries them verbatim (plus its own entry on a justified lowering).
       ...(depositCorrections ? { depositCorrections } : {}),
+      // #914: price corrections are append-only signed evidence; a save
+      // carries them verbatim (plus its own entries on a justified repricing)
+      // and never lets a stale session copy survive the fresh doc's trail.
+      priceCorrections,
       // #184: saleExpenses (loose-expense charges and supply consumptions)
       // belong to the expense transactions — same verbatim carry (review F1).
       saleExpenses: Array.isArray(docData?.saleExpenses) ? (docData.saleExpenses as Order["saleExpenses"]) : undefined,
