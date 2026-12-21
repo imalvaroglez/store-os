@@ -4,6 +4,18 @@ import assert from "node:assert/strict";
 
 // Reuse the candidate's screen and deterministic setup. Refuse to silently
 // drop fixtures if the test module layout changes.
+// Every anchor the slices depend on, resolved once: a renamed fixture line
+// fails loudly here instead of truncating the entry silently at indexOf -1.
+export function fixtureAnchors(fixture) {
+  const at = [" const past=", " mocks.activeStore.ownerUid=", " render("]
+    .map((anchor) => {
+      const index = fixture.indexOf(anchor);
+      assert(index >= 0, anchor);
+      return index;
+    });
+  return { past: at[0], ownerUid: at[1], render: at[2] };
+}
+
 export async function preview(load, css) {
   const dir = resolve("src/features/close");
   const t = readFileSync(dir + "/MonthlyCloseScreen.test.tsx", "utf8");
@@ -18,7 +30,7 @@ export async function preview(load, css) {
     'describe("MonthlyCloseScreen',
   ])
     assert(t.includes(anchor), anchor);
-  assert(fixture.includes(" const past=") && fixture.includes(" render("));
+  const anchors = fixtureAnchors(fixture);
   const entry = `
 import {useRoute} from '../../app/router'
 import {PointsOfSaleScreen} from '../points/PointsOfSaleScreen'
@@ -37,7 +49,7 @@ const beforeEach=f=>f()
 ${t.slice(t.indexOf("const mocks ="), t.indexOf("vi.mock("))}
 window.fixture=mocks
 ${t.slice(t.indexOf("function currentMonthIso"), t.indexOf('describe("MonthlyCloseScreen'))}
-${fixture.slice(fixture.indexOf(" mocks.activeStore.ownerUid="), fixture.indexOf(" render("))}
+${fixture.slice(anchors.ownerUid, anchors.render)}
 Object.assign(mocks.state,{pointEntries:[],pointExhibitors:[],points:[{id:'point',storeId:'s1',name:'Mostrador',active:true,createdAt:date,updatedAt:date}]})
 function Journey(){
   const route=useRoute()
