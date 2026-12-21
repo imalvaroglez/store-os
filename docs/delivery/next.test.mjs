@@ -4,7 +4,7 @@ import {route, inventory} from './next.mjs'
 
 const pr={number:904,head:{sha:'a'.repeat(40)},base:{sha:'b'.repeat(40)},mergeable:true,mergeable_state:'clean',draft:false}
 const checks=[{name:'ci-required',conclusion:'success',head_sha:pr.head.sha,app:{slug:'github-actions'}}]
-test('green CI never grants acceptance',()=>assert.equal(route(pr,checks),'compare-903'))
+test('green CI never grants acceptance',()=>assert.equal(route(pr,checks),'verify-independent-evidence'))
 for(const [key,change,want] of [
   ['conflict',{mergeable:false},'resolve-conflict'],
   ['unknown',{mergeable:null},'verify-mergeability'],
@@ -17,4 +17,11 @@ for(const [key,changes] of Object.entries({old:{head_sha:'b'.repeat(40)},failed:
 test('invalid status stays visible and other work continues',()=>{
  const result=inventory([{number:1,labels:[]},{number:2,labels:[{name:'status:testing'}]}],[],{issues:{testing:[2]},openPRs:[]})
  assert.deepEqual(result.issues.map(i=>i.action),['repair-status','evaluate'])
+})
+
+test('resume procedure uses current route',async()=>{
+ const {readFileSync}=await import('node:fs')
+ const guide=readFileSync(new URL('./README.md',import.meta.url),'utf8')
+ assert.ok(guide.includes('`'+route(pr,checks)+'`'))
+ assert.ok(!guide.includes('compare-903'))
 })

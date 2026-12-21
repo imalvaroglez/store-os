@@ -85,9 +85,29 @@ test('CLI simulation: no tools, isolated secrets, two roles, no repeat',t=>{
     console.log((${reply.toString()})({sha:'${sha}'},role))
   `)
   const call=mode=>execFileSync(process.execPath,[fileURLToPath(new URL('./qb.mjs',import.meta.url)),mode],{env,encoding:'utf8'})
-  call('--plan')
+  const plan=JSON.parse(call('--plan'))
+  assert.throws(()=>call('--run'))
+  env.OLIVIA_REVIEW_PIN=plan.pin
   assert.ok(!existsSync(join(path,'calls')))
   call('--run')
   call('--run')
   assert.equal(readFileSync(join(path,'calls'),'utf8'),'code\nfinance\n')
+})
+
+test('hidden max-turns remains mandatory at invocation', async()=>{
+  const {checkCli,invoke}=await import('./qb.mjs')
+  const help='--bare --tools --strict-mcp-config --no-session-persistence --disallowedTools --output-format --model'
+  checkCli(help)
+  assert.throws(()=>checkCli(help.replace('--bare','')))
+  assert.match(String(invoke),/'--max-turns','1'/)
+})
+
+test('another PR uses its own issues and allowlist, including dependency gates',()=>{
+  const spec={pr:17,issues:[12],dependencies:[11],files:['src/other.ts']}
+  const other=p=>p==='pulls/17'?{...pr,number:17}:p==='issues/11'?{state:'closed',labels:[{name:'status:done'}]}:
+    p==='issues/12'?api()(p):p.startsWith('commits/')?api()(p):[{...row,filename:'src/other.ts'}]
+  assert.equal(snapshot(other,spec).sha,sha)
+  assert.ok(snapshot(p=>p==='issues/11'?api()(p):other(p),spec).wait)
+  assert.throws(()=>snapshot(other,{...spec,files:[]}))
+  assert.throws(()=>snapshot(other,{...spec,issues:[]}))
 })

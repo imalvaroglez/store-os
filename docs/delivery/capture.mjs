@@ -123,6 +123,14 @@ try {
           .getByText(expected[state], { exact: false })
           .first()
           .waitFor();
+        if (state !== "sealed") {
+          const columns = await page.getByText("Cobros del mes", {exact:true}).evaluate(el => {
+            const grid = el.closest(".grid");
+            return getComputedStyle(grid).gridTemplateColumns.split(" ").length;
+          });
+          assert.equal(columns, width >= 1024 ? 2 : 1, key + " consultation layout");
+          assert.equal(await page.getByRole("button", {name:"Revisar conciliación"}).count(),1,key+" membership");
+        }
         const overflow = await page.evaluate(
           () => document.documentElement.scrollWidth - innerWidth,
         );
