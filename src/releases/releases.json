@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.43.0",
+    "date": "2026.12.21",
+    "title": "Registra los empaques olvidados de un pedido entregado",
+    "notes": [
+      "En un pedido entregado ahora puedes abrir «Empaques» y registrar los materiales que faltaron al preparar; el cargo baja la ganancia del pedido y queda con su costo real.",
+      "Si el mes de la entrega ya tiene un cierre autorizado, el cargo se protege: se registra por la vía del ajuste de cierre, sin reescribir lo autorizado.",
+      "Pedidos cancelados y surtidos de punto de venta siguen en consulta."
+    ]
+  },
+  {
     "version": "1.42.0",
     "date": "2026.12.21",
     "title": "Corrige el precio de un pedido entregado o pagado",
