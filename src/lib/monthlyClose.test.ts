@@ -827,6 +827,32 @@ describe("monthlyClose + puntos de venta (#524)", () => {
     }
   });
 
+  it.each([
+    ["grossSaleCents", -50000, 0, 25000, 15000],
+    ["soldCostCents", -25000, 50000, 0, 15000],
+    ["commissionCents", -10000, 50000, 25000, 5000],
+    ["commissionCents", 50001, 50000, 25000, 5000],
+    ["writeOffCostCents", -5000, 50000, 25000, 10000],
+  ] as const)("blocks ordinary %s = %s, retaining independent amounts", (field, value, sales, costs, expenses) => {
+    const month = { year: 2026, month: 11 };
+    const close = monthlyClose(baseInputs(month, [corteOp({ totals: { ...corteOp().totals!, [field]: value } })]));
+    expect(closeStatus({ month, today: "2026-12-02", close }).canClose).toBe(false);
+    expect(close.coverage.complete).toBe(false);
+    expect(close.coverage.pointCortesWithoutCost).toMatchObject([{ field, corteId: "corte_p1" }]);
+    expect([close.salesCents, close.costCents, close.expensesCents]).toEqual([sales, costs, expenses]);
+  });
+
+  it("allows a real loss at 100% commission and preserves signed adjustments", () => {
+    const month = { year: 2026, month: 11 };
+    const loss = corteOp({ totals: { ...corteOp().totals!, commissionCents: 50000, netCents: 0, resultCents: -30000 } });
+    const adjustment = corteOp({ kind: "ajuste_financiero", id: "adjustment", date: "2026-11-22", totals: undefined,
+      delta: { complete: true, grossSaleCents: -50000, soldCostCents: -25000, commissionCents: -10000, writeOffCostCents: -5000 } });
+    const close = monthlyClose(baseInputs(month, [loss, adjustment]));
+    expect(close.operatingResultCents).toBe(-40000);
+    expect(close.details.costs.map(row => row.amountCents)).toEqual([-25000, 25000]);
+    expect(closeStatus({ month, today: "2026-12-02", close }).canClose).toBe(true);
+  });
+
   it("#904 keeps known expenses when adding a write-off exceeds safe cents", () => {
     const month = { year: 2026, month: 11 };
     const close = monthlyClose(baseInputs(month, [corteOp({ totals: {

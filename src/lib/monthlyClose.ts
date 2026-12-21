@@ -1,3 +1,4 @@
+import { pointCutEvidence } from "./pointCutEvidence";
 import type { LooseExpense, Order, OrderPayment, OrderPaymentMethod, PointOperation, PurchasePaymentMethod } from "../types";
 import { orderAmountCents } from "./orderMoney";
 import { moneyToCents } from "./money";
@@ -925,10 +926,11 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       const pointName = pointNameOf(op.pointId) ?? "punto";
       const totals = op.totals;
       const date = op.effectiveDate;
+      const evidence = pointCutEvidence(totals);
       function verified(field: CutField, subtotal: number, pendingUnits = 0): number | null {
-        const cents = totals?.[field];
-        if (typeof cents === "number" && Number.isSafeInteger(cents) && Number.isSafeInteger(subtotal + cents)
-          && pendingUnits === 0 && (field !== "grossSaleCents" || Number.isSafeInteger(pointSalesCents + cents))) {
+        const cents = evidence[field];
+        if (cents !== null && Number.isSafeInteger(subtotal + cents)
+          && (field !== "grossSaleCents" || Number.isSafeInteger(pointSalesCents + cents))) {
           return cents;
         }
         coverage.pointCortesWithoutCost.push({ corteId: op.id, pointId: op.pointId, pointName, field, pendingUnits });
