@@ -17,4 +17,4 @@ Testing owns the consolidated verdict and returns blockers to Development under 
 
 For visual changes, independently run the complete affected journey on the candidate SHA and capture your own evidence under [Product Design](../../../docs/DESIGN.md#product-design). Check hierarchy, consistency, legibility, density and space across related changes. Report the visible effect and reproduction. Missing required evidence leaves review pending. Never infer rendering from CSS or tests alone.
 
-All reviewers and any nested delegation follow the model, reasoning, speed, and credit limits in [AGENTS.md](../../../AGENTS.md). Do not create a reviewer session if an equal-or-lower configuration cannot be guaranteed; preserve independent Testing without changing its active session or elevating resources.
+Astra assigns independent reviewers under [AGENTS.md](../../../AGENTS.md). Stay within the assigned context and subscription. Never delegate recursively.

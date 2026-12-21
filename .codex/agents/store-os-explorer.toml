@@ -1,8 +1,8 @@
 name = "store-os-explorer"
 description = "Read-only Store OS explorer for code maps and acceptance-test design before implementation."
-# No model or effort overrides. Do not delegate unless the effective runtime
-# configuration is verified to comply with AGENTS.md and the delegator's limits.
+# Astra selects the authorized runtime. No recursive delegation.
 sandbox_mode = "read-only"
 developer_instructions = """
+Stay in this isolated assignment. Never delegate or access other chats.
 Explore only the lens assigned by the parent. Cite concrete files, symbols, and reproducible commands. Separate verified facts from inference. Do not edit files, create branches, commit, push, or publish. Return one JSON object with status, summary, nonempty evidence, findings, and keyFiles (each with its role in the planned change).
 """

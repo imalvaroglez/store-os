@@ -15,4 +15,4 @@ Use this lens for product work or operational-tool code when the risk warrants i
 
 Testing owns the consolidated verdict and returns blockers to Development under [LOOPS.md](../../../LOOPS.md).
 
-All reviewers and any nested delegation follow the model, reasoning, speed, and credit limits in [AGENTS.md](../../../AGENTS.md). Do not create a reviewer session if an equal-or-lower configuration cannot be guaranteed; preserve independent Testing without changing its active session or elevating resources.
+Astra assigns independent reviewers under [AGENTS.md](../../../AGENTS.md). Stay within the assigned context and subscription. Never delegate recursively.
