@@ -4,7 +4,7 @@ import { navigate } from "../../lib/router";
 import { setReturnOrigin } from "../../lib/returnOrigin";
 import { formatDate } from "../../lib/dates";
 import { formatMoneyExact } from "../../lib/money";
-import { readableReference } from "./SalesBreakdown";
+import { orderReference } from "../../lib/orders";
 
 /** #864: one traceable row of ANY figure's drilldown — the same shape the
  * close engine already produces for sales, costs, expenses and collections. */
@@ -14,6 +14,8 @@ export type BreakdownRow = {
   concept: string;
   amountCents: number;
   orderId?: string;
+  pointId?: string;
+  corteId?: string;
   customerName?: string;
   productName?: string;
   kind?: string;
@@ -39,6 +41,36 @@ function rowDate(date: string): string {
   return formatDate(date);
 }
 
+type Source = Pick<BreakdownRow, "reference" | "orderId" | "pointId" | "corteId">;
+
+export function isPointCut(row: Source): boolean {
+  return !row.orderId && (!!row.corteId?.trim() || !!row.pointId?.trim() || /^corte_/i.test(row.reference));
+}
+
+export function customerGroup(row: BreakdownRow) {
+  if (isPointCut(row)) return { key: "points", name: "Puntos de venta" };
+  const name = row.customerName || "Sin clienta";
+  return { key: `customer:${name}`, name };
+}
+
+// The live source may already carry the label from point history. Never
+// infer a confirmation time or history position from the effective date.
+function hasPointLabel(row: Source): boolean {
+  return !!row.corteId?.trim() && row.reference !== row.corteId && !!row.reference.trim() && !/^corte_/i.test(row.reference);
+}
+
+function readableReference(row: Source & { date?: string }): string {
+  if (!isPointCut(row)) return row.reference;
+  if (hasPointLabel(row)) return row.reference;
+  const label = row.date ? `Corte del ${rowDate(row.date)}` : "Corte del punto";
+  return row.corteId?.trim() ? `${label} · #${orderReference(row.corteId)}` : label;
+}
+
+function cutPath(row: BreakdownRow) {
+  if (row.orderId || !row.pointId?.trim() || !row.corteId?.trim()) return;
+  return `/ventas/puntos/${encodeURIComponent(row.pointId)}?corte=${encodeURIComponent(row.corteId)}`;
+}
+
 const money = (cents: number) => (cents < 0 ? `−${formatMoneyExact(-cents / 100)}` : formatMoneyExact(cents / 100));
 
 const KIND_LABELS: Record<string, string> = { sale: "Ventas", cost: "Costos", expense: "Gastos", collection: "Cobros" };
@@ -49,6 +81,8 @@ export type BreakdownFooterStats = {
   excluded: number;
 };
 
+type BreakdownGroup = { key: string; name: string; totalCents: number };
+
 export type BreakdownListProps = {
   partial?: boolean;
   summaryGroups?: readonly {group:string;label:string;count:number;totalCents:number}[];
@@ -58,7 +92,7 @@ export type BreakdownListProps = {
   /** #456 r2: composite sheets (ganancia/resultado) offer a kind filter. */
   kindFilter?: boolean;
   /** Money that STAYS OUT of the total, each with its explicit cause. */
-  excluded?: Array<{ reference: string; amountCents: number; cause: string }>;
+  excluded?: Array<{ reference: string; orderId?: string; amountCents: number; cause: string }>;
   rowNoun?: string;
   rowNounPlural?: string;
   /** The row action's visible text — «Ver» everywhere by default. */
@@ -67,10 +101,8 @@ export type BreakdownListProps = {
   verLabel?: (row: BreakdownRow) => string;
   /** Overrides the default navigate (p. ej. to conserve the return origin). */
   onVer?: (row: BreakdownRow) => void;
-  /** Names each group when grouping adds value (p. ej. cortes → Puntos de venta). */
-  groupName?: (row: BreakdownRow) => string;
   /** Stable, comprehensible group order (largest subtotal first by default). */
-  sortGroups?: (a: { name: string; totalCents: number }, b: { name: string; totalCents: number }) => number;
+  sortGroups?: (a: BreakdownGroup, b: BreakdownGroup) => number;
   /** Each group's count caption (p. ej. «2 pedidos»). */
   groupCount?: (rows: BreakdownRow[]) => string;
   /** The unfiltered footer summary; defaults to the shared wording. */
@@ -93,7 +125,7 @@ export type BreakdownListProps = {
 export function BreakdownList({
   summaryGroups, partial, rows, groupBy = "none", kindFilter = false,
   excluded, rowNoun = "movimiento", rowNounPlural = "movimientos",
-  verText = "Ver", verLabel, onVer, groupName, sortGroups, groupCount, footerSummary, shownWord = "mostrados", listLabel, subtitle, hideDate,
+  verText = "Ver", verLabel, onVer, sortGroups, groupCount, footerSummary, shownWord = "mostrados", listLabel, subtitle, hideDate,
 }: BreakdownListProps) {
   const [query, setQuery] = useState("");
   const [visible, setVisible] = useState(50);
@@ -103,7 +135,7 @@ export function BreakdownList({
     if (kindFilter && kind !== "todos" && row.kind !== kind) return false;
     if (!query.trim()) return true;
     const needle = query.trim().toLowerCase();
-    return `${readableReference(row.reference, row.date)} ${row.concept} ${row.customerName ?? ""} ${row.productName ?? ""} ${row.date}`.toLowerCase().includes(needle);
+    return `${readableReference(row)} ${row.concept} ${row.customerName ?? ""} ${row.productName ?? ""} ${row.date}`.toLowerCase().includes(needle);
   };
   const filtered = rows.filter(matches);
   const totalCents = rows.reduce((total, row) => total + row.amountCents, 0);
@@ -111,23 +143,31 @@ export function BreakdownList({
 
   const groups = useMemo(() => {
     if (groupBy === "none") return [{ key: "all", name: "", rows: filtered, totalCents: shownCents }];
-    const byGroup = new Map<string, BreakdownRow[]>();
+    const byGroup = new Map<string, BreakdownGroup & { rows: BreakdownRow[] }>();
     for (const row of filtered) {
-      const name = groupBy === "kind"
-        ? KIND_LABELS[row.kind ?? ""] ?? "Otros"
-        : groupName ? groupName(row) : row.customerName || "Sin clienta";
-      byGroup.set(name, [...(byGroup.get(name) ?? []), row]);
+      const kind = KIND_LABELS[row.kind ?? ""] ?? "Otros";
+      const identity = groupBy === "kind" ? { key: kind, name: kind } : customerGroup(row);
+      const group = byGroup.get(identity.key) ?? { ...identity, rows: [], totalCents: 0 };
+      group.rows.push(row);
+      group.totalCents += row.amountCents;
+      byGroup.set(identity.key, group);
     }
-    return [...byGroup]
-      .map(([name, list]) => ({
-        key: name, name, rows: list,
-        totalCents: list.reduce((total, row) => total + row.amountCents, 0),
-      }))
+    return [...byGroup.values()]
       .sort(sortGroups ?? ((a, b) => b.totalCents - a.totalCents || a.name.localeCompare(b.name)));
-  }, [filtered, groupBy, groupName, sortGroups, shownCents]);
+  }, [filtered, groupBy, sortGroups, shownCents]);
 
   const searching = !!query.trim() || (kindFilter && kind !== "todos");
   const stats: BreakdownFooterStats = { rows: rows.length, shown: filtered.length, excluded: excluded?.length ?? 0 };
+  const cutAction = (row: BreakdownRow) => {
+    const path = cutPath(row);
+    return path && (
+      <Button size="sm" variant="ghost" className="px-2! min-h-10 text-sm!"
+        aria-label={`Ver corte · ${readableReference(row)} · ${row.concept}`}
+        onClick={() => navigate(path)}>
+        Ver corte
+      </Button>
+    );
+  };
   const defaultVer = (row: BreakdownRow) => {
     setReturnOrigin(row.orderId!, "/productos/cierre");
     navigate(`/pedidos/${encodeURIComponent(row.orderId!)}/ver`);
@@ -168,19 +208,19 @@ export function BreakdownList({
               {group.rows.slice(0, groupBy === "none" ? visible : group.rows.length).map((row, index) => (
                 <div key={`${row.reference}-${row.date}-${index}`} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 min-h-10 py-1 border-b border-rule/60">
                   <div className="min-w-0">
-                    <p className="text-sm font-medium text-ink">{readableReference(row.reference, row.date)}</p>
-                    <p className="text-xs text-on-surface-soft">{hideDate?.(row) ? null : <><span className="tnum">{rowDate(row.date)}</span>{" · "}</>}{rowDetail(row)}</p>
+                    <p className="text-sm font-medium text-ink">{readableReference(row)}</p>
+                    <p className="text-xs text-on-surface-soft">{(isPointCut(row) ? !hasPointLabel(row) : hideDate?.(row)) ? null : <><span className="tnum">{rowDate(row.date)}</span>{" · "}</>}{rowDetail(row)}</p>
                   </div>
                   <div className="flex items-center gap-2 shrink-0 ml-auto">
                     {/* Signed tabular amount — a $0 row stays visible evidence. */}
                     <span className="tnum text-sm text-ink">{money(row.amountCents)}</span>
-                    {row.orderId && (
+                    {row.orderId ? (
                       <Button size="sm" variant="ghost" className="px-2! min-h-10 text-sm!"
                         aria-label={verLabel ? verLabel(row) : `Ver pedido ${row.reference}`}
                         onClick={() => (onVer ? onVer(row) : defaultVer(row))}>
                         {verText}
                       </Button>
-                    )}
+                    ) : cutAction(row)}
                   </div>
                 </div>
               ))}
@@ -223,7 +263,7 @@ export function BreakdownList({
             <p className="text-xs font-semibold text-on-surface">Fuera del total</p>
             {excluded.map((entry, index) => (
               <p key={index} className="text-xs text-on-surface-soft">
-                {readableReference(entry.reference)} · {money(entry.amountCents)} — {entry.cause}
+                {readableReference(entry)} · {money(entry.amountCents)} — {entry.cause}
               </p>
             ))}
           </div>

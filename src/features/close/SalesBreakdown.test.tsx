@@ -85,3 +85,56 @@ describe("sales breakdown", () => {
     expect(screen.getByText("Subtotal filtrado").parentElement!.textContent).toContain("$0.00");
   });
 });
+
+describe("#911 — canales del cierre vivo", () => {
+  const cut = { date: "2026-11-10", reference: "cut", corteId: "cut", pointId: "local/1", concept: "Punto · Centro", amountCents: 400000 };
+  const order = row({ reference: "#123456", customerName: undefined, amountCents: 1100000 });
+
+  it.each([true, false])("separa el corte sin prefijo y conserva los centavos (parcial=%s)", (partial) => {
+    expect(groupSales([order, cut])).toMatchObject([
+      { name: "Sin clienta", count: "1 pedido", totalCents: 1100000 },
+      { name: "Puntos de venta", count: "1 corte", totalCents: 400000 },
+    ]);
+    render(<SalesBreakdown rows={[order, cut]} subtitle="Ventas" partial={partial} />);
+    expect(within(region("Sin clienta")).getByText("#123456")).toBeInTheDocument();
+    const points = within(region("Puntos de venta"));
+    expect(points.queryByText("cut")).toBeNull();
+    expect(points.getAllByText("$4,000.00")).toHaveLength(2);
+    expect(screen.getByText(partial ? "Suma parcial" : "Suma del detalle").parentElement).toHaveTextContent("$15,000.00");
+    fireEvent.click(points.getByRole("button", { name: /Ver corte/ }));
+    expect(location.pathname + location.search).toBe("/ventas/puntos/local%2F1?corte=cut");
+  });
+
+  it("separa a la clienta homónima y respeta orderId aunque el folio parezca un corte", () => {
+    const client = { ...order, reference: "corte_123", customerName: "Puntos de venta" };
+    const groups = groupSales([client, cut]);
+    expect(groups.map(group => group.count)).toEqual(["1 pedido", "1 corte"]);
+    expect(new Set(groups.map(group => group.key)).size).toBe(2);
+    render(<SalesBreakdown rows={[client, cut]} subtitle="Ventas" />);
+    expect(screen.getByRole("heading", { name: /Puntos de venta · 1 pedido/ })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /Puntos de venta · 1 corte/ })).toBeInTheDocument();
+    expect(screen.getByText("corte_123")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Ver pedido corte_123 de Puntos de venta" }));
+    expect(location.pathname).toBe("/pedidos/order_123456/ver");
+  });
+});
+
+it("distingue dos cortes vivos de igual fecha e importe y mantiene la fecha con una referencia de Puntos", () => {
+  const cuts = ["corte_a", "corte_b"].map(corteId => ({
+    pointId: "local", corteId, reference: corteId, date: "2026-11-10", concept: "Punto · Centro", amountCents: 200000,
+  }));
+  const { rerender } = render(<SalesBreakdown rows={cuts} subtitle="Ventas" />);
+  expect(screen.getByText(/2 cortes$/)).toBeInTheDocument();
+  expect(screen.getByText("Suma del detalle").parentElement).toHaveTextContent("$4,000.00");
+  expect(document.body.textContent).not.toMatch(/corte_a|corte_b/);
+  const buttons = screen.getAllByRole("button", { name: /Ver corte/ });
+  expect(buttons).toHaveLength(2);
+  expect(buttons[0].getAttribute("aria-label")).not.toEqual(buttons[1].getAttribute("aria-label"));
+  fireEvent.click(buttons[0]);
+  expect(location.search).toBe("?corte=corte_a");
+  fireEvent.click(buttons[1]);
+  expect(location.search).toBe("?corte=corte_b");
+  rerender(<SalesBreakdown rows={[{ ...cuts[0], reference: "Corte · 10:15:00" }]} subtitle="Ventas" />);
+  expect(screen.getByText("Corte · 10:15:00")).toBeInTheDocument();
+  expect(screen.getByText("10 nov 2026")).toBeInTheDocument();
+});
