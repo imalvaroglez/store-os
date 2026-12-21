@@ -1,3 +1,4 @@
+import { agreedCommissionCents } from "../../functions/src/creditMath.mjs";
 import type { Order, OrderIncident, OrderPayment } from "../types";
 import { incidentSaleAdjustmentCents, orderAmountCents } from "./orderMoney";
 import { moneyToCents } from "./money";
@@ -24,6 +25,7 @@ export type SettlementResult = {
   receivableCents: number;
   refundExposureCents: number;
   unverified: boolean;
+  verificationReason?: string;
   postSettlementIncidents: OrderIncident[];
   legacyReceipt?: Extract<SettlementProof, { kind: "legacy_receipt" }>;
   unresolvedLegacyCents: number;
@@ -57,7 +59,14 @@ export function orderSettlement(order: Order, payments: OrderPayment[], period: 
   };
   if (order.convertedToPointId) return result;
   const items = orderItems(order);
-  const value = items.reduce((sum, item) => sum + orderAmountCents(item.unitPrice, item.quantity), 0);
+  let value: number;
+  let commission: number;
+  try {
+    commission = agreedCommissionCents(order);
+    value = items.reduce((sum, item) => sum + orderAmountCents(item.unitPrice, item.quantity), 0);
+  } catch {
+    return { ...result, unverified: true, verificationReason: "Revisa los importes y la comisión del pedido." };
+  }
   const status = effectiveOrderStatus(order);
   const legacy = !order.inheritedDepositMaterialized && !payments.some((row) => row.id === "inherited_deposit")
     ? orderAmountCents(order.deposit) : 0;
@@ -67,7 +76,16 @@ export function orderSettlement(order: Order, payments: OrderPayment[], period: 
     row[field] += cents;
     changes.set(date, row);
   };
+  // Zero net has no dated payment crossing. Never invent a recognition date.
   let unverified = false;
+  let receiptSum = 0;
+  if (order.partner && value > 0 && value === commission && status === "delivered") {
+    const dates = (order.deliveries ?? []).map(d => dayOf(d.deliveredAt));
+    if (!dates.length || dates.includes(undefined) || dates.sort().pop()?.slice(0, 7) === period) {
+      unverified = true;
+      result.verificationReason = "Partner sin neto por cobrar. Falta definir la evidencia de liquidación.";
+    }
+  }
   const paymentIds = new Set<string>();
   for (const row of payments) {
     if (row.orderId !== order.id || row.storeId !== order.storeId || paymentIds.has(row.id)) {
@@ -81,8 +99,13 @@ export function orderSettlement(order: Order, payments: OrderPayment[], period: 
       unverified = true;
       continue;
     }
+    receiptSum += cents;
     if (row.date && validDay(row.date)) update(row.date, "cash", cents);
     else unverified = true;
+  }
+  if (order.partner && (receiptSum !== (order.paymentsReceivedCents ?? 0) || !Number.isSafeInteger(receiptSum))) {
+    unverified = true;
+    result.verificationReason = "Los recibos del partner no coinciden con el total de cobros. Revisa los movimientos.";
   }
   let credit = 0;
   const creditIds = new Set<string>();
@@ -109,7 +132,7 @@ export function orderSettlement(order: Order, payments: OrderPayment[], period: 
     return [{ incident, at }];
   });
 
-  const validProof = proof && proof.orderCents === value &&
+  const validProof = !order.partner && proof && proof.orderCents === value &&
     (proof.kind === "consignment" || proof.legacyCents === legacy);
   if (proof && !validProof) unverified = true;
   if (validProof && proof.kind === "consignment") {
@@ -147,7 +170,7 @@ export function orderSettlement(order: Order, payments: OrderPayment[], period: 
 
   let netCash = 0;
   let appliedCredit = 0;
-  let effective = value;
+  let effective = value - commission;
   let saleValue = settlement ? value : 0;
   let crossing: string | undefined;
   const timeline = [...changes.entries()].filter(([date]) => date.slice(0, 7) <= period).sort(([a], [b]) => a.localeCompare(b));
@@ -160,7 +183,7 @@ export function orderSettlement(order: Order, payments: OrderPayment[], period: 
     if (!settlement && !fullyPaid) crossing = undefined;
     if (!settlement && crossing && timeline[index + 1]?.[0].slice(0, 7) !== date.slice(0, 7)) {
       settlement = crossing;
-      saleValue = effective;
+      saleValue = effective + commission;
     }
   }
 

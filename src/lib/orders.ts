@@ -1,3 +1,4 @@
+import { agreedCommissionCents, orderTotalCents } from "../../functions/src/creditMath.mjs";
 import type { CancelDeliveryConfirmation, CancelDeliveryConfirmationLine, InstallmentFrequency, Order, OrderCommercialDateEdit, OrderCreditLedgerEntry, OrderDelivery, OrderDeliveryLine, OrderIncident, OrderIncidentEvent, OrderItem, OrderSaleExpense, OrderStatus, PaymentStatus, PriceTierDef } from "../types";
 import { CURRENT_ORDER_SCHEMA_VERSION } from "../types";
 import { incidentsRefundCommittedCents, incidentsSaleAdjustmentCents } from "./orderMoney";
@@ -153,6 +154,10 @@ export function creditFieldCents(order: Partial<Order> & Record<string, unknown>
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : 0;
 }
 
+export function orderDebtCents(order: Partial<Order> & Record<string, unknown>): number {
+  return orderTotalCents(order);
+}
+
 /** Totals always use the frozen line snapshots, never the current catalog. */
 export function orderTotals(order: Partial<Order> & Record<string, unknown>): OrderTotals {
   const items = orderItems(order);
@@ -170,7 +175,7 @@ export function orderTotals(order: Partial<Order> & Record<string, unknown>): Or
   // taken out at historical price) and pending refunds block credit.
   const appliedCents = creditFieldCents(order, "creditAppliedCents");
   const adjustmentCents = incidentsSaleAdjustmentCents(order.incidents);
-  const effectiveCents = Math.max(0, totalCents + adjustmentCents);
+  const effectiveCents = Math.max(0, (order.partner === undefined ? totalCents : orderDebtCents(order)) + adjustmentCents);
   const surplusCents = Math.max(0, paidCents - effectiveCents);
   const availableCents = Math.max(0, surplusCents - creditFieldCents(order, "creditConsumedCents") - incidentsRefundCommittedCents(order.incidents));
   return {
@@ -273,7 +278,7 @@ export function orderBucket(order: Partial<Order> & Record<string, unknown>): Or
 export function orderCountsTowardToPay(order: Partial<Order> & Record<string, unknown>): boolean {
   if (order.convertedToPointId) return false;
   const bucket = orderBucket(order);
-  return bucket === "pending" || bucket === "active";
+  return (bucket === "pending" && !order.partner) || bucket === "active";
 }
 
 function migratedStatus(raw: unknown): OrderStatus {
@@ -477,8 +482,10 @@ export function migrateOrder(rawOrder: unknown, now = new Date().toISOString()):
   }));
   const orderStatus = migratedStatus(raw.orderStatus ?? raw.status);
   const itemsTotal = items.reduce((sum, item) => sum + orderAmountCents(item.unitPrice, item.quantity), 0) / 100;
+  if (raw.partner !== undefined) agreedCommissionCents(raw);
   const base = {
     id,
+    ...(raw.partner !== undefined ? { partner: raw.partner as Order["partner"] } : {}),
     ...(typeof raw.revision === "number" ? { revision: raw.revision } : {}),
     ...(typeof raw.lastMutationId === "string" ? { lastMutationId: raw.lastMutationId } : {}),
     storeId: String(raw.storeId ?? ""),
@@ -494,7 +501,7 @@ export function migrateOrder(rawOrder: unknown, now = new Date().toISOString()):
     items,
     // v1 advanced to status='paid' without ever raising deposit; a migrated
     // collected sale must not show a phantom balance ("Falta cobrar").
-    deposit: (raw.orderStatus ?? raw.status) === "paid"
+    deposit: raw.partner === undefined && (raw.orderStatus ?? raw.status) === "paid"
       ? Math.max(0, finite(raw.deposit), itemsTotal)
       : Math.max(0, finite(raw.deposit)),
     orderStatus,

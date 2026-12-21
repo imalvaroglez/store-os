@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
-import { collection, doc, getDoc, getDocs, setDoc } from "firebase/firestore";
+import { orderTotals } from "../../lib/orders";
+import { updateDoc, deleteField, collection, doc, getDoc, getDocs, setDoc } from "firebase/firestore";
 import { readFileSync } from "node:fs";
 import type { LooseExpense, Order, OrderPayment, OrderDelivery } from "../../types";
 import { monthlyClose } from "../../lib/monthlyClose";
@@ -49,6 +50,114 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("synthetic financial lifec
     holder.db = env.authenticatedContext("life-owner").firestore();
   });
   afterAll(async () => { await env?.cleanup(); });
+
+  it("#923 reserves once, preserves the agreement, delivers and settles on real receipts", async () => {
+    const productId = "life-partner-product";
+    const orderId = "life-partner-order";
+    const customerId = "life-partner";
+    const db = holder.db;
+    const product = doc(db, "products", productId);
+    const customer = doc(db, "customers", customerId);
+    const ref = doc(db, "orders", orderId);
+    const user = { uid: "life-owner" } as never;
+    await env.withSecurityRulesDisabled(async ctx => {
+      await setDoc(doc(ctx.firestore(), "products", productId), { storeId: STORE, quantityOnHand: 3, cost: 50 });
+    });
+    await setDoc(customer, { storeId: STORE, segment: "partner", partnerPercentMicros: 20000000 });
+    const sale: Order = { id: orderId, storeId: STORE, customerId, orderStatus: "confirmed",
+      paymentStatus: "unpaid", deposit: 0, createdAt: "2026-11-02", updatedAt: "2026-11-02",
+      items: [{ lineId: "line", productId, productName: "Pieza", quantity: 1, cost: 50, unitPrice: 100, subtotal: 100 }],
+      partner: { grossCents: 10000, percentMicros: 20000000, commissionCents: 2000 } };
+    await Promise.all([1, 2].map(() => saveOrderWithStockTx(user, sale, null, "partner-create")));
+    expect((await getDoc(product)).get("quantityOnHand")).toBe(2);
+    await updateDoc(customer, { partnerPercentMicros: 25000000 });
+    await updateDoc(customer, { segment: "regular", partnerPercentMicros: deleteField() });
+    const first = { ...payment("partner-first", 30, "2026-11-02", "cash"), orderId };
+    await Promise.all([registerOrderPaymentTx(first), registerOrderPaymentTx(first)]);
+    const delivery = { id: "partner-delivery", orderId, storeId: STORE, by: "life-owner",
+      deliveredAt: "2026-11-03", recordedAt: "2026-11-03T14:00:00.000Z", lines: [{ productId, quantity: 1 }] };
+    const delivered = await registerDeliveryTx({ storeId: STORE, orderId, delivery, confirmDeliveredWithBalance: true });
+    expect(delivered.deliveredWithBalanceCents).toBe(5000);
+    expect(orderTotals(delivered)).toMatchObject({ paid: 30, balance: 50 });
+    const final = { ...payment("partner-last", 50, "2026-12-02", "transfer"), orderId };
+    await Promise.all([registerOrderPaymentTx(final), registerOrderPaymentTx(final)]);
+    const { order, payments } = await fetchOrderPayments(orderId);
+    expect(payments).toHaveLength(2);
+    expect(order.partner).toEqual(sale.partner);
+    expect(orderTotals(order)).toMatchObject({ paid: 80, balance: 0, availableCredit: 0 });
+    expect(order.paymentStatus).toBe("paid");
+    expect(closeFor(order, payments, 11)).toMatchObject({ salesCents: 0, expensesCents: 0, collectionsCents: 3000 });
+    expect(closeFor(order, payments, 12)).toMatchObject({ salesCents: 10000, expensesCents: 2000, costCents: 5000,
+      collectionsCents: 5000, operatingResultCents: 3000, coverage: { complete: true } });
+    expect((await getDoc(product)).get("quantityOnHand")).toBe(2);
+    await expect(updateDoc(ref, { partner: deleteField() })).rejects.toThrow();
+    await expect(updateDoc(ref, { customerId: "someone" })).rejects.toThrow();
+    await expect(updateDoc(ref, { orderStatus: "quoted" })).rejects.toThrow();
+    await expect(updateDoc(ref, { items: [] })).rejects.toThrow();
+    await expect(saveOrderWithStockTx(user, { ...order, partner: { ...sale.partner!, percentMicros: 25000000, commissionCents: 2500 } },
+      order.revision!, "repriced")).rejects.toThrow(/partner/i);
+    expect((await getDoc(ref)).get("partner")).toEqual(sale.partner);
+  });
+
+  it("#923 rejects damaged evidence, missing agreements, unauthorized rates and cross-store writes", async () => {
+    const db = holder.db;
+    const customerId = "life-partner-rules";
+    const customer = doc(db, "customers", customerId);
+    const profile = { storeId: STORE, segment: "partner", partnerPercentMicros: 0 };
+    await setDoc(customer, profile);
+    await expect(updateDoc(customer, { partnerPercentMicros: 100000001 })).rejects.toThrow();
+    await expect(updateDoc(customer, { partnerPercentMicros: deleteField() })).rejects.toThrow();
+    await expect(setDoc(doc(env.authenticatedContext("outsider").firestore(), "customers", customerId), profile)).rejects.toThrow();
+    const quote = { storeId: STORE, customerId, orderStatus: "quoted", deposit: 0, items: [{ quantity: 1, unitPrice: 0.25 }] };
+    const ref = doc(db, "orders", "partner-rules");
+    const partner = { grossCents: 25, percentMicros: 58000000, commissionCents: 15 };
+    await expect(setDoc(ref, quote)).rejects.toThrow();
+    await expect(setDoc(ref, { ...quote, partner: { ...partner, commissionCents: 14 } })).rejects.toThrow();
+    await expect(setDoc(ref, { ...quote, partner, deposit: 1 })).rejects.toThrow();
+    await expect(setDoc(ref, { ...quote, partner, storeId: "another" })).rejects.toThrow();
+    await expect(setDoc(ref, { ...quote, partner, customerId: "absent" })).rejects.toThrow();
+    await expect(setDoc(ref, { ...quote, partner, items: [] })).rejects.toThrow();
+    await setDoc(ref, { ...quote, partner });
+    await expect(updateDoc(ref, { orderStatus: "paid" })).rejects.toThrow();
+    await expect(updateDoc(ref, { customerId: "regular", partner: deleteField(), deposit: 5 })).rejects.toThrow();
+    await updateDoc(ref, { partner: { ...partner, percentMicros: 0, commissionCents: 0 } });
+    await updateDoc(ref, { orderStatus: "confirmed" });
+    await expect(updateDoc(ref, { partner })).rejects.toThrow();
+    await expect(updateDoc(ref, { incidents: [{ resolution: { kind: "refund" } }] })).rejects.toThrow();
+  });
+
+  it.each([false, true])("#923 cancels with delivered=%s and only restores undelivered stock", async delivered => {
+    const user = { uid: "life-owner" } as never;
+    const id = "partner-cancel-" + delivered;
+    const db = holder.db;
+    const ref = doc(db, "products", id);
+    await env.withSecurityRulesDisabled(async ctx => {
+      await setDoc(doc(ctx.firestore(), "products", id), { storeId: STORE, quantityOnHand: 2 });
+    });
+    await setDoc(doc(db, "customers", id), { storeId: STORE, segment: "partner", partnerPercentMicros: 20000000 });
+    const saved = await saveOrderWithStockTx(user, {
+      id, customerId: id, storeId: STORE, createdAt: "2026-12-01", updatedAt: "2026-12-01", orderStatus: "confirmed",
+      paymentStatus: "unpaid", deposit: 0,
+      items: [{ lineId: "piece", productId: id, productName: "Pieza", unitPrice: 100, cost: 50, quantity: 1, subtotal: 100 }],
+      partner: { percentMicros: 20000000, grossCents: 10000, commissionCents: 2000 },
+    }, null, "reserve-" + id);
+    expect((await getDoc(ref)).get("quantityOnHand")).toBe(1);
+    await registerOrderPaymentTx({ ...payment(id, 30, "2026-12-02", "cash"), orderId: id });
+    const lines = [{ productId: id, quantity: 1 }];
+    if (delivered) await registerDeliveryTx({ orderId: id, storeId: STORE, confirmDeliveredWithBalance: true,
+      delivery: { id: "delivery-" + id, orderId: id, storeId: STORE, lines, deliveredAt: "2026-12-02",
+        by: "life-owner", recordedAt: "2026-12-02T19:00:00Z" } });
+    const { order } = await fetchOrderPayments(id);
+    const cancel = () => saveOrderWithStockTx(user, { ...order, orderStatus: "cancelled" }, order.revision!, "cancel-" + id,
+      { cancelDeliveryConfirmation: { lines: delivered ? lines : [], discrepancyAcknowledged: false } });
+    await Promise.all([cancel(), cancel()]);
+    expect((await getDoc(ref)).get("quantityOnHand")).toBe(delivered ? 1 : 2);
+    const persisted = await fetchOrderPayments(id);
+    expect(persisted.order.partner).toEqual(saved.order.partner);
+    expect(closeFor(persisted.order, persisted.payments, 12)).toMatchObject({ salesCents: 0, expensesCents: 0,
+      collectionsCents: 3000, settlement: { refundExposureCents: 3000 } });
+    await expect(registerOrderPaymentTx({ ...payment("new-" + id, 1, "2026-12-03", "cash"), orderId: id })).rejects.toThrow();
+  });
 
   it("recognizes one sale only in the month of full settlement, independent of delivery month", async () => {
     const inheritedAndAdvance = payment("life-advance", 100, "2026-11-06", "cash");

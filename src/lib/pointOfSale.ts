@@ -76,6 +76,7 @@ export function orderConversionImpediments(
     );
   }
 
+  if (order.partner) reasons.push("Los pedidos de partner no se convierten en surtidos.");
   if (order.convertedToPointId) {
     reasons.push("El pedido ya fue convertido a un punto de venta; solo puede convertirse una vez.");
   }

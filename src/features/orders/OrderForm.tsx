@@ -1,3 +1,5 @@
+import { partnerAgreement } from "../../../functions/src/creditMath.mjs";
+import { editableQuote, parsePartnerPercent, partnerPercentText, rateError } from "../../lib/partner";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore, newCustomer } from "../../app/StoreProvider";
 import { DevelopmentDiagnosticsNotice } from "../../app/DevelopmentDiagnosticsNotice";
@@ -23,7 +25,7 @@ import { combinationSku, isVariantProduct, variantHasSizes, variantStock } from 
 import { lineNeedsSize, lineSoldWithoutSize } from "../../lib/inventory";
 import { variantEffectivePrice } from "../../lib/variantPrice";
 import { formatMoney, moneyToCents, parseAmount, sanitizeDecimalInput, sanitizeIntegerInput } from "../../lib/money";
-import { changedPriceLines, effectiveOrderStatus, orderFolioLabel, orderItems, orderTotals, paymentStatusForOrder, tierWarning } from "../../lib/orders";
+import { changedPriceLines, effectiveOrderStatus, orderFolioLabel, orderDebtCents, orderItems, orderTotals, paymentStatusForOrder, tierWarning } from "../../lib/orders";
 import { attributeProjectedShortageToLines, orderWillHoldPieces, stockDimensionKey } from "../../lib/inventory";
 import {
   cancelDeliveryConfirmationRequired,
@@ -235,6 +237,11 @@ export function OrderForm({
     return () => observer.disconnect();
   }, []);
   const [customerId, setCustomerId] = useState(restoredDraft?.customerId ?? order.customerId);
+  const partnerLocked = !!order.partner && !isNew && !editableQuote(order);
+  const [partnerPercent, setPartnerPercent] = useState(() =>
+    partnerLocked ? partnerPercentText(order.partner?.percentMicros)
+      : restoredDraft?.partnerPercent ?? partnerPercentText(!isNew && customerId === order.customerId
+        ? order.partner?.percentMicros : customers.find(c => c.id === customerId)?.partnerPercentMicros));
   const [customerQuery, setCustomerQuery] = useState(
     () => restoredDraft?.customerQuery ?? customers.find((c) => c.id === order.customerId)?.name ?? ""
   );
@@ -316,7 +323,7 @@ export function OrderForm({
   // as the baseline: an untouched editor never (re)writes a draft, so simply
   // opening an order never raises the "recovered draft" banner next time.
   const snapshotDraft = () =>
-    JSON.stringify({ orderUpdatedAt: loadedUpdatedAt.current, orderId: restoredDraft?.orderId ?? order.id, orderCreatedAt: restoredDraft?.orderCreatedAt ?? order.createdAt, expectedRevision: expectedRevision.current, mutationId: mutationId.current, mutationPayload: mutationPayload.current, customerId, customerQuery, lines, deposit, promisedDate, commercialDate, orderStatus, notes, installmentsOn, cuotasText, frequency, firstDueDate });
+    JSON.stringify({ orderUpdatedAt: loadedUpdatedAt.current, orderId: restoredDraft?.orderId ?? order.id, orderCreatedAt: restoredDraft?.orderCreatedAt ?? order.createdAt, expectedRevision: expectedRevision.current, mutationId: mutationId.current, mutationPayload: mutationPayload.current, customerId, customerQuery, partnerPercent, lines, deposit, promisedDate, commercialDate, orderStatus, notes, installmentsOn, cuotasText, frequency, firstDueDate });
   const baselineSnapshot = useRef(snapshotDraft());
   const discardedDraft = useRef(false);
   useEffect(() => {
@@ -340,7 +347,7 @@ export function OrderForm({
       recordOperational({ type: "order_draft_save_failed", reason: "draft_storage_unavailable" });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draftKey, customerId, customerQuery, lines, deposit, promisedDate, commercialDate, orderStatus, notes, installmentsOn, cuotasText, frequency, firstDueDate, conflictingDraft]);
+  }, [draftKey, customerId, customerQuery, partnerPercent, lines, deposit, promisedDate, commercialDate, orderStatus, notes, installmentsOn, cuotasText, frequency, firstDueDate, conflictingDraft]);
 
   function discardDraft() {
     if (!clearOrderDraft(draftKey)) {
@@ -351,6 +358,7 @@ export function OrderForm({
     setDraftRestored(false);
     setLines(initialItems.length ? initialItems.map(lineFromItem) : [lineFromItem()]);
     setCustomerId(order.customerId);
+    setPartnerPercent(partnerPercentText(order.partner?.percentMicros));
     setCustomerQuery(customers.find((c) => c.id === order.customerId)?.name ?? "");
     setDeposit(String(order.deposit ?? 0));
     setInstallmentsOn(!!order.installments);
@@ -393,8 +401,11 @@ export function OrderForm({
   // condition holds; it returns when the condition is lost and regained.
   const [dismissedTierRec, setDismissedTierRec] = useState<string | null>(null);
   const selectedCustomer = customers.find((customer) => customer.id === customerId);
+  const isPartner = !isNew && customerId === order.customerId ? !!order.partner : selectedCustomer?.segment === "partner";
+  const percentMicros = isPartner ? parsePartnerPercent(partnerPercent) : undefined;
+  const rateInvalid = isPartner && percentMicros === undefined;
   const assignedTier = selectedCustomer?.assignedPriceTierId;
-  const missingTier = isTiered && !!assignedTier && !tiers.some((tier) => tier.id === assignedTier) && !orderTierOverride;
+  const missingTier = !partnerLocked && isTiered && !!assignedTier && !tiers.some((tier) => tier.id === assignedTier) && !orderTierOverride;
   const currentTier = orderTierOverride || assignedTier || defaultPriceTier;
 
   /** #467: the effective price for a line's tier — the VARIANT's own map when
@@ -424,12 +435,19 @@ export function OrderForm({
     }));
     setOrderTierOverride("");
     setDismissedTierRec(null); // #701: a new customer reevaluates the recommendation.
+    setPartnerPercent(partnerPercentText(!isNew && customer.id === order.customerId
+      ? order.partner?.percentMicros : customer.partnerPercentMicros));
     setCustomerId(customer.id);
     setCustomerQuery(customer.name);
     setPendingCustomer(null);
   }
 
   function chooseCustomer(customer: Customer) {
+    if (customer.id !== order.customerId && !isNew && !editableQuote(order) && (order.partner || customer.segment === "partner")) {
+      toast.error("El pedido confirmado conserva el acuerdo y el cliente originales.");
+      setCustomerQuery(selectedCustomer?.name ?? "");
+      return;
+    }
     if (customer.id === customerId) { setCustomerQuery(customer.name); return; }
     if (customerId && lines.some((line) => line.productName.trim())) setPendingCustomer(customer);
     else applyCustomer(customer, true);
@@ -497,7 +515,8 @@ export function OrderForm({
   });
   const totals = useMemo(() => {
     try {
-      return orderTotals({
+      if (rateInvalid) return null;
+      const draft = {
         ...order,
         // Invalid draft quantities contribute nothing to the estimate, while
         // valid lines preserve the exact variant dimensions selected by #461.
@@ -506,6 +525,7 @@ export function OrderForm({
           if (quantity == null) return [];
           return [{
             productId: line.productId,
+            ...(line.thirdPartyCollection ? { thirdPartyCollection: true as const } : {}),
             ...lineDimensionFields(line),
             productName: line.productName,
             quantity,
@@ -516,12 +536,16 @@ export function OrderForm({
           }];
         }),
         deposit: numberFromText(deposit),
-      });
+      };
+      const partner = percentMicros === undefined ? undefined : partnerAgreement(draft.items, percentMicros);
+      const summary = orderTotals({ ...draft, partner });
+      const netCents = orderDebtCents({ ...draft, partner });
+      return { ...summary, partner, netCents };
     } catch (error) {
       if (error instanceof RangeError) return null;
       throw error;
     }
-  }, [deposit, lines, order]);
+  }, [deposit, lines, order, percentMicros, rateInvalid]);
   const draftPieces = useMemo(() => {
     let pieces = 0;
     for (const line of lines) {
@@ -558,7 +582,7 @@ export function OrderForm({
   useEffect(() => {
     if (!recommendationKey) setDismissedTierRec(null);
   }, [recommendationKey]);
-  const showTierRecommendation = !!(tierRecommendation && recommendedTier && dismissedTierRec !== recommendationKey);
+  const showTierRecommendation = !partnerLocked && !!(tierRecommendation && recommendedTier && dismissedTierRec !== recommendationKey);
   // Lines that would stay «Por confirmar» after applying: the banner must say
   // so BEFORE the operator confirms (never a silent partial mass application).
   const recommendationMissingPrices = useMemo(() => {
@@ -650,7 +674,7 @@ export function OrderForm({
   // existing warning (plus the disabled Guardar) covers the operator.
   const profitView = useMemo(() => {
     try {
-      return itemsProfitBreakdown(
+      const breakdown = itemsProfitBreakdown(
         lines
           .filter((line) => (line.productId || line.productName.trim()) && quantityFromText(line.quantityText) != null)
           .map((line) => ({
@@ -666,11 +690,15 @@ export function OrderForm({
         order.storeId,
         state.purchases,
       );
+      if (!isPartner) return breakdown;
+      const profitCents = breakdown.profitCents === null || breakdown.linesWithoutCost || !totals?.partner
+        ? null : breakdown.profitCents - totals.partner.commissionCents;
+      return { ...breakdown, profitCents };
     } catch (error) {
       if (error instanceof RangeError) return null;
       throw error;
     }
-  }, [lines, order.storeId, state.purchases]);
+  }, [lines, order.storeId, state.purchases, totals, isPartner]);
 
   // #165: the agreement preview — derived live from the order total ÷ cuotas
   // with exact cents, dates derived from the first due date + frequency. Shown
@@ -682,9 +710,9 @@ export function OrderForm({
         countText: cuotasText,
         frequency,
         firstDueDate,
-        totalCents: orderAmountCents(totals.estimatedTotal),
+        totalCents: totals.netCents,
       });
-      const amounts = splitInstallmentCents(orderAmountCents(totals.estimatedTotal), input.count);
+      const amounts = splitInstallmentCents(totals.netCents, input.count);
       return {
         ...input,
         amounts,
@@ -694,7 +722,7 @@ export function OrderForm({
       return null; // incomplete capture: no preview, no invented agreement
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [installmentsOn, cuotasText, frequency, firstDueDate, totals?.estimatedTotal]);
+  }, [installmentsOn, cuotasText, frequency, firstDueDate, totals?.netCents]);
 
   function updateLine(key: string, patch: Partial<DraftLine>) {
     setLines((current) => current.map((line) => (line.key === key ? { ...line, ...patch } : line)));
@@ -915,8 +943,8 @@ export function OrderForm({
         return;
       }
     }
-    const normalizedItems: OrderItem[] = [];
-    for (const line of lines) {
+    const normalizedItems: OrderItem[] = partnerLocked ? orderItems(order) : [];
+    for (const line of partnerLocked ? [] : lines) {
       const productName = line.productName.trim();
       const quantity = parseAmount(line.quantityText);
       const unitPrice = parseAmount(line.unitPriceText);
@@ -1014,7 +1042,7 @@ export function OrderForm({
           countText: cuotasText,
           frequency,
           firstDueDate,
-          totalCents: orderAmountCents(totals.estimatedTotal),
+          totalCents: totals.netCents,
         });
         installments = {
           ...input,
@@ -1035,15 +1063,21 @@ export function OrderForm({
     const customerName = customerId === order.customerId && order.customerName
       ? order.customerName
       : customers.find((customer) => customer.id === customerId)?.name;
+    if (isPartner && paid) {
+      toast.error("Registra el anticipo del partner en Cobros después de confirmar el pedido.");
+      return;
+    }
+    const partner = percentMicros === undefined ? undefined : partnerAgreement(normalizedItems, percentMicros);
     const next: Order = {
       id: restoredDraft?.orderId ?? order.id,
       storeId: order.storeId,
       customerId,
       ...(customerName ? { customerName } : {}),
       items: normalizedItems,
+      ...(partner ? { partner } : {}),
       deposit: paid,
       orderStatus,
-      paymentStatus: paymentStatusForOrder({ ...order, items: normalizedItems, deposit: paid }),
+      paymentStatus: paymentStatusForOrder({ ...order, partner, items: normalizedItems, deposit: paid }),
       ...(promisedDate ? { promisedDate } : {}),
       // #773: creation declares the commercial date once; later edits go
       // through the consultation card's audited flow, so the editor only
@@ -1335,7 +1369,7 @@ export function OrderForm({
         </div>
       )}
       <div className="space-y-2">
-        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2 max-w-4xl">
+        <fieldset disabled={partnerLocked} className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-end gap-2 max-w-4xl">
         <SearchSelect
           label="Cliente"
           placeholder="Busca por nombre o teléfono"
@@ -1356,8 +1390,17 @@ export function OrderForm({
           }}
         />
         <Button variant="ghost" size="sm" onClick={() => setNewCustomerOpen(true)}>+ Nuevo cliente</Button>
-        </div>
-        {isTiered && selectedCustomer && !missingTier && <p className="text-sm text-ink-soft" aria-live="polite">Precio para este pedido: <strong className="text-ink">{tiers.find((tier) => tier.id === currentTier)?.label ?? "Precio de la tienda"}</strong>. Se aplica a los productos nuevos; los precios ajustados a mano se conservan.</p>}
+        </fieldset>
+        {isPartner && (
+          <div className="max-w-sm">
+            <TextField label="Comisión del partner (%)" aria-label="Comisión del partner (%)" inputMode="decimal"
+              value={partnerPercent} onChange={event => setPartnerPercent(event.target.value)}
+              readOnly={partnerLocked} error={rateInvalid ? rateError : undefined}
+              hint={partnerLocked ? "Acuerdo confirmado. Cambiar piezas o comisión requiere una corrección autorizada."
+                : "Se retiene sobre productos. Registra los pagos en Cobros al confirmar el pedido."} />
+          </div>
+        )}
+        {!partnerLocked && isTiered && selectedCustomer && !missingTier && <p className="text-sm text-ink-soft" aria-live="polite">Precio para este pedido: <strong className="text-ink">{tiers.find((tier) => tier.id === currentTier)?.label ?? "Precio de la tienda"}</strong>. Se aplica a los productos nuevos; los precios ajustados a mano se conservan.</p>}
         {showTierRecommendation && recommendedTier && (
           <div className="flex flex-wrap items-center gap-2 rounded-lg bg-warning/10 p-3" role="status">
             <p className="text-sm text-ink">
@@ -1374,7 +1417,7 @@ export function OrderForm({
           </div>
         )}
         {missingTier && <p className="text-danger">El nivel de precio de esta clienta ya no está disponible. Elige uno para este pedido.</p>}
-        {isTiered && assignedTier && !tiers.some((tier) => tier.id === assignedTier) && (
+        {!partnerLocked && isTiered && assignedTier && !tiers.some((tier) => tier.id === assignedTier) && (
           <SelectField label="Nivel de precio para el pedido" value={orderTierOverride} onChange={resolveMissingTier} options={[{ value: "", label: "Selecciona un nivel" }, ...tiers.map((tier) => ({ value: tier.id, label: tier.label }))]} />
         )}
       </div>
@@ -1430,7 +1473,7 @@ export function OrderForm({
             </Card>
           ))}
         </div>
-      ) : <div className="space-y-4">
+      ) : <fieldset disabled={partnerLocked} className="min-w-0 space-y-4">
         <div className="flex items-center justify-between gap-3">
           <div>
             <h2 className="serif-display text-lg font-semibold text-ink">Productos</h2>
@@ -1642,7 +1685,7 @@ export function OrderForm({
             </Card>
           );
         })}
-      </div>}
+      </fieldset>}
 
       <CheckboxField
         label="Pagos por partes"
@@ -1698,7 +1741,7 @@ export function OrderForm({
               </ul>
               <p className="text-xs text-on-surface-soft">
                 Última fecha: {formatPlanDate(planPreview.dueDates[planPreview.dueDates.length - 1])}. La suma del
-                plan es exactamente el total: <Money exact amount={totals.estimatedTotal} />.
+                plan es exactamente el total: <Money exact amount={totals.netCents / 100} />.
               </p>
             </div>
           ) : (
@@ -1709,7 +1752,7 @@ export function OrderForm({
         </Card>
       )}
       <div className={`grid grid-cols-1 gap-3 max-w-4xl ${installmentsOn ? "sm:grid-cols-2" : "sm:grid-cols-2 lg:grid-cols-3"}`}>
-        {!installmentsOn && (
+        {!installmentsOn && (!isPartner || numberFromText(deposit) !== 0) && (
           <TextField
             label="Anticipo"
             disabled={order.inheritedDepositMaterialized === true}
@@ -1722,7 +1765,7 @@ export function OrderForm({
           />
         )}
         <TextField label="Fecha prometida" type="date" value={promisedDate} onChange={(event) => setPromisedDate(event.target.value)} />
-        <SelectField label="Estado del pedido" value={orderStatus} onChange={setOrderStatus} options={STATUS_OPTIONS} />
+        <SelectField label="Estado del pedido" value={orderStatus} onChange={setOrderStatus} options={partnerLocked ? STATUS_OPTIONS.filter(({ value }) => !["asked", "quoted"].includes(value)) : STATUS_OPTIONS} />
         {isNew && (
           <TextField label="Fecha comercial (opcional)" type="date" value={commercialDate} onChange={(event) => setCommercialDate(event.target.value)} hint="La fecha con la que operó la venta, si se capturó después." />
         )}
@@ -1774,7 +1817,11 @@ export function OrderForm({
       <div role="group" aria-label="Resumen detallado del pedido" className="rounded-xl border border-edge bg-paper/95 p-4 shadow-lift">
         <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:grid-cols-3 lg:grid-cols-5">
           <StatRow label="Piezas">{draftPieces ?? "—"}</StatRow>
-          <StatRow label="Total">{totals ? <Money exact amount={totals.estimatedTotal} /> : "—"}</StatRow>
+          <StatRow label={isPartner ? "Total bruto" : "Total"}>{totals ? <Money exact amount={totals.estimatedTotal} /> : "—"}</StatRow>
+          {totals?.partner && <>
+            <StatRow label="Comisión retenida"><Money exact amount={-totals.partner.commissionCents / 100} /></StatRow>
+            <StatRow label="Neto a cobrar"><Money exact amount={totals.netCents / 100} /></StatRow>
+          </>}
           <StatRow label="Recibido">{totals ? <Money exact amount={totals.paid} /> : "—"}</StatRow>
           <StatRow label="Saldo" tone={totals && totals.balance > 0 ? "danger" : "success"}>{totals ? <Money exact amount={totals.balance} /> : "—"}</StatRow>
           {/* #560: the draft's effect on the clienta's saldo a favor — visible
@@ -1782,6 +1829,7 @@ export function OrderForm({
           {totals && totals.availableCredit > 0 && (
             <StatRow label="A favor" tone="success"><Money exact amount={totals.availableCredit} /></StatRow>
           )}
+          {isPartner && <StatRow label="Costo de compra">{profitView?.profitCents == null ? "Por verificar" : <Money exact amount={profitView.acquisitionCents / 100} />}</StatRow>}
           <StatRow
             label="Ganancia"
             tone={profitView?.profitCents != null && profitView.profitCents < 0 ? "danger" : "default"}
@@ -1804,7 +1852,7 @@ export function OrderForm({
             {profitView.linesWithoutCost} {profitView.linesWithoutCost === 1 ? "línea sin costo no cuenta" : "líneas sin costo no cuentan"} en la ganancia.
           </p>
         )}
-        {!totals && <p className="text-danger">Revisa los importes o cantidades demasiado grandes.</p>}
+        {!totals && !rateInvalid && <p className="text-danger">Revisa los importes o cantidades demasiado grandes.</p>}
       </div>
 
         {/*
@@ -1816,13 +1864,14 @@ export function OrderForm({
         <div ref={actionBarRef} role="group" aria-label="Acciones del pedido" className="fixed inset-x-0 bottom-[var(--bottom-nav-height,4.75rem)] md:static md:inset-auto z-20 mt-4 mb-0 border-t border-edge bg-paper/95 backdrop-blur-sm px-4 py-2.5 shadow-lift md:border-0 md:bg-transparent md:px-0 md:py-0 md:shadow-none md:backdrop-blur-none">
           <div className="flex flex-col gap-2 md:flex-row md:items-center md:gap-3">
             <div role="group" aria-label="Resumen del pedido" className="space-y-0.5 text-xs md:hidden">
-              <p className="flex justify-between gap-2"><span>Piezas {draftPieces ?? "—"}</span>{" "}<span className="flex justify-between gap-1"><span>Total</span>{" "}{totals ? <Money exact amount={totals.estimatedTotal} /> : "—"}</span></p>
+              <p className="flex justify-between gap-2"><span>Piezas {draftPieces ?? "—"}</span>{" "}<span className="flex justify-between gap-1"><span>{isPartner ? "Neto" : "Total"}</span>{" "}{totals ? <Money exact amount={totals.netCents / 100} /> : "—"}</span></p>
               <p className="flex justify-between gap-2"><span>Saldo</span>{" "}{totals ? <Money exact amount={totals.balance} /> : "—"}</p>
             </div>
             <div className="flex w-full gap-3 md:flex-1">
               {onCancel && <Button variant="ghost" full onClick={() => { recordOperational({ type: "order_cancelled" }); void flushOperational(); onCancel(); }}>Cancelar</Button>}
               <Button full size="lg" aria-describedby={!customerId ? "order-save-reason" : undefined} onClick={submit} disabled={saving || !!conflictingDraft || !customerId || lines.length === 0 || lines.some((line) => quantityFromText(line.quantityText) == null) || !totals}>Guardar pedido</Button>
             </div>
+            {rateInvalid && <p className="text-xs text-danger">Revisa la comisión del partner.</p>}
             {!customerId && (
               <p id="order-save-reason" className="text-xs text-on-surface-soft">Elige o crea una clienta para poder guardar.</p>
             )}

@@ -1729,3 +1729,56 @@ it("#880 prevents retroactive changes to third-party amounts and rejects catalog
   expect(() => validateThirdPartyCollections(paid, order({ id: "o1", items: [{ ...fee, unitPrice: 21 }] }))).toThrow();
   expect(() => validateThirdPartyCollections(undefined, order({ id: "o1", items: [{ ...fee, productId: "sku" }] }))).toThrow();
 });
+
+describe("#923 · partner settlement", () => {
+  const sale = order({ id: "o1", orderStatus: "delivered", paymentsReceivedCents: 8000,
+    partner: { percentMicros: 20000000, grossCents: 10000, commissionCents: 2000 },
+    items: [{ productName: "Pieza", cost: 50, quantity: 1, unitPrice: 100, subtotal: 100 }] });
+  const close = (month: number, item = sale) => monthlyClose(inputs({ month: { year: 2026, month },
+    orders: [item], settlementEvidence: { startsIn: "2026-10", orders: {}, expenses: {}, retainedCosts: {} },
+    paymentsByOrder: { o1: [payment("a", 30, "2026-11-20"), payment("b", 50, "2026-12-04")] } }));
+  it("keeps zero-net sales unverified in the delivery period without inventing receipts", () => {
+    const item = { ...sale, partner: { percentMicros: 100000000, grossCents: 10000, commissionCents: 10000 },
+      paymentsReceivedCents: 0, deliveries: [{ id: "d", orderId: sale.id, storeId: "s1", by: "u",
+        deliveredAt: "2026-12-01", recordedAt: "2026-12-01T18:00:00Z", lines: [{ productId: "p", quantity: 1 }] }] };
+    const data = inputs({ orders: [item], paymentsByOrder: { o1: [] },
+      settlementEvidence: { startsIn: "2026-10", orders: {}, expenses: {}, retainedCosts: {} } });
+    expect(monthlyClose(data)).toMatchObject({ salesCents: 0, collectionsCents: 0, expensesCents: 0,
+      coverage: { complete: false, unreadableData: [{ orderId: "o1", reason: expect.stringMatching(/sin neto/) }] } });
+    expect(monthlyClose({ ...data, month: { year: 2026, month: 11 } }).coverage.complete).toBe(true);
+  });
+
+  it("recognizes settled credit exactly once and never in cash", () => {
+    const item = { ...sale, paymentsReceivedCents: 3000, creditAppliedCents: 5000, creditLedger: [
+      { id: "credit", kind: "application" as const, amountCents: 5000, fromOrderId: "source", at: "2026-12-02T20:00:00Z", by: "u" },
+    ] };
+    const data = inputs({ orders: [item], paymentsByOrder: { o1: [payment("a", 30, "2026-11-20")] },
+      settlementEvidence: { startsIn: "2026-10", orders: {}, expenses: {}, retainedCosts: {} } });
+    expect(monthlyClose(data)).toMatchObject({ salesCents: 10000, collectionsCents: 0, expensesCents: 2000,
+      operatingResultCents: 3000, coverage: { complete: true } });
+  });
+
+  it("recognizes gross, cost and one noncash commission only at net settlement", () => {
+    expect(close(11)).toMatchObject({ salesCents: 0, expensesCents: 0, collectionsCents: 3000,
+      settlement: { advanceCents: 3000, receivablesCents: 5000 } });
+    expect(close(12)).toMatchObject({ salesCents: 10000, costCents: 5000, grossMarginCents: 5000,
+      expensesCents: 2000, operatingResultCents: 3000, collectionsCents: 5000, coverage: { complete: true } });
+    expect(close(12, { ...sale, paymentsReceivedCents: 8001 })).toMatchObject({
+      salesCents: 0, expensesCents: 0, coverage: { complete: false },
+    });
+    expect(close(12).details.expenses).toMatchObject([{ orderId: "o1", amountCents: -2000 }]);
+    expect(close(12, { ...sale, orderStatus: "cancelled" })).toMatchObject({ salesCents: 0, expensesCents: 0 });
+    expect(close(12, { ...sale, items: [{ ...sale.items![0], cost: undefined }] }).coverage.complete).toBe(false);
+    expect(close(12, { ...sale, partner: { ...sale.partner!, commissionCents: 0 } }).coverage.complete).toBe(false);
+  });
+});
+
+it("#923 debits the commission once in delivery-basis closes too", () => {
+  const sale = order({ id: "o1", orderStatus: "delivered", partner: { percentMicros: 20000000, grossCents: 10000, commissionCents: 2000 },
+    items: [{ productId: "p", productName: "Pieza", cost: 50, quantity: 1, unitPrice: 100, subtotal: 100 }],
+    deliveries: [{ id: "d", orderId: "o1", storeId: "s1", by: "u", deliveredAt: "2026-12-01",
+      recordedAt: "2026-12-01T18:00:00Z", lines: [{ productId: "p", quantity: 1 }] }] });
+  expect(monthlyClose(inputs({ orders: [sale] }))).toMatchObject({
+    salesCents: 10000, costCents: 5000, expensesCents: 2000, operatingResultCents: 3000, collectionsCents: 0,
+  });
+});

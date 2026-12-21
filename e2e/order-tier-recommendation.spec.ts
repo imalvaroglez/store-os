@@ -1,5 +1,5 @@
 import { test as base, expect, type Page } from "./guarded-test";
-import { FIRESTORE_REST, gotoClean, loginAsFirstAdmin, switchToStore, writeEmulatorDocAsOwner } from "./helpers";
+import { FIRESTORE_REST, gotoClean, loginAsFirstAdmin, openSettings, switchToStore, writeEmulatorDocAsOwner } from "./helpers";
 
 // Firestore REST PATCH without updateMask REPLACES the document, so a tier
 // change must round-trip the full current store doc (read → merge → write),
@@ -48,8 +48,8 @@ const test = base.extend<{ sharedPage: Page }>({
   },
 });
 
-test.beforeAll(async ({ browser }) => {
-  const ctx = await browser.newContext();
+test.beforeAll(async ({ browser }, info) => {
+  const ctx = await browser.newContext({ hasTouch: info.project.name === "mobile" });
   sharedPage = await ctx.newPage();
   await loginAsFirstAdmin(sharedPage);
   await switchToStore(sharedPage, "Joyería");
@@ -106,4 +106,120 @@ test("conservar precios actuales no toca las líneas ni repite el aviso en la ba
   // Same commercial condition (6 pieces): the rejected offer stays hidden.
   await quantity.fill("6");
   await expect(page.getByRole("status")).toHaveCount(0);
+});
+
+test("#923 · Partner conserva el acuerdo al cobrar el neto y al editar su ficha", async ({ sharedPage: page }, info) => {
+  test.setTimeout(90000);
+  const name = "Distribución de prueba";
+  const width = info.project.name === "mobile" ? 390 : 1280;
+  const capture = async (state: string, fullPage = false) => {
+    await expect(page.locator("[data-toast-host=true]")).toBeHidden({ timeout: 10000 });
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.screenshot({ path: info.outputPath(state + ".png"), fullPage, animations: "disabled" });
+  };
+  await writeEmulatorDocAsOwner("products", "partner-product", {
+    storeId: "store_joyeria", name: "Pieza partner", sku: "TEST923", category: "jewelry", quantityOnHand: 5,
+    cost: 50, prices: { t_retail: 100, t_wholesale: 90 }, status: "published", createdAt: "2026-10-01", updatedAt: "2026-10-01",
+  });
+  await page.setViewportSize({ width, height: 844 });
+  await gotoClean(page, "/clientes");
+  await page.getByRole("button", { name: "+ Agregar" }).click();
+  await page.getByLabel("Nombre", { exact: true }).fill(name);
+  await page.getByLabel("Tipo de cliente").selectOption("partner");
+  const suggested = page.getByLabel("Comisión sugerida (%)", { exact: true });
+  await suggested.fill("20");
+  await capture("customer");
+  await page.getByRole("button", { name: "Guardar cliente" }).click();
+  await expect(suggested).toHaveCount(0);
+  await expect(page.getByText(name, { exact: true })).toBeVisible();
+  await gotoClean(page, "/pedidos/nuevo");
+  const customer = page.getByLabel("Cliente", { exact: true });
+  await expect(customer).toBeVisible();
+  const discard = page.getByRole("button", { name: "Descartar", exact: true });
+  if (await discard.isVisible()) await discard.click();
+  const rate = page.getByLabel("Comisión del partner (%)", { exact: true });
+  await customer.fill("Ana Torres");
+  await expect(rate).toHaveCount(0);
+  await customer.fill(name);
+  await expect(rate).toHaveValue("20");
+  await page.getByLabel("Producto", { exact: true }).first().fill("Pieza partner");
+  await page.getByLabel("Producto", { exact: true }).first().press("Tab");
+  await page.getByLabel("Estado del pedido").selectOption("confirmed");
+  const summary = page.getByLabel("Resumen detallado del pedido");
+  await expect(summary).toContainText("Neto a cobrar$80.00");
+  await expect(summary).toContainText("Ganancia$30.00");
+  await capture("order", true);
+  await summary.evaluate(element => element.scrollIntoView({ block: "center" }));
+  await capture("summary");
+  if (width === 390) {
+    await page.setViewportSize({ width: 320, height: 800 });
+    await summary.evaluate(element => element.scrollIntoView({ block: "center" }));
+    await capture("order-320");
+    await page.setViewportSize({ width, height: 844 });
+  }
+  const save = page.getByRole("button", { name: "Guardar pedido", exact: true });
+  if (width === 390) await save.tap();
+  else await save.press("Enter");
+  await expect(page.getByRole("heading", { name: "Pedidos", exact: true })).toBeVisible();
+  await page.getByLabel("Tipo de cliente").selectOption("partner");
+  await page.getByRole("combobox", { name: "Cliente", exact: true }).selectOption({ label: name });
+  await expect(page.getByRole("heading", { name: new RegExp(name) })).toBeVisible();
+  const button = (label: string) => page.getByRole("button", { name: label, exact: true });
+  await expect(page.getByRole("button", { name: /Activos/ })).toContainText("$80.00");
+  await capture("filters", true);
+  await page.getByRole("heading", { name: new RegExp(name) }).evaluate(element => element.scrollIntoView({ block: "start" }));
+  await capture("active");
+  if (width === 390) {
+    await page.setViewportSize({ width: 320, height: 800 });
+    await capture("active-320");
+    await page.setViewportSize({ width, height: 844 });
+  }
+  await button("Preparar").click();
+  await button("Preparar pedido").click();
+  await button("Marcar listo").click();
+  await button("Entregar").click();
+  const delivery = page.getByRole("dialog", { name: /entrega/i });
+  await delivery.getByLabel("Entregar").fill("1");
+  await capture("delivery");
+  await button("Registrar entrega").click();
+  await expect(delivery).toHaveCount(0);
+  await button("Cobros").click();
+  const sheet = page.getByRole("dialog", { name: /Cobros del pedido/ });
+  for (const amount of ["30", "50"]) {
+    const input = sheet.getByLabel("Monto", { exact: true });
+    await input.fill(amount);
+    await button("Registrar cobro").click();
+    await expect(input).toHaveValue("");
+    await expect(sheet).toContainText(amount === "30" ? "Saldo$50.00" : "Saldo$0.00");
+    await capture("payment-" + amount);
+  }
+  await sheet.getByRole("button", { name: "Cerrar", exact: true }).click();
+  await expect(page.getByText("Pagado", { exact: true }).first()).toBeVisible();
+  await button("Ver detalle para compartir").click();
+  await expect(page.getByLabel("Detalle del pedido")).toHaveValue(/Comisión retenida.*20%[\s\S]*Neto a cobrar.*80/);
+  await capture("receipt");
+  await gotoClean(page, "/clientes");
+  await expect(page.getByText("Comisión 20%")).toBeVisible();
+  await capture("profile", true);
+  await page.getByText(name, { exact: true }).click();
+  await expect(suggested).toHaveValue("20");
+  await suggested.fill("25");
+  await button("Guardar cliente").click();
+  // The list can receive a local pending-write snapshot before the server
+  // acknowledges the edit. Wait for the editor to finish, then reload.
+  await expect(suggested).toHaveCount(0);
+  await gotoClean(page, "/clientes");
+  await expect(page.getByText("Comisión 25%")).toBeVisible();
+  await gotoClean(page, "/pedidos");
+  await expect(page.getByText("Partner · 20%")).toBeVisible();
+  await gotoClean(page, "/pedidos/nuevo");
+  await customer.fill(name);
+  await expect(rate).toHaveValue("25");
+  await openSettings(page);
+  await page.locator("button", { hasText: "Lujo" }).first().click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "luxury");
+  await gotoClean(page, "/pedidos");
+  await page.getByLabel("Tipo de cliente").selectOption("partner");
+  await expect(page.getByText("Partner · 20%")).toBeVisible();
+  await capture("dark", true);
 });

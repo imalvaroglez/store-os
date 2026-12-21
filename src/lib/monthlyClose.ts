@@ -1,3 +1,5 @@
+import { partnerPercentText } from "./partner";
+import { agreedCommissionCents } from "../../functions/src/creditMath.mjs";
 import { pointCutEvidence } from "./pointCutEvidence";
 import type { LooseExpense, Order, OrderPayment, OrderPaymentMethod, PointOperation, PurchasePaymentMethod } from "../types";
 import { orderAmountCents } from "./orderMoney";
@@ -393,6 +395,17 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     }
   }
 
+  let expensesCents = 0;
+  // A retained commission affects result, never cash or the expense ledger.
+  function recognizePartnerCommission(order: Order, date: string) {
+    if (!order.partner) return;
+    const amount = agreedCommissionCents(order);
+    expensesCents += amount;
+    details.expenses.push({ date, orderId: order.id, reference: orderReference(order),
+      customerName: customerNameOf(order.customerId), kind: "expense", evidence: "verified",
+      concept: `Comisión retenida · Partner (${partnerPercentText(order.partner.percentMicros)}%)`,
+      amountCents: -amount });
+  }
   for (const order of orders) {
     if (order.storeId !== storeId) continue;
     const items = orderItems(order);
@@ -437,7 +450,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       settlement.receivablesCents += orderRecognition.receivableCents;
       settlement.refundExposureCents += orderRecognition.refundExposureCents;
       if (orderRecognition.unverified) {
-        coverage.unreadableData.push({ orderId: order.id, reference: orderReference(order), reason: "Liquidación histórica pendiente de acreditar", ...(orderRecognition.unresolvedLegacyCents > 0 ? { unresolvedLegacyCents: orderRecognition.unresolvedLegacyCents } : {}) });
+        coverage.unreadableData.push({ orderId: order.id, reference: orderReference(order), reason: orderRecognition.verificationReason ?? "Liquidación histórica pendiente de acreditar", ...(orderRecognition.unresolvedLegacyCents > 0 ? { unresolvedLegacyCents: orderRecognition.unresolvedLegacyCents } : {}) });
       }
       if (orderRecognition.recognizedAt && orderRecognition.grossCents > 0) {
         const date = orderRecognition.recognizedAt;
@@ -446,6 +459,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
         // Settlement uses the full debt. Only the revenue projection is net of
         // evidenced third-party amounts; the receipt ledger stays untouched.
         let recognizedSales = orderRecognition.grossCents;
+        recognizePartnerCommission(order, date);
         // A completed return before settlement never contributes merchandise cost twice.
         const returned = new Map<string, number>();
         for (const incident of order.incidents ?? []) {
@@ -548,6 +562,8 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     }
     if (!convertedToPoint && !settlement) {
       let unreadable = false;
+      let deliveredGross = 0;
+      let lastDelivery = "";
       const seenDeliveryIds = new Set<string>();
       for (const delivery of order.deliveries ?? []) {
         if (seenDeliveryIds.has(delivery.id)) continue; // retry of the same intent
@@ -569,6 +585,10 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
           if (typeof item.unitPrice !== "number" || !Number.isFinite(item.unitPrice)) {
             unreadable = true;
             continue;
+          }
+          if (order.partner && !isThirdPartyCollection(item)) {
+            deliveredGross += orderAmountCents(item.unitPrice, line.quantity);
+            if (delivery.deliveredAt > lastDelivery) lastDelivery = delivery.deliveredAt;
           }
           salesCents += orderAmountCents(item.unitPrice, line.quantity);
           details.sales.push({
@@ -648,6 +668,18 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
             } else {
               coverage.linesWithoutCost.push({ ...(!item.productId ? {unclassified: true} : {}), ...(item.lineId ? {lineId: item.lineId} : {}), orderId: order.id, reference: orderReference(order), productName: item.productName, quantity: line.quantity });
             }
+          }
+        }
+      }
+      if (order.partner && lastDelivery) {
+        if (deliveredGross !== order.partner.grossCents) {
+          coverage.unreadableData.push({ orderId: order.id, reference: orderReference(order),
+            reason: "Entrega parcial de partner. Falta definir la distribución de comisión entre entregas." });
+        } else {
+          try {
+            recognizePartnerCommission(order, lastDelivery.slice(0, 10));
+          } catch {
+            unreadable = true;
           }
         }
       }
@@ -836,7 +868,6 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
   }
 
   // ── Gastos: UNA sola vez por su fecha (las asignaciones reparten, no suman).
-  let expensesCents = 0;
   for (const expense of expenses) {
     if (expense.storeId !== storeId) continue;
     const proof = settlementEvidence?.expenses[expense.id];

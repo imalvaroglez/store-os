@@ -75,7 +75,8 @@ import { variantEffectivePrice } from "../../lib/variantPrice";
 import { effectivePurchaseStatus, recalcPurchaseStatus, type PurchaseExpense } from "../../types";
 import { todayIso } from "../../lib/dates";
 import { uid } from "../../lib/ids";
-import { applyCommercialDateEdit, changedPriceLines, creditFieldCents, DEFAULT_ORDER_FOLIO_PREFIX, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, normalizeOrderFolioPrefix, orderItems, orderTotals, paymentStatusForOrder, validateThirdPartyCollections } from "../../lib/orders";
+import { partnerEditError } from "../../lib/partner";
+import { applyCommercialDateEdit, changedPriceLines, creditFieldCents, DEFAULT_ORDER_FOLIO_PREFIX, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, normalizeOrderFolioPrefix, orderItems, orderDebtCents, paymentStatusForOrder, validateThirdPartyCollections } from "../../lib/orders";
 import { rulesSignature } from "../../lib/pricingRules";
 import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../features/orders/installments";
 import { DeliveryEvidenceError, deliveredPriceChanges, deliveryEvidenceError, deliveryValuationItem, deliveryValidationError, effectiveDeliveryDate, orderFullyDelivered } from "../../lib/deliveries";
@@ -336,6 +337,9 @@ export async function saveEntity(
   // from a merge write; omitting undefined alone would leave it in Firestore.
   if (name === "customers" && Object.prototype.hasOwnProperty.call(data, "assignedPriceTierId") && data.assignedPriceTierId === undefined) {
     clean.assignedPriceTierId = deleteField();
+  }
+  if (name === "customers" && "partnerPercentMicros" in data && data.partnerPercentMicros === undefined) {
+    clean.partnerPercentMicros = deleteField();
   }
   // Same rule for a removed manual Iconic grant (FER-05): clearing both dates
   // in the form must actually delete the field, not silently keep the old one.
@@ -1463,7 +1467,7 @@ export function creditEditCoverageError(docData: Record<string, unknown> | undef
   // un-materialized deposit (#168 F2) — accumulator-only misses pre-payments
   // model docs and blocks legitimate edits with a misleading reason.
   const received = docReceivedCents((docData ?? {}) as Partial<Order> & Record<string, unknown>);
-  const total = orderAmountCents(orderTotals(next).estimatedTotal);
+  const total = orderDebtCents(next);
   if (consumed > 0 && consumed > Math.max(0, received - total)) {
     return `Este pedido sostiene ${formatMoneyExact(consumed / 100)} de saldo a favor ya usados en otros pedidos y el cambio dejaría ese dinero sin respaldo. Restituye ese saldo (o quita su uso) antes de guardar este cambio.`;
   }
@@ -1616,6 +1620,8 @@ export async function saveOrderWithStockTx(
     // FIRST so the operator always gets the «where it is managed» explanation,
     // not a line-level evidence error for a document that no longer edits.
     if (previous) assertOrderNotConverted(snap.data() as Record<string, unknown>);
+    const partnerError = partnerEditError(previous, order);
+    if (partnerError) throw new PriceCorrectionError(partnerError);
     validateThirdPartyCollections(previous, order);
     const evidenceError = incidentEvidenceError(previous, orderItems(order));
     if (evidenceError) throw new IncidentEvidenceError(evidenceError);
@@ -1840,7 +1846,7 @@ export async function saveOrderWithStockTx(
         ? Math.max(0, docData.creditConsumedCents)
         : 0;
       if (consumedNow > 0) {
-        const itemsCents = orderItems(next).reduce((sum, item) => sum + orderAmountCents(item.unitPrice, item.quantity), 0);
+        const itemsCents = orderDebtCents(next);
         const adjustmentsCents = incidentsSaleAdjustmentCents(next.incidents);
         const receivedCents = Math.max(docReceivedCents(next), docReceivedCents(previous ?? {}));
         const refundCommittedCents = incidentsRefundCommittedCents(next.incidents);
@@ -2080,6 +2086,19 @@ export async function saveOrderWithStockTx(
       variants: variants as ProductVariant[],
     }));
     return { order: saved, stock: finalUpdates, ...(variantStock.length > 0 ? { variantStock } : {}) };
+  }).catch(async (error: unknown) => {
+    // Concurrent cancellation can hit the append-only confirmation rule
+    // before Firestore retries. Only acknowledge this exact persisted intent.
+    if (!order.partner || order.orderStatus !== "cancelled" || !options?.cancelDeliveryConfirmation
+      || !mutationId || !(error && typeof error === "object" && "code" in error && error.code === "permission-denied")) {
+      throw error;
+    }
+    const current = (await getDocFromServer(orderRef)).data();
+    if (!current || current.storeId !== order.storeId || current.lastMutationId !== mutationId
+      || current.orderStatus !== "cancelled" || current.revision !== (expectedRevision ?? 0) + 1
+      || !current.cancelDeliveryConfirmations?.some((entry: CancelDeliveryConfirmation) =>
+        entry.id === mutationId + "-cancel-delivery" && entry.by === user.uid)) throw error;
+    return { order: migrateOrder({ ...current, id: order.id }), stock: [] };
   });
 }
 
@@ -2166,6 +2185,7 @@ export async function registerOrderPaymentTx(
     // #563: a converted order's cobro lives in the point's cut — reject the
     // write with the Spanish explanation before any money math runs.
     assertOrderNotConverted(orderSnap.data() as Record<string, unknown>);
+    if (order.partner && ["asked", "quoted"].includes(order.orderStatus)) throw new Error("Confirma el pedido del partner antes de cobrar.");
     // #369: a cancelled order admits NO new cobros — the money has no exit
     // (compensations exclude cancelled orders, incidents reject them, and it
     // cannot be deleted with evidence). Signed adjustments (a devolución's
@@ -2263,7 +2283,7 @@ export async function registerOrderPaymentTx(
       if (sustainedCredit > 0) {
         const fresh = { ...order, ...orderSnap.data() } as Partial<Order> & Record<string, unknown>;
         const receivedCents = Math.max(docReceivedCents(fresh), docReceivedCents(order));
-        const itemsCents = orderItems(fresh as Order).reduce((sum, item) => sum + orderAmountCents(item.unitPrice, item.quantity), 0);
+        const itemsCents = orderDebtCents(fresh);
         const effectiveCents = Math.max(0, itemsCents + incidentsSaleAdjustmentCents((fresh as Order).incidents));
         const refundCommitted = incidentsRefundCommittedCents((fresh as Order).incidents);
         const ceiling = Math.max(0, receivedCents - effectiveCents - refundCommitted - sustainedCredit);
@@ -2276,6 +2296,10 @@ export async function registerOrderPaymentTx(
       }
     }
     const money = orderMoneyAfterPayments(orderSnap.data(), savedCents, !!inheritedRecord);
+    const applied = creditFieldCents(order, "creditAppliedCents");
+    if (order.partner && savedCents > 0 && applied > 0 && money.paymentsReceivedCents > orderDebtCents(order) - applied) {
+      throw new Error("El cobro rebasa el neto con saldo a favor aplicado. Revisa el saldo usado antes de cobrar.");
+    }
     const previousPaymentsRevision = orderSnap.data().paymentsRevision ?? 0;
     const paymentsRevision = previousPaymentsRevision + 1;
     if (!Number.isSafeInteger(previousPaymentsRevision) || previousPaymentsRevision < 0 || !Number.isSafeInteger(paymentsRevision)) {
@@ -4357,6 +4381,7 @@ export async function openIncidentTx(params: {
     if (!snap.exists()) throw new Error("No se encontró el pedido.");
     const data = snap.data() as Record<string, unknown>;
     if ((data.storeId ?? "") !== storeId) throw new Error("El pedido pertenece a otra tienda.");
+    if (data.partner) throw new Error("Las devoluciones de partner requieren confirmar el ajuste de comisión.");
     if (data.orderStatus === "cancelled") throw new Error("Un pedido cancelado no admite incidencias.");
     // #563: a converted order's merchandise moves live in the point's cut.
     assertOrderNotConverted(data);

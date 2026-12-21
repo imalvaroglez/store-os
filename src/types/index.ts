@@ -329,7 +329,8 @@ export type Product = {
 };
 
 export type Customer = {
-  segment?: "regular" | "entrepreneur";
+  segment?: "regular" | "entrepreneur" | "partner";
+  partnerPercentMicros?: number;
   assignedPriceTierId?: string;
   // FER-05 Iconic benefit: a manually granted validity (day-granularity ISO
   // dates). The automatic window derives from saved orders (see lib/iconic);
@@ -417,6 +418,8 @@ export type OrderInstallmentPlan = {
 export type PastInstallmentPlan = OrderInstallmentPlan & { replacedAt: string };
 
 export type Order = {
+  /** #923: absent on ordinary orders. Never reconstructed from current customer data. */
+  partner?: { percentMicros: number; grossCents: number; thirdPartyCents?: number; commissionCents: number };
   revision?: number;
   lastMutationId?: string;
   id: string;

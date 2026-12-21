@@ -34,7 +34,7 @@ vi.mock("./config", () => ({
   isFirebaseConfigured: () => true,
   FIREBASE_EMULATOR_ENABLED: true,
 }));
-import { applyCustomerCreditTx, applyIncidentEventTx, openIncidentTx, releaseCustomerCreditTx, saveOrderWithStockTx } from "./firestoreData";
+import { registerOrderPaymentTx, applyCustomerCreditTx, applyIncidentEventTx, openIncidentTx, releaseCustomerCreditTx, saveOrderWithStockTx } from "./firestoreData";
 
 let env: RulesTestEnvironment;
 
@@ -121,6 +121,34 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("customer credit through t
   });
   afterAll(async () => {
     await env?.cleanup();
+  });
+
+  it("#923 only applies real partner surplus up to net debt, including retries", async () => {
+    const partner = { percentMicros: 20000000, commissionCents: 4000, grossCents: 20000 };
+    await env.withSecurityRulesDisabled(async ctx => {
+      const db = ctx.firestore();
+      for (const [id, received] of [["p-source", 17500], ["p-target", 15000], ["p-quote", 0]] as const) {
+        await setDoc(doc(db, "orders", id), orderDoc(id, { partner, paymentsReceivedCents: received,
+          orderStatus: id === "p-quote" ? "quoted" : "confirmed" }));
+      }
+    });
+    const apply = (orderId: string, amount: number) => applyCustomerCreditTx({ orderId, storeId: "credit-store",
+      entry: entry("p-" + orderId + amount, amount, "p-source") });
+    await expect(apply("p-target", 1001)).rejects.toThrow();
+    await expect(apply("p-quote", 500)).rejects.toThrow();
+    await Promise.all([apply("p-target", 1000), apply("p-target", 1000)]);
+    expect((await getDoc(doc(holder.db, "orders/p-source"))).data()).toMatchObject({
+      creditConsumedCents: 1000, paymentsReceivedCents: 17500,
+    });
+    expect((await getDoc(doc(holder.db, "orders/p-target"))).data()).toMatchObject({
+      creditAppliedCents: 1000, paymentsReceivedCents: 15000,
+    });
+    const paymentId = "overlap-" + Date.now();
+    await expect(registerOrderPaymentTx({ id: paymentId, orderId: "p-target", storeId: "credit-store",
+      method: "cash", kind: "payment", amount: 1, date: "2026-12-01", createdBy: "tx-user",
+      createdAt: "2026-12-01T18:00:00Z" })).rejects.toThrow(/saldo a favor/i);
+    expect((await getDoc(doc(holder.db, "orders/p-target/payments", paymentId))).exists()).toBe(false);
+    expect((await getDoc(doc(holder.db, "orders/p-quote"))).get("creditAppliedCents")).toBeUndefined();
   });
 
   it("applies the planned compensation atomically across both order documents", async () => {

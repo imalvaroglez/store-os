@@ -10,12 +10,8 @@
 // The UI may only ESTIMATE with this; the transaction recomputes it against
 // the fresh document and stores the authoritative amounts.
 import type { Order, OrderIncident } from "../../types";
-import { docReceivedCents, incidentSaleAdjustmentCents, orderAmountCents } from "../../lib/orderMoney";
-import { orderItems } from "../../lib/orders";
-
-function orderTotalCentsOf(order: Order): number {
-  return orderItems(order).reduce((sum, item) => sum + orderAmountCents(item.unitPrice, item.quantity), 0);
-}
+import { docReceivedCents, incidentSaleAdjustmentCents } from "../../lib/orderMoney";
+import { orderDebtCents } from "../../lib/orders";
 
 function creditAppliedOf(order: Order): number {
   return typeof order.creditAppliedCents === "number" && Number.isSafeInteger(order.creditAppliedCents) && order.creditAppliedCents > 0 ? order.creditAppliedCents : 0;
@@ -122,7 +118,7 @@ export function reconcileIncidentMoney(order: Order, incident: OrderIncident): I
   }
 
   // 2. Effective sale after this and every other incident's adjustment.
-  const effectiveTotalAfter = Math.max(0, orderTotalCentsOf(order) + otherSaleAdjustmentsCents(order, incident) + saleAdjustmentCents);
+  const effectiveTotalAfter = Math.max(0, orderDebtCents(order) + otherSaleAdjustmentsCents(order, incident) + saleAdjustmentCents);
 
   // 3. Reconciled value: what she actually covered minus what she still owes.
   const coveredCents = docReceivedCents(order) + creditAppliedOf(order);

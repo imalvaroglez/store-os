@@ -13,7 +13,8 @@ import {
   TextArea,
   useToast,
 } from "../../design-system";
-import { effectiveOrderStatus, orderFolioLabel, orderFolioLabelById, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
+import { editableQuote, partnerPercentText } from "../../lib/partner";
+import { effectiveOrderStatus, orderDebtCents, orderFolioLabel, orderFolioLabelById, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
 import { cancelledRefundView } from "./payments";
 import { cdmxToday } from "../../lib/monthlyClose";
 import { incidentsSaleAdjustmentCents } from "../../lib/orderMoney";
@@ -118,6 +119,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
   // reload. The per-cobro breakdown still only loads when Cobros opens.
   const planView = order.installments ? installmentPlanView(order) : null;
   const hasPaymentRecords = typeof order.paymentsReceivedCents === "number";
+  const partnerQuote = !!order.partner && editableQuote(order);
   const owed = planView ? planView.balanceCents > 0 : totals.balance > 0;
   const deliveryHeld = !!planView?.deliveryBlocked && verb === "Entregar";
   // Full-cost profit (FER-03): precio − costo de compra − gastos de venta por
@@ -304,6 +306,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
       </div>
 
       <div className="flex flex-wrap gap-2 mt-3 text-xs text-ink-soft">
+        {order.partner && <Badge tone="neutral">Partner · {partnerPercentText(order.partner.percentMicros)}%</Badge>}
         <span>{items.length} {items.length === 1 ? "producto" : "productos"}</span>
         <span>·</span>
         <span>{totals.pieces} {totals.pieces === 1 ? "pieza" : "piezas"}</span>
@@ -311,8 +314,15 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
         <span>{orderDate}</span>
       </div>
 
-      <div className={`grid ${status === "cancelled" ? "grid-cols-2 md:grid-cols-4" : "grid-cols-3"} gap-3 mt-3 text-sm`}>
-        <div>
+      {order.partner && (
+        <div className="mt-3 grid grid-cols-3 gap-2 text-sm">
+          <StatRow label="Bruto"><Money exact amount={totals.estimatedTotal} /></StatRow>
+          <StatRow label="Comisión retenida"><Money exact amount={-order.partner.commissionCents / 100} /></StatRow>
+          <StatRow label={status === "cancelled" ? "Neto histórico" : "Neto a cobrar"}><Money exact amount={orderDebtCents(order) / 100} /></StatRow>
+        </div>
+      )}
+      <div className={`grid ${order.partner ? (status === "cancelled" ? "grid-cols-3" : "grid-cols-2") : (status === "cancelled" ? "grid-cols-2 md:grid-cols-4" : "grid-cols-3")} gap-3 mt-3 text-sm`}>
+        {!order.partner && <div>
           <StatRow label="Total"><Money exact amount={totals.estimatedTotal} /></StatRow>
           {/* #455 r3 (UX): a confirmed posventa adjustment reconciles the card
               with the close — without it, three surfaces showed two totals. */}
@@ -335,7 +345,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
               </p>
             );
           })()}
-        </div>
+        </div>}
         {status === "cancelled" ? (
           <>
           {/* #791: same label, same figure as the Cobros sheet — the GROSS
@@ -390,6 +400,10 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
         <p className="text-xs text-ink-soft mt-2">
           Ganancia estimada: <Money exact className={profitView.profitCents < 0 ? "text-danger" : ""} amount={profitView.profitCents / 100} />
           {" "}· costo de compra <Money exact amount={profitView.acquisitionCents / 100} />
+          {order.partner && profitView.revenueCents > 0 && <>
+            {" "}· utilidad bruta <Money exact amount={(profitView.revenueCents - profitView.acquisitionCents) / 100} />
+            {" "}· margen sobre bruto {(100 * profitView.profitCents / profitView.revenueCents).toLocaleString("es-MX", { maximumFractionDigits: 2 })}%
+          </>}
           {profitView.saleExpenseCents > 0 && <> · gastos de venta <Money exact amount={profitView.saleExpenseCents / 100} /></>}
           {profitView.linesWithoutCost > 0 && ` · ${profitView.linesWithoutCost} ${profitView.linesWithoutCost === 1 ? "línea sin costo" : "líneas sin costo"}`}
           {prepPending && " · No incluye empaques pendientes"}
@@ -458,7 +472,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
           <Button variant="ghost" onClick={onEdit}>Editar pedido</Button>
         )}
         <Button variant="ghost" onClick={() => { setCopyFailed(false); setTicketOpen(true); }}>Ver detalle para compartir</Button>
-        <Button variant="ghost" onClick={() => setPaymentsOpen(true)}>Cobros</Button>
+        {!partnerQuote && <Button variant="ghost" onClick={() => setPaymentsOpen(true)}>Cobros</Button>}
         {/* #563: on a converted order «Empaques» and «Incidencia» exist only
             to CONSULT records already there — the write flows live in the
             point's cut, and a button with nothing behind it would promise an
@@ -481,7 +495,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
             existing records. New incident handling belongs to Puntos de venta. */}
         {((isConverted && (order.incidents?.length ?? 0) > 0)
           || (!isConverted && (status !== "cancelled" || (order.incidents?.length ?? 0) > 0))) && (
-          <Button variant="ghost" onClick={() => setIncidentOpen(true)}>Incidencia{(order.incidents?.length ?? 0) > 0 ? ` (${order.incidents!.length})` : ""}</Button>
+          <Button variant="ghost" onClick={() => order.partner ? toast.info("Antes de devolver o cambiar piezas de partner se debe autorizar el ajuste de comisión.") : setIncidentOpen(true)}>Incidencia{(order.incidents?.length ?? 0) > 0 ? ` (${order.incidents!.length})` : ""}</Button>
         )}
       </div>
       {/* #369: a cancelled order admits no new cobros — hide the charge row;
@@ -506,12 +520,12 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
               </Button>
             )}
             {planView ? (
-              owed && (
+              !partnerQuote && owed && (
                 <Button variant="secondary" full onClick={() => setPaymentsOpen(true)}>Abonar</Button>
               )
             ) : (
-              totals.balance > 0 && (
-                <Button variant="secondary" full onClick={hasPaymentRecords ? () => setPaymentsOpen(true) : collect}>Cobrar</Button>
+              !partnerQuote && totals.balance > 0 && (
+                <Button variant="secondary" full onClick={order.partner || hasPaymentRecords ? () => setPaymentsOpen(true) : collect}>Cobrar</Button>
               )
             )}
           </div>

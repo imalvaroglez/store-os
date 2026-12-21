@@ -150,6 +150,7 @@ export const convertOrderToFirstSurtido = onCall(
         throw new HttpsError("failed-precondition", "El punto de venta está desactivado.");
       }
 
+      if (order.partner) throw new HttpsError("failed-precondition", "Los pedidos de partner no se convierten en surtidos.");
       if (order.convertedToPointId) {
         throw new HttpsError("failed-precondition", "El pedido ya fue convertido a un punto de venta; solo puede convertirse una vez.");
       }

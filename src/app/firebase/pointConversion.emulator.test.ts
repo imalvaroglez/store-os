@@ -184,6 +184,15 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 conversión «Usar c
     expect((await getDoc(doc(holder.db, "products/p2"))).data()!.variants[0].quantityOnHand).toBe(before.cafe);
   });
 
+  it("#923 prevents using a partner order as stock for a point", async () => {
+    const orderId = "partner-point";
+    const source = orderDoc(orderId, { partner: { grossCents: 394000, percentMicros: 20000000, commissionCents: 78800 } });
+    await env.withSecurityRulesDisabled(ctx => setDoc(doc(ctx.firestore(), "orders", orderId), source));
+    await expect(convert(operator.app, { storeId: "pt-store", pointId: "pt-store__mostrador",
+      orderId, physicalDate: "2026-11-21", intentId: "partner-point" })).rejects.toThrow(/partner/i);
+    expect((await getDoc(doc(holder.db, "orders", orderId))).data()).toEqual(source);
+  });
+
   it("convierte un pedido confirmado: entradas exactas, vínculo y evidencia; el almacén no vuelve a descontar", async () => {
     const res = await convert(operator.app, {
       storeId: "pt-store", pointId: "pt-store__mostrador", orderId: "order-ok",

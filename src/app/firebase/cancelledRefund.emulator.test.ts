@@ -324,6 +324,30 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("devoluciones de pedidos c
     expect((await getDoc(orderRef)).data()?.paymentsReceivedCents).toBe(10000);
   });
 
+  it("#923 refunds real receipts only, never the retained commission", async () => {
+    const orderId = "refund-partner";
+    const storeId = "refund-store";
+    await env.withSecurityRulesDisabled(async ctx => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, "orders", orderId), {
+        storeId, orderStatus: "cancelled", deposit: 0, paymentsReceivedCents: 8000, paymentsRevision: 1,
+        items: [{ lineId: "p", productName: "Pieza", quantity: 1, unitPrice: 100, subtotal: 100 }],
+        partner: { grossCents: 10000, percentMicros: 20000000, commissionCents: 2000 },
+      });
+      await setDoc(doc(db, "orders", orderId, "payments", "cash"), {
+        storeId, orderId, id: "cash", kind: "payment", method: "cash", date: "2026-11-01",
+        amountCents: 8000, amount: 80, createdBy: owner.uid, createdAt: "2026-11-01T18:00:00Z",
+      });
+    });
+    const refund = { storeId, orderId, paymentId: "partner-back", method: "cash",
+      amountCents: 8000, date: todayInMexico(), note: "Devolución completa del efectivo recibido" };
+    await expect(callRefund({ ...refund, amountCents: 8001 })).rejects.toThrow();
+    await callRefund(refund);
+    await callRefund(refund);
+    expect((await getDoc(doc(holder.db, "orders", orderId))).get("paymentsReceivedCents")).toBe(0);
+    expect((await getDoc(doc(holder.db, "orders", orderId, "payments", refund.paymentId))).get("amountCents")).toBe(-8000);
+  });
+
   it("rejects a cancelled order already converted to a point without changing money or receipts", async () => {
     const orderId = `cancelled-converted-refund-${Date.now()}`;
     const orderRef = doc(owner.db, `orders/${orderId}`);

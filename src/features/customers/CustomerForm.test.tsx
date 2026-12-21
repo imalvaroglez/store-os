@@ -133,3 +133,20 @@ describe("#304 hallazgos de revisión", () => {
     expect(screen.queryByText(/Ya existe/)).toBeNull();
   });
 });
+
+it("#923 requires an explicit partner rate and accepts decimal percentages without changing the tier", async () => {
+  render(<ToastProvider><CustomerForm customer={{ ...blank, name: "Ejemplo" }} onDone={() => {}} /></ToastProvider>);
+  fireEvent.change(screen.getByLabelText("Tipo de cliente"), { target: { value: "partner" } });
+  const input = screen.getByLabelText("Comisión sugerida (%)");
+  const save = screen.getByRole("button", { name: "Guardar cliente" });
+  for (const value of ["", "100.01", "-1", "0.0000001", "NaN"]) {
+    fireEvent.change(input, { target: { value } });
+    fireEvent.click(save);
+    expect(mocks.upsertCustomer).not.toHaveBeenCalled();
+  }
+  fireEvent.change(input, { target: { value: "20,5" } });
+  fireEvent.click(save);
+  await waitFor(() => expect(mocks.upsertCustomer).toHaveBeenCalledWith(expect.objectContaining({
+    segment: "partner", partnerPercentMicros: 20500000,
+  })));
+});

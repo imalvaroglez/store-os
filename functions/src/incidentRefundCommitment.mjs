@@ -187,6 +187,7 @@ export const applyOrderIncidentFinancialEvent = onCall(
         throw new HttpsError("permission-denied", "No tienes acceso a esta tienda.");
       }
 
+      if (order.partner) throw new HttpsError("failed-precondition", "Las devoluciones de partner requieren confirmar el ajuste de comisión.");
       const incidents = incidentsWithEvents(order);
       const storedEvents = incidentEventRows(order);
       const index = incidents.findIndex((incident) => incident.id === incidentId);

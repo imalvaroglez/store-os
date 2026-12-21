@@ -1,3 +1,4 @@
+import { parsePartnerPercent, partnerPercentText, rateError, segmentOptions } from "../../lib/partner";
 import { useState } from "react";
 import { useStore } from "../../app/StoreProvider";
 import { Button, Dialog, SelectField, TextField, TextArea, useToast } from "../../design-system";
@@ -30,6 +31,7 @@ export function CustomerForm({
 }) {
   const { upsertCustomer, activeStore, state } = useStore();
   const toast = useToast();
+  const [percent, setPercent] = useState(partnerPercentText(customer.partnerPercentMicros));
   const [draft, setDraft] = useState<Customer>(customer);
   // FER-05: manual Iconic grant. Kept as plain strings while editing so the
   // dates can be cleared; validated (both or none, until >= since) on submit.
@@ -39,6 +41,11 @@ export function CustomerForm({
 
   async function submit(force = false) {
     if (!draft.name.trim()) return;
+    const partnerPercentMicros = draft.segment === "partner" ? parsePartnerPercent(percent) : undefined;
+    if (draft.segment === "partner" && partnerPercentMicros === undefined) {
+      toast.error(rateError);
+      return;
+    }
     if (draft.assignedPriceTierId && !tiersForStore(activeStore).some((tier) => tier.id === draft.assignedPriceTierId)) {
       toast.error("Elige un nivel de precio disponible.");
       return;
@@ -73,6 +80,7 @@ export function CustomerForm({
     }
     const saved = {
       ...draft,
+      partnerPercentMicros,
       name: draft.name.trim(),
       phone: draft.phone?.trim() || undefined,
       instagram: draft.instagram?.trim() || undefined,
@@ -112,7 +120,13 @@ export function CustomerForm({
         value={draft.instagram ?? ""}
         onChange={(e) => setDraft({ ...draft, instagram: e.target.value.replace(/\s+/g, "") || undefined })}
       />
-      <SelectField label="Tipo de cliente" value={draft.segment ?? "regular"} onChange={(segment) => setDraft({ ...draft, segment })} options={[{ value: "regular", label: "Regular" }, { value: "entrepreneur", label: "Emprendedora" }]} />
+      <SelectField label="Tipo de cliente" value={draft.segment ?? "regular"} onChange={(segment) => setDraft({ ...draft, segment })} options={segmentOptions} />
+      {draft.segment === "partner" && (
+        <TextField label="Comisión sugerida (%)" aria-label="Comisión sugerida (%)" inputMode="decimal"
+          hint="Solo para pedidos nuevos. Puedes ajustar la comisión en cada pedido."
+          value={percent} onChange={e => setPercent(e.target.value)}
+          error={parsePartnerPercent(percent) === undefined ? rateError : undefined} />
+      )}
       {activeStore?.type === "inventory_tiered" && <p className="text-sm text-ink-soft">El tipo identifica a tu clienta. Su precio se elige abajo; marcar Emprendedora no asigna Iconic automáticamente.</p>}
       {activeStore?.type === "inventory_tiered" && (
         <SelectField label="Nivel de precio" aria-label="Nivel de precio" hint={`Se aplica automáticamente en sus nuevos pedidos. Sin un nivel elegido se usa ${defaultTier(activeStore)?.label ?? "el precio de la tienda"}.`} value={draft.assignedPriceTierId ?? ""} onChange={(value) => setDraft({ ...draft, assignedPriceTierId: value || undefined })} options={[

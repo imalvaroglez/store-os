@@ -637,10 +637,75 @@ service cloud.firestore {
       allow delete: if canOperateStore(resource.data.storeId)
         && resource.data.status != 'received';
     }
+    function validPartnerRate(rate) {
+      return rate is int && rate >= 0 && rate <= 100000000;
+    }
+
+    function validCustomerSegment(data) {
+      return data.get('segment', 'regular') == 'partner'
+        ? validPartnerRate(data.partnerPercentMicros)
+        : !('partnerPercentMicros' in data);
+    }
+
+    // Integer division and a split product keep even MAX_SAFE_INTEGER cents
+    // in range. Rules cannot sum arbitrary arrays: readers and trusted credit
+    // operations independently reconcile gross against every frozen line.
+    function validPartnerSnapshot(p) {
+      return p is map && p.keys().hasOnly(['grossCents', 'percentMicros', 'commissionCents', 'thirdPartyCents'])
+        && (!('thirdPartyCents' in p) || (p.thirdPartyCents is int && p.thirdPartyCents > 0
+          && p.thirdPartyCents <= 9007199254740991 - p.grossCents))
+        && validPartnerRate(p.percentMicros)
+        && p.grossCents is int && p.grossCents >= 0 && p.grossCents <= 9007199254740991
+        && p.commissionCents is int
+        && p.commissionCents == (p.grossCents / 100000000) * p.percentMicros
+          + ((p.grossCents % 100000000) * p.percentMicros + 50000000) / 100000000;
+    }
+
+    function validPartnerOrder(data) {
+      return data.get('deposit', 0) == 0 && data.items is list && data.items.size() > 0
+        && data.orderStatus in ['asked', 'quoted', 'confirmed', 'preparing', 'ready', 'delivered', 'cancelled'];
+    }
+
+    function partnerMatchesCustomer(data) {
+      let id = data.get('customerId', '');
+      let path = /databases/$(database)/documents/customers/$(id);
+      return !('partner' in data)
+        ? (id == '' || !exists(path) || get(path).data.get('segment', '') != 'partner')
+        : (get(path).data.storeId == data.storeId && get(path).data.segment == 'partner'
+          && validCustomerSegment(get(path).data) && validPartnerSnapshot(data.partner)
+          && validPartnerOrder(data));
+    }
+
+    function editablePartnerQuote(data) {
+      return data.get('orderStatus', '') in ['asked', 'quoted']
+        && data.get('deposit', 0) == 0
+        && !data.keys().hasAny(['paymentsReceivedCents', 'creditLedger', 'deliveries', 'incidents']);
+    }
+
+    function validPartnerUpdate(before, after) {
+      let changed = after.diff(before).affectedKeys();
+      return changed.hasAny(['customerId'])
+        ? ((!('partner' in before) && !('partner' in after) || (editablePartnerQuote(before)
+            && after.get('deposit', 0) == 0 && !changed.hasAny(['deliveries', 'paymentsReceivedCents', 'incidents', 'incidentEvents'])))
+          && partnerMatchesCustomer(after))
+        : (!('partner' in before) ? !('partner' in after)
+          : ('partner' in after && validPartnerOrder(after)
+            && (!changed.hasAny(['paymentsReceivedCents']) || after.get('creditAppliedCents', 0) == 0
+              || after.paymentsReceivedCents <= after.partner.grossCents + after.partner.get('thirdPartyCents', 0)
+                - after.partner.commissionCents - after.creditAppliedCents)
+            && !(after.orderStatus in ['asked', 'quoted'] && !editablePartnerQuote(before))
+            && !changed.hasAny(['incidents', 'incidentEvents'])
+            && (editablePartnerQuote(before)
+              ? (validPartnerSnapshot(after.partner) && !changed.hasAny(['deliveries', 'paymentsReceivedCents']))
+              : !changed.hasAny(['items', 'partner']))));
+    }
+
     match /customers/{id} {
       allow read: if canOperateStore(resource.data.storeId);
-      allow create: if canOperateStore(request.resource.data.storeId);
+      allow create: if canOperateStore(request.resource.data.storeId)
+        && validCustomerSegment(request.resource.data);
       allow update: if canOperateStore(resource.data.storeId)
+        && validCustomerSegment(request.resource.data)
         && canOperateStore(request.resource.data.storeId)
         && resource.data.storeId == request.resource.data.storeId;
       allow delete: if canOperateStore(resource.data.storeId);
@@ -1168,6 +1233,7 @@ service cloud.firestore {
       allow get: if (resource == null && isSignedIn()) || canOperateStore(resource.data.storeId);
       allow list: if canOperateStore(resource.data.storeId);
       allow create: if canOperateStore(request.resource.data.storeId)
+        && partnerMatchesCustomer(request.resource.data)
         && !request.resource.data.keys().hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision', 'depositCorrections', 'priceCorrections', 'deliveries', 'cancelDeliveryConfirmations', 'convertedToPointId', 'incidents', 'incidentEvents', 'reservationRelease', 'installmentsReservedAt'])
         // #380 (revisión r2, CRÍTICO): a fabricated create must not arrive
         // with credit either — cancellation would launder it into real,
@@ -1206,6 +1272,7 @@ service cloud.firestore {
         && (!('reservationRelease' in resource.data)
             || !request.resource.data.diff(resource.data).affectedKeys()
                 .hasAny(['orderStatus', 'status', 'items', 'deliveries']))
+        && validPartnerUpdate(resource.data, request.resource.data)
         && validOrderClientUpdate(id, resource.data, request.resource.data);
       // Preserve the parent of immutable money evidence, including net-zero
       // corrections, any stock still held by an installment reservation, and
@@ -1214,6 +1281,7 @@ service cloud.firestore {
       // consumed her credit) or consumed (this order BACKS credit a sister
       // already applied). A fully released order (both zero) deletes normally.
       allow delete: if canOperateStore(resource.data.storeId)
+        && (!('partner' in resource.data) || editablePartnerQuote(resource.data))
         && !('convertedToPointId' in resource.data)
         && !('paymentsReceivedCents' in resource.data)
         && !('installmentsReservedAt' in resource.data)

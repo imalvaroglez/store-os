@@ -20,18 +20,13 @@
 // All arithmetic is exact cents over the ORDER DOCUMENT money (#168 pattern:
 // `docReceivedCents` accumulator), so planning needs zero extra reads.
 import type { Order } from "../../types";
-import { docReceivedCents, orderAmountCents } from "../../lib/orderMoney";
-import { orderItems } from "../../lib/orders";
+import { docReceivedCents } from "../../lib/orderMoney";
+import { orderDebtCents } from "../../lib/orders";
 import { incidentsRefundCommittedCents, incidentsSaleAdjustmentCents } from "../../lib/orderMoney";
 
 
 /** Any order-shaped record with unknown extra fields (migrated docs). */
 type OrderLike = Partial<Order> & Record<string, unknown>;
-
-/** Σ frozen line snapshots — the order's sales total in exact cents. */
-function orderTotalCents(order: OrderLike): number {
-  return orderItems(order).reduce((sum, item) => sum + orderAmountCents(item.unitPrice, item.quantity), 0);
-}
 
 /**
  * #203: the EFFECTIVE total — the historical sale plus the incidents' sale
@@ -40,7 +35,7 @@ function orderTotalCents(order: OrderLike): number {
  * this is what the clienta actually owes after posventa.
  */
 function effectiveTotalCents(order: OrderLike): number {
-  return Math.max(0, orderTotalCents(order) + incidentsSaleAdjustmentCents(order.incidents));
+  return Math.max(0, orderDebtCents(order) + incidentsSaleAdjustmentCents(order.incidents));
 }
 
 /** Net credit applied TO this order (destination accumulator; #168 pattern). */
@@ -87,7 +82,8 @@ function byAge(a: { id: string; createdAt: string }, b: { id: string; createdAt:
 
 /** #524: cancelled and converted orders never give, receive or owe credit. */
 function excludedFromCompensation(order: OrderLike): boolean {
-  return order.orderStatus === "cancelled" || Boolean(order.convertedToPointId);
+  return order.orderStatus === "cancelled" || Boolean(order.convertedToPointId)
+    || (!!order.partner && (order.orderStatus === "asked" || order.orderStatus === "quoted"));
 }
 
 /**
