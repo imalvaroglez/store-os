@@ -1,6 +1,6 @@
 # Store OS — Lean SDLC
 
-**Piloto del 20-dic · #904.** Al iniciar o reanudar el trabajo, Astra aplica el [procedimiento de revisión local](docs/delivery/QB.md) desde main confiable. La autorización acotada en AGENTS.md permite dos análisis estáticos aislados por SHA mediante Claude Code y GLM. Se conservan la responsabilidad del Engineer, la reproducción de UX, los dictámenes independientes de Código e Integridad F3 y la publicación separada. La integración de gobierno no despliega producto.
+**21-dic-2026.** [Astra QB](docs/delivery/QB.md) dirige la entrega regular y ejecuta directamente los hotfixes. Los roles describen funciones. La independencia regular exige contextos separados.
 
 > **Vigencia 19-dic-2026.** [Entrega por resultado](docs/delivery/README.md) sustituye la asignación por colas, los traspasos de responsabilidad y el draft obligatorio también para trabajo abierto. Los nombres de etapas que siguen describen funciones y compatibilidad técnica. Conservar controles independientes, pruebas y permisos. El contrato vigente enlazado desde la issue prevalece sobre interpretaciones del PR.
 

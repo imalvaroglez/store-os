@@ -1,6 +1,6 @@
 # Modelo operativo Lean SDLC — Store OS
 
-**20-dic-2026 · Excepción de alcance limitado.** Para #904 el PO eligió [Astra como coordinador y Claude Code con GLM](delivery/QB.md) para análisis estático sin herramientas dentro de la suscripción existente. Esta asignación sustituye el requisito de elegir manualmente cada sesión efímera de este piloto. No presupone equivalencia entre familias, cambio de modelo del coordinador, activación de chats pausados, capacidad de pago ni permiso de Release. Las demás delegaciones conservan las restricciones vigentes.
+**21-dic-2026.** [Astra QB](delivery/QB.md) dirige todo el backlog hasta producción verificada.
 
 > **Vigencia 19-dic-2026.** [Entrega por resultado](delivery/README.md) sustituye la asignación por colas, los traspasos de responsabilidad y el draft obligatorio también para trabajo abierto. Los nombres de etapas que siguen describen funciones y compatibilidad técnica. Conservar controles independientes, pruebas y permisos. El contrato vigente enlazado desde la issue prevalece sobre interpretaciones del PR.
 
@@ -28,13 +28,7 @@ Antes de elegir el proceso, distingue **gobierno/administración**, **operación
 
 ## Gobierno de modelos y recursos
 
-**Decisión del PO, 4 de diciembre de 2026.**
-
-Antes de crear una sesión, chat o agente, busca primero una sesión existente que pueda asumir la tarea. La configuración efectiva de cada delegación, incluidos los agentes secundarios, no puede superar al delegador en modelo ni esfuerzo de razonamiento y debe conservar velocidad normal. No uses GPT-6.2 Sol ni un modelo superior, no elijas esfuerzo mayor que el de la sesión actual y no habilites aceleración —incluido 1.5x— ni consumo de créditos adicionales sin autorización expresa del PO. Si no puedes verificar la configuración efectiva, no crees la sesión o agente.
-
-Por defecto, las delegaciones heredan el modelo y esfuerzo del padre; elimina overrides explícitos que puedan aumentarlos. No presupongas que dos familias de modelos tienen un orden equivalente: si la plataforma no permite garantizar el límite, usa una sesión existente o trabaja en la sesión actual. Al detectar sesiones creadas con una configuración que incumple esta regla, identifica quién las creó y detén solo las ejecuciones innecesarias después de conservar su trabajo y evidencia.
-
-El PO fija para esta sesión el techo operativo actual en **GPT-6 Luna, esfuerzo medio, velocidad normal**. Cualquier excepción o cambio de ese techo requiere autorización expresa del PO y aplica solo al alcance autorizado. Esta política rige Development, Testing, Release y todos sus agentes secundarios.
+Astra elige entre Codex CLI, Claude Code con GLM y subagentes disponibles según capacidad, disponibilidad, calidad y consumo. Usar las suscripciones existentes sin costo incremental, aceleración ni delegación recursiva. Aislar cada evaluación y reservar un único escritor por cambio.
 
 ## Autorización del Lean SDLC ordinario
 

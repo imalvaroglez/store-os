@@ -91,3 +91,11 @@ test('CLI simulation: no tools, isolated secrets, two roles, no repeat',t=>{
   call('--run')
   assert.equal(readFileSync(join(path,'calls'),'utf8'),'code\nfinance\n')
 })
+
+test('hidden max-turns remains mandatory at invocation', async()=>{
+  const {checkCli,invoke}=await import('./qb.mjs')
+  const help='--bare --tools --strict-mcp-config --no-session-persistence --disallowedTools --output-format --model'
+  checkCli(help)
+  assert.throws(()=>checkCli(help.replace('--bare','')))
+  assert.match(String(invoke),/'--max-turns','1'/)
+})

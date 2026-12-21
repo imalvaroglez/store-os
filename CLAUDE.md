@@ -1,6 +1,6 @@
 # Claude instructions for Store OS
 
-For PR #904 follow the [local review contract](docs/delivery/QB.md). Claude Code with GLM is the preferred advisory CLI. The isolated worker receives its contract over stdin, has no tools, and cannot delegate, write, approve or publish. Interactive sessions still follow AGENTS.md.
+Follow the [Astra QB contract](docs/delivery/QB.md) for every assignment. Stay within the assigned role and worktree. Never delegate recursively.
 
 Follow [AGENTS.md](AGENTS.md) as the canonical project policy. It applies equally to all agents and contains the binding rules for financial integrity, session start, security, data integrity, costs, issue states, Lean SDLC, independent Testing, coordination, memory, and model/reasoning/speed governance. Do not duplicate or weaken those rules here.
 

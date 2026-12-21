@@ -1,6 +1,6 @@
 # Entrega por resultado
 
-Vigencia al integrar este cambio en main tras validación. Alcance de todas las ramas nuevas y abiertas. La política anterior de colas queda sustituida. LOOPS.md conserva sus instrucciones técnicas, de incidentes, independencia, seguridad y publicación. Los nombres de roles históricos identifican funciones, sin colas ni propietarios adicionales.
+[Astra QB](QB.md) aplica desde el 21 de diciembre de 2026 a todo trabajo abierto y nuevo. Los roles describen funciones bajo su coordinación. LOOPS conserva los controles técnicos.
 
 ## Decidir, construir, comprobar
 

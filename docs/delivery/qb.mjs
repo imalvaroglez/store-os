@@ -132,8 +132,7 @@ async function main(){
       try{config=provider(existsSync(file)?JSON.parse(readFileSync(file)): {},process.env)}
       catch{throw new Error('GLM settings unavailable or unsupported; no fallback')}
       const help=run('claude',['--help'],{cwd:tmpdir()})
-      for(const flag of ['--bare','--tools','--strict-mcp-config','--no-session-persistence','--disallowedTools','--max-turns','--output-format','--model'])
-        requireThat(help.includes(flag),'Unsupported CLI option '+flag)
+      checkCli(help)
       const check=()=>existsSync(join(root,'PAUSE'))?{}:snapshot()
       console.log(dispatch(job,root,check,(j,r)=>invoke(j,r,config)))
       seen.add(job.sha)
@@ -145,3 +144,9 @@ async function main(){
 }
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url)
   main().catch(e=>{console.error(e instanceof SyntaxError?'Malformed JSON':e.message);process.exitCode=1})
+
+export function checkCli(help){
+  // Claude hides max-turns in help. Keep it mandatory on every invocation.
+  for(const flag of ['--bare','--tools','--strict-mcp-config','--no-session-persistence','--disallowedTools','--output-format','--model'])
+    requireThat(help.includes(flag),'Unsupported CLI option '+flag)
+}

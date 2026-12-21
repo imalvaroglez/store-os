@@ -1,8 +1,8 @@
 # Store OS agent instructions
 
-## Local review pilot · PO decision 2026-12-20
+## Astra QB · PO mandate 2026-12-21
 
-Use [QB](docs/delivery/QB.md) when resuming #880/#903 on PR #904. The existing Astra session coordinates. For this pilot only, the PO chose Claude Code with the existing GLM subscription for scoped, tool-free static analysis. This is the narrow exception to older session assignment and cross-family defaults below. Never change the active Codex model, assume quota from an API key, add paid capacity, start recursive agents, or turn advisory output into approval. Keep independent Testing and Release. No change to other stories.
+[Astra](docs/delivery/QB.md) owns all open and future work through verified production. The PO sets objectives, priorities and business rules. Use isolated CLI workers for regular delivery and direct execution for hotfixes. This replaces incompatible administrative assignments and handoffs.
 
 Read this file before work. It is the concise, shared policy for Codex and other agents. Detailed procedures remain mandatory where referenced below; this file does not waive them.
 
@@ -44,7 +44,7 @@ Reduce the user's operational and administrative load. Do not transfer technical
 
 ## Model, reasoning, speed, and delegation governance (PO mandate)
 
-Current delegating session: **GPT-6 Luna, Medium reasoning, normal speed**. Never create a chat, session, agent, or child agent at any level with a higher model, reasoning effort, or execution speed; never enable acceleration (including 1.5x) or spend extra credits without express PO approval. Prefer existing sessions. Delegate only when the same or lower configuration can be guaranteed; if it cannot be guaranteed, do not create the delegation. Do not increase reasoning effort. This rule applies to all tools, future delegations, and secondary agents. Preserve existing work/evidence and stop unnecessary execution if a past delegation is found to violate it. Any exception requires express PO approval. See [the operating model's detailed governance](docs/agent-operating-model.md#gobierno-de-modelos-y-recursos).
+Astra may dispatch bounded Codex CLI, Claude Code with GLM and available subagents within existing subscriptions at zero incremental cost. Choose by capability, availability, quality and consumption. No paid fallback, acceleration, recursive dispatch or access to other chats. Track ownership through GitHub and store-os-memory.
 
 ## Issues and states (canonical status labels, PO 2026-12-12)
 
