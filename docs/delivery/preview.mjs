@@ -37,7 +37,7 @@ const beforeEach=f=>f()
 ${t.slice(t.indexOf("const mocks ="), t.indexOf("vi.mock("))}
 window.fixture=mocks
 ${t.slice(t.indexOf("function currentMonthIso"), t.indexOf('describe("MonthlyCloseScreen'))}
-${fixture.slice(fixture.indexOf(" const past="), fixture.indexOf(" render("))}
+${fixture.slice(fixture.indexOf(" mocks.activeStore.ownerUid="), fixture.indexOf(" render("))}
 Object.assign(mocks.state,{pointEntries:[],pointExhibitors:[],points:[{id:'point',storeId:'s1',name:'Mostrador',active:true,createdAt:date,updatedAt:date}]})
 function Journey(){
   const route=useRoute()
@@ -63,7 +63,7 @@ createRoot(document.getElementById('root')).render(<ToastProvider><Journey /></T
         setup(b) {
           b.onLoad({ filter: /app\/StoreProvider\.tsx$/ }, () => ({
             contents:
-              'export function useStore(){const m=window.fixture;return {state:m.state,activeStore:m.activeStore,stateStatus:"ready",draftOwnerId:"u_owner"}}',
+              'export function useStore(){const m=window.fixture;return {state:m.state,activeStore:m.activeStore,stateStatus:"ready",draftOwnerId:m.draftOwnerId}}',
           }));
           b.onLoad({ filter: /app\/firebase\/firestoreData\.ts$/ }, () => ({
             contents: "export class PointCommissionRefusal extends Error {} export class PointTierRefusal extends Error {} export async function loadClosesForStore(){return []} " + [...t.matchAll(/^  (\w+): vi.fn/gm)]
