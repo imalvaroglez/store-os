@@ -20,6 +20,8 @@ export async function preview(load, css) {
     assert(t.includes(anchor), anchor);
   assert(fixture.includes(" const past=") && fixture.includes(" render("));
   const entry = `
+import {useRoute} from '../../app/router'
+import {PointsOfSaleScreen} from '../points/PointsOfSaleScreen'
 import {createRoot} from 'react-dom/client'
 import {ToastProvider} from '../../design-system'
 import {MonthlyCloseScreen} from './MonthlyCloseScreen'
@@ -35,7 +37,14 @@ ${t.slice(t.indexOf("const mocks ="), t.indexOf("vi.mock("))}
 window.fixture=mocks
 ${t.slice(t.indexOf("function currentMonthIso"), t.indexOf('describe("MonthlyCloseScreen'))}
 ${fixture.slice(fixture.indexOf(" const past="), fixture.indexOf(" render("))}
-createRoot(document.getElementById('root')).render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>)
+Object.assign(mocks.state,{pointEntries:[],pointExhibitors:[],points:[{id:'point',storeId:'s1',name:'Mostrador',active:true,createdAt:date,updatedAt:date}]})
+function Journey(){
+  const route=useRoute()
+  if(route.name==='admin' && route.params.pointId)
+    return <PointsOfSaleScreen openPointId={route.params.pointId}/>
+  return <MonthlyCloseScreen/>
+}
+createRoot(document.getElementById('root')).render(<ToastProvider><Journey /></ToastProvider>)
 `;
 
   const result = await load("esbuild").build({
@@ -55,7 +64,7 @@ createRoot(document.getElementById('root')).render(<ToastProvider><MonthlyCloseS
               'export function useStore(){const m=window.fixture;return {state:m.state,activeStore:m.activeStore,stateStatus:"ready",draftOwnerId:"u_owner"}}',
           }));
           b.onLoad({ filter: /app\/firebase\/firestoreData\.ts$/ }, () => ({
-            contents: [...t.matchAll(/^  (\w+): vi.fn/gm)]
+            contents: "export class PointCommissionRefusal extends Error {} export class PointTierRefusal extends Error {} export async function loadClosesForStore(){return []} " + [...t.matchAll(/^  (\w+): vi.fn/gm)]
               .map(
                 ([, key]) =>
                   "export function " +
@@ -109,15 +118,29 @@ export async function exercise(page, state, width, out, key) {
     const reason = await sheet.innerText();
     assert.match(reason, /sin costo conocido/);
     assert.doesNotMatch(reason, /periodo por determinar/);
-    await page.screenshot({ path: out + "/origin-" + key + ".png" });
+    await sheet.evaluate(async el => {
+      await Promise.all(el.getAnimations({subtree:true}).filter(a=>a.effect.getTiming().iterations!==Infinity).map(a=>a.finished))
+    });
+    const link = sheet.getByRole("button", {name:"Ver corte",exact:true});
+    await link.scrollIntoViewIfNeeded();
+    const bounds = await link.boundingBox();
+    assert(bounds && bounds.y>=0 && bounds.y+bounds.height<=page.viewportSize().height);
+    await page.screenshot({ animations:"disabled", path: out + "/origin-" + key + ".png" });
     await activate(
       sheet.getByRole("button", { name: "Ver corte", exact: true }),
     );
     const url = new URL(page.url());
     assert.equal(url.pathname, "/ventas/puntos/point");
     assert.equal(url.searchParams.get("corte"), "cut");
+    await sheet.getByText("Detalle del corte", {exact:true}).waitFor();
+    assert.equal(await page.locator(".financial-flow").count(), 0);
+    assert.match(await sheet.innerText(), /Venta bruta/i);
+    assert.match(await sheet.innerText(), /Costo pendiente/);
+    assert.match(await sheet.innerText(), /4,000\.00/);
+    await page.screenshot({animations:"disabled",path:out + "/cut-" + key + ".png"});
     await page.goBack();
-    await close();
+    await page.locator(".flow-result").getByText("Sin determinar").waitFor();
+    await page.locator(".flow-sales").getByText("$15,000.00",{exact:true}).waitFor();
   }
   assert.equal(await page.locator("header").first().innerText(), before);
 }
