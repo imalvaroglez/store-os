@@ -29,7 +29,7 @@ beforeEach(() => {
   // "orders/o773"; close refs end with "closes/<id>".
   tx.get.mockImplementation(async (ref: unknown) => {
     const path = (ref as { __ref: string }).__ref;
-    if (path?.startsWith("closes/")) return { exists: () => false, data: () => undefined };
+    if (path?.startsWith("closes/") || path?.startsWith("closeRefs/")) return { exists: () => false, data: () => undefined };
     return { exists: () => true, data: () => order };
   });
   runTransaction.mockImplementation((_db, run) => run(tx));
@@ -38,6 +38,7 @@ beforeEach(() => {
 function withCloses(closedPeriods: string[]) {
   tx.get.mockImplementation(async (ref: unknown) => {
     const path = (ref as { __ref: string }).__ref;
+    if (path?.startsWith("closeRefs/")) return { exists: () => false, data: () => undefined };
     if (path?.startsWith("closes/")) {
       const closed = closedPeriods.some((period) => path.includes(`__${period}__`));
       return { exists: () => closed, data: () => undefined };
@@ -79,6 +80,7 @@ describe("editOrderCommercialDate (#773 devolución B1/B4)", () => {
   it("B1: refuses fail-closed when the OLD period has an authorized close (fresh in-tx read)", async () => {
     tx.get.mockImplementation(async (ref: unknown) => {
       const path = (ref as { __ref: string }).__ref;
+      if (path?.startsWith("closeRefs/")) return { exists: () => false, data: () => undefined };
       if (path?.startsWith("closes/")) {
         const closed = path.includes("__2026-11__");
         return { exists: () => closed, data: () => undefined };
@@ -99,7 +101,7 @@ describe("editOrderCommercialDate (#773 devolución B1/B4)", () => {
   it("a missing order refuses before any write", async () => {
     tx.get.mockImplementation(async (ref: unknown) => {
       const path = (ref as { __ref: string }).__ref;
-      if (path?.startsWith("closes/")) return { exists: () => false, data: () => undefined };
+      if (path?.startsWith("closes/") || path?.startsWith("closeRefs/")) return { exists: () => false, data: () => undefined };
       return { exists: () => false, data: () => undefined };
     });
     await expect(editOrderCommercialDate(user, "missing", "2026-12-11", "Motivo")).rejects.toThrow();

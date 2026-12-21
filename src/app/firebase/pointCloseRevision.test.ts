@@ -91,8 +91,10 @@ describe("#594 authorizeMonthlyClose sella la revisión que se vio en la vista p
 
     await expect(authorizeMonthlyClose(snapshot, reviewed, verified)).resolves.toEqual({ id: snapshot.id, version: 1 });
 
-    expect(mocks.setDoc).toHaveBeenCalledTimes(1);
+    // #917: la transacción escribe el cierre Y su referencia canónica.
+    expect(mocks.setDoc).toHaveBeenCalledTimes(2);
     expect(mocks.setDoc.mock.calls[0][1]).toMatchObject({ id: snapshot.id, period: "2026-11", pointRevision: 4 });
+    expect(mocks.setDoc.mock.calls[1][1]).toMatchObject({ storeId: snapshot.storeId, period: snapshot.period, latestVersion: 1, latestCloseId: snapshot.id });
   });
 
   it("si un corte del periodo se redujo después de la vista previa, no escribe y lo explica", async () => {
@@ -155,7 +157,7 @@ describe("#594 authorizeMonthlyClose sella la revisión que se vio en la vista p
 
     // The review matched, so the write WAS attempted; the rules are what refused it.
     await expect(authorizeMonthlyClose(snapshot, [corte("corte_a")], verified)).rejects.toMatchObject(CONFLICT);
-    expect(mocks.setDoc).toHaveBeenCalledTimes(1);
+    expect(mocks.setDoc).toHaveBeenCalledTimes(2);
   });
 
   it("un rechazo por otra causa (no es la dueña) se propaga tal cual", async () => {
@@ -165,7 +167,7 @@ describe("#594 authorizeMonthlyClose sella la revisión que se vio en la vista p
     mocks.writeError = refusal;
 
     await expect(authorizeMonthlyClose(snapshot, [corte("corte_a")], verified)).rejects.toBe(refusal);
-    expect(mocks.setDoc).toHaveBeenCalledTimes(1);
+    expect(mocks.setDoc).toHaveBeenCalledTimes(2);
   });
 
   it("refuses an incomplete snapshot before attempting a write", async () => {

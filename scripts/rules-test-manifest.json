@@ -7,11 +7,6 @@
       "required": true
     },
     {
-      "file": "src/app/firebase/priceCorrections.rules.emulator.test.ts",
-      "runner": "firestore",
-      "required": true
-    },
-    {
       "file": "src/app/firebase/adoptedCostBases.emulator.test.ts",
       "runner": "firestore",
       "required": true
@@ -43,6 +38,11 @@
     },
     {
       "file": "src/app/firebase/closeReconciliations.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/closeReference.rules.emulator.test.ts",
       "runner": "firestore",
       "required": true
     },
@@ -227,6 +227,11 @@
       "required": true
     },
     {
+      "file": "src/app/firebase/priceCorrections.rules.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
       "file": "src/app/firebase/priceEvents.emulator.test.ts",
       "runner": "firestore",
       "required": true
@@ -253,6 +258,11 @@
     },
     {
       "file": "src/app/firebase/publicCatalogSegments.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/purchaseProductCreation.emulator.test.ts",
       "runner": "firestore",
       "required": true
     },
@@ -308,11 +318,6 @@
     },
     {
       "file": "src/app/firebase/variantConversion.emulator.test.ts",
-      "runner": "firestore",
-      "required": true
-    },
-    {
-      "file": "src/app/firebase/purchaseProductCreation.emulator.test.ts",
       "runner": "firestore",
       "required": true
     }
