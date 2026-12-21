@@ -758,8 +758,11 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     ...queues.cortesSinCosto,
     total: countPieces ? queues.cortesSinCosto.total : c.pointCortesWithoutCost.length,
     rows: queues.cortesSinCosto.rows.map((row, index) => {
-      const { field, pendingUnits } = c.pointCortesWithoutCost[index];
-      const concept = field ? cutFields[field] : "Costo de corte";
+      const { field, pendingUnits, issue } = c.pointCortesWithoutCost[index];
+      // Issue gaps (fecha/cantidad ilegible) already carry their exact cause
+      // from the queue; restating them as a cost gap hides the real reason.
+      if (issue) return row;
+      const concept = field && field in cutFields ? cutFields[field as keyof typeof cutFields] : "Costo de corte";
       const reason = Number.isSafeInteger(pendingUnits) && pendingUnits > 0
         ? `${pendingUnits} ${pendingUnits === 1 ? "pieza" : "piezas"} sin costo conocido`
         : "importe no verificable";
