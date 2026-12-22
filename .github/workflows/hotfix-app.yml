@@ -1,0 +1,113 @@
+name: hotfix-app
+
+# Vía urgente de hotfix SOLO de la app frontend (mandato PO 2026-12-22).
+# Reutiliza los pasos de compilación y despliegue de Vercel del job `deploy`
+# de ci.yml, con el environment `Production`. No despliega Functions, reglas
+# ni índices; esas vías conservan sus compuertas ordinarias. Las revisiones y
+# pruebas ordinarias quedan posteriores y no bloqueantes (PO, misma fecha).
+# Verificación post-despliegue fail-closed: producción debe servir la versión
+# de package.json del SHA despachado.
+
+on:
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: "Motivo del hotfix (quedará en el summary)"
+        required: true
+
+concurrency:
+  group: hotfix-app
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  hotfix:
+    if: github.ref_name == 'main'
+    runs-on: ubuntu-latest
+    environment: Production
+    env:
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - name: Versión esperada del candidato
+        id: version
+        run: echo "expected=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Recreate .vercel/project.json (gitignored, not in checkout)
+        run: |
+          mkdir -p .vercel
+          printf '{"projectId":"%s","orgId":"%s","projectName":"store-os"}' \
+            "${{ secrets.VERCEL_PROJECT_ID }}" "${{ secrets.VERCEL_ORG_ID }}" > .vercel/project.json
+      - run: npm install -g npm@11
+      - run: npm ci
+      - name: Install Vercel CLI (pin — ver job deploy de ci.yml)
+        run: npm i -g vercel@59.11.2
+      - name: Pull Vercel project config (production)
+        run: vercel pull --yes --environment=production --token=${{ secrets.VERCEL_TOKEN }}
+      - name: Prerender service account
+        run: |
+          if [ -n "$SA" ]; then
+            printf '%s' "$SA" > /tmp/prerender-sa.json
+            echo "GOOGLE_APPLICATION_CREDENTIALS=/tmp/prerender-sa.json" >> "$GITHUB_ENV"
+          fi
+        env:
+          SA: ${{ secrets.FIREBASE_PROD_SERVICE_ACCOUNT_JSON }}
+      - name: Build (Vercel, con Firebase env del environment Production)
+        run: vercel build --prod --token=${{ secrets.VERCEL_TOKEN }}
+        env:
+          VITE_VERCEL_ENV: production
+          PUBLIC_SITE_URL: https://store-os-alpha.vercel.app
+          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_PROJECT_ID: ${{ secrets.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_STORAGE_BUCKET: ${{ secrets.VITE_FIREBASE_STORAGE_BUCKET }}
+          VITE_FIREBASE_SENDER_ID: ${{ secrets.VITE_FIREBASE_SENDER_ID }}
+          VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID }}
+      - name: Deploy (prebuilt, producción)
+        id: deploy
+        run: |
+          set +e
+          vercel deploy --prebuilt --prod --token=${{ secrets.VERCEL_TOKEN }} > deploy-url.txt 2> deploy-err.txt
+          code=$?
+          if [ $code -ne 0 ]; then
+            echo "vercel deploy failed (exit $code):"
+            cat deploy-err.txt
+            exit $code
+          fi
+          URL="$(cat deploy-url.txt | tr -d '[:space:]')"
+          echo "Deployed to: $URL"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+      - name: Verificación post-despliegue (fail-closed)
+        run: |
+          EXPECTED="${{ steps.version.outputs.expected }}"
+          SERVED=""
+          for i in $(seq 1 12); do
+            SERVED="$(curl -fsS https://store-os-alpha.vercel.app/ | grep -o 'store-os-version[^>]*content="[0-9.]*"' | grep -o '[0-9]*\.[0-9]*\.[0-9]*' || true)"
+            if [ "$SERVED" = "$EXPECTED" ]; then
+              echo "### ✔ Hotfix $EXPECTED servido en producción (${{ github.sha }})" >> "$GITHUB_STEP_SUMMARY"
+              echo "### Motivo: ${{ inputs.reason }}" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "producción aún sirve '${SERVED:-?}', esperando $EXPECTED…"; sleep 20
+          done
+          echo "### ✘ Producción NO sirve $EXPECTED (sirve '${SERVED:-?}')." >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+      - name: Tag diario idempotente y trazabilidad
+        run: |
+          VERSION="${{ steps.version.outputs.expected }}"
+          LOCAL_DATE="$(TZ=America/Mexico_City date '+%F')"
+          git config user.name "hotfix-app"
+          git config user.email "actions@users.noreply.github.com"
+          git tag -f "release/$VERSION" "$GITHUB_SHA"
+          git tag -f release/last "$GITHUB_SHA"
+          git tag -f "release-window/$LOCAL_DATE" "$GITHUB_SHA"
+          git push -f origin "release/$VERSION" release/last "release-window/$LOCAL_DATE"
+          echo "- Tags: \`release/$VERSION\`, \`release/last\`, \`release-window/$LOCAL_DATE\` → $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
