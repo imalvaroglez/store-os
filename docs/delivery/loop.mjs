@@ -153,7 +153,7 @@ export function candidateFor(number,cfg){
     if(!re.test(branch))continue
     let ahead
     try{ahead=Number(git(cfg.repo,'rev-list','--count','origin/main..'+branch).trim())}
-    catch{try{ahead=Number(git(cfg.repo,'rev-list','--count','main..'+branch).trim())}catch{ahead=1}}
+    catch{try{ahead=Number(git(cfg.repo,'rev-list','--count','main..'+branch).trim())}catch{ahead=0}} // fail-closed
     if(ahead>0&&(!best||Number(date)>best.date))best={branch,sha,date:Number(date)}
   }
   return best
@@ -169,8 +169,11 @@ async function realDispatch(mandate,provider,cfg){
   const base=mandate.base
   let sha
   if(base?.sha&&/^[a-f0-9]{40}$/.test(base.sha)){sha=base.sha}
-  else{try{sha=git(cfg.repo,'rev-parse','origin/main').trim()}
-    catch{sha=git(cfg.repo,'rev-parse','HEAD').trim()}}
+  else{
+    if(base)throw Error('base-invalida: sha sin formato de commit') // fail-closed: nunca push a base.branch con sha desconocido
+    try{sha=git(cfg.repo,'rev-parse','origin/main').trim()}
+    catch{sha=git(cfg.repo,'rev-parse','HEAD').trim()}
+  }
   const contract='astra-'+digest(String(mandate.contract)).slice(0,20)
   const plan=await provider.plan(mandate,probed.config)
   const job={issue,sha,contract,files:plan.files}
