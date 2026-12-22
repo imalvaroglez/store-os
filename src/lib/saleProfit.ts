@@ -1,3 +1,4 @@
+import { agreedCommissionCents } from "../../functions/src/creditMath.mjs";
 import type { Order, OrderItem, Purchase } from "../types";
 import { effectivePurchaseStatus } from "../types";
 import { isThirdPartyCollection, orderItems } from "./orders";
@@ -90,10 +91,11 @@ export function orderProfitBreakdown(order: Order, purchases: Purchase[]): Order
     (sum, charge) => sum + (Number.isSafeInteger(charge.amountCents) ? charge.amountCents : 0),
     0
   );
-  if (directCents === 0) return breakdown;
+  const commission = agreedCommissionCents(order);
+  if (!order.partner && directCents === 0) return breakdown;
   return {
     ...breakdown,
     saleExpenseCents: breakdown.saleExpenseCents + directCents,
-    profitCents: breakdown.profitCents == null ? null : breakdown.profitCents - directCents,
+    profitCents: breakdown.profitCents == null || (order.partner && breakdown.linesWithoutCost > 0) ? null : breakdown.profitCents - directCents - commission,
   };
 }

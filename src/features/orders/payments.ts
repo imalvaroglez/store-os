@@ -13,7 +13,7 @@ import { parseAmount } from "../../lib/money";
 import { todayIso } from "../../lib/dates";
 import { docReceivedCents, incidentsRefundCommittedCents, incidentsRefundExecutedCents, incidentsSaleAdjustmentCents, orderAmountCents } from "../../lib/orderMoney";
 export { docReceivedCents } from "../../lib/orderMoney";
-import { creditFieldCents, effectiveOrderStatus, orderItems } from "../../lib/orders";
+import { creditFieldCents, effectiveOrderStatus, orderDebtCents } from "../../lib/orders";
 
 /** Deterministic id of the one-time materialization of the legacy `deposit`. */
 export const INHERITED_DEPOSIT_PAYMENT_ID = "inherited_deposit";
@@ -379,7 +379,7 @@ export function maxAdjustmentSubtractCents(order: Partial<Order> & Record<string
   const consumed = creditFieldCents(order, "creditConsumedCents");
   if (consumed <= 0) return accumulatorCeiling;
   const received = docReceivedCents(order);
-  const items = orderItems(order as Order).reduce((sum, item) => sum + orderAmountCents(item.unitPrice, item.quantity), 0);
+  const items = orderDebtCents(order);
   const effective = Math.max(0, items + incidentsSaleAdjustmentCents((order as Order).incidents));
   const refundCommitted = incidentsRefundCommittedCents((order as Order).incidents);
   const coverageCeiling = Math.max(0, received - effective - refundCommitted - consumed);
@@ -425,10 +425,7 @@ export function paymentSummary(
   // #203: the EFFECTIVE total (historical + incident adjustments) — the same
   // figure every other read model shows, so Cobros and the card never
   // contradict each other (review #212 F3).
-  const totalCents = Math.max(0, orderItems(order).reduce(
-    (sum, item) => sum + orderAmountCents(item.unitPrice, item.quantity),
-    0
-  ) + incidentsSaleAdjustmentCents(order.incidents));
+  const totalCents = Math.max(0, orderDebtCents(order) + incidentsSaleAdjustmentCents(order.incidents));
   const records = orderPaymentsFor(payments, String(order.id ?? ""), String(order.storeId ?? "")).sort(
     (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)
   );

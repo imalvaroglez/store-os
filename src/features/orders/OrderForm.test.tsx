@@ -2018,3 +2018,29 @@ it("#880 records third-party collection only on explicit choice for a custom lin
   await waitFor(() => expect(mockUpsertOrder).toHaveBeenCalledTimes(1));
   expect(mockUpsertOrder.mock.calls[0][0].items[0]).toMatchObject({thirdPartyCollection:true, subtotal:81.25});
 });
+
+it("#923 suggests the customer rate only for a new partner sale and freezes an explicit override", async () => {
+  const customer = { ...state.customers[0], id: "test-partner", name: "Intermediario", segment: "partner", partnerPercentMicros: 20000000 };
+  state.customers.push(customer);
+  try {
+    const order: Order = { id: "partner", storeId: activeStore.id, customerId: customer.id, createdAt: "", updatedAt: "",
+      orderStatus: "confirmed", paymentStatus: "unpaid", deposit: 0,
+      items: [{ productName: "Pieza", cost: 50, unitPrice: 100, quantity: 1, subtotal: 100 }] };
+    const view = render(<ToastProvider><OrderForm order={order} isNew onDone={() => {}} /></ToastProvider>);
+    const rate = screen.getByLabelText("Comisión del partner (%)") as HTMLInputElement;
+    expect(rate.value).toBe("20");
+    fireEvent.change(rate, { target: { value: "25" } });
+    expect(screen.getByLabelText("Resumen detallado del pedido").textContent).toContain("Neto a cobrar$75");
+    fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
+    await waitFor(() => expect(mockUpsertOrder).toHaveBeenCalled());
+    const saved = mockUpsertOrder.mock.calls[mockUpsertOrder.mock.calls.length - 1][0];
+    expect(saved.partner).toEqual({ percentMicros: 25000000, grossCents: 10000, commissionCents: 2500 });
+    view.unmount();
+    customer.segment = "regular";
+    render(<ToastProvider><OrderForm order={saved} onDone={() => {}} /></ToastProvider>);
+    expect((screen.getByLabelText("Precio unitario", { exact: true }) as HTMLInputElement).matches(":disabled")).toBe(true);
+    expect((screen.getByLabelText("Comisión del partner (%)") as HTMLInputElement).value).toBe("25");
+  } finally {
+    state.customers.pop();
+  }
+});

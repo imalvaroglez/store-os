@@ -1,3 +1,6 @@
+import { moneyToCents } from "../../lib/money";
+import { customerBalanceSummary } from "../orders/customerCredit";
+import { partnerPercentText, segmentLabels, segmentOptions } from "../../lib/partner";
 import { useState } from "react";
 import { navigate } from "../../lib/router";
 import { useStore, newCustomer } from "../../app/StoreProvider";
@@ -17,6 +20,7 @@ import {
   Sheet,
   StatRow,
   TextField,
+  SelectField,
   useEntitySheet,
   useToast,
 } from "../../design-system";
@@ -24,7 +28,7 @@ import { CustomerForm } from "./CustomerForm";
 import { useEffect } from "react";
 import { customersForStore, ordersForStore } from "../../lib/selectors";
 import { useListRestore } from "../../lib/listRestore";
-import { orderBucket, orderCountsTowardToPay, orderTotals } from "../../lib/orders";
+import { orderBucket, orderTotals } from "../../lib/orders";
 import { formatDate } from "../../lib/dates";
 import { iconicStatus, type IconicStatus } from "../../lib/iconic";
 import type { Customer } from "../../types";
@@ -37,7 +41,7 @@ export function CustomersScreen() {
   const [deleting, setDeleting] = useState<Customer | null>(null);
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   // #233: keep search + scroll when returning from a customer's detail.
-  const { filters, setFilters, restoreScroll } = useListRestore("customers", { query: "" });
+  const { filters, setFilters, restoreScroll } = useListRestore("customers", { query: "", segment: "" });
   const query = filters.query;
   const setQuery = (next: string) => setFilters((previous) => ({ ...previous, query: next }));
   useEffect(() => {
@@ -48,6 +52,7 @@ export function CustomersScreen() {
   const customers = customersForStore(state.customers, activeStore.id);
   const orders = ordersForStore(state.orders, activeStore.id);
   const visibleCustomers = customers.filter((customer) => {
+    if (filters.segment && (customer.segment ?? "regular") !== filters.segment) return false;
     const needle = query.trim().toLocaleLowerCase("es-MX");
     return !needle || [customer.name, customer.phone, customer.instagram].filter(Boolean).join(" ").toLocaleLowerCase("es-MX").includes(needle);
   });
@@ -96,7 +101,10 @@ export function CustomersScreen() {
         </Card>
       )}
 
-      <div className="mb-5">
+      <div className="mb-5 grid gap-3 sm:grid-cols-2">
+        <SelectField label="Filtrar por tipo" value={filters.segment ?? ""}
+          onChange={segment => setFilters(previous => ({ ...previous, segment }))}
+          options={[{ value: "", label: "Todos los tipos" }, ...segmentOptions]} />
         <TextField label="Buscar clientes" placeholder="Nombre, teléfono o Instagram" value={query} onChange={(event) => setQuery(event.target.value)} />
       </div>
 
@@ -113,17 +121,11 @@ export function CustomersScreen() {
             const iconic = iconicStatus(c, orders);
             const totalSold = cOrders
               .filter((o) => orderBucket(o) !== "pending" && orderBucket(o) !== "cancelled")
-              .reduce((sum, o) => sum + orderTotals(o).estimatedTotal, 0);
-            const due = cOrders
-              .filter(orderCountsTowardToPay)
-              .reduce((sum, o) => sum + orderTotals(o).balance, 0);
-            // #189: saldo a favor sin consumir de sus pedidos y el neto a
-            // cobrar (la compensación automática suele consumirlo en segundos;
-            // mientras tanto la clienta ve las tres cifras, sin sorpresas).
-            const favor = cOrders
-              .filter((o) => o.orderStatus !== "cancelled")
-              .reduce((sum, o) => sum + orderTotals(o).availableCredit, 0);
-            const netDue = Math.max(0, due - favor);
+              .reduce((sum, o) => sum + moneyToCents(orderTotals(o).estimatedTotal), 0) / 100;
+            const balance = customerBalanceSummary(cOrders, activeStore.id, c.id);
+            const due = balance.pendingCents / 100;
+            const favor = balance.creditCents / 100;
+            const netDue = Math.max(0, balance.netCents) / 100;
             return (
               <Card key={c.id} onClick={() => sheet.openEdit(c)} keyboardActionLabel={`Editar a ${c.name}`}>
                 <div className="flex items-center justify-between gap-3">
@@ -133,7 +135,8 @@ export function CustomersScreen() {
                       {c.phone ?? "Sin teléfono"} · {cOrders.length} {cOrders.length === 1 ? "pedido" : "pedidos"}
                     </p>
                     <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-ink-soft">
-                      <Badge tone={c.segment === "entrepreneur" ? "info" : "neutral"}>{c.segment === "entrepreneur" ? "Emprendedora" : "Regular"}</Badge>
+                      <Badge tone={c.segment === "entrepreneur" ? "info" : "neutral"}>{segmentLabels[c.segment ?? "regular"]}</Badge>
+                      {c.segment === "partner" && <span>{partnerPercentText(c.partnerPercentMicros) ? `Comisión ${partnerPercentText(c.partnerPercentMicros)}%` : "Comisión por verificar"}</span>}
                       {activeStore.type === "inventory_tiered" && <span>Precio: {c.assignedPriceTierId ? tiersForStore(activeStore).find((tier) => tier.id === c.assignedPriceTierId)?.label ?? "Nivel no disponible" : defaultTier(activeStore)?.label ?? "Sin nivel"}</span>}
                     </div>
                     {iconic && (
@@ -149,21 +152,21 @@ export function CustomersScreen() {
                   <div className="flex items-center gap-1 shrink-0">
                     <div className="text-right space-y-1">
                       <StatRow label="Vendido" tone="default">
-                        <Money amount={totalSold} />
+                        <Money exact amount={totalSold} />
                       </StatRow>
                       {due > 0 && (
                         <StatRow label="Falta cobrar" tone="danger">
-                          <Money amount={due} />
+                          <Money exact amount={due} />
                         </StatRow>
                       )}
                       {favor > 0 && (
                         <StatRow label="Saldo a favor" tone="success">
-                          <Money amount={favor} />
+                          <Money exact amount={favor} />
                         </StatRow>
                       )}
                       {due > 0 && favor > 0 && (
                         <StatRow label="Neto a cobrar" tone={netDue > 0 ? "danger" : "success"}>
-                          <Money amount={netDue} />
+                          <Money exact amount={netDue} />
                         </StatRow>
                       )}
                     </div>

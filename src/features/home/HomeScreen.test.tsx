@@ -341,6 +341,18 @@ describe("HomeScreen alertas de existencias (FER-09)", () => {
     expect(mocks.upsertOrder).not.toHaveBeenCalled();
   });
 
+  it("#923 shows the partner net and flags incomplete cost in expected profit", async () => {
+    const state = fixtureState();
+    state.orders = [{ ...state.orders[0], orderStatus: "confirmed", deposit: 0,
+      partner: { percentMicros: 20000000, commissionCents: 2000, grossCents: 10000 },
+      items: [{ productName: "Pieza", quantity: 1, unitPrice: 100, subtotal: 100 }] }];
+    const Wrapper = withState(state);
+    render(<Wrapper><HomeScreen /></Wrapper>);
+    expect(await screen.findByText("Neto partner")).toBeTruthy();
+    expect(screen.getByText("Falta costo de partner")).toBeTruthy();
+    expect(screen.getByText("Falta cobrar").parentElement?.textContent).toContain("$80.00");
+  });
+
   it("the sheet shows the CANONICAL order after an abono updates it (Codex P1 regression)", async () => {
     const state = fixtureState();
     const order: Order = {

@@ -384,7 +384,13 @@ export function OrderPaymentsSheet({
           Cliente: {order.customerName?.trim() || "Sin cliente"}
         </p>
         <div className={cancelled ? "grid grid-cols-2 gap-3 md:grid-cols-4" : "grid grid-cols-3 gap-3"}>
-          <StatRow label="Total">
+          {order.partner && <>
+            {/* M3 (UX #923): el bruto del acuerdo es el congelado en el
+                documento, no una derivación del neto actual. */}
+            <StatRow label="Bruto"><Money exact amount={(order.partner.grossCents ?? summary.totalCents + order.partner.commissionCents) / 100} /></StatRow>
+            <StatRow label="Comisión retenida"><Money exact amount={-order.partner.commissionCents / 100} /></StatRow>
+          </>}
+          <StatRow label={order.partner ? "Neto" : "Total"}>
             <Money exact amount={summary.totalCents / 100} />
           </StatRow>
           <StatRow label={cancelled ? "Total recibido" : "Recibido"}>

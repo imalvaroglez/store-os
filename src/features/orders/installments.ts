@@ -14,8 +14,7 @@
 // charges of any kind exist in this model.
 import type { InstallmentFrequency, Order, OrderInstallmentPlan } from "../../types";
 import { parseAmount } from "../../lib/money";
-import { orderAmountCents } from "../../lib/orderMoney";
-import { effectiveOrderStatus, orderItems } from "../../lib/orders";
+import { effectiveOrderStatus, orderDebtCents } from "../../lib/orders";
 import { incidentsSaleAdjustmentCents } from "../../lib/orderMoney";
 import { docReceivedCents } from "./payments";
 
@@ -254,10 +253,7 @@ export function deliveryWithBalanceBlocked(order: Partial<Order> & Record<string
 
 /** Order total in exact cents — the same frozen-line math payments.ts uses. */
 export function orderTotalCents(order: Partial<Order> & Record<string, unknown>): number {
-  return orderItems(order).reduce(
-    (sum, item) => sum + orderAmountCents(item.unitPrice, item.quantity),
-    0
-  );
+  return orderDebtCents(order);
 }
 
 /** #203/#268: the EFFECTIVE total every read model uses (paymentSummary, the

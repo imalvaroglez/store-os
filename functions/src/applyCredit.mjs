@@ -108,6 +108,9 @@ export const applyCredit = onCall(
       if (!customerId || (origin.data.customerId ?? "") !== customerId) {
         throw new HttpsError("failed-precondition", "El saldo a favor solo compensa pedidos de la misma clienta.");
       }
+      if ([dest.data, origin.data].some(order => order.partner && ["asked", "quoted"].includes(order.orderStatus))) {
+        throw new HttpsError("failed-precondition", "Confirma el pedido del partner antes de aplicar saldo.");
+      }
       if (dest.data.orderStatus === "cancelled" || origin.data.orderStatus === "cancelled") {
         throw new HttpsError("failed-precondition", "Un pedido cancelado no participa en la compensación.");
       }

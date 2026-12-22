@@ -4,7 +4,7 @@ import { Badge, Button, Dialog, Money, Sheet, StatRow, TextField, useToast } fro
 import { useStore } from "../../app/StoreProvider";
 import { pendingDeliveries, pendingDeliveryPieces, deliveryValidationError } from "../../lib/deliveries";
 import { stockDimensionKey } from "../../lib/inventory";
-import { orderFolioLabel, orderItems, orderTotals } from "../../lib/orders";
+import { orderDebtCents, orderFolioLabel, orderItems, orderTotals } from "../../lib/orders";
 import { variantHasSizes } from "../../lib/variants";
 import { todayIso, formatDate } from "../../lib/dates";
 import { uid } from "../../lib/ids";
@@ -128,7 +128,7 @@ export function DeliverySheet({ order, open, onClose }: { order: Order; open: bo
           >{pendingPieces}</StatRow>
         </div>
         <div className="grid grid-cols-2 gap-3">
-          <StatRow label="Total">{<Money exact amount={totals.estimatedTotal} />}</StatRow>
+          <StatRow label={order.partner ? "Neto a cobrar" : "Total"}>{<Money exact amount={orderDebtCents(order) / 100} />}</StatRow>
           <StatRow label={order.convertedToPointId ? "Saldo histórico" : "Saldo"} tone={order.convertedToPointId ? "default" : totals.balance > 0 ? "danger" : "success"}>{<Money exact amount={Math.abs(totals.balance)} />}</StatRow>
         </div>
         {(order.deliveries ?? []).length > 0 && (

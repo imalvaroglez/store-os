@@ -1,3 +1,5 @@
+import { commissionCentsOf } from "./commission.mjs";
+
 // #380 prototype: the credit math PORT used by the trusted applyCredit /
 // releaseCredit callables. Kept in lockstep with the app's TypeScript source
 // of truth (src/features/orders/customerCredit.ts + src/lib/orderMoney.ts)
@@ -63,9 +65,57 @@ function incidentsWithEventLedger(order) {
   return incidents.map((incident) => ({ ...incident, events: eventsByIncident.get(incident.id) ?? [] }));
 }
 
-/** Σ frozen line snapshots — the order's sales total in exact cents. */
+// #923 Shared by the app and callables. Store the percentage as integer
+// millionths of a percent, so conversion to the #599 decimal never uses floats.
+export function partnerCommission(grossCents, percentMicros) {
+  if (!Number.isSafeInteger(percentMicros) || percentMicros < 0 || percentMicros > 100000000) {
+    throw new RangeError("Porcentaje de comisión no válido.");
+  }
+  const digits = String(percentMicros).padStart(9, "0");
+  return commissionCentsOf(grossCents, digits[0] + "." + digits.slice(1));
+}
+
+export function partnerAgreement(items, percentMicros) {
+  let grossCents = 0;
+  let thirdPartyCents = 0;
+  for (const item of items) {
+    if (!Number.isSafeInteger(item.quantity) || item.quantity < 1) throw new RangeError("Cantidad no válida.");
+    const cents = orderAmountCents(item.unitPrice, item.quantity);
+    if (item.thirdPartyCollection === true) {
+      if (item.productId || item.convertedFromProductId || item.variantId || item.variantSizeId || item.cost != null || !cents) {
+        throw new RangeError("Cobro por cuenta de tercero no válido.");
+      }
+      thirdPartyCents += cents;
+    } else {
+      grossCents += cents;
+    }
+  }
+  if (!Number.isSafeInteger(grossCents + thirdPartyCents)) throw new RangeError("Total fuera de rango.");
+  return { percentMicros, grossCents, commissionCents: partnerCommission(grossCents, percentMicros),
+    ...(thirdPartyCents ? { thirdPartyCents } : {}) };
+}
+
+export function agreedCommissionCents(order) {
+  if (order.partner === undefined) return 0;
+  const snapshot = order.partner;
+  if (!snapshot || !Array.isArray(order.items) || !order.items.length) throw new RangeError("Falta el acuerdo del partner.");
+  for (const value of [order.creditAppliedCents, order.creditConsumedCents, order.paymentsReceivedCents]) {
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) throw new RangeError("Saldo del partner no válido.");
+  }
+  if (order.deposit !== undefined && order.deposit !== 0) throw new RangeError("Anticipo del partner sin recibo.");
+  const expected = partnerAgreement(order.items, snapshot.percentMicros);
+  if (expected.grossCents !== snapshot.grossCents || expected.thirdPartyCents !== snapshot.thirdPartyCents
+    || expected.commissionCents !== snapshot.commissionCents) {
+    throw new RangeError("La comisión del partner no coincide con el pedido.");
+  }
+  return expected.commissionCents;
+}
+
+/** Frozen total owed before incidents, in exact cents. */
 export function orderTotalCents(order) {
-  return orderItems(order).reduce((sum, item) => sum + orderAmountCents(item.unitPrice, item.quantity), 0);
+  const gross = orderItems(order).reduce((sum, item) => sum + orderAmountCents(item.unitPrice, item.quantity), 0);
+  if (!Number.isSafeInteger(gross)) throw new RangeError("Order total exceeds safe precision");
+  return gross - agreedCommissionCents(order);
 }
 
 function incidentCentsOf(value) {

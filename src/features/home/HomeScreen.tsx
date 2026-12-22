@@ -16,7 +16,7 @@ import { monthRanking, currentMonth } from "../../lib/resellerRanking";
 import { stockAlertLevel, stockAlertText } from "../../lib/inventory";
 import { orderProfitBreakdown } from "../../lib/saleProfit";
 import { moneyToCents } from "../../lib/money";
-import { effectiveOrderStatus, orderCountsTowardToPay, orderFolioLabel, orderItems, orderTotals } from "../../lib/orders";
+import { effectiveOrderStatus, orderCountsTowardToPay, orderDebtCents, orderFolioLabel, orderItems, orderTotals } from "../../lib/orders";
 import { setReturnOrigin } from "../../lib/returnOrigin";
 import { StaleOrderError } from "../../app/firebase/firestoreData";
 import { iconicStatus } from "../../lib/iconic";
@@ -62,16 +62,13 @@ export function HomeScreen() {
   // orders. Completed and cancelled orders belong in the dedicated list only.
   const active = orders.filter(orderCountsTowardToPay);
 
-  const toPay = active.reduce(
-    (sum, o) => sum + orderTotals(o).balance,
-    0
-  );
-  // Full-cost profit (FER-03), same rule as the order card: precio − costo de
-  // compra − gastos de venta; orders without any known cost contribute 0.
-  const expectedProfit = active.reduce(
-    (sum, o) => sum + (orderProfitBreakdown(o, state.purchases).profitCents ?? 0),
-    0
-  ) / 100;
+  const toPay = active.reduce((sum, o) => sum + moneyToCents(orderTotals(o).balance), 0) / 100;
+  const projections = active.map(order => ({
+    partner: !!order.partner, profit: orderProfitBreakdown(order, state.purchases).profitCents,
+  }));
+  const includesPartner = projections.some(entry => entry.partner);
+  const expectedProfit = projections.some(entry => entry.partner && entry.profit === null)
+    ? null : projections.reduce((sum, entry) => sum + (entry.profit ?? 0), 0) / 100;
   // FER-09 restock alerts, derived from synced state (no extra Firestore reads).
   // On-demand stores track no stock, so only tiered stores can alert.
   const restock = isTiered ? productsToRestock(state.products, activeStore.id) : [];
@@ -309,8 +306,8 @@ export function HomeScreen() {
                       Recibido) y Saldo (o A favor) — same names, order, exact
                       values and source (orderTotals). */}
                   <div className="mt-2 grid grid-cols-3 gap-3">
-                    <StatRow label="Total">
-                      <Money exact amount={totals.estimatedTotal} />
+                    <StatRow label={o.partner ? "Neto partner" : "Total"}>
+                      <Money exact amount={o.partner ? orderDebtCents(o) / 100 : totals.estimatedTotal} />
                     </StatRow>
                     <StatRow label={typeof o.paymentsReceivedCents === "number" ? "Recibido" : "Pagado"}>
                       <Money exact amount={totals.paid} />
@@ -401,6 +398,7 @@ export function HomeScreen() {
                   final. The first real value paints directly (no 0-count). */}
               {stateStatus !== "ready"
                 ? <span aria-label="Cargando" className="serif-display tnum text-[1.6rem] leading-tight">—</span>
+                : includesPartner ? <Money exact amount={toPay} className="text-[1.6rem] leading-tight" />
                 : <AnimatedNumber value={toPay} format="currency" className="text-[1.6rem] leading-tight" />}
             </StatRow>
           </Card>
@@ -408,6 +406,8 @@ export function HomeScreen() {
             <StatRow label="Ganancia esperada" tone="success">
               {stateStatus !== "ready"
                 ? <span aria-label="Cargando" className="serif-display tnum text-[1.6rem] leading-tight">—</span>
+                : expectedProfit === null ? <span className="text-sm text-ink-soft">Falta costo de partner</span>
+                : includesPartner ? <Money exact amount={expectedProfit} className="text-[1.6rem] leading-tight" />
                 : <AnimatedNumber value={expectedProfit} format="currency" className="text-[1.6rem] leading-tight" />}
             </StatRow>
           </Card>

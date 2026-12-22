@@ -46,6 +46,7 @@ export type OrderDraftSnapshot = {
   mutationPayload?: string;
   customerId: string;
   customerQuery: string;
+  partnerPercent?: string;
   lines: unknown[];
   deposit: string;
   promisedDate: string;

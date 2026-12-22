@@ -1,7 +1,8 @@
+import { partnerPercentLabel } from "../../lib/partner";
 import type { Order, OrderItem } from "../../types";
 import { formatMoneyPlain, moneyToCents } from "../../lib/money";
 import { orderAmountCents } from "../../lib/orderMoney";
-import { effectiveOrderStatus, orderFolioLabel, orderItems, orderTotals } from "../../lib/orders";
+import { effectiveOrderStatus, orderFolioLabel, orderDebtCents, orderItems, orderTotals } from "../../lib/orders";
 import { groupOrderLines } from "./orderGrouping";
 import { ORDER_STATUS_LABELS } from "./orderStatus";
 
@@ -75,7 +76,18 @@ export function orderTicketText(order: Order, storeName: string, currentCustomer
   ]);
 
   lines.push(...(groups.length ? ["", ...groups] : []), "", `*Total* ${formatMoneyPlain(totalCents / 100)}`);
-  if (showSaldo) lines.push(`*Saldo* ${formatMoneyPlain(balanceCents / 100)}`);
+  if (order.partner && effectiveOrderStatus(order) === "cancelled") {
+    lines.push(`*Neto histórico* ${formatMoneyPlain(orderDebtCents(order) / 100)}`,
+      `*Recibido tras devoluciones* ${formatMoneyPlain(totals.paid)}`);
+    return lines.join("\n");
+  }
+  if (order.partner) {
+    lines.push(`*Comisión retenida (${partnerPercentLabel(order.partner.percentMicros)})* −${formatMoneyPlain(order.partner.commissionCents / 100)}`,
+      `*Neto a cobrar* ${formatMoneyPlain(orderDebtCents(order) / 100)}`,
+      `*Cobrado* ${formatMoneyPlain(totals.paid)}`);
+    if (totals.appliedCredit) lines.push(`*Saldo a favor aplicado* ${formatMoneyPlain(totals.appliedCredit)}`);
+  }
+  if (showSaldo || order.partner) lines.push(`*Saldo* ${formatMoneyPlain(balanceCents / 100)}`);
   if (favorCents > 0) lines.push(`*A tu favor* ${formatMoneyPlain(favorCents / 100)}`);
   return lines.join("\n");
 }
@@ -122,6 +134,7 @@ export type OrderTicketData = {
   dateLabel: string;
   lines: OrderTicketLine[];
   total: string;
+  partner?: { commission: string; net: string; percent: string; applied?: string; cancelled?: true };
   /** Canonical amount received, including an unmaterialized legacy deposit. */
   cobrado: string;
   /** Present ONLY when money is still owed (partial) — mirrors the text format. */
@@ -143,6 +156,7 @@ export function orderTicketData(order: Order, storeName: string, currentCustomer
   const balanceCents = moneyToCents(totals.balance);
   const favorCents = moneyToCents(totals.availableCredit);
   const showSaldo = balanceCents > 0 && (moneyMoved || balanceCents !== totalCents);
+  const cancelledPartner = !!order.partner && effectiveOrderStatus(order) === "cancelled";
   return {
     storeName,
     customer: clean(order.customerName || currentCustomerName || "Sin cliente"),
@@ -154,7 +168,14 @@ export function orderTicketData(order: Order, storeName: string, currentCustomer
     })),
     total: formatMoneyPlain(totalCents / 100),
     cobrado: formatMoneyPlain(receivedCents / 100),
-    ...(showSaldo ? { saldo: formatMoneyPlain(balanceCents / 100) } : {}),
-    ...(favorCents > 0 ? { availableCredit: formatMoneyPlain(favorCents / 100) } : {}),
+    ...(order.partner ? { partner: {
+      ...(cancelledPartner ? { cancelled: true as const } : {}),
+      percent: partnerPercentLabel(order.partner.percentMicros),
+      commission: formatMoneyPlain(order.partner.commissionCents / 100),
+      net: formatMoneyPlain(orderDebtCents(order) / 100),
+      ...(totals.appliedCredit ? { applied: formatMoneyPlain(totals.appliedCredit) } : {}),
+    } } : {}),
+    ...(!cancelledPartner && (showSaldo || order.partner) ? { saldo: formatMoneyPlain(balanceCents / 100) } : {}),
+    ...(!cancelledPartner && favorCents > 0 ? { availableCredit: formatMoneyPlain(favorCents / 100) } : {}),
   };
 }
