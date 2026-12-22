@@ -466,11 +466,12 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("confirmación de entregas
     }
   }, 60000);
 
-  it("M2 · editar renglones y cancelar en el mismo guardado resuelve sin dejar el anaquel negativo (#930)", async () => {
+  it("M2 · editar renglones y cancelar con confirmación de entrega deja el déficit real registrado (#930)", async () => {
     // qa-20261217-01 M2, actualizado por #930: el combo edición+cancelación
-    // ya no aborta. La edición a 10 crea déficit transitorio (anaquel −5) y
-    // la cancelación devuelve las 10 piezas: el anaquel termina en el stock
-    // físico original (5) y la evidencia de cancelación queda registrada.
+    // ya no aborta. La edición a 10 crea déficit real (anaquel −5) y la
+    // cancelación CONFIRMA entrega de las 10 piezas: lo entregado no se
+    // devuelve al anaquel, así que el −5 queda como «Faltan 5» registrado,
+    // con la evidencia de cancelación intacta para su conciliación.
     const orderId = `${baseId}-m2`, productId = `${orderId}-aro`;
     await seedProduct(productId, { quantityOnHand: 5 });
     const created = await createOrder(orderId, [{ lineId: "l1", productId, productName: "Aro", quantity: 4, unitPrice: 100, subtotal: 400 }]);
@@ -483,12 +484,12 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("confirmación de entregas
       { cancelDeliveryConfirmation: cancelIntent([{ productId, quantity: 10 }], false) },
     );
     expect(result.order.orderStatus).toBe("cancelled");
-    expect(await shelf(productId)).toBe(5);
+    expect(await shelf(productId)).toBe(-5);
     const data = (await getDoc(doc(owner.db, "orders", orderId))).data();
     expect(data?.orderStatus).toBe("cancelled");
     expect(data?.deliveries).toBeDefined();
     expect(data?.cancelDeliveryConfirmations?.[0]?.lines).toEqual([
-      expect.objectContaining({ productId, confirmed: 10, recorded: 10 }),
+      expect.objectContaining({ productId, confirmed: 10, recorded: 0, pending: 0 }),
     ]);
   }, 30000);
 
