@@ -218,7 +218,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("assisted conversion of se
     });
 
     await expect(saveOrderWithStockTx({ uid: "conv-user" } as never, staleDraft, null, "mut-conv-stale"))
-      .rejects.toThrow(/archivada.*actualiza el pedido/i);
+      .rejects.toThrow(/se fusionó en otra ficha.*elige la ficha canónica/i);
     expect((await getDoc(doc(holder.db, "orders/ord-conv-stale"))).exists()).toBe(false);
     expect((await readProduct("p-conv-o1")).quantityOnHand).toBe(0);
     expect((await doradoShelf()).s7).toMatchObject({ size: "7", quantityOnHand: 3 });
