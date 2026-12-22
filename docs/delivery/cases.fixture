@@ -1,11 +1,11 @@
 import {writeFileSync} from 'node:fs'
 import {paper} from '../../design-system/theme/paper'
 import {luxury} from '../../design-system/theme/luxury'
-it.each(['partial','current','complete','sealed','loss','empty','error'])('matrix903 %s',async state=>{
+it.each(['partial','current','complete','sealed','loss','empty','error','fixtureA','fixtureB'])('matrix903 %s',async state=>{
  mocks.activeStore.ownerUid="fixture_owner"
  mocks.activeStore.memberUids=["fixture_operator"]
  mocks.draftOwnerId="fixture_operator"
- const past=['complete','sealed'].includes(state)
+ const past=['complete','sealed','fixtureA'].includes(state)
  const period=past?previousMonthKey():currentMonthIso(10).slice(0,7)
  const day=period+'-10'
  const date=day+'T12:00:00.000Z'
@@ -15,27 +15,68 @@ it.each(['partial','current','complete','sealed','loss','empty','error'])('matri
  mocks.state.pointOperations=[{id:'cut',storeId:'s1',pointId:'point',kind:'corte',confirmedBy:'u1',confirmedAt:date,status:'pendiente_de_cobro',effectiveDate:day,totals:{grossSaleCents:400000,commissionCents:0,netCents:400000,soldCostCents:state==='partial'?null:100000,pendingCostUnits:state==='partial'?1:0,writeOffCostCents:0,writeOffPendingUnits:0,resultCents:state==='partial'?null:300000,remainingUnits:0}}]
  mocks.state.expenses=[{id:'rent',storeId:'s1',amount:1250,date:day,category:'rent',description:'Renta',createdAt:date,updatedAt:date}]
  }
+ // #903 (PO 21-dic) fixture A — mes CONCLUIDO no sellado: ventas 27000,
+ // costo acreditado 13000, gastos acreditados 2500, margen 14000 y residual
+ // aritmético 11500 con UNA partida pendiente de impacto desconocido.
+ if(state==='fixtureA'){
+  const delivered=(id,price,cost,payDay)=>({...contractOrder,id,customerId:'c_'+id,items:[{lineId:'l'+id,productId:'p'+id,productName:'Pieza '+id,quantity:1,unitPrice:price,subtotal:price,cost}],deliveries:[{...contractOrder.deliveries![0],id:'d'+id,deliveredAt:period+'-'+payDay+'T12:00:00.000Z',recordedAt:period+'-'+payDay+'T12:00:00.000Z',lines:[{productId:'p'+id,quantity:1}]}]})
+  mocks.state.orders=[delivered('fa1',15000,7000,'10'),delivered('fa2',12000,6000,'14'),{...contractOrder,id:'fa3',customerId:'c_fa3',orderStatus:'delivered',deliveries:[],items:[{lineId:'l3',productId:'p3',productName:'Pulsera',quantity:1,unitPrice:9999,subtotal:9999,cost:4000}]}]
+  mocks.state.pointOperations=[]
+  payments.fa1=[{id:'payfa1',orderId:'fa1',storeId:'s1',method:'cash',kind:'payment',amount:15000,date:period+'-12',createdAt:'',createdBy:'u1'}]
+  payments.fa2=[{id:'payfa2',orderId:'fa2',storeId:'s1',method:'transfer',kind:'payment',amount:12000,date:period+'-15',createdAt:'',createdBy:'u1'}]
+  mocks.state.expenses=[{id:'gxa',storeId:'s1',amount:2500,date:period+'-20',category:'rent',description:'Renta',createdAt:date,updatedAt:date}]
+ }
+ // #903 (PO 21-dic) fixture B — mes EN CURSO: ventas 16000, costo acreditado
+ // 7200, gastos acreditados 1200, margen parcial 8800 y residual 7600 con
+ // costo/gasto/ventas parciales simultáneos y múltiples excepciones.
+ if(state==='fixtureB'){
+  const b1={...contractOrder,id:'fb1',customerId:'c1',items:[{lineId:'l1',productId:'p1',productName:'Collar',quantity:1,unitPrice:8000,subtotal:8000,cost:4800}],deliveries:[{...contractOrder.deliveries![0],id:'d1',deliveredAt:date,recordedAt:date,lines:[{productId:'p1',quantity:1}]}]}
+  const b2={...contractOrder,id:'fb2',customerId:'c2',items:[{lineId:'l2',productId:'p2',productName:'Aretes',quantity:1,unitPrice:4000,subtotal:4000,cost:2400},{lineId:'l3',productId:'p3',productName:'Anillo',quantity:1,unitPrice:2000,subtotal:2000}],deliveries:[{...contractOrder.deliveries![0],id:'d2',deliveredAt:date,recordedAt:date,lines:[{productId:'p2',quantity:1},{productId:'p3',quantity:1}]}]}
+  const b3={...contractOrder,id:'fb3',customerId:'c3',orderStatus:'delivered',paymentStatus:'unpaid',deliveries:[],promisedDate:currentMonthIso(28).slice(0,10),items:[{lineId:'l4',productId:'p4',productName:'Pulsera',quantity:1,unitPrice:5000,subtotal:5000}]}
+  const b4={...contractOrder,id:'fb4',customerId:'c4',items:[{lineId:'l5',productId:'p5',productName:'Broche',quantity:1,unitPrice:1234,subtotal:1234,cost:500}],deliveries:[{...contractOrder.deliveries![0],id:'d4',deliveredAt:'fecha-no-interpretable',recordedAt:date,lines:[{productId:'p5',quantity:1}]}]}
+  mocks.state.orders=[b1,b2,b3,b4]
+  payments.fb1=[{id:'payfb1',orderId:'fb1',storeId:'s1',method:'cash',kind:'payment',amount:3000,createdAt:'',createdBy:'u1'}]
+  mocks.state.pointOperations=[{id:'cutB',storeId:'s1',pointId:'point',kind:'corte',confirmedBy:'u1',confirmedAt:date,status:'pendiente_de_cobro',effectiveDate:day,totals:{grossSaleCents:200000,commissionCents:0,netCents:200000,soldCostCents:null,pendingCostUnits:1,writeOffCostCents:0,writeOffPendingUnits:0,resultCents:null,remainingUnits:0}}]
+  mocks.state.expenses=[{id:'gy1',storeId:'s1',amount:700,date:currentMonthIso(5).slice(0,10),category:'operation',description:'Envío',createdAt:date,updatedAt:date},{id:'gy2',storeId:'s1',amount:500,date:currentMonthIso(12).slice(0,10),category:'rent',description:'Renta',createdAt:date,updatedAt:date},{id:'gy3',storeId:'s1',amount:300,date:'?',category:'operation',description:'Ilegible',createdAt:date,updatedAt:date}]
+ }
  if(state==='sealed')mocks.loadLatestClose.mockResolvedValue({id:'sealed',storeId:'s1',period,version:1,authorizedByUid:'owner',authorizedAt:date,coverageComplete:true,totals:{salesCents:1500000,costCents:700000,grossMarginCents:800000,expensesCents:125000,operatingResultCents:675000,collectionsCents:0}})
  if(state==='error')mocks.loadCloseCore.mockRejectedValue(new Error('offline'))
  render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>)
  if(past){await screen.findByRole('button',{name:'Mes anterior'});fireEvent.click(screen.getByRole('button',{name:'Mes anterior'}))}
- const expected={partial:'Sin determinar',current:'$6,750.00',complete:'$6,750.00',sealed:'Resultado sellado',loss:'−$5,250.00',empty:'Todavía no hay entregas',error:'Información no disponible'}
+ const expected={partial:'Sin determinar',current:'$6,750.00',complete:'$6,750.00',sealed:'Resultado sellado',loss:'−$5,250.00',empty:'Todavía no hay entregas',error:'Información no disponible',fixtureA:'Sin determinar',fixtureB:'Sin determinar'}
  await waitFor(()=>expect(document.body.textContent).toContain(expected[state]))
+ if(state==='fixtureA'){
+  expect(document.querySelector('.financial-flow g.flow-margin')).toBeTruthy()
+  expect(document.querySelector('.financial-flow g.flow-result')).toBeNull()
+  expect(document.querySelectorAll('.financial-flow rect[height="0"], .financial-flow rect[width="0"]')).toHaveLength(0)
+  for(const token of ['CIERRE POR PREPARAR','Mes concluido · Cierre no autorizado','$27,000.00','−$13,000.00','$14,000.00','Subtotal aritmético','−$2,500.00','Residual aritmético · $11,500.00','Partidas pendientes de acreditar','1 pedido entregado sin fecha verificable']) expect(document.body.textContent).toContain(token)
+  expect(document.body.textContent).not.toContain('RESULTADO OPERATIVO ESTIMADO')
+ }
+ if(state==='fixtureB'){
+  expect(document.querySelector('.financial-flow g.flow-margin')).toBeTruthy()
+  expect(document.querySelector('.financial-flow g.flow-result')).toBeNull()
+  expect(document.querySelectorAll('.financial-flow rect[height="0"], .financial-flow rect[width="0"]')).toHaveLength(0)
+  for(const token of ['AVANCE DEL MES','$16,000.00','−$7,200.00','$8,800.00','−$1,200.00','Residual parcial · $7,600.00','Falta acreditar costos','IMPACTO ESTIMADO DE PEDIDOS HEREDADOS']) expect(document.body.textContent).toContain(token)
+  expect(document.body.textContent).not.toContain('RESULTADO OPERATIVO ESTIMADO')
+ }
  if(state==='partial'){
-   expect(document.querySelectorAll('path.flow-guide')).toHaveLength(3)
-   expect(document.querySelector('g.flow-margin,g.flow-result')).toBeNull()
-   for(const token of ['$15,000.00','$11,000.00','$4,000.00','−$6,000.00','−$1,250.00','Falta acreditar costos','Ver cortes']) expect(document.body.textContent).toContain(token)
-   expect(document.body.textContent).not.toMatch(/9,000|7,750/)
+  // #903 (PO 21-dic): el margen acreditado se dibuja como subtotal ROTULADO
+  // («Parcial») y el residual aritmético acompaña al resultado indeterminado.
+  expect(document.querySelectorAll('path.flow-guide')).toHaveLength(2)
+  expect(document.querySelector('.financial-flow g.flow-margin')).toBeTruthy()
+  expect(document.querySelector('g.flow-result')).toBeNull()
+  expect(document.querySelectorAll('.financial-flow rect[height="0"], .financial-flow rect[width="0"]')).toHaveLength(0)
+  for(const token of ['$15,000.00','$11,000.00','$4,000.00','−$6,000.00','−$1,250.00','$9,000.00','Residual parcial · $7,750.00','Falta acreditar costos','Ver cortes']) expect(document.body.textContent).toContain(token)
  }
  if(state==='error')expect(document.body.textContent).not.toContain('$0.00')
  if(state==='sealed')expect(document.querySelector('.financial-flow button')).toBeNull()
  if(['empty','loss','error'].includes(state))expect(document.querySelector('.financial-flow')).toBeNull()
  writeFileSync(process.env.MATRIX_DIR+'/'+state+'.json',JSON.stringify({html:document.body.innerHTML,text:document.body.textContent,paper:paper.vars,luxury:luxury.vars}))
- if(['current','complete','partial'].includes(state)){
+ if(['current','complete','partial','fixtureA','fixtureB'].includes(state)){
    const button=document.querySelector('button.flow-sales')!
    fireEvent.click(button)
    const sheet=await screen.findByRole('dialog')
-   expect(sheet).toHaveTextContent('$15,000.00')
+   expect(sheet).toHaveTextContent(state==='fixtureA'?'$27,000.00':state==='fixtureB'?'$16,000.00':'$15,000.00')
    fireEvent.click(within(sheet).getByRole('button',{name:'Cerrar'}))
    await waitFor(()=>expect(screen.queryByRole('dialog')).toBeNull())
    expect(document.body.textContent).toContain(expected[state])

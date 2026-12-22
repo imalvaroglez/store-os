@@ -61,14 +61,36 @@ it.each([
   expect(container.querySelector("svg")).toBeNull();
 });
 
-it("keeps documented deductions and never sizes pending subtotals", () => {
+it("draws the accredited arithmetic as a labelled subtotal without affirming the result", () => {
   const container = renderPartial();
   expect(screen.getByText("−$6,000.00")).toBeTruthy();
   expect(screen.getByText("−$1,250.00")).toBeTruthy();
+  expect(screen.getByText("$9,000.00")).toBeTruthy();
+  expect(screen.getByText("Subtotal aritmético")).toBeTruthy();
+  expect(screen.getByText("Residual aritmético · $7,750.00")).toBeTruthy();
   expect(screen.getByText("Sin determinar")).toBeTruthy();
-  expect(container.querySelector("g.flow-margin, g.flow-result")).toBeNull();
-  expect(container.textContent).not.toMatch(/9,000|7,750/);
+  // #903 (PO 21-dic): the margin band exists (accredited arithmetic), the
+  // result band never does, and no zero-height node originates the gastos.
+  expect(container.querySelector("g.flow-margin")).toBeTruthy();
+  expect(container.querySelector("g.flow-result")).toBeNull();
+  expect(container.querySelectorAll("rect[height='0'], rect[width='0']")).toHaveLength(0);
   expect(container.querySelectorAll("g.flow-costs, g.flow-expenses")).toHaveLength(4);
+});
+
+it("labels the running month's subtotals as parcial, never as utility", () => {
+  render(
+    <FinancialFlow
+      totals={{ salesCents: 1600000, costCents: 720000, expensesCents: 120000, grossMarginCents: 880000,
+        operatingResultCents: 760000 }}
+      progress={{ cost: "partial", expenses: "partial", marginPending: true, reason: "Falta acreditar costos", subtotal: "parcial" }}
+      onOpen={vi.fn()}
+    />,
+  );
+  expect(screen.getByText("$8,800.00")).toBeTruthy();
+  expect(screen.getByText("Parcial")).toBeTruthy();
+  expect(screen.getByText("Residual parcial · $7,600.00")).toBeTruthy();
+  expect(screen.getByText("Sin determinar")).toBeTruthy();
+  expect(screen.queryByText(/Resultado operativo · \$7,600/)).toBeNull();
 });
 
 function renderPartial(costCents = 600000, expensesCents = 125000) {
@@ -83,30 +105,38 @@ function renderPartial(costCents = 600000, expensesCents = 125000) {
   ).container;
 }
 
-it.each([[600000, 125000], [1, 1499999], [1500000, 1500000]])(
-  "keeps partial expenses clear of the cost endpoint at %i and %i cents",
+it.each([[600000, 125000], [1, 1499999]])(
+  "anchors %i partial expense cents to the accredited margin band over %i cost cents",
   (cost, expenses) => {
     const container = renderPartial(cost, expenses);
     const wide = container.querySelector(".flow-wide")!;
-    const cap = wide.querySelector(".flow-costs > rect")!;
+    const thickness = expenses / 1500000 * 160;
     const path = wide.querySelector(".flow-expenses path")!.getAttribute("d")!;
     const [x, y] = path.slice(1).split(" ").map(Number);
-    const thickness = expenses / 1500000 * 160;
     expect(Number(wide.querySelector(".flow-expenses > rect")!.getAttribute("height"))).toBe(thickness);
-    expect(x).toBeGreaterThan(Number(cap.getAttribute("x")) + Number(cap.getAttribute("width")));
-    expect(y).toBeGreaterThan(0);
+    // The gastos ribbon starts AT the accredited margin band — no floating
+    // ribbon and no zero-height origin. Expenses equal to the margin anchor
+    // at the top edge (a known subtotal, not a fake offset).
+    expect(x).toBe(500);
+    expect(y).toBeCloseTo(((1500000 - cost) / 1500000) * 160 - thickness, 10);
+    expect(y).toBeGreaterThanOrEqual(0);
     expect(y + thickness).toBeLessThanOrEqual(242);
   },
 );
 
-it("keeps mobile guides outside even full-width partial deductions", () => {
+it("drops the gastos ribbon instead of floating it when the margin band cannot exist", () => {
   const container = renderPartial(1500000, 1500000);
-  for (const [stage, key] of [["first", "costs"], ["second", "expenses"]]) {
-    const svg = container.querySelector(".flow-" + stage)!;
-    const start = (selector: string) => Number(svg.querySelector(selector)!.getAttribute("d")!.slice(1).split(" ")[0]);
-    expect(start(".flow-guide")).toBeLessThan(start(".flow-" + key + " path"));
-    expect(svg.querySelector("g > rect")!.getAttribute("width")).toBe("160");
-  }
+  const first = container.querySelector(".flow-first")!;
+  const start = (svg: Element, selector: string) => Number(svg.querySelector(selector)!.getAttribute("d")!.slice(1).split(" ")[0]);
+  // With no legible margin the guide leads and the full-width cost follows.
+  expect(start(first, ".flow-guide")).toBeLessThan(start(first, ".flow-costs path"));
+  expect(first.querySelector("g > rect")!.getAttribute("width")).toBe("160");
+  // Second stage: no margin band, so no origin — only the magnitude-free guide.
+  const second = container.querySelector(".flow-second")!;
+  expect(second.querySelector("g")).toBeNull();
+  expect(start(second, ".flow-guide")).toBe(12);
+  // Both accredited deductions stay readable as node figures without ribbons.
+  expect(screen.getAllByText("−$15,000.00")).toHaveLength(2);
 });
 
 it("announces partial percentages, channels and the missing evidence alongside stable button names", () => {
@@ -114,8 +144,9 @@ it("announces partial percentages, channels and the missing evidence alongside s
   for (const [name, description] of [
     ["Ventas reconocidas · $15,000.00", "100.00% Pedidos · $11,000.00 Puntos · $4,000.00"],
     ["Costo acreditado · parcial · −$6,000.00", "40.00%"],
+    ["Margen bruto · $9,000.00", "60.00% Subtotal aritmético"],
     ["Gastos acreditados · parcial · −$1,250.00", "8.33%"],
-    ["Resultado operativo · Sin determinar", "Falta acreditar costos"],
+    ["Resultado operativo · Sin determinar", "Residual aritmético · $7,750.00 Falta acreditar costos"],
   ]) {
     expect(screen.getByRole("button", { name, description })).toBeTruthy();
   }

@@ -22,6 +22,10 @@ type Props = {
     expenses: "partial" | "pending" | "known";
     marginPending: boolean;
     reason: string;
+    /** #903 (PO 21-dic): wording of the arithmetic subtotals — «aritmético»
+     * for a concluded period, «parcial» while the month runs. Labeling a
+     * subtotal never affirms the result: the residual stays «Sin determinar». */
+    subtotal?: "aritmético" | "parcial";
   };
 };
 export function supportsFinancialFlow(t: Totals) {
@@ -50,13 +54,27 @@ export function FinancialFlow({ totals, progress, channels = [], onOpen, salesLa
     false,
   ];
   const hasInvalidAmount = invalid.some(Boolean);
+  // #903 (PO 21-dic): with accredited sales AND accredited costs the margin
+  // is legible arithmetic (sales − cost). It renders as a clearly-labelled
+  // SUBTOTAL — never an affirmed margin — and only when the cost side is
+  // pending-with-no-amount does it degrade to «Pendiente».
+  const marginCents = progress
+    ? !Number.isSafeInteger(s) || !Number.isSafeInteger(c) || progress.cost === "pending" ? null
+      : progress.marginPending ? s - c
+      : Number.isSafeInteger(m) ? m : null
+    : m;
+  const subtotalWord = progress?.subtotal ?? "aritmético";
+  const marginAsSubtotal = !!progress?.marginPending && marginCents !== null;
   const cents = [
     s,
     progress?.cost === "pending" || invalidCost ? null : -c,
-    progress?.marginPending || invalidSales || invalidCost ? null : m,
+    marginCents,
     progress?.expenses === "pending" || invalid[3] ? null : -e,
     progress ? null : r,
   ];
+  // The residual is arithmetic over accredited components only — shown as a
+  // secondary subtotal under the INDETERMINATE result, never as the result.
+  const residualCents = progress && marginCents !== null && cents[3] !== null ? marginCents - e : null;
   const labels = [
     salesLabel,
     progress?.cost === "partial" ? "Costo acreditado · parcial" : "Costo de venta",
@@ -80,6 +98,8 @@ export function FinancialFlow({ totals, progress, channels = [], onOpen, salesLa
     const detailId = progress && onOpen ? id + "-" + key : undefined;
     const descriptions = detailId ? [
       basis !== null && detailId + "-percent",
+      key === "margin" && marginAsSubtotal && detailId + "-subtotal",
+      key === "result" && residualCents !== null && detailId + "-residual",
       key === "result" && detailId + "-reason",
       ...(j === 0 ? origins.map((_, i) => detailId + "-origin-" + i) : []),
     ].filter(Boolean).join(" ") : undefined;
@@ -89,6 +109,16 @@ export function FinancialFlow({ totals, progress, channels = [], onOpen, salesLa
         {onOpen && <b aria-hidden="true"> ›</b>}
         <strong className={value === null ? "serif-display text-ink!" : key === "result" && value > 0 ? "text-success" : undefined}>{formatted}</strong>
         {basis !== null && <small id={detailId && detailId + "-percent"}>{(Number(basis) / 100).toFixed(2)}%</small>}
+        {key === "margin" && marginAsSubtotal && (
+          <small id={detailId && detailId + "-subtotal"} className="flow-subtotal">
+            {subtotalWord === "parcial" ? "Parcial" : "Subtotal aritmético"}
+          </small>
+        )}
+        {key === "result" && residualCents !== null && (
+          <small id={detailId && detailId + "-residual"} className="flow-residual">
+            Residual {subtotalWord} · {amount(residualCents)}
+          </small>
+        )}
         {progress && key === "result" && <small id={detailId && detailId + "-reason"}>{progress.reason}</small>}
         {j === 0 &&
           origins.map((x, i) => (
@@ -124,26 +154,27 @@ export function FinancialFlow({ totals, progress, channels = [], onOpen, salesLa
     );
   }
   const width = (n: number) => (n / s) * 160;
-  const margin = progress?.marginPending ? 0 : width(m),
+  // #903 (PO 21-dic): the margin band draws from accredited arithmetic (the
+  // labelled subtotal) or from the fully-known margin. An illegible cost
+  // leaves NO band — only the magnitude-free guide — so the gastos never hang
+  // from a zero-height node: without a margin band there is no ribbon at all.
+  const margin = marginCents === null ? 0 : width(marginCents),
     cost = progress?.cost === "pending" ? 0 : width(c),
     result = progress ? 0 : width(r),
-    expenses = progress?.expenses === "pending" || (!progress?.marginPending && e > m) ? 0 : width(e);
+    expenses = progress?.expenses === "pending" || margin <= 0 || e > (marginCents ?? 0) ? 0 : width(e);
   const expenseStart = progress ? margin - expenses : result;
   // Reserve space outside the monetary scale when expenses consume the entire margin.
-  const offsetGuide = progress && !progress.marginPending && expenseStart < 20;
+  const offsetGuide = progress && expenseStart < 20 && expenses > 0;
   const mobileViewBox = offsetGuide ? "-12 0 192 100" : "0 0 180 100";
   function ribbon(key: Key, start: number, end: number, size: number, vertical = false, left = 0) {
     if (!size || size < 0 || size > 160) return null;
     const axis = vertical ? "width" : "height";
     const pattern = id + key + axis;
     const out = key === "costs" || key === "expenses";
-    // Leave a horizontal gap beyond the cost cap (x=505), even when
-    // both deductions span the full sales scale. Keep the far endpoint fixed.
-    const inset = progress?.marginPending && key === "expenses" && !vertical ? 20 : 0;
-    const span = 500 - inset;
+    const span = 500;
     const path = vertical
       ? `M${start} 0 C${start} 50 ${end} 50 ${end} 100 h${size} C${end + size} 50 ${start + size} 50 ${start + size} 0 Z`
-      : `M${left + inset} ${start} c245 0 ${span - 245} ${end - start} ${span} ${end - start} v${size} c-245 0 -${span - 245} ${start - end} -${span} ${start - end} Z`;
+      : `M${left} ${start} c245 0 ${span - 245} ${end - start} ${span} ${end - start} v${size} c-245 0 -${span - 245} ${start - end} -${span} ${start - end} Z`;
     return (
       <g className={"flow-" + key} onClick={() => onOpen?.(key)}>
         <path
@@ -186,7 +217,7 @@ export function FinancialFlow({ totals, progress, channels = [], onOpen, salesLa
     >
       {node(0)}
       <svg className="flow-first" viewBox={mobileViewBox} preserveAspectRatio="none" aria-hidden="true">
-        {progress?.marginPending && <path d="M4 0 Q4 80 12 100" className="flow-guide" />}
+        {progress?.marginPending && margin <= 0 && <path d="M4 0 Q4 80 12 100" className="flow-guide" />}
         {ribbon("margin", 10, 0, margin, true)}
         {ribbon("costs", 170 - cost, 180 - cost, cost, true)}
         <rect x="10" width="160" height="6" fill="var(--ink)" />
@@ -194,25 +225,32 @@ export function FinancialFlow({ totals, progress, channels = [], onOpen, salesLa
       {node(1)}
       {node(2)}
       <svg className="flow-wide" viewBox={offsetGuide ? "-6 -14 1012 258" : "-6 -2 1012 246"} preserveAspectRatio="none" aria-hidden="true">
-        {progress && <path className="flow-guide" d={progress.marginPending ? "M0 30 C245 30 255 0 500 0 H1000" : offsetGuide ? "M500 -8 H1000" : "M500 0 H1000"} />}
+        {progress && (
+          <path className="flow-guide" d={margin > 0
+            ? offsetGuide ? "M500 -8 H1000" : "M500 0 H1000"
+            : "M0 30 C245 30 255 0 500 0 H1000"} />
+        )}
         {ribbon("margin", 40, 0, margin)}
         {ribbon("costs", 200 - cost, 242 - cost, cost)}
         {ribbon("result", 0, 0, result, false, 500)}
-        {ribbon("expenses", progress?.marginPending ? 12 : expenseStart, 242 - expenses, expenses, false, 500)}
+        {ribbon("expenses", expenseStart, 242 - expenses, expenses, false, 500)}
         <rect x="-5" y="40" width="10" height="160" fill="var(--ink)" />
-        <rect x="495" width="10" height={margin} fill="var(--ink)" />
+        {margin > 0.7 && <rect x="495" width="10" height={margin} fill="var(--ink)" />}
       </svg>
       <svg className="flow-second" viewBox={mobileViewBox} preserveAspectRatio="none" aria-hidden="true">
-        {progress && <path className="flow-guide" d={offsetGuide ? "M-8 0 V100" : "M12 0 V100"} />}
+        {progress && margin > 0 && (
+          <path className="flow-guide" d={offsetGuide ? "M-8 0 V100" : `M${Math.min(12, Math.max(2, margin / 2))} 0 V100`} />
+        )}
+        {progress && margin <= 0 && <path className="flow-guide" d={offsetGuide ? "M-8 0 V100" : "M12 0 V100"} />}
         {ribbon("result", 0, 0, result, true)}
         {ribbon(
           "expenses",
-          progress?.marginPending ? 20 : expenseStart,
+          expenseStart,
           Math.min(180 - expenses, Math.max(result + 20, 134 - expenses / 2)),
           expenses,
           true,
         )}
-        <rect width={margin} height="6" fill="var(--flow-margin,var(--forest))" />
+        {margin > 0.7 && <rect width={margin} height="6" fill="var(--flow-margin,var(--forest))" />}
       </svg>
       {node(3)}
       {node(4)}
