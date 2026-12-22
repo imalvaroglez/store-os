@@ -100,7 +100,7 @@ jobs:
             try {
               const response = await fetch(url, { headers: { "cache-control": "no-cache" } });
               const html = await response.text();
-              const version = html.match(/<meta\\s+name="store-os-version"\\s+content="([^"]*)"/i)?.[1];
+              const version = html.match(/<meta\s+name="store-os-version"\s+content="([^"]*)"/i)?.[1];
               last = `HTTP ${response.status}, version ${version ?? "missing"}`;
               if (response.ok && version === expected) {
                 console.log(`Production serves Store OS ${version} at ${url}`);
