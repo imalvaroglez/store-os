@@ -84,11 +84,7 @@ jobs:
           LOCAL_HOUR="$(TZ=America/Mexico_City date '+%H')"
           LOCAL_MINUTE="$(TZ=America/Mexico_City date '+%M')"
           LOCAL_MINUTES=$((10#$LOCAL_HOUR * 60 + 10#$LOCAL_MINUTE))
-          RELEASE_TODAY=false
-          if git rev-parse -q --verify "refs/tags/release-window/$LOCAL_DATE" >/dev/null; then
-            RELEASE_TODAY=true
-          fi
-          export MAIN_SHA LOCAL_DATE LOCAL_MINUTES RELEASE_TODAY
+          export MAIN_SHA LOCAL_DATE LOCAL_MINUTES
           POLICY="$(node scripts/release-window-trigger.mjs --evaluate)"
           ELIGIBLE="$(node -e 'process.stdout.write(String(JSON.parse(require("fs").readFileSync(0,"utf8")).eligible))' <<<"$POLICY")"
           SHA="$(node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0,"utf8")).frozenSha)' <<<"$POLICY")"
@@ -261,9 +257,11 @@ jobs:
           set -euo pipefail
           git tag -f "release/$VERSION" "$SHA"
           git tag -f release/last "$SHA"
-          git tag "release-window/$LOCAL_DATE" "$SHA"
+          # Idempotente: varias publicaciones el mismo día mueven el tag diario
+          # al último release; la trazabilidad histórica vive en release/$VERSION.
+          git tag -f "release-window/$LOCAL_DATE" "$SHA"
           git push -f origin "release/$VERSION" release/last
-          git push origin "release-window/$LOCAL_DATE"
+          git push -f origin "release-window/$LOCAL_DATE"
           echo "- Tags: \`release/$VERSION\`, \`release/last\` y \`release-window/$LOCAL_DATE\` → $SHA" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Dry-run — plan sin ejecución
