@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Order, OrderDelivery } from "../types";
 import {
   deliveredByDimension,
+  deliveredCostChanges,
   deliveredPriceChanges,
   deliveryEvidenceError,
   deliveryValidationError,
@@ -280,14 +281,24 @@ describe("deliveryEvidenceError (#584)", () => {
     expect(split).toBeNull();
   });
 
-  it("#914 permite corregir el precio de piezas entregadas; el costo queda congelado", () => {
+  it("#914/#915 permite corregir el precio Y el costo de piezas entregadas", () => {
     const delivered = { ...RING, cost: 40, lineId: "l1" };
     const previous = orderOf([delivered], [delivery([{ productId: "p1", quantity: 2 }], "2026-11-10")]);
-    // La corrección de precio pasa el guard puro: la protege la barrera de
-    // periodo sellado y el registro firmado en la transacción, no este freeze.
+    // Precio y costo pasan el guard puro: los protege la barrera de periodo
+    // sellado y el registro firmado en la transacción (priceCorrections /
+    // costCorrections), no este freeze.
     expect(deliveryEvidenceError(previous, [{ ...delivered, unitPrice: 110, subtotal: 550 }])).toBeNull();
-    expect(deliveryEvidenceError(previous, [{ ...delivered, cost: 41 }])).toContain("costo");
+    expect(deliveryEvidenceError(previous, [{ ...delivered, cost: 41 }])).toBeNull();
     expect(deliveryEvidenceError(previous, [delivered])).toBeNull();
+  });
+
+  it("#915 deliveredCostChanges nombra las líneas recosteadas y sus periodos", () => {
+    const delivered = { ...RING, cost: 40, lineId: "l1" };
+    const previous = orderOf([delivered], [delivery([{ productId: "p1", quantity: 2 }], "2026-11-10")]);
+    const changes = deliveredCostChanges(previous, [{ ...delivered, cost: 41 }]);
+    expect(changes).toHaveLength(1);
+    expect(changes[0]).toMatchObject({ before: { cost: 40 }, after: { cost: 41 }, periods: ["2026-11"] });
+    expect(deliveredCostChanges(previous, [delivered])).toEqual([]);
   });
 
   it("#914 deliveredPriceChanges nombra las líneas repreciadas y sus periodos", () => {

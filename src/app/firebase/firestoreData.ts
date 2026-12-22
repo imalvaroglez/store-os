@@ -76,10 +76,10 @@ import { effectivePurchaseStatus, recalcPurchaseStatus, type PurchaseExpense } f
 import { todayIso } from "../../lib/dates";
 import { uid } from "../../lib/ids";
 import { partnerEditError } from "../../lib/partner";
-import { applyCommercialDateEdit, changedPriceLines, creditFieldCents, DEFAULT_ORDER_FOLIO_PREFIX, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, normalizeOrderFolioPrefix, orderItems, orderDebtCents, paymentStatusForOrder, validateThirdPartyCollections } from "../../lib/orders";
+import { applyCommercialDateEdit, changedCostLines, changedPriceLines, creditFieldCents, DEFAULT_ORDER_FOLIO_PREFIX, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, normalizeOrderFolioPrefix, orderItems, orderDebtCents, paymentStatusForOrder, validateThirdPartyCollections } from "../../lib/orders";
 import { rulesSignature } from "../../lib/pricingRules";
 import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../features/orders/installments";
-import { DeliveryEvidenceError, deliveredPriceChanges, deliveryEvidenceError, deliveryValuationItem, deliveryValidationError, effectiveDeliveryDate, orderFullyDelivered } from "../../lib/deliveries";
+import { DeliveryEvidenceError, deliveredCostChanges, deliveredPriceChanges, deliveryEvidenceError, deliveryValuationItem, deliveryValidationError, effectiveDeliveryDate, orderFullyDelivered } from "../../lib/deliveries";
 import { resolveCancelDeliveryConfirmation, type CancelDeliveryIntent } from "../../lib/cancelDeliveryConfirmation";
 import { buildManualPriceEvents, priceChangeEvent, type PriceChangeEvent, type RuleChangeEvent } from "../../lib/priceDiagnostics";
 import { buildCloseSnapshot, CloseSourcesConflict, closeDocId, closeReferenceDocId, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
@@ -1585,6 +1585,11 @@ export async function saveOrderWithStockTx(
      * order with delivery/payment evidence — lands as the signed reason of
      * each appended priceCorrections entry. */
     priceCorrectionNote?: string;
+    /** #915: the operator's mandatory motive when a DELIVERED line's cost
+     * changes — lands as the signed reason of each appended costCorrections
+     * entry. Only touches the profit estimate; money (prices, cobros, saldos,
+     * pagos) and the delivery cost seals stay untouched. */
+    costCorrectionNote?: string;
     /** #886: the operator's delivery confirmation at cancellation — the
      * transaction resolves it against the FRESH doc (never the session copy)
      * and appends the delta event + confirmation record atomically with the
@@ -1707,9 +1712,13 @@ export async function saveOrderWithStockTx(
     const carriedPriceCorrections = Array.isArray(docData?.priceCorrections)
       ? (docData.priceCorrections as Order["priceCorrections"])
       : undefined;
+    const carriedCostCorrections = Array.isArray(docData?.costCorrections)
+      ? (docData.costCorrections as Order["costCorrections"])
+      : undefined;
     const orderHasMoneyEvidence = (previous?.deliveries?.length ?? 0) > 0
       || typeof docData?.paymentsReceivedCents === "number"
       || docData?.inheritedDepositMaterialized === true;
+    const orderHasDeliveryEvidence = (previous?.deliveries?.length ?? 0) > 0;
     const repricedLines = orderHasMoneyEvidence && previous
       ? changedPriceLines(previous, order)
       : [];
@@ -1749,6 +1758,56 @@ export async function saveOrderWithStockTx(
           // Pure price effect on the line's surviving quantity — a simultaneous
           // quantity change is its own (guarded) fact, never mixed in here.
           deltaCents: orderAmountCents(after.unitPrice, after.quantity) - orderAmountCents(before.unitPrice, after.quantity),
+          reason: note,
+          by: user.uid,
+          at,
+        })),
+      ];
+    }
+    // #915: correcting a DELIVERED line's acquisition cost is a real profit
+    // correction. It lands only with the operator's motive and as one SIGNED
+    // `costCorrections` entry per recosted line (the #914 priceCorrections
+    // discipline); from/to are derived from THIS fresh doc, so the trail can
+    // never disagree with the write it describes. Lines delivered in a month
+    // with an authorized close are sealed — legacy (unsealed) delivery events
+    // value the close with the line's CURRENT cost, so recosting them would
+    // rewrite a sealed period — fail closed before any money/stock math runs.
+    // The delivery events' own #918 cost seals, prices, cobros, saldos and
+    // payment records stay untouched: the correction only re-points the
+    // profit estimate.
+    const recostedLines = orderHasDeliveryEvidence && previous
+      ? changedCostLines(previous, order)
+      : [];
+    let costCorrections = carriedCostCorrections;
+    if (recostedLines.length > 0) {
+      const note = options?.costCorrectionNote?.trim();
+      if (!note) {
+        throw new PriceCorrectionError(
+          "Corregir el costo de una línea entregada requiere el motivo de la corrección: queda como registro firmado de quién, de cuánto a cuánto y por qué."
+        );
+      }
+      for (const change of deliveredCostChanges(previous, orderItems(order))) {
+        for (const period of change.periods) {
+          if (await periodHasAuthorizedClose(tx, db, order.storeId, period)) {
+            throw new PriceCorrectionError(
+              `«${change.before.productName}» se entregó en ${period} y ese mes ya tiene un cierre autorizado: su costo queda sellado. La corrección se registra por la vía del ajuste de cierre, no editando el pedido.`
+            );
+          }
+        }
+      }
+      const at = new Date().toISOString();
+      costCorrections = [
+        ...(carriedCostCorrections ?? []),
+        ...recostedLines.map(({ before, after }) => ({
+          id: uid("cost-correction-"),
+          ...(after.lineId ? { lineId: after.lineId } : {}),
+          productName: before.productName,
+          ...(before.variantColor ? { variantColor: before.variantColor } : {}),
+          ...(before.variantSize ? { variantSize: before.variantSize } : {}),
+          quantity: after.quantity,
+          fromUnitCost: before.cost ?? 0,
+          toUnitCost: after.cost ?? 0,
+          deltaCents: orderAmountCents(after.cost ?? 0, after.quantity) - orderAmountCents(before.cost ?? 0, after.quantity),
           reason: note,
           by: user.uid,
           at,
@@ -1813,6 +1872,10 @@ export async function saveOrderWithStockTx(
       // carries them verbatim (plus its own entries on a justified repricing)
       // and never lets a stale session copy survive the fresh doc's trail.
       priceCorrections,
+      // #915: cost corrections are append-only signed evidence; a save
+      // carries them verbatim (plus its own entries on a justified recost)
+      // and never lets a stale session copy survive the fresh doc's trail.
+      costCorrections,
       // #184: saleExpenses (loose-expense charges and supply consumptions)
       // belong to the expense transactions — same verbatim carry (review F1).
       saleExpenses: Array.isArray(docData?.saleExpenses) ? (docData.saleExpenses as Order["saleExpenses"]) : undefined,

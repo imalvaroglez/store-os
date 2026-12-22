@@ -232,6 +232,11 @@
       "required": true
     },
     {
+      "file": "src/app/firebase/costCorrections.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
       "file": "src/app/firebase/priceEvents.emulator.test.ts",
       "runner": "firestore",
       "required": true

@@ -163,19 +163,55 @@ export function deliveryEvidenceError(
   // PRICE may now be corrected — delivered or paid orders get their price
   // fixed through the signed, append-only `priceCorrections` trail, with the
   // sealed-period barrier enforced by the saving transaction (this pure
-  // function cannot read closes). The COST stays frozen: it is catalog data
-  // the editor never captures, and the close values delivered pieces with it.
+  // function cannot read closes). #915: the COST of a delivered line is
+  // likewise corrigible, but only through the signed, append-only
+  // `costCorrections` trail with its mandatory motive — the saving
+  // transaction derives from/to from the fresh doc, enforces the sealed-period
+  // barrier and appends the evidence; this guard steps aside for it (a bare
+  // cost edit without the motive still fails in the transaction).
+  return null;
+}
+
+/**
+ * #915: delivered lines whose ACQUISITION COST this edit would recost — the
+ * inputs the saving transaction needs to (a) refuse the change when a
+ * delivery event of the line sits in a month with an authorized close
+ * (legacy, unsealed events value the close with the line's CURRENT cost, so
+ * recosting would rewrite a sealed period) and (b) append one signed
+ * `costCorrections` entry per recosted line. Resolution mirrors
+ * `deliveredPriceChanges` and the close's own valuation, so a correction and
+ * the close can never disagree about which line's cost moved. Each change
+ * carries the DISTINCT "YYYY-MM" periods of the delivery events that value
+ * the recosted line (the sealed-period barrier's read list).
+ */
+export function deliveredCostChanges(
+  previous: Pick<Order, "items" | "deliveries"> | undefined,
+  nextItems: OrderItem[]
+): Array<{ before: OrderItem; after: OrderItem; periods: string[] }> {
+  if (!previous) return [];
+  const savedItems = orderItems(previous);
+  const changes: Array<{ before: OrderItem; after: OrderItem; periods: string[] }> = [];
+  const byKey = new Map<string, { before: OrderItem; after: OrderItem; periods: Set<string> }>();
   for (const event of previous.deliveries ?? []) {
     for (const line of event.lines) {
       const before = deliveryValuationItem(savedItems, line);
       const after = deliveryValuationItem(nextItems, line);
       if (!before || !after) continue;
-      if (before.cost !== after.cost) {
-        return `«${before.productName}» tiene una entrega registrada. El costo de esa entrega debe conservarse; el precio se corrige dejando el motivo registrado.`;
+      if ((before.cost ?? 0) === (after.cost ?? 0)) continue;
+      // One entry per recosted saved line, never one per delivery event.
+      const key = `${before.productId ?? ""}:${before.variantId ?? ""}:${before.lineId ?? ""}`;
+      const existing = byKey.get(key);
+      if (existing) {
+        existing.periods.add(event.deliveredAt.slice(0, 7));
+        continue;
       }
+      byKey.set(key, { before, after, periods: new Set([event.deliveredAt.slice(0, 7)]) });
     }
   }
-  return null;
+  for (const { before, after, periods } of byKey.values()) {
+    changes.push({ before, after, periods: Array.from(periods) });
+  }
+  return changes;
 }
 
 /**

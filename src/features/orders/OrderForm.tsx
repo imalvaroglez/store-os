@@ -25,7 +25,7 @@ import { combinationSku, isVariantProduct, variantHasSizes, variantStock } from 
 import { lineNeedsSize, lineSoldWithoutSize } from "../../lib/inventory";
 import { variantEffectivePrice } from "../../lib/variantPrice";
 import { formatMoney, moneyToCents, parseAmount, sanitizeDecimalInput, sanitizeIntegerInput } from "../../lib/money";
-import { changedPriceLines, effectiveOrderStatus, orderFolioLabel, orderDebtCents, orderItems, orderTotals, paymentStatusForOrder, tierWarning } from "../../lib/orders";
+import { changedCostLines, changedPriceLines, effectiveOrderStatus, orderFolioLabel, orderDebtCents, orderItems, orderTotals, paymentStatusForOrder, tierWarning } from "../../lib/orders";
 import { attributeProjectedShortageToLines, orderWillHoldPieces, stockDimensionKey } from "../../lib/inventory";
 import {
   cancelDeliveryConfirmationRequired,
@@ -252,6 +252,13 @@ export function OrderForm({
   // #914: correcting a line price on a delivered/paid order needs the SAME
   // signed motive — the correction lands as append-only evidence.
   const [priceCorrectionNote, setPriceCorrectionNote] = useState("");
+  // #915: correcting a DELIVERED line's cost needs the SAME signed motive —
+  // the correction lands as append-only `costCorrections` evidence.
+  const [costCorrectionNote, setCostCorrectionNote] = useState("");
+  // #915: the per-line cost editor (cost is catalog data, so the ordinary
+  // editor never captures it — the correction is an explicit action).
+  const [costEditKey, setCostEditKey] = useState<string | null>(null);
+  const [costEditText, setCostEditText] = useState("");
   const orderHasDeliveryEvidence = (order.deliveries?.length ?? 0) > 0;
   const savedUnitPrices = useMemo(() => {
     const saved = new Map<string, number>();
@@ -266,6 +273,20 @@ export function OrderForm({
     && lines.some((line) => line.lineId != null
       && savedUnitPrices.has(line.lineId)
       && numberFromText(line.unitPriceText) !== savedUnitPrices.get(line.lineId));
+  // #915: same live detection for a recosted delivered line — the motive
+  // prompt appears the moment a cost moves (the transaction re-derives the
+  // change against the FRESH doc; this is fast feedback, never the authority).
+  const savedUnitCosts = useMemo(() => {
+    const saved = new Map<string, number>();
+    for (const item of orderItems(order)) {
+      if (item.lineId != null) saved.set(item.lineId, item.cost ?? 0);
+    }
+    return saved;
+  }, [order]);
+  const costCorrectionPending = orderHasDeliveryEvidence
+    && lines.some((line) => line.lineId != null
+      && savedUnitCosts.has(line.lineId)
+      && (numberFromText(line.costText) ?? 0) !== savedUnitCosts.get(line.lineId));
   const [deposit, setDeposit] = useState(hasPaymentEvidence ? String(order.deposit ?? 0) : restoredDraft?.deposit ?? String(order.deposit ?? 0));
   // #165 installment capture. Nothing is defaulted: the count, the frequency
   // and the first due date are the operator's agreement, per order.
@@ -729,6 +750,22 @@ export function OrderForm({
     setLines((current) => current.map((line) => (line.key === key ? { ...line, ...patch } : line)));
   }
 
+  /** #915: apply the operator's corrected cost to a delivered line's draft
+   * snapshot. The save re-derives the change against the fresh doc, demands
+   * the motive and appends the signed costCorrections entry — this only
+   * stages the correction in the editor. */
+  function applyCostCorrection(line: DraftLine) {
+    const cost = parseAmount(costEditText);
+    if (cost == null || cost < 0) {
+      toast.error("Escribe el costo correcto por pieza (número mayor o igual a cero).");
+      return;
+    }
+    updateLine(line.key, { cost, costText: String(cost) });
+    setCostEditKey(null);
+    setCostEditText("");
+    toast.success("Costo corregido en el borrador; al guardar se registrará con tu motivo firmado.");
+  }
+
   function selectProduct(line: DraftLine, product: Product | undefined) {
     if (!product) {
       updateLine(line.key, { productId: undefined, productName: line.productQuery.trim(), productQuery: line.productQuery });
@@ -1038,6 +1075,17 @@ export function OrderForm({
       toast.error("Escribe el motivo de la corrección del precio: queda como registro firmado de quién, de cuánto a cuánto y por qué.");
       return;
     }
+    // #915: recosting a delivered line needs its signed motive — the
+    // correction lands as append-only `costCorrections` evidence.
+    if (
+      orderHasDeliveryEvidence
+      && changedCostLines(order, { items: normalizedItems }).length > 0
+      && !costCorrectionNote.trim()
+    ) {
+      recordOperational({ type: "order_validation_rejected", reason: "cost_correction_reason" }); void flushOperational();
+      toast.error("Escribe el motivo de la corrección del costo: queda como registro firmado de quién, de cuánto a cuánto y por qué.");
+      return;
+    }
     // #165: validate the whole agreement before saving anything. Errors are
     // the operator's exact reason, in Spanish.
     let installments: Order["installments"];
@@ -1123,13 +1171,13 @@ export function OrderForm({
       setCancelConfirm({ rows, values: Object.fromEntries(rows.map((row) => [row.key, "0"])), armed: false });
       return;
     }
-    await persist(next, false, loweringWithEvidence ? depositCorrectionNote.trim() : undefined, undefined, priceCorrectionNote.trim() || undefined);
+    await persist(next, false, loweringWithEvidence ? depositCorrectionNote.trim() : undefined, undefined, priceCorrectionNote.trim() || undefined, costCorrectionNote.trim() || undefined);
   }
 
   /** Shared persistence tail: one place for the success path and the
    * delivery-with-balance confirmation (PO 2026-11-03 R9). The #886
    * cancellation delivery confirmation rides the same save. */
-  async function persist(next: Order, confirmDeliveredWithBalance = false, depositCorrectionNote?: string, cancelDeliveryConfirmation?: CancelDeliveryIntent, priceCorrectionNote?: string) {
+  async function persist(next: Order, confirmDeliveredWithBalance = false, depositCorrectionNote?: string, cancelDeliveryConfirmation?: CancelDeliveryIntent, priceCorrectionNote?: string, costCorrectionNote?: string) {
     try {
       savingRef.current = true;
       setSaving(true);
@@ -1144,6 +1192,7 @@ export function OrderForm({
         ...(depositCorrectionNote ? { depositCorrectionNote } : {}),
         ...(cancelDeliveryConfirmation ? { cancelDeliveryConfirmation } : {}),
         ...(priceCorrectionNote ? { priceCorrectionNote } : {}),
+        ...(costCorrectionNote ? { costCorrectionNote } : {}),
         diagnosticContext: operationalContext.current,
       });
       const cleared = clearOrderDraft(draftKey);
@@ -1152,6 +1201,7 @@ export function OrderForm({
       void flushOperational();
       setDepositCorrectionNote("");
       setPriceCorrectionNote("");
+      setCostCorrectionNote("");
       pendingDepositNoteRef.current = null;
       toast.success("Pedido guardado");
       if (!cleared) toast.error("No se pudo borrar el borrador de este dispositivo.");
@@ -1343,7 +1393,7 @@ export function OrderForm({
     }
     setCancelConfirm(null);
     cancelSaveRef.current = null;
-    void persist(draft, false, undefined, intent, priceCorrectionNote.trim() || undefined);
+    void persist(draft, false, undefined, intent, priceCorrectionNote.trim() || undefined, costCorrectionNote.trim() || undefined);
   }
 
   return (
@@ -1686,6 +1736,36 @@ export function OrderForm({
                   line snapshot to feed the saved order's estimated profit — it is
                   not something the operator captures, and an editable field with
                   no visible effect was noise (field feedback, dev trial). */}
+              {/* #915: an ALREADY DELIVERED line's cost is still corrigible,
+                  but only as an explicit signed action — never a silent
+                  editable field. Applying the correction edits the draft
+                  snapshot; the save demands the motive and the transaction
+                  appends the `costCorrections` entry. */}
+              {orderHasDeliveryEvidence && line.lineId != null && (
+                <div className="mt-1">
+                  {costEditKey === line.key ? (
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                      <TextField
+                        label="Costo correcto por pieza"
+                        inputMode="decimal"
+                        value={costEditText}
+                        onChange={(event) => setCostEditText(sanitizeDecimalInput(event.target.value))}
+                        placeholder="p. ej. 480"
+                      />
+                      <div className="flex gap-2 pb-1">
+                        <Button variant="secondary" onClick={() => { setCostEditKey(null); setCostEditText(""); }}>
+                          Cancelar
+                        </Button>
+                        <Button onClick={() => applyCostCorrection(line)}>Aplicar</Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <Button variant="ghost" onClick={() => { setCostEditKey(line.key); setCostEditText(line.costText); }}>
+                      Corregir costo
+                    </Button>
+                  )}
+                </div>
+              )}
               {warning && <Badge tone="warning">{warning}</Badge>}
             </Card>
           );
@@ -1820,6 +1900,40 @@ export function OrderForm({
           />
         </div>
       )}
+      {costCorrectionPending && (
+        <div className="space-y-1 rounded-xl bg-surface p-3 ring-1 ring-edge">
+          <p className="text-xs text-on-surface-soft">
+            Estás corrigiendo el costo de una pieza entregada. La ganancia estimada del pedido se recalcula con el
+            costo corregido; la corrección queda como registro firmado (quién, de cuánto a cuánto, por qué) y el
+            precio, las entregas y los cobros recibidos no cambian.
+          </p>
+          <TextField
+            label="Motivo de la corrección del costo"
+            value={costCorrectionNote}
+            onChange={(event) => setCostCorrectionNote(event.target.value)}
+            placeholder="p. ej. el costo real fue $480, se capturó $500"
+          />
+        </div>
+      )}
+      {/* #915/#914: the signed correction trails stay visible on the ficha —
+          the operator always sees what was repriced/recosted, when and why. */}
+      {(order.priceCorrections?.length || order.costCorrections?.length) ? (
+        <div className="space-y-2 rounded-xl bg-surface p-3 ring-1 ring-edge" role="status">
+          <p className="text-sm font-medium">Correcciones firmadas de este pedido</p>
+          <ul className="space-y-1 text-xs text-on-surface-soft">
+            {(order.priceCorrections ?? []).map((entry) => (
+              <li key={entry.id}>
+                Precio de «{entry.productName}» corregido de ${entry.fromUnitPrice} a ${entry.toUnitPrice} — {entry.reason} ({entry.at.slice(0, 10)})
+              </li>
+            ))}
+            {(order.costCorrections ?? []).map((entry) => (
+              <li key={entry.id}>
+                Costo de «{entry.productName}» corregido de ${entry.fromUnitCost} a ${entry.toUnitCost} — {entry.reason} ({entry.at.slice(0, 10)})
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       <TextArea label="Notas" value={notes} onChange={(event) => setNotes(event.target.value)} />
 
       <div role="group" aria-label="Resumen detallado del pedido" className="rounded-xl border border-edge bg-paper/95 p-4 shadow-lift">
@@ -1938,7 +2052,7 @@ export function OrderForm({
               disabled={saving}
               onClick={() => {
                 const order = pendingOrderRef.current;
-                if (order) void persist(order, true, pendingDepositNoteRef.current ?? undefined, undefined, priceCorrectionNote.trim() || undefined);
+                if (order) void persist(order, true, pendingDepositNoteRef.current ?? undefined, undefined, priceCorrectionNote.trim() || undefined, costCorrectionNote.trim() || undefined);
               }}
             >
               Entregar con saldo
