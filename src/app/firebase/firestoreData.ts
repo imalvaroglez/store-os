@@ -1917,9 +1917,11 @@ export async function saveOrderWithStockTx(
     for (const [productId, delta] of deltas) {
       const product = await tx.get(doc(db, "products", productId));
       if (product.exists() && product.data().storeId !== order.storeId) throw new Error("El producto pertenece a otra tienda.");
-      if (product.exists() && product.data().status === "archived" && delta < 0) {
+      // #949 (PO 22-dic): ordinary archived products take real reservations
+      // (demand per #930); only a RETIRED identity (mergedInto, #461) may not.
+      if (product.exists() && product.data().mergedInto && delta < 0) {
         const name = (product.data().name as string | undefined) ?? "Esta pieza";
-        throw new Error(`${name} está archivada porque se unió a otra ficha; actualiza el pedido para elegir la pieza disponible antes de guardar.`);
+        throw new Error(`${name} se fusionó en otra ficha; elige la ficha canónica antes de guardar.`);
       }
       // #124/M2: a legacy line (no color) on a design that NOW sells by color
       // would take phantom, unsellable stock — fail closed and say which
@@ -1955,9 +1957,9 @@ export async function saveOrderWithStockTx(
     for (const vDelta of variantDeltas.values()) {
       const product = await tx.get(doc(db, "products", vDelta.productId));
       if (product.exists() && product.data().storeId !== order.storeId) throw new Error("El producto pertenece a otra tienda.");
-      if (product.exists() && product.data().status === "archived" && vDelta.delta < 0) {
+      if (product.exists() && product.data().mergedInto && vDelta.delta < 0) {
         const name = (product.data().name as string | undefined) ?? "Esta pieza";
-        throw new Error(`${name} está archivada porque se unió a otra ficha; actualiza el pedido para elegir la pieza disponible antes de guardar.`);
+        throw new Error(`${name} se fusionó en otra ficha; elige la ficha canónica antes de guardar.`);
       }
       // A deleted design has no shelf to return stock to, just like a
       // deleted non-variant product. A new reservation must still fail.
@@ -2004,9 +2006,9 @@ export async function saveOrderWithStockTx(
     for (const cDelta of combinationDeltas.values()) {
       const product = await tx.get(doc(db, "products", cDelta.productId));
       if (product.exists() && product.data().storeId !== order.storeId) throw new Error("El producto pertenece a otra tienda.");
-      if (product.exists() && product.data().status === "archived" && cDelta.delta < 0) {
+      if (product.exists() && product.data().mergedInto && cDelta.delta < 0) {
         const name = (product.data().name as string | undefined) ?? "Esta pieza";
-        throw new Error(`${name} está archivada porque se unió a otra ficha; actualiza el pedido para elegir la pieza disponible antes de guardar.`);
+        throw new Error(`${name} se fusionó en otra ficha; elige la ficha canónica antes de guardar.`);
       }
       if (!product.exists() && cDelta.delta > 0) continue;
       const data = product.exists() ? product.data() as Record<string, unknown> : {};

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../design-system";
 import { InsufficientStockError } from "../../app/firebase/firestoreData";
@@ -103,35 +103,32 @@ describe("foto del producto en la línea", () => {
   });
 });
 
-describe("el diagnóstico conserva el rechazo comercial de productos archivados", () => {
-  it("rechaza la selección sin registrar diagnóstico fuera de desarrollo", async () => {
-    vi.stubEnv("DEV", false);
-    vi.stubEnv("VITE_FIREBASE_PROJECT_ID", "store-os-dev");
-    vi.stubEnv("VITE_STORE_OS_DIAGNOSTICS_ENABLED", "true");
-    const report = vi.spyOn(incidentDiagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
-    state.products.push({ ...state.products[0], id: "prod_archived_diagnostics_off", name: "Producto archivado diagnóstico apagado", status: "archived" } as unknown as typeof state.products[number]);
+describe("#949 — productos archivados se agregan a pedidos; solo una ficha fusionada se rechaza", () => {
+  it("acepta un producto archivado ordinario en la línea (sin toast ni rechazo)", async () => {
+    cleanup();
+    localStorage.clear();
+    state.products.push({ ...state.products[0], id: "prod_archived_ok", name: "Producto archivado aceptado", status: "archived" } as unknown as typeof state.products[number]);
     const order = { id: "archived-order", storeId: "store_olivia", customerId: "customer_1", items: [], deposit: 0, orderStatus: "asked" as const, paymentStatus: "unpaid" as const, schemaVersion: 2, createdAt: "", updatedAt: "" };
     const rendered = render(<ToastProvider><OrderForm order={order} isNew onDone={() => {}} /></ToastProvider>);
-    fireEvent.change(screen.getByLabelText("Producto"), { target: { value: "Producto archivado diagnóstico apagado" } });
-    expect(await screen.findByText("No se puede agregar un producto archivado a un pedido.")).toBeInTheDocument();
-    expect(mockUpsertOrder).not.toHaveBeenCalled();
-    expect(report).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Producto"), { target: { value: "Producto archivado aceptado" } });
+    await waitFor(() => expect(screen.getByLabelText("Producto")).toHaveValue("Producto archivado aceptado"));
+    expect(screen.queryByText(/archivada|fusionó/i)).not.toBeInTheDocument();
     rendered.unmount();
     state.products.pop();
-    report.mockRestore();
-    vi.unstubAllEnvs();
   });
 
-  it("registra el rechazo como diagnóstico cuando la captura de desarrollo está habilitada", async () => {
+  it("rechaza una ficha retirada por fusión (mergedInto) y lo registra como diagnóstico", async () => {
+    cleanup();
     vi.stubEnv("DEV", true);
     vi.stubEnv("VITE_FIREBASE_PROJECT_ID", "store-os-dev");
     vi.stubEnv("VITE_STORE_OS_DIAGNOSTICS_ENABLED", "true");
     const report = vi.spyOn(incidentDiagnostics, "reportOperationalEvents").mockResolvedValue(undefined);
-    state.products.push({ ...state.products[0], id: "prod_archived_diagnostics_on", name: "Producto archivado diagnóstico encendido", status: "archived" } as unknown as typeof state.products[number]);
+    state.products.push({ ...state.products[0], id: "prod_merged_rejected", name: "Producto fusionado rechazado", status: "archived", mergedInto: { productId: "prod_main", variantId: "v1", sizeId: "s1", at: "2026-12-22T00:00:00.000Z" } } as unknown as typeof state.products[number]);
     const order = { id: "archived-order", storeId: "store_olivia", customerId: "customer_1", items: [], deposit: 0, orderStatus: "asked" as const, paymentStatus: "unpaid" as const, schemaVersion: 2, createdAt: "", updatedAt: "" };
+    localStorage.clear();
     const rendered = render(<ToastProvider><OrderForm order={order} isNew onDone={() => {}} /></ToastProvider>);
-    fireEvent.change(screen.getByLabelText("Producto"), { target: { value: "Producto archivado diagnóstico encendido" } });
-    expect(await screen.findByText("No se puede agregar un producto archivado a un pedido.")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Producto"), { target: { value: "Producto fusionado rechazado" } });
+    expect(await screen.findByText("Esta ficha se fusionó en otra pieza; elige la ficha canónica en el catálogo.")).toBeInTheDocument();
     expect(screen.getByLabelText("Producto")).toHaveValue("");
     expect(mockUpsertOrder).not.toHaveBeenCalled();
     rendered.unmount();
@@ -142,7 +139,6 @@ describe("el diagnóstico conserva el rechazo comercial de productos archivados"
       stage: "validation",
       reason: "archived_product",
       errorCode: "validation.order.archived_product",
-      productStatus: "archived",
     }));
     state.products.pop();
     report.mockRestore();
