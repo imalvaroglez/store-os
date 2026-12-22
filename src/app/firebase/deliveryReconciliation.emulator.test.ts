@@ -123,6 +123,9 @@ beforeAll(async () => {
     await setDoc(doc(db, "orders/drc886-o2"), orderDoc("drc886-o2", {
       deliveryReconciliations: [reconciliation()],
       deliveryReconciliationAdjustmentCents: 9500,
+      // A fresh confirmation still pending reconciliation, for validation
+      // tests that must reach the line/dimension guards.
+      cancelDeliveryConfirmations: [confirmation(), { ...confirmation(), id: "drc886-mut-2-cancel-delivery" }],
     }));
   });
   holder.app = owner.app;
@@ -233,7 +236,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("callable applyOrderDelive
     await expect(callReconciliation(owner, {
       storeId: STORE,
       orderId: "drc886-o2",
-      confirmationId: confirmation().id,
+      confirmationId: "drc886-mut-2-cancel-delivery",
       reconciliation: {
         id: "drc886-recon-call-3",
         lines: [{ productId: "drc886-pX", confirmed: 1, recorded: 2, pending: 0 }],
