@@ -115,9 +115,16 @@ function invokeClaude(input,cwd,config,{timeoutMs,maxTurns,worker=false}){
   // entregado (archivos permitidos, sin secretos ni residuo ignorado).
   if(worker)args.push('--dangerously-skip-permissions')
   try{
-    return execFileSync('claude',args,{input,cwd,timeout:timeoutMs,encoding:'utf8',maxBuffer:4000000,
-      killSignal:'SIGKILL',env:{HOME:home,PATH:process.env.PATH,CLAUDE_CONFIG_DIR:home,
-      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',...config}})
+    try{
+      return execFileSync('claude',args,{input,cwd,timeout:timeoutMs,encoding:'utf8',maxBuffer:4000000,
+        killSignal:'SIGKILL',env:{HOME:home,PATH:process.env.PATH,CLAUDE_CONFIG_DIR:home,
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',...config}})
+    }catch(e){
+      // El CLI puede salir != 0 con envelope válido en stdout (p. ej. agotar
+      // max-turns con stop_reason tool_use): el resultado es recuperable.
+      if(typeof e.stdout==='string'&&e.stdout.trim().startsWith('{'))return e.stdout
+      throw e
+    }
   }finally{rmSync(home,{recursive:true,force:true})}
 }
 
