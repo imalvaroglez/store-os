@@ -57,6 +57,23 @@ test('cambio urgente sobre historia existente via MANDATO del PO',()=>{
   assert.equal(edited[0].fields.prioridad,'P0')
 })
 
+test('cambio de mandato por edición del cuerpo de una historia en curso',()=>{
+  const state=fresh()
+  // primera lectura de una historia ya en curso: línea base, sin emisión
+  assert.deepEqual(detect([poIssue(913,'contrato base',['status:en-progreso'])],[],state,{po:PO}),[])
+  // el PO añade política al cuerpo: cambio detectado con el texto del cuerpo
+  const edited=detect([poIssue(913,'contrato base\n## Política de consumo sostenible',['status:en-progreso'])],[],state,{po:PO})
+  assert.equal(edited.length,1)
+  assert.equal(edited[0].kind,'cambio')
+  assert.equal(edited[0].text,'contrato base\n## Política de consumo sostenible')
+  // relectura sin cambios: sin duplicados
+  assert.deepEqual(detect([poIssue(913,'contrato base\n## Política de consumo sostenible',['status:en-progreso'])],[],state,{po:PO}),[])
+  // cambio de cuerpo en por-iniciar: lo cubre el alta, sin duplicar cambio-body
+  const alta=fresh()
+  detect([poIssue(912,'v1')],[],alta,{po:PO})
+  assert.equal(detect([poIssue(912,'v2')],[],alta,{po:PO}).filter(m=>m.key.startsWith('cambio-body')).length,0)
+})
+
 test('acuse acredita recepción antes de publicar y es idempotente',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'inbox-ack-'))
   t.after(()=>rmSync(dir,{recursive:true,force:true}))
