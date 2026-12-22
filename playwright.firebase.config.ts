@@ -48,14 +48,19 @@ export default defineConfig({
     // Mobile viewport-sensitive specs run first.
     {
       name: "mobile",
-      testMatch: /(^|\/)(smoke|responsive|theme|purchase-ticket-flow|purchase-name-preservation|pricing-strategy|admin-areas|mobile-nav|card-keyboard|point-cuts-ux|packaging|order-tier-recommendation)\.spec\.ts$/,
+      testMatch: /(^|\/)(smoke|responsive|theme|purchase-ticket-flow|purchase-name-preservation|pricing-strategy|admin-areas|mobile-nav|card-keyboard|point-cuts-ux|packaging|order-tier-recommendation|order-customer-touch)\.spec\.ts$/,
       use: { viewport: { width: 390, height: 844 } },
     },
     // Desktop: the same viewport-sensitive specs at desktop size.
     {
       name: "desktop",
-      testMatch: /(^|\/)(smoke|responsive|theme|purchase-ticket-flow|purchase-name-preservation|pricing-strategy|admin-areas|mobile-nav|card-keyboard|point-cuts-ux|packaging|order-tier-recommendation)\.spec\.ts$/,
+      testMatch: /(^|\/)(smoke|responsive|theme|purchase-ticket-flow|purchase-name-preservation|pricing-strategy|admin-areas|mobile-nav|card-keyboard|point-cuts-ux|packaging|order-tier-recommendation|order-customer-touch)\.spec\.ts$/,
       use: { viewport: { width: 1280, height: 800 } },
+    },
+    {
+      name: "webkit-touch",
+      testMatch: /(^|\/)order-customer-touch\.spec\.ts$/,
+      use: { browserName: "webkit", viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true },
     },
     // firebase.spec + public-catalog.spec: auth/bootstrap + anonymous catalog.
     // Runs last; self-contained (firebase.spec wipes + provisions in beforeAll,

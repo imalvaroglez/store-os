@@ -226,7 +226,7 @@ describe("SearchSelect", () => {
     fireEvent.keyDown(input, { key: "Enter" });
     expect(selected).toBe("carlos");
     fireEvent.focus(input);
-    fireEvent.mouseDown(document.body);
+    fireEvent.pointerDown(document.body);
     expect(screen.queryByRole("listbox")).toBeNull();
   });
 

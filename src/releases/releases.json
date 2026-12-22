@@ -1,13 +1,10 @@
 [
   {
-    "version": "1.45.0",
+    "version": "1.45.1",
     "date": "2026.12.22",
-    "title": "Partners comerciales con comisión y liquidación neta",
+    "title": "El selector de clientas vuelve a funcionar al tocar en celular",
     "notes": [
-      "Los clientes Partner ahora tienen acuerdo de comisión por pedido: se guarda el bruto pactado, la comisión retenida y el neto a cobrar, sin doble conteo.",
-      "El anticipo de un partner se registra en Cobros después de confirmar el pedido; el formulario ya no permite anticipos en partner.",
-      "Los cobros del pedido muestran el bruto congelado del acuerdo y la tarjeta/resumen muestran la comisión y el neto; si la comisión no está definida se muestra «por verificar».",
-      "El cierre mensual reconoce la comisión de partner al entregar mercancía y la sella contra doble conteo, integrado con el sello de costo de líneas entregadas."
+      "Al crear un pedido desde el celular, tocar una clienta en los resultados ahora conserva la selección; puedes volver a abrir el selector y cambiarla antes de guardar."
     ]
   },
   {

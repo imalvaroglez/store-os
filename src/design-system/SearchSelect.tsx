@@ -61,11 +61,11 @@ export function SearchSelect({
 
   useEffect(() => {
     if (!open) return;
-    const closeOutside = (event: MouseEvent) => {
+    const closeOutside = (event: PointerEvent) => {
       if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
     };
-    document.addEventListener("mousedown", closeOutside);
-    return () => document.removeEventListener("mousedown", closeOutside);
+    document.addEventListener("pointerdown", closeOutside);
+    return () => document.removeEventListener("pointerdown", closeOutside);
   }, [open]);
 
   function select(option: SearchSelectOption) {
@@ -92,10 +92,17 @@ export function SearchSelect({
           placeholder={placeholder}
           value={value}
           onFocus={() => setOpen(true)}
+          // Touching an already-focused input does not fire focus again. After
+          // selecting a list option, reopen on click so the same field can be
+          // searched or changed again on mobile without requiring blur first.
+          onClick={() => setOpen(true)}
           onBlur={(event) => {
             // Tab/click away closes the listbox; focus moving INTO the listbox
             // (option click) must keep it open or the click would never land.
-            if (!rootRef.current?.contains(event.relatedTarget as Node)) setOpen(false);
+            // Safari can report relatedTarget=null during a touch. pointerdown
+            // below already closes outside taps; leave null blurs mounted for
+            // the option's click to select the row.
+            if (event.relatedTarget && !rootRef.current?.contains(event.relatedTarget as Node)) setOpen(false);
           }}
           onChange={(event) => {
             onChange(event.target.value);
