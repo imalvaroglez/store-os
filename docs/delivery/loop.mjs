@@ -81,16 +81,26 @@ export function glmProviders({repo}){
 // Salida del trabajador: el resultado envuelto del CLI puede traer prosa
 // alrededor del JSON del modelo (los proveedores no siempre obedecen «sólo
 // JSON»). Intenta el parseo directo y luego extrae el primer objeto balanceado.
-function parseWorkerJson(raw){
+export function parseWorkerJson(raw){
   const envelope=JSON.parse(raw)
   const text=typeof envelope.result==='string'?envelope.result:''
   try{return JSON.parse(text)}catch{}
   const start=text.indexOf('{')
   if(start<0)throw Error('resultado sin JSON: '+text.slice(0,100))
-  let depth=0
+  let depth=0,inString=false,escaped=false
   for(let i=start;i<text.length;i++){
-    if(text[i]==='{')depth++
-    else if(text[i]==='}'){depth--;if(!depth)return JSON.parse(text.slice(start,i+1))}
+    const ch=text[i]
+    if(inString){
+      if(escaped)escaped=false
+      else if(ch==='\\')escaped=true
+      else if(ch==='"')inString=false
+      continue
+    }
+    if(ch==='"')inString=true
+    else if(ch==='{')depth++
+    else if(ch==='}'){depth--;if(!depth){
+      try{return JSON.parse(text.slice(start,i+1))}catch{}
+    }}
   }
   throw Error('JSON sin cerrar: '+text.slice(0,100))
 }
