@@ -108,7 +108,7 @@
     },
     {
       "file": "src/app/firebase/deliveryReconciliation.emulator.test.ts",
-      "runner": "firestore",
+      "runner": "functions",
       "required": true
     },
     {
