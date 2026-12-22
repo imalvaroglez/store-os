@@ -34,7 +34,7 @@ function setup(t,{glm=['ok'],codex=['ok'],probes={}}={}){
     providers:scriptedProviders({glm,codex,probes}),dispatch:simDispatch(),now:()=>clock,sim:true}
   const events=kind=>readLedger(inboxDir).filter(e=>e.kind===kind)
   const state=()=>loadState(inboxDir)
-  return {dir,server,cfg,events,state,advance:ms=>{clock+=ms},labels:()=>JSON.parse(readFileSync(join(dir,'labels.json'),'utf8')),
+  return {dir,server,cfg,repo,events,state,advance:ms=>{clock+=ms},labels:()=>JSON.parse(readFileSync(join(dir,'labels.json'),'utf8')),
     prs:()=>JSON.parse(readFileSync(join(dir,'prs.json'),'utf8')),outbox:()=>JSON.parse(readFileSync(join(dir,'outbox.json'),'utf8'))}
 }
 
@@ -221,4 +221,64 @@ test('H5: el acuse no anuncia despacho con todos los proveedores en enfriamiento
   assert.ok(ack.body.includes('sin promesa de ejecución'),'usa el descargo de sin-ejecutor')
   assert.ok(!ack.body.includes('reclamar-y-despachar'),'no anuncia despacho sin ejecutor')
   assert.ok(ack.body.includes('reclamar-y-esperar-ejecutor'))
+})
+
+// #928: helpers de casos reales observados en la primera delegación.
+import {execFileSync} from 'node:child_process'
+const g=(repo,...args)=>execFileSync('git',['-C',repo,...args],{encoding:'utf8'})
+const setIssue=(dir,issue)=>{
+  const path=join(dir,'issues.json')
+  const issues=JSON.parse(readFileSync(path,'utf8'))
+  writeFileSync(path,JSON.stringify([...issues.filter(i=>i.number!==issue.number),issue],null,2))
+}
+const setComments=(dir,comments)=>writeFileSync(join(dir,'comments.json'),JSON.stringify(comments,null,2))
+const mandato=(id,issue,accion)=>({id,issue,user:{login:'imalvaroglez'},created_at:'2026-12-21T19:26:50Z',
+  body:'MANDATO\nprioridad: P1\naccion: '+accion})
+
+test('#928: historia en progreso sin escritor con candidato previo se recupera y se despacha sobre su rama',async t=>{
+  const s=setup(t)
+  g(s.repo,'checkout','-qb','codex/923-partners')
+  writeFileSync(join(s.repo,'sim','entrega.txt'),'candidato previo\n')
+  g(s.repo,'-c','user.name=t','-c','user.email=t@sim.invalid','commit','-qam','candidato previo de Codex')
+  const candidateSha=g(s.repo,'rev-parse','HEAD').trim()
+  g(s.repo,'checkout','-q','main')
+  setIssue(s.dir,{number:923,title:'[sintético] Partners',state:'open',user:{login:'imalvaroglez'},
+    labels:[{name:'status:en-progreso'}],created_at:'2026-12-20T10:00:00Z',body:'contrato'})
+  setComments(s.dir,[mandato(601,923,'continuar la entrega sobre la rama existente')])
+  let captured=null
+  s.cfg.dispatch=async(m,p,c)=>{captured={base:m.base,repo:c.repo};return {sha:'b'.repeat(40),pr:'sim-pr-923'}}
+  await step(s.cfg)
+  const rec=s.events('recuperado').find(e=>e.issue===923)
+  assert.ok(rec,'registro recuperado en ledger')
+  assert.equal(rec.rama,'codex/923-partners')
+  assert.equal(rec.sha,candidateSha)
+  assert.ok(captured,'despacho real ocurrió en el mismo paso')
+  assert.equal(captured.base.branch,'codex/923-partners')
+  assert.equal(captured.base.sha,candidateSha)
+  assert.equal(captured.repo,s.cfg.repo)
+  const m923=Object.values(s.state().mandates).find(m=>m.issue===923)
+  assert.equal(m923.phase,'despachado','mandato despachado')
+  assert.ok(!s.events('reclamado').some(e=>e.issue===923),'la issue en progreso no se vuelve a reclamar')
+})
+
+test('#928: en progreso sin candidato queda en inspección con causa clara',async t=>{
+  const s=setup(t)
+  setIssue(s.dir,{number:930,title:'[sintético] sin candidato',state:'open',user:{login:'imalvaroglez'},
+    labels:[{name:'status:en-progreso'}],created_at:'2026-12-20T10:00:00Z',body:'contrato'})
+  setComments(s.dir,[mandato(602,930,'continuar sin rama previa')])
+  await step(s.cfg)
+  const m=Object.values(s.state().mandates).find(m=>m.issue===930)
+  assert.equal(m.phase,'inspeccion')
+  assert.ok(s.events('impedimento').some(e=>e.issue===930&&/sin-escritor-con-estado-status:en-progreso/.test(e.causa)))
+})
+
+test('#928: preflight antes de reclamar — sin cobertura el acuse no anuncia reclamo y la issue no se mueve',async t=>{
+  const s=setup(t,{probes:{glm:'sin-cobertura-confirmada (simulado)',codex:'sin cobertura (simulado)'}})
+  const before=JSON.stringify(s.labels())
+  await step(s.cfg)
+  const ackBody=s.outbox().find(c=>/astra-acuse:alta:997:/.test(c.body))?.body??''
+  assert.match(ackBody,/reclamar-y-esperar-ejecutor/)
+  assert.match(ackBody,/sin promesa de ejecución/)
+  assert.ok(s.events('impedimento').some(e=>e.issue===997&&e.causa==='sin-ejecutor'),'impedimento sin-ejecutor')
+  assert.equal(JSON.stringify(s.labels()),before,'la issue sigue por-iniciar: no se reclamó sin ejecutor')
 })

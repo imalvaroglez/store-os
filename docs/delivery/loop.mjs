@@ -8,7 +8,7 @@
 // sólo archiva reservas huérfanas cuyo proceso ya no existe (protocolo QB).
 import {execFileSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
-import {existsSync,mkdtempSync,readdirSync,readFileSync,renameSync,rmSync,unlinkSync} from 'node:fs'
+import {existsSync,mkdtempSync,readdirSync,readFileSync,realpathSync,renameSync,rmSync,unlinkSync} from 'node:fs'
 import {homedir,tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
@@ -142,14 +142,35 @@ export async function developResilient(job,options,note){
   }
 }
 
+// Candidato previo de una historia: rama local cuyo nombre menciona la issue
+// (convención codex/<issue>-<slug>) con commits no alcanzables desde main.
+// Recuperar el trabajo existente, nunca duplicarlo (#928).
+export function candidateFor(number,cfg){
+  const re=new RegExp('(^|[^0-9])0*'+number+'([^0-9]|$)')
+  let best=null
+  for(const line of git(cfg.repo,'for-each-ref','refs/heads','--format','%(committerdate:unix) %(refname:short) %(objectname)').split('\n').filter(Boolean)){
+    const [date,branch,sha]=line.split(' ')
+    if(!re.test(branch))continue
+    let ahead
+    try{ahead=Number(git(cfg.repo,'rev-list','--count','origin/main..'+branch).trim())}
+    catch{try{ahead=Number(git(cfg.repo,'rev-list','--count','main..'+branch).trim())}catch{ahead=1}}
+    if(ahead>0&&(!best||Number(date)>best.date))best={branch,sha,date:Number(date)}
+  }
+  return best
+}
+
 // Despacho real: plan → develop (worktree aislado con evidencia) → rama + PR draft.
+// Con mandate.base (candidato recuperado) el trabajador continúa sobre esa
+// rama y ese SHA; sin base, parte de main en una rama nueva.
 async function realDispatch(mandate,provider,cfg){
   const probed=provider.probe()
   if(probed.ok!==true)throw Error('proveedor-no-disponible: '+String(probed))
   const issue=mandate.issue
+  const base=mandate.base
   let sha
-  try{sha=git(cfg.repo,'rev-parse','origin/main').trim()}
-  catch{sha=git(cfg.repo,'rev-parse','HEAD').trim()}
+  if(base?.sha&&/^[a-f0-9]{40}$/.test(base.sha)){sha=base.sha}
+  else{try{sha=git(cfg.repo,'rev-parse','origin/main').trim()}
+    catch{sha=git(cfg.repo,'rev-parse','HEAD').trim()}}
   const contract='astra-'+digest(String(mandate.contract)).slice(0,20)
   const plan=await provider.plan(mandate,probed.config)
   const job={issue,sha,contract,files:plan.files}
@@ -160,7 +181,7 @@ async function realDispatch(mandate,provider,cfg){
   const report=await developResilient(job,{repo:cfg.repo,root:cfg.reservationRoot,check,run:runJob},
     (kind,data)=>appendLedger(cfg.inboxDir,{kind,...data}))
   // Integración ordinaria: rama task + PR draft; nunca fusión ni publicación.
-  const branch='codex/astra-'+issue+'-'+contract
+  const branch=base?.branch??'codex/astra-'+issue+'-'+contract
   const wt=join(cfg.reservationRoot,'development',String(issue),branch.replace(/\//g,'-'))
   git(cfg.repo,'worktree','add','--detach',wt,sha)
   try{
@@ -221,7 +242,11 @@ export async function step(cfg){
     const issue=issues.find(i=>i.number===number)
     const writer=writerOf(number,{pulls,root:cfg.reservationRoot})
     const providers=cfg.providers??[]
-    const sinEjecutor=!providers.length||providers.every(p=>state.providers[p.id]?.until>cfg.now())
+    // Preflight de cobertura ANTES de reclamar: un acuse nunca anuncia un
+    // reclamo que no va a ocurrir (#928).
+    const probeOf=p=>{try{const r=p.probe?.();return r?.ok===true?'ok':String(r)}catch(e){return String(e.message??e)}}
+    const sinEjecutor=!providers.length||providers.every(p=>
+      (state.providers[p.id]?.until??0)>cfg.now()||probeOf(p)!=='ok')
     await ack(mandate,{api:cfg.api,state,actor:cfg.actor,
       action:writer?'entregar-al-titular':(sinEjecutor?'reclamar-y-esperar-ejecutor':'reclamar-y-despachar'),
       estado:writer?'escritor activo ('+writer.via+'); cambio registrado sin duplicar rama'
@@ -235,8 +260,19 @@ export async function step(cfg){
     }
     const labels=(issue?.labels??[]).map(l=>l.name??l)
     if(!issue||issue.state==='closed'||!labels.includes('status:por-iniciar')){
+      // Historia en progreso sin escritor y con candidato previo: se recupera
+      // la rama existente (no se duplica ni se mueve a por-iniciar) y queda
+      // pendiente de despacho sobre ella (#928).
+      const candidate=issue&&issue.state!=='closed'?candidateFor(number,cfg):null
+      if(candidate){mandate.base=candidate;record('recuperado',{issue:number,rama:candidate.branch,sha:candidate.sha});continue}
       mandate.phase='inspeccion'
       record('impedimento',{issue:number,causa:'sin-escritor-con-estado-'+(labels.find(l=>l.startsWith('status:'))??'ninguno'),recuperable:false})
+      continue
+    }
+    if(sinEjecutor){
+      // Cobertura no confirmada: no se reclama; el mandato queda pendiente
+      // con el acuse honesto ya publicado.
+      record('impedimento',{issue:number,causa:'sin-ejecutor',recuperable:true,promesa:false})
       continue
     }
     await claim(number,{gh:cfg.gh})
@@ -327,8 +363,9 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
       rechazados:state.rejected,proveedores:state.providers,eventos:readLedger(dir).slice(-20)},null,2))
   }else{
     const api=github()
+    const repo=realpathSync(process.cwd())
     const cfg={api,gh:labelsGh(),inboxDir:dir,reservationRoot:join(homedir(),'.local','state','store-os','reviews'),
-      po:PO_LOGIN,actor:api.actorLogin(),providers:glmProviders({repo:process.cwd()}),
+      repo,po:PO_LOGIN,actor:api.actorLogin(),providers:glmProviders({repo}),
       dispatch:(mandate,provider,c)=>realDispatch(mandate,provider,c),
       sleep:ms=>new Promise(r=>setTimeout(r,ms)),once:mode==='--once'}
     let stopping=false
