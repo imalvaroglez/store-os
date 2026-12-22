@@ -153,7 +153,8 @@ export function candidateFor(number,cfg){
     if(!re.test(branch))continue
     let ahead
     try{ahead=Number(git(cfg.repo,'rev-list','--count','origin/main..'+branch).trim())}
-    catch{try{ahead=Number(git(cfg.repo,'rev-list','--count','main..'+branch).trim())}catch{ahead=0}} // fail-closed
+    catch{try{ahead=Number(git(cfg.repo,'rev-list','--count','main..'+branch).trim())}
+      catch{try{ahead=Number(git(cfg.repo,'rev-list','--count','HEAD..'+branch).trim())}catch{ahead=0}}} // fail-closed
     if(ahead>0&&(!best||Number(date)>best.date))best={branch,sha,date:Number(date)}
   }
   return best

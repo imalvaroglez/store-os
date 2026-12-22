@@ -241,7 +241,7 @@ test('#928: historia en progreso sin escritor con candidato previo se recupera y
   writeFileSync(join(s.repo,'sim','entrega.txt'),'candidato previo\n')
   g(s.repo,'-c','user.name=t','-c','user.email=t@sim.invalid','commit','-qam','candidato previo de Codex')
   const candidateSha=g(s.repo,'rev-parse','HEAD').trim()
-  g(s.repo,'checkout','-q','main')
+  g(s.repo,'checkout','-q','@{-1}') // rama base del simRepo (main o master según el runner)
   setIssue(s.dir,{number:923,title:'[sintético] Partners',state:'open',user:{login:'imalvaroglez'},
     labels:[{name:'status:en-progreso'}],created_at:'2026-12-20T10:00:00Z',body:'contrato'})
   setComments(s.dir,[mandato(601,923,'continuar la entrega sobre la rama existente')])
