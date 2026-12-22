@@ -1,0 +1,116 @@
+name: hotfix-app
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hotfix-app-production
+  cancel-in-progress: false
+
+jobs:
+  deploy-app:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: Production
+    permissions:
+      contents: read
+    env:
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Confirm release target and guard
+        run: |
+          set -euo pipefail
+          test "$(node -p "require('./package.json').version")" = "1.45.1"
+          node scripts/check-release.cjs --probe-url https://store-os-alpha.vercel.app
+
+      - name: Recreate Vercel project config
+        run: |
+          mkdir -p .vercel
+          printf '{"projectId":"%s","orgId":"%s","projectName":"store-os"}' \
+            "${{ secrets.VERCEL_PROJECT_ID }}" "${{ secrets.VERCEL_ORG_ID }}" > .vercel/project.json
+          cat .vercel/project.json
+
+      - run: npm install -g npm@11
+      - run: npm ci
+
+      - name: Install Vercel CLI
+        run: npm i -g vercel@59.11.2
+
+      - name: Pull Vercel production config
+        run: vercel pull --yes --environment=production --token=${{ secrets.VERCEL_TOKEN }}
+
+      - name: Prepare production prerender credentials
+        run: |
+          if [ -n "$SA" ]; then
+            printf '%s' "$SA" > /tmp/prerender-sa.json
+            echo "GOOGLE_APPLICATION_CREDENTIALS=/tmp/prerender-sa.json" >> "$GITHUB_ENV"
+          fi
+        env:
+          SA: ${{ secrets.FIREBASE_PROD_SERVICE_ACCOUNT_JSON }}
+
+      - name: Build production app
+        run: vercel build --prod --token=${{ secrets.VERCEL_TOKEN }}
+        env:
+          VITE_VERCEL_ENV: production
+          PUBLIC_SITE_URL: https://store-os-alpha.vercel.app
+          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_PROJECT_ID: ${{ secrets.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_STORAGE_BUCKET: ${{ secrets.VITE_FIREBASE_STORAGE_BUCKET }}
+          VITE_FIREBASE_SENDER_ID: ${{ secrets.VITE_FIREBASE_SENDER_ID }}
+          VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID }}
+
+      - name: Deploy production app
+        id: deploy
+        run: |
+          set -euo pipefail
+          vercel deploy --prebuilt --prod --token=${{ secrets.VERCEL_TOKEN }} > deploy-url.txt 2> deploy-err.txt || {
+            code=$?
+            echo "vercel deploy failed (exit $code):"
+            cat deploy-err.txt
+            exit "$code"
+          }
+          URL="$(tr -d '[:space:]' < deploy-url.txt)"
+          echo "Deployed to: $URL"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+
+      - name: Verify public production version
+        env:
+          EXPECTED_VERSION: "1.45.1"
+        run: |
+          node --input-type=module <<'NODE'
+          const url = "https://store-os-alpha.vercel.app";
+          const expected = process.env.EXPECTED_VERSION;
+          const deadline = Date.now() + 20 * 60 * 1000;
+          let last = "not checked";
+          while (Date.now() < deadline) {
+            try {
+              const response = await fetch(url, { headers: { "cache-control": "no-cache" } });
+              const html = await response.text();
+              const version = html.match(/<meta\s+name="store-os-version"\s+content="([^"]*)"/i)?.[1];
+              last = `HTTP ${response.status}, version ${version ?? "missing"}`;
+              if (response.ok && version === expected) {
+                console.log(`Production serves Store OS ${version} at ${url}`);
+                process.exit(0);
+              }
+            } catch (error) {
+              last = String(error);
+            }
+            await new Promise((resolve) => setTimeout(resolve, 15_000));
+          }
+          console.error(`Production verification failed: expected ${expected}; last result: ${last}`);
+          process.exit(1);
+          NODE
