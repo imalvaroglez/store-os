@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.44.0",
+    "date": "2026.12.22",
+    "title": "Guarda pedidos con piezas faltantes en el anaquel",
+    "notes": [
+      "Ya puedes guardar un pedido aunque alguna pieza no tenga existencias: el faltante queda registrado en el anaquel («Faltan N») y visible en la lista de pedidos hasta que llegue la reposición.",
+      "Los pedidos con abonos también se guardan con faltantes; la cancelación conserva su reserva hasta liberarla, y la recepción de piezas cubre el déficit sin duplicar.",
+      "Por dentro: el déficit es un anaquel negativo real, con las guardas de tienda cruzada, fichas archivadas y tallas inexistentes intactas."
+    ]
+  },
+  {
     "version": "1.43.0",
     "date": "2026.12.21",
     "title": "Registra los empaques olvidados de un pedido entregado",
