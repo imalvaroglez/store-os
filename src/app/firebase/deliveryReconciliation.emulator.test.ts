@@ -64,6 +64,19 @@ const orderDoc = (id: string, extra: Record<string, unknown> = {}) =>
      createdAt: "2026-12-20T10:00:00.000Z", updatedAt: "2026-12-20T12:00:00.000Z", ...extra });
 
 async function emulatedClientApp(name: string): Promise<EmulatedClient> {
+  // The auth emulator occasionally drops the very first fetch when many
+  // suites share a long CI run; retry the client bootstrap before failing.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await emulatedClientAppOnce(name);
+    } catch (err) {
+      if (attempt >= 3) throw err;
+      await new Promise((r) => setTimeout(r, 500 * attempt));
+    }
+  }
+}
+
+async function emulatedClientAppOnce(name: string): Promise<EmulatedClient> {
   const app = initializeApp({
     projectId: "store-os-dev",
     apiKey: "demo-api-key",
