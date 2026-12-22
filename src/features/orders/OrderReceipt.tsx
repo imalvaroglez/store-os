@@ -66,7 +66,7 @@ function ReceiptContents({ data }: { data: OrderTicketData }) {
           <span className="tabular-nums">{data.total}</span>
         </div>
         {data.partner && <>
-          <div className="flex justify-between gap-3 text-sm"><span>Comisión {data.partner.cancelled ? "pactada" : "retenida"} ({data.partner.percent}%)</span><span>−{data.partner.commission}</span></div>
+          <div className="flex justify-between gap-3 text-sm"><span>Comisión {data.partner.cancelled ? "pactada" : "retenida"} ({data.partner.percent})</span><span>−{data.partner.commission}</span></div>
           <div className="flex justify-between gap-3 text-sm font-semibold"><span>{data.partner.cancelled ? "Neto histórico" : "Neto a cobrar"}</span><span>{data.partner.net}</span></div>
           {data.partner.applied && <div className="flex justify-between gap-3 text-sm"><span>Saldo a favor aplicado</span><span>{data.partner.applied}</span></div>}
         </>}
