@@ -68,7 +68,7 @@ Por rol:
 
 ```sh
 node scripts/issue-status.mjs get 632
-node scripts/issue-status.mjs set 632 --to por-liberar --from testing
+node scripts/issue-status.mjs set 632 --to por-liberar --from testing --sha <sha40>
 node scripts/issue-status.mjs audit            # issues con 0 o >1 estados (falla cerrado)
 node scripts/issue-status.mjs labels --ensure  # crea la taxonomía con read-after-write
 ```
@@ -79,6 +79,23 @@ estado esperado, evita regresiones administrativas (verifica el estado
 canónico antes de mutar), reintenta una vez ante cambios concurrentes sin
 sobrescribir trabajo ajeno y confirma con read-after-write. Contrato probado
 en `scripts/issue-status.test.mjs`.
+
+### Compuerta de dictámenes hacia por-liberar (#931, PO 2026-12-21)
+
+La promoción `testing → por-liberar` es fail-closed ante evidencia: exige el
+SHA del candidato (`--sha`, 40 hex) y comentarios en la issue que acrediten
+los dictámenes exigidos citando ese SHA — **Testing independiente siempre**,
+y **Integridad Financiera** para issues con etiqueta `fin:F2`/`fin:F3`. No
+existe bandera de bypass; la idempotencia (estado ya vigente) no exige
+evidencia. En paralelo, la **compuerta de despliegue** de #931
+(`scripts/release-dictamen-gate.mjs`, cableada en la ventana ordinaria y en
+el despacho directo de producción) bloquea la publicación efectiva de
+cualquier contenido `fin:F2`/`fin:F3` integrado en el rango
+`release/last...candidato` sin sus dictámenes vigentes, sin mirar etiquetas
+de estado y fallando cerrado ante errores de obtención; la vía Sev-1
+autorizada conserva sus controles propios (#885). Contratos probados en
+`scripts/dictamen-evidence.test.mjs`, `scripts/dictamen-gate.test.mjs` y
+`scripts/issue-status.test.mjs`.
 
 ## Reconciliador único del tablero
 

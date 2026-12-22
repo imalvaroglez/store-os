@@ -47,10 +47,12 @@ concurrency:
   cancel-in-progress: false
 
 # actions: write — el paso de despacho necesita disparar ci.yml (API de
-# workflow_dispatch) y observar el run; contents: write — para taggear.
+# workflow_dispatch) y observar el run; contents: write — para taggear;
+# issues: read — la compuerta de dictámenes #931 lee issues y comentarios.
 permissions:
   contents: write
   actions: write
+  issues: read
 
 jobs:
   window:
@@ -152,6 +154,31 @@ jobs:
             echo "- Suites: no hay evidencia reutilizable; el dispatch ejecutará CI completo." >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "reuse_ci=$REUSE_CI" >> "$GITHUB_OUTPUT"
+
+      # #931 — Compuerta de dictámenes por rango (falla cerrado): todo contenido
+      # fin:F2/fin:F3 integrado desde release/last exige sus dictámenes
+      # vigentes (Integridad Financiera + Testing) acreditados en comentarios
+      # de su issue. Es independiente de las etiquetas de estado (moverlas no
+      # elude la compuerta), falla cerrado ante errores de obtención y corre
+      # también en dry_run. La vía Sev-1 autorizada no pasa por aquí (usa el
+      # despacho directo con sus entradas propias, #885).
+      - name: Compuerta de dictámenes del rango (falla cerrado)
+        if: steps.candidate.outputs.skip_reason == ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STORE_OS_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          BASE=""
+          if git rev-parse -q --verify "refs/tags/release/last" >/dev/null; then
+            BASE="$(git rev-parse release/last)"
+          else
+            # Primera ventana (sin release/last): el guard de versión del paso
+            # candidato ya decide; no hay rango que auditar.
+            echo "- Compuerta de dictámenes: omitida (primera ventana, sin release/last)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          node scripts/release-dictamen-gate.mjs --head "${{ steps.candidate.outputs.sha }}" --base "$BASE"
 
       # #851 — Compuerta mecánica de evidencia CI por SHA exacto: tras congelar
       # el candidato, exigir que el SHA tenga (o adquiera en el dispatch) un run

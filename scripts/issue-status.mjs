@@ -2,14 +2,19 @@
 // CLI de estados operativos vía REST (PO, 2026-12-12). Sin GraphQL.
 //
 //   node scripts/issue-status.mjs get 632
-//   node scripts/issue-status.mjs set 632 --to por-liberar --from testing
+//   node scripts/issue-status.mjs set 632 --to por-liberar --from testing --sha <sha40>
 //   node scripts/issue-status.mjs audit                     # issues con 0 o >1 estados
 //   node scripts/issue-status.mjs labels --ensure           # crea las etiquetas del contrato
+//
+// Desde #931 (PO 2026-12-21): hacia por-liberar, `--sha` es obligatorio y la
+// promoción exige evidencia de dictámenes en comentarios de la issue (Testing
+// siempre; Integridad Financiera para fin:F2/fin:F3). Sin flag de bypass.
 //
 // Las transiciones usan la sustitución idempotente de issue-status-lib.mjs
 // (preserva el resto de las etiquetas, read-after-write, sin regresiones).
 
 import { execFileSync } from "node:child_process";
+import { collectPromotionEvidence, issueRequiresFinancialDictamen } from "./dictamen-evidence.mjs";
 import {
   STATUS_LABELS,
   planLabelRepair,
@@ -39,7 +44,7 @@ const gh = {
 
 function usage(code = 1) {
   process.stderr.write(
-    "uso: issue-status.mjs get <n> | set <n> --to <estado> [--from <estado>] [--initial] | audit [--all] | labels --ensure\n",
+    "uso: issue-status.mjs get <n> | set <n> --to <estado> [--from <estado>] [--initial] [--sha <sha40>] | audit [--all] | labels --ensure\n",
   );
   process.exit(code);
 }
@@ -49,7 +54,7 @@ function parseArgs(argv) {
   const opts = { _: [] };
   for (let i = 0; i < rest.length; i += 1) {
     const a = rest[i];
-    if (a === "--to" || a === "--from") opts[a.slice(2)] = rest[++i];
+    if (a === "--to" || a === "--from" || a === "--sha") opts[a.slice(2)] = rest[++i];
     else if (a === "--initial" || a === "--all" || a === "--ensure") opts[a.slice(2)] = true;
     else if (/^\d+$/.test(a)) opts.number = Number(a);
     else usage();
@@ -64,14 +69,52 @@ function cmdGet(number) {
   if (!status) process.exitCode = 2;
 }
 
+// Comentarios de la issue, paginación completa (contrato #931: la evidencia
+// de dictámenes vive en comentarios con la frase canónica y el SHA).
+function fetchIssueComments(number) {
+  const bodies = [];
+  let page = 1;
+  for (;;) {
+    const batch = ghApi(`repos/${REPO}/issues/${number}/comments?per_page=100&page=${page}`);
+    if (!Array.isArray(batch) || batch.length === 0) break;
+    for (const c of batch) bodies.push(String(c.body ?? ""));
+    if (batch.length < 100) break;
+    page += 1;
+  }
+  return bodies;
+}
+
 async function cmdSet(number, opts) {
   if (!opts.to) usage();
+  // Compuerta #931: hacia por-liberar el CLI acredita la evidencia leyendo
+  // los comentarios reales; sin --sha no hay promoción ni bypass. La
+  // idempotencia (estado ya vigente) no exige evidencia (contrato lib).
+  let promotionEvidence;
+  if (opts.to === "por-liberar" && tryStatusFromLabels(gh.getIssueLabels(number)) !== "por-liberar") {
+    if (!opts.sha) {
+      process.stderr.write(
+        "MISSING_CANDIDATE_SHA: promover a por-liberar exige --sha <sha40> del candidato (issue #931).\n",
+      );
+      process.exit(2);
+    }
+    const labels = gh.getIssueLabels(number);
+    const evidence = collectPromotionEvidence(fetchIssueComments(number), opts.sha);
+    promotionEvidence = { sha: opts.sha, evidence };
+    const faltan = [];
+    if (!evidence.testing) faltan.push("Testing");
+    if (issueRequiresFinancialDictamen(labels) && !evidence.financial) faltan.push("Integridad Financiera (fin:F2/F3)");
+    console.error(
+      `evidencia #${number} @${opts.sha.slice(0, 8)}: testing=${evidence.testing} financiera=${evidence.financial}` +
+        (faltan.length ? ` — falta: ${faltan.join(", ")}` : " — completa"),
+    );
+  }
   const result = await setIssueStatus({
     gh,
     number,
     to: opts.to,
     from: opts.from,
     allowInitial: Boolean(opts.initial),
+    promotionEvidence,
   });
   console.log(
     `#${number}: ${result.from ?? "(sin estado)"} → ${result.to}${result.changed ? "" : " (sin cambios, ya vigente)"}`,
