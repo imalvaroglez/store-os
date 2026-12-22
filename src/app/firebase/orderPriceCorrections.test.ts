@@ -167,12 +167,12 @@ describe("#914 corrección de precio en pedidos entregados o pagados", () => {
     expect(result.order.priceCorrections).toBeUndefined();
   });
 
-  it("H) el costo de una línea entregada sigue congelado", async () => {
+  it("H) recostar una línea entregada sin motivo se rechaza (el costo va por su propio ledger, #915)", async () => {
     const withCost = fixture({ items: [{ ...fixture().items[0], cost: 500 }] });
     seed(withCost);
     const changed = { ...withCost, items: [{ ...withCost.items[0], unitPrice: 885, subtotal: 885, cost: 501 }] };
     await expect(saveOrderWithStockTx(user, changed, 0, "edit-11", {
-      priceCorrectionNote: "costo no debe cambiar",
+      priceCorrectionNote: "solo precio",
     })).rejects.toThrow(/costo/);
     expect(tx.set).not.toHaveBeenCalled();
   });

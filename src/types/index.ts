@@ -549,6 +549,13 @@ export type Order = {
    * append-only. Corrections never touch quantities, deliveries, costs or the
    * payment records themselves. */
   priceCorrections?: OrderPriceCorrection[];
+  /** #915: signed evidence of every line-cost correction made on an order
+   * that already carries delivery evidence — who, from → to unit cost (exact
+   * pesos), the line-total cost delta in cents, why and when. Append-only,
+   * rules-guarded exactly like `priceCorrections`; a save carries it verbatim
+   * and never touches money (prices, cobros, saldos, pagos) or the historical
+   * delivery cost seals. */
+  costCorrections?: OrderCostCorrection[];
 
   // Read-only compatibility for one migration pass and old local fixtures.
   // New writes never include these fields.
@@ -802,6 +809,30 @@ export type OrderPriceCorrection = {
   quantity: number;
   fromUnitPrice: number;
   toUnitPrice: number;
+  deltaCents: number;
+  reason: string;
+  by: string;
+  at: string;
+};
+
+/** #915: one SIGNED line-cost correction — the operator corrected the
+ * acquisition cost of a line on an order that already carries delivery
+ * evidence. `fromUnitCost`/`toUnitCost` are the line's decimal pesos
+ * before/after (derived by the transaction from the fresh doc); `deltaCents`
+ * is the pure COST effect in integer cents — (to − from) × the line's
+ * quantity. Append-only evidence: the historical cost of the delivery seals
+ * and every money field (prices, cobros, saldos, pagos) stay untouched — the
+ * correction only re-points the profit estimate. */
+export type OrderCostCorrection = {
+  id: string;
+  /** Stable line identity when the line carries one (legacy lines omit it). */
+  lineId?: string;
+  productName: string;
+  variantColor?: string;
+  variantSize?: string;
+  quantity: number;
+  fromUnitCost: number;
+  toUnitCost: number;
   deltaCents: number;
   reason: string;
   by: string;
