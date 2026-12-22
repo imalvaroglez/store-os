@@ -55,7 +55,7 @@ export function glmProviders({repo}){
         'Rutas existentes del repositorio, máximo 12, sin secretos ni archivos de gobierno.',
         JSON.stringify({issue:mandate.issue,titulo:mandate.title,body:String(mandate.contractBody??'').slice(0,12000),arbol:files})].join('\n')
       let parsed
-      try{parsed=parseWorkerJson(invokeClaude(input,tmpdir(),config,{timeoutMs:120000,maxTurns:1}))}
+      try{parsed=parseWorkerJson(invokeClaude(input,tmpdir(),config,{timeoutMs:120000,maxTurns:3}))}
       catch(e){throw Error('plan-invalido: '+String(e.message??e).slice(0,120))}
       const allowed=new Set(files)
       const scope=(parsed.files??[]).filter(f=>allowed.has(f))
