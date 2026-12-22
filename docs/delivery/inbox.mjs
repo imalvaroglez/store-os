@@ -50,6 +50,27 @@ export function detect(issues,comments,state,{po=PO_LOGIN}={}){
     state.mandates[key]=mandate
     detected.push(mandate)
   }
+  // Cambio de mandato por edición del cuerpo (p. ej. política PO añadida a una
+  // historia ya en curso): primera lectura fija la línea base sin emitir; un
+  // digest distinto emite `cambio` con el texto del cuerpo. En por-iniciar el
+  // propio alta ya cubre el cambio de contrato, no se duplica.
+  for(const issue of open.values()){
+    if(issue.user?.login!==po)continue
+    const labels=(issue.labels??[]).map(l=>l.name??l)
+    const status=tryStatusFromLabels(labels)
+    if(!status||status==='por-iniciar')continue
+    const contract=digest(issue.body??'')
+    state.bodySeen??={}
+    const prior=state.bodySeen[issue.number]
+    state.bodySeen[issue.number]=contract
+    if(prior===undefined||prior===contract)continue
+    const key='cambio-body:'+issue.number+':'+contract
+    if(state.mandates[key])continue
+    const mandate={key,kind:'cambio',issue:issue.number,fields:{},contract,text:issue.body??'',
+      created_at:issue.updated_at??issue.created_at,received:null,ack:null,attempts:0,phase:'pendiente'}
+    state.mandates[key]=mandate
+    detected.push(mandate)
+  }
   for(const comment of comments){
     if(!open.has(comment.issue))continue
     if(!HEADER.test(firstLine(comment.body)))continue // texto arbitrario: no se interpreta
