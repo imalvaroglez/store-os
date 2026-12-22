@@ -39,6 +39,9 @@ export function detect(issues,comments,state,{po=PO_LOGIN}={}){
     const labels=(issue.labels??[]).map(l=>l.name??l)
     const status=tryStatusFromLabels(labels)
     if(!status){reject(state,'alta:'+issue.number,'estado-no-canonico');continue}
+    // Una épica no es trabajo despachable: exige descomposición del PO en
+    // historias incrementales antes de llegar a un trabajador.
+    if(labels.includes('epica')){reject(state,'alta:'+issue.number,'epica-no-despachable');continue}
     // Alta = trabajo nuevo admitido sin responsable. Lo ya en curso se
     // gobierna por MANDATO (cambio), no como alta.
     if(status!=='por-iniciar')continue
@@ -59,6 +62,7 @@ export function detect(issues,comments,state,{po=PO_LOGIN}={}){
     const labels=(issue.labels??[]).map(l=>l.name??l)
     const status=tryStatusFromLabels(labels)
     if(!status||status==='por-iniciar')continue
+    if(labels.includes('epica'))continue // épica: sólo descomposición del PO
     const contract=digest(issue.body??'')
     state.bodySeen??={}
     const prior=state.bodySeen[issue.number]
