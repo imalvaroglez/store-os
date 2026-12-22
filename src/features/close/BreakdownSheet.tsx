@@ -166,7 +166,8 @@ export function BreakdownList({
     return path && (
       <Button size="sm" variant="ghost" className="px-2! min-h-10 text-sm!"
         aria-label={`Ver corte · ${readableReference(row)} · ${row.concept}`}
-        onClick={() => navigate(path)}>
+        // #880: opened from the close, the ficha's «Volver» (history.back) returns here.
+        onClick={() => navigate(path, { fromPointList: true })}>
         Ver corte
       </Button>
     );

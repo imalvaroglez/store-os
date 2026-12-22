@@ -977,6 +977,8 @@ describe("#594 — el cierre sella la revisión que se vio en la vista previa", 
         fireEvent.click(action);
         expect(window.location.pathname).toBe("/ventas/puntos/s1__mostrador");
         expect(window.location.search).toBe(action.getAttribute("aria-label")?.includes("06:00:00 · 2") ? "?corte=corte_a" : "?corte=corte_b");
+        // #880: opened from the close, the ficha's «Volver» (history.back) returns here.
+        expect(window.history.state?.fromPointList).toBe(true);
       }
       cleanup();
       render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);

@@ -193,12 +193,22 @@ function QueueSheet({
                 {typeof row.amountCents === "number" ? ` · ${formatMoneyExact(row.amountCents / 100)}` : ""}
               </p>
             </div>
+            {/* #880: an exception without a known origin carries NO linkPath —
+                offer no button instead of a broken `/pedidos//ver`. */}
+            {row.linkPath && (
             <Button size="sm" variant="secondary" onClick={() => {
               if (row.orderId && row.linkPath.startsWith("/pedidos/")) setReturnOrigin(row.orderId, "/productos/cierre");
-              navigate(row.linkPath, { closeLineId: row.lineId, settlementPending: row.settlementPending });
+              // A corte opened from the close arrives with fromPointList so the
+              // ficha's «Volver» (history.back) lands back on the close.
+              navigate(row.linkPath, {
+                closeLineId: row.lineId,
+                settlementPending: row.settlementPending,
+                ...(row.linkPath.startsWith("/ventas/puntos") ? { fromPointList: true } : {}),
+              });
             }}>
               {row.linkPath.startsWith("/ventas/puntos") ? "Ver corte" : row.linkPath.startsWith("/pedidos/") ? "Ver este pedido" : "Ver pedido"}
             </Button>
+            )}
             {row.paymentId && confirmablePaymentIds?.has(`${row.orderId}__${row.paymentId}`) && onConfirmPaymentDate && (
               <Button size="sm" onClick={() => onConfirmPaymentDate(row)}>Confirmar fecha con evidencia</Button>
             )}
@@ -1213,7 +1223,8 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     onVer: ({ cut, orderId }: TraceRow) => {
       if (cut) {
         if (!livePeriod) return;
-        navigate(`/ventas/puntos/${encodeURIComponent(cut.pointId)}?corte=${encodeURIComponent(cut.corteId)}`);
+        // #880: opened from the close, the ficha's «Volver» (history.back) returns here.
+        navigate(`/ventas/puntos/${encodeURIComponent(cut.pointId)}?corte=${encodeURIComponent(cut.corteId)}`, { fromPointList: true });
       } else if (orderId) {
         setReturnOrigin(orderId, "/productos/cierre");
         navigate(`/pedidos/${encodeURIComponent(orderId)}/ver`);

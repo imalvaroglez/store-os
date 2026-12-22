@@ -132,7 +132,9 @@ export function pendingQueues(inputs: QueueInputs): {
     amountCents: entry.unresolvedLegacyCents ?? entry.shippingChargeCents,
     status: "pendiente" as const,
     affectsMonth: entry.shippingChargeCents !== undefined ? "si" as const : "desconocido" as const,
-    linkPath: `/pedidos/${entry.orderId}/ver`,
+    // #880: an exception without a known origin (orderId vacío) has NO deep
+    // link — an empty path keeps the UI from offering a broken `/pedidos//ver`.
+    linkPath: entry.orderId ? `/pedidos/${entry.orderId}/ver` : "",
   }));
   const sinLinea: QueueRow[] = coverage.deliveredWithoutLine.filter((entry) => inStore(entry.orderId)).map((entry) => ({
     orderId: entry.orderId,
