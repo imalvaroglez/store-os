@@ -55,8 +55,8 @@ export function glmProviders({repo}){
         'Rutas existentes del repositorio, máximo 12, sin secretos ni archivos de gobierno.',
         JSON.stringify({issue:mandate.issue,titulo:mandate.title,body:String(mandate.contractBody??'').slice(0,12000),arbol:files})].join('\n')
       let parsed
-      try{parsed=JSON.parse(JSON.parse(invokeClaude(input,tmpdir(),config,{timeoutMs:120000,maxTurns:1})).result??'{}')}
-      catch{throw Error('plan-invalido')}
+      try{parsed=parseWorkerJson(invokeClaude(input,tmpdir(),config,{timeoutMs:120000,maxTurns:1}))}
+      catch(e){throw Error('plan-invalido: '+String(e.message??e).slice(0,120))}
       const allowed=new Set(files)
       const scope=(parsed.files??[]).filter(f=>allowed.has(f))
       if(!scope.length)throw Error('plan-sin-alcance')
@@ -69,13 +69,30 @@ export function glmProviders({repo}){
         '{"sha":"'+job.sha+'","tests":["comando o caso con resultado"],"summary":"qué cambió y evidencia"}.',
         JSON.stringify({issue:job.issue,alcance:job.files})].join('\n')
       let result
-      try{result=JSON.parse(JSON.parse(invokeClaude(input,dir,config,{timeoutMs:1800000,maxTurns:40,worker:true})).result??'{}')}
-      catch{throw Error('worker-sin-resultado')}
+      try{result=parseWorkerJson(invokeClaude(input,dir,config,{timeoutMs:1800000,maxTurns:40,worker:true}))}
+      catch(e){throw Error('worker-sin-resultado: '+String(e.message??e).slice(0,120))}
       if(result.sha!==job.sha||!Array.isArray(result.tests)||!result.tests.length||typeof result.summary!=='string')
         throw Error('worker-resultado-invalido')
       return result
     }
   }]
+}
+
+// Salida del trabajador: el resultado envuelto del CLI puede traer prosa
+// alrededor del JSON del modelo (los proveedores no siempre obedecen «sólo
+// JSON»). Intenta el parseo directo y luego extrae el primer objeto balanceado.
+function parseWorkerJson(raw){
+  const envelope=JSON.parse(raw)
+  const text=typeof envelope.result==='string'?envelope.result:''
+  try{return JSON.parse(text)}catch{}
+  const start=text.indexOf('{')
+  if(start<0)throw Error('resultado sin JSON: '+text.slice(0,100))
+  let depth=0
+  for(let i=start;i<text.length;i++){
+    if(text[i]==='{')depth++
+    else if(text[i]==='}'){depth--;if(!depth)return JSON.parse(text.slice(start,i+1))}
+  }
+  throw Error('JSON sin cerrar: '+text.slice(0,100))
 }
 
 function invokeClaude(input,cwd,config,{timeoutMs,maxTurns,worker=false}){
