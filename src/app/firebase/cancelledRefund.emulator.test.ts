@@ -217,6 +217,45 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("devoluciones de pedidos c
     await expect(updateDoc(ref, { reservationRelease: null })).rejects.toThrow();
   }, 30000);
 
+  it("#930 cancelación con dinero y déficit real: el callable libera y el anaquel converge al stock físico", async () => {
+    const storeId = "refund-store", orderId = baseOrderId + "-deficit", productId = orderId + "-ring";
+    const product = doc(owner.db, "products", productId);
+    const ref = doc(owner.db, "orders", orderId);
+    const at = new Date().toISOString();
+    const user = { uid: owner.uid, role: "member" } as const;
+    await env.withSecurityRulesDisabled(async ctx => {
+      await setDoc(doc(ctx.firestore(), "products", productId), { storeId, quantityOnHand: 0 });
+    });
+    // Pedido de 3 con anaquel 0: la política #930 guarda el déficit real.
+    const created = await saveOrderWithStockTx(user as any, {
+      id: orderId, storeId, customerId: "c", deposit: 0, orderStatus: "asked", paymentStatus: "unpaid", schemaVersion: 2,
+      createdAt: at, updatedAt: at,
+      installments: { count: 2, frequency: "monthly", firstDueDate: todayInMexico(), agreedAt: at, agreedBy: owner.uid },
+      items: [{ lineId: "ring", productId, productName: "Anillo", quantity: 3, unitPrice: 200, subtotal: 600 }],
+    }, null, "create");
+    expect((await getDoc(product)).get("quantityOnHand")).toBe(-3);
+    await registerOrderPaymentTx({ ...refund("abono", 200), orderId, kind: "payment", amount: 200 });
+    const paid = await saveOrderWithStockTx(user as any, { ...created.order, orderStatus: "cancelled" }, created.order.revision!, "cancel");
+    // La cancelación respaldada retiene hasta el testigo: el déficit −3 queda.
+    expect((await getDoc(product)).get("quantityOnHand")).toBe(-3);
+    expect(paid.order.installmentsReservedAt).toBeTruthy();
+    // Recepción posterior cubre el déficit: anaquel vuelve a 0.
+    await env.withSecurityRulesDisabled(async ctx => {
+      await updateDoc(doc(ctx.firestore(), "products", productId), { quantityOnHand: 0 });
+    });
+    // Liberación con before negativo ya no falla (antes exigía before >= 0).
+    const revision = (await getDoc(ref)).get("revision");
+    const release = () => callRefund({ action: "releaseReservation", storeId, orderId, revision,
+      confirmed: [{ productId, quantity: 3, before: 0 }] });
+    const done = await release();
+    expect(done.data).toMatchObject({ reason: "cancelled_pending_in_store", lines: [{ productId, quantity: 3, before: 0, after: 3 }] });
+    expect((await getDoc(product)).get("quantityOnHand")).toBe(3);
+    expect((await getDoc(ref)).get("paymentsReceivedCents")).toBe(20000);
+    // Idempotente: segunda llamada no mueve existencias.
+    await release();
+    expect((await getDoc(product)).get("quantityOnHand")).toBe(3);
+  }, 30000);
+
   it("#883 libera la reserva histórica con dinero aún recibido, sin tocar los cobros", async () => {
     const storeId = "refund-store", orderId = baseOrderId + "-hist", productId = orderId + "-ring";
     const ref = doc(owner.db, "orders", orderId);
