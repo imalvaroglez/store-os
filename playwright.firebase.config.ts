@@ -31,7 +31,6 @@ export default defineConfig({
   // wipes + signs up, so everything must run strictly sequentially.
   workers: 1,
   use: {
-    launchOptions: { args: LOOPBACK_CHROMIUM_ARGS },
     baseURL: "http://localhost:5174",
     viewport: { width: 1280, height: 800 },
     actionTimeout: 10_000,
@@ -49,13 +48,13 @@ export default defineConfig({
     {
       name: "mobile",
       testMatch: /(^|\/)(smoke|responsive|theme|purchase-ticket-flow|purchase-name-preservation|pricing-strategy|admin-areas|mobile-nav|card-keyboard|point-cuts-ux|packaging|order-tier-recommendation|order-customer-touch)\.spec\.ts$/,
-      use: { viewport: { width: 390, height: 844 } },
+      use: { launchOptions: { args: LOOPBACK_CHROMIUM_ARGS }, viewport: { width: 390, height: 844 } },
     },
     // Desktop: the same viewport-sensitive specs at desktop size.
     {
       name: "desktop",
       testMatch: /(^|\/)(smoke|responsive|theme|purchase-ticket-flow|purchase-name-preservation|pricing-strategy|admin-areas|mobile-nav|card-keyboard|point-cuts-ux|packaging|order-tier-recommendation|order-customer-touch)\.spec\.ts$/,
-      use: { viewport: { width: 1280, height: 800 } },
+      use: { launchOptions: { args: LOOPBACK_CHROMIUM_ARGS }, viewport: { width: 1280, height: 800 } },
     },
     {
       name: "webkit-touch",
@@ -70,6 +69,7 @@ export default defineConfig({
     {
       name: "foundation",
       testMatch: getFoundationTestMatch({ includeAllSpecs: functionsOnly }),
+      use: { launchOptions: { args: LOOPBACK_CHROMIUM_ARGS } },
     },
   ],
 });
