@@ -83,9 +83,22 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#915 costCorrections (ord
   });
 
   it("ACCEPTS a verbatim carry alongside an unrelated edit", async () => {
+    // The trail is born rules-disabled (the transaction's own writes go
+    // through the client path, but here we just stage the evidence); from
+    // then on a member may carry it verbatim on an ordinary edit — while
+    // INTRODUCING it without a real items change stays denied (covered by
+    // the dedicated test below).
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "orders/o915"), { ...order(true), costCorrections: [ENTRY] }, { merge: true });
+    });
     const db = await memberDb();
-    await setDoc(doc(db, "orders/o915"), { ...order(true), costCorrections: [ENTRY] }, { merge: true });
     await assertSucceeds(updateDoc(doc(db, "orders/o915"), { notes: "Sin tocar la evidencia" }));
+    // A signed APPEND alongside a new recost is still accepted after a carry.
+    const second = { ...ENTRY, id: "cc2", fromUnitCost: 480, toUnitCost: 460, deltaCents: -2000, at: "2026-12-22T19:00:00.000Z" };
+    const recosted2 = [{ ...ITEMS[0], cost: 460 }];
+    await assertSucceeds(updateDoc(doc(db, "orders/o915"), {
+      items: recosted2, costCorrections: [ENTRY, second], updatedAt: second.at,
+    }));
   });
 
   it("REJECTS a forged signature", async () => {
@@ -117,12 +130,22 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#915 costCorrections (ord
   });
 
   it("REJECTS a prefix rewrite (drop the first entry, append a new one)", async () => {
+    // Seed the existing trail rules-disabled (a member cannot introduce it
+    // without an items change — that denial is its own test).
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "orders/o915"), { ...order(true), costCorrections: [ENTRY] }, { merge: true });
+    });
     const db = await memberDb();
-    await setDoc(doc(db, "orders/o915"), { ...order(true), costCorrections: [ENTRY] }, { merge: true });
-    const second = { ...ENTRY, id: "cc2", toUnitCost: 460, deltaCents: -4000, at: "2026-12-22T19:00:00.000Z" };
+    const second = { ...ENTRY, id: "cc2", fromUnitCost: 480, toUnitCost: 460, deltaCents: -2000, at: "2026-12-22T19:00:00.000Z" };
     const recosted2 = [{ ...ITEMS[0], cost: 460 }];
+    // Dropping ENTRY from the trail breaks hasAll(prev) → denied even with a
+    // real items change.
     await assertFails(updateDoc(doc(db, "orders/o915"), {
       items: recosted2, costCorrections: [second], updatedAt: second.at,
+    }));
+    // ...while the honest chained append of the SAME second entry succeeds.
+    await assertSucceeds(updateDoc(doc(db, "orders/o915"), {
+      items: recosted2, costCorrections: [ENTRY, second], updatedAt: second.at,
     }));
   });
 });
