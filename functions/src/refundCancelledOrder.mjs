@@ -303,8 +303,13 @@ async function releaseReservation(data, uid, admin) {
     const at = new Date().toISOString();
     for (const { productId, variantId, variantSizeId, quantity, before } of confirmed) {
       const key = JSON.stringify([productId, variantId, variantSizeId]);
+      // #930: before puede ser negativo (déficit real: la reserva held
+      // incluye piezas que nunca existieron). Liberar hace += quantity y la
+      // aritmética del anaquel converge al stock físico: con recepción
+      // previa la cancelación devuelve las piezas cubiertas; sin ella, el
+      // anaquel termina en el valor físico (nunca fabrica existencias).
       check(pending.has(key) && pending.get(key) === quantity && Number.isSafeInteger(before)
-        && before >= 0 && Number.isSafeInteger(before + quantity));
+        && Number.isSafeInteger(before + quantity));
       pending.delete(key);
       if (!products.has(productId)) {
         const product = (await tx.get(db.collection("products").doc(productId))).data();
@@ -470,7 +475,9 @@ async function previewReservation(data, uid, admin) {
       if (product.status === "archived") blockers.push(`la ficha ${line.productId} está archivada`);
       if (product.mergedInto) blockers.push(`la ficha ${line.productId} está fusionada en ${product.mergedInto}`);
       const shelf = resolveShelfRow(product, line.variantId, line.variantSizeId, precise);
-      precise(Number.isSafeInteger(shelf.quantityOnHand) && shelf.quantityOnHand >= 0,
+      // #930: same math as the release — a deficit shelf (negative before) is
+      // releasable, so the preview must not reject it either.
+      precise(Number.isSafeInteger(shelf.quantityOnHand),
         `la existencia de ${line.productId} no es una cantidad válida (${String(shelf.quantityOnHand)})`);
       precise(Number.isSafeInteger(shelf.quantityOnHand + line.quantity),
         `la existencia proyectada de ${line.productId} excede la precisión admitida`);

@@ -1908,7 +1908,6 @@ export async function saveOrderWithStockTx(
     // transaction — never the color's, never the design's.
     const combinationDeltas = combinationReservationDeltasForOrderChange(previous, next);
     const canonical = new Map<string, number | undefined>();
-    const shortages: { productId: string; missing: number }[] = [];
     for (const [productId, delta] of deltas) {
       const product = await tx.get(doc(db, "products", productId));
       if (product.exists() && product.data().storeId !== order.storeId) throw new Error("El producto pertenece a otra tienda.");
@@ -1931,19 +1930,16 @@ export async function saveOrderWithStockTx(
       // the release is never dropped into the skipped bucket.
       if (productIsVariant && delta > 0 && typeof current !== "number") current = 0;
       canonical.set(productId, current);
-      // #886 (qa-20261217-01 M2): EVERY reservation expansion on a TRACKED
-      // design pays from the shelf, not just money-backed ones — the
-      // edit+cancel combo can inflate the confirmation max (recorded +
-      // pending of the EDITED items) and would drive a tracked design
-      // negative through applyRelativeDeltas. Fail closed (tx abort, no
-      // partial writes) instead of writing phantom stock; releases (delta >
-      // 0) remain possible even with a prior shortage, and untracked designs
-      // (absent quantityOnHand, on-demand stores) keep being skipped.
-      if (delta < 0 && typeof current === "number" && current + delta < 0) {
-        shortages.push({ productId, missing: -(current + delta) });
-      }
+      // #930 (PO/Fer 2026-12-21): demand without physical stock IS the order —
+      // a reservation expansion may drive the tracked shelf NEGATIVE; the
+      // deficit is the canonical «Faltan N» pending-restock figure (#309/#325),
+      // backed by a real order line, never by phantom pieces. Releases
+      // (delta > 0) keep returning real pieces; untracked designs (absent
+      // quantityOnHand) keep being skipped. The money-backed witness (#883/
+      // #887) is a timestamp, not a count: the release callable's math reads
+      // deliveries and order holds, not shelf depth, so a negative shelf never
+      // double-releases or fabricates stock.
     }
-    if (shortages.length > 0) throw new InsufficientStockError(shortages);
     const { updates } = applyRelativeDeltas(canonical, deltas);
     const at = new Date().toISOString();
     // Variant writes: read the design doc canonically, apply each color delta
@@ -1986,16 +1982,8 @@ export async function saveOrderWithStockTx(
         });
         if (vDelta.delta === 0) continue;
       }
-      if (next.installmentsReservedAt && vDelta.delta < 0) {
-        const current = typeof variant.quantityOnHand === "number" ? variant.quantityOnHand : 0;
-        if (current + vDelta.delta < 0) {
-          throw new InsufficientStockError([{
-            productId: vDelta.productId,
-            variantId: vDelta.variantId,
-            missing: -(current + vDelta.delta),
-          }]);
-        }
-      }
+      // #930: expansion past the color shelf records demand (negative stock,
+      // «Falta N») — money-backed orders included; the witness stays intact.
       let working = variants!;
       const accumulated = variantWrites.get(vDelta.productId) as Product["variants"] | undefined;
       if (accumulated) working = accumulated;
@@ -2037,17 +2025,7 @@ export async function saveOrderWithStockTx(
         variantWrites.set(cDelta.productId, nextVariants);
         continue;
       }
-      if (next.installmentsReservedAt && cDelta.delta < 0) {
-        const current = typeof size.quantityOnHand === "number" ? size.quantityOnHand : 0;
-        if (current + cDelta.delta < 0) {
-          throw new InsufficientStockError([{
-            productId: cDelta.productId,
-            variantId: cDelta.variantId,
-            variantSizeId: cDelta.sizeId,
-            missing: -(current + cDelta.delta),
-          }]);
-        }
-      }
+      // #930: same demand-without-stock policy per exact color×size.
       const working = (variantWrites.get(cDelta.productId) ?? variants!) as ProductVariant[];
       const nextSizes = applyCombinationDelta({ variants: working }, cDelta.variantId, cDelta.sizeId, cDelta.delta, at);
       if (!nextSizes) throw new Error("La talla elegida ya no existe en este diseño.");

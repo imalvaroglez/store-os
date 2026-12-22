@@ -466,28 +466,31 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("confirmación de entregas
     }
   }, 60000);
 
-  it("M2 · editar renglones y cancelar en el mismo guardado no deja el anaquel negativo (fail-closed)", async () => {
-    // qa-20261217-01 M2: el combo edición+cancelación infla el máximo
-    // confirmable (registradas + pendientes con los items EDITADOS). Con
-    // anaquel 1 y un combo que exigiría −6, la transacción debe abortar
-    // entera — nunca escribir existencias negativas (fantasmas).
+  it("M2 · editar renglones y cancelar con confirmación de entrega deja el déficit real registrado (#930)", async () => {
+    // qa-20261217-01 M2, actualizado por #930: el combo edición+cancelación
+    // ya no aborta. La edición a 10 crea déficit real (anaquel −5) y la
+    // cancelación CONFIRMA entrega de las 10 piezas: lo entregado no se
+    // devuelve al anaquel, así que el −5 queda como «Faltan 5» registrado,
+    // con la evidencia de cancelación intacta para su conciliación.
     const orderId = `${baseId}-m2`, productId = `${orderId}-aro`;
     await seedProduct(productId, { quantityOnHand: 5 });
     const created = await createOrder(orderId, [{ lineId: "l1", productId, productName: "Aro", quantity: 4, unitPrice: 100, subtotal: 400 }]);
     expect(await shelf(productId)).toBe(1);
-    await expect(saveOrderWithStockTx(
+    const result = await saveOrderWithStockTx(
       { ...user, uid: owner.uid } as any,
       { ...created, orderStatus: "cancelled", items: [{ lineId: "l1", productId, productName: "Aro", quantity: 10, unitPrice: 100, subtotal: 1000 }] },
       created.revision ?? 0,
       `cancel-${orderId}`,
       { cancelDeliveryConfirmation: cancelIntent([{ productId, quantity: 10 }], false) },
-    )).rejects.toThrow();
-    // Nothing was written: the shelf, the status and the evidence stay put.
-    expect(await shelf(productId)).toBe(1);
+    );
+    expect(result.order.orderStatus).toBe("cancelled");
+    expect(await shelf(productId)).toBe(-5);
     const data = (await getDoc(doc(owner.db, "orders", orderId))).data();
-    expect(data?.orderStatus).toBe("asked");
-    expect(data?.cancelDeliveryConfirmations).toBeUndefined();
-    expect(data?.deliveries).toBeUndefined();
+    expect(data?.orderStatus).toBe("cancelled");
+    expect(data?.deliveries).toBeDefined();
+    expect(data?.cancelDeliveryConfirmations?.[0]?.lines).toEqual([
+      expect.objectContaining({ productId, confirmed: 10, recorded: 0, pending: 10 }),
+    ]);
   }, 30000);
 
   it("rechaza una confirmación mayor a lo salido del anaquel sin escribir nada", async () => {
