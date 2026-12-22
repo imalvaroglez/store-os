@@ -208,8 +208,9 @@ export async function step(cfg){
   const found=prioritize(detect(issues,comments,state,{po:cfg.po}))
   const bodies=new Map(issues.map(i=>[i.number,i.body]))
   // Contrato del trabajador por ruta: alta → cuerpo de la issue del PO;
-  // cambio → texto del comentario MANDATO del PO (nunca el body, que puede
-  // ser de un tercero).
+  // cambio → texto del comentario MANDATO del PO o, si el cambio vino por
+  // edición del cuerpo de una historia en curso, el cuerpo mismo (siempre
+  // emitido por el PO; nunca texto de terceros).
   const contractText=m=>m.kind==='cambio'?(m.text??JSON.stringify(m.fields??{})):bodies.get(m.issue)
   for(const mandate of found){
     mandate.contractBody=contractText(mandate)
