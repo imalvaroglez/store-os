@@ -55,7 +55,7 @@ export function glmProviders({repo}){
         'Rutas existentes del repositorio, máximo 12, sin secretos ni archivos de gobierno.',
         JSON.stringify({issue:mandate.issue,titulo:mandate.title,body:String(mandate.contractBody??'').slice(0,12000),arbol:files})].join('\n')
       let parsed
-      try{parsed=parseWorkerJson(invokeClaude(input,tmpdir(),config,{timeoutMs:120000,maxTurns:1}))}
+      try{parsed=parseWorkerJson(invokeClaude(input,tmpdir(),config,{timeoutMs:120000,maxTurns:3}))}
       catch(e){throw Error('plan-invalido: '+String(e.message??e).slice(0,120))}
       const allowed=new Set(files)
       const scope=(parsed.files??[]).filter(f=>allowed.has(f))
@@ -115,9 +115,16 @@ function invokeClaude(input,cwd,config,{timeoutMs,maxTurns,worker=false}){
   // entregado (archivos permitidos, sin secretos ni residuo ignorado).
   if(worker)args.push('--dangerously-skip-permissions')
   try{
-    return execFileSync('claude',args,{input,cwd,timeout:timeoutMs,encoding:'utf8',maxBuffer:4000000,
-      killSignal:'SIGKILL',env:{HOME:home,PATH:process.env.PATH,CLAUDE_CONFIG_DIR:home,
-      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',...config}})
+    try{
+      return execFileSync('claude',args,{input,cwd,timeout:timeoutMs,encoding:'utf8',maxBuffer:4000000,
+        killSignal:'SIGKILL',env:{HOME:home,PATH:process.env.PATH,CLAUDE_CONFIG_DIR:home,
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',...config}})
+    }catch(e){
+      // El CLI puede salir != 0 con envelope válido en stdout (p. ej. agotar
+      // max-turns con stop_reason tool_use): el resultado es recuperable.
+      if(typeof e.stdout==='string'&&e.stdout.trim().startsWith('{'))return e.stdout
+      throw e
+    }
   }finally{rmSync(home,{recursive:true,force:true})}
 }
 

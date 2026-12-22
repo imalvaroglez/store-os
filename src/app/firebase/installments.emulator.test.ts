@@ -10,7 +10,6 @@ import {
   DeliveryWithBalanceError,
   OrderEvidenceDeletionError,
   deleteOrderWithStockTx,
-  InsufficientStockError,
   registerOrderPaymentTx,
   PurchaseAlreadyReceived,
   receivePurchaseTx,
@@ -242,6 +241,26 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("installment reservation a
     expect((await orderDoc("conv-same-deposit"))?.deposit).toBe(300);
   });
 
+  it("guarda un pedido nuevo con demanda sin existencias como déficit real (#930, caso Fer)", async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "products/p-demand-zero"), { storeId: "tx-store", quantityOnHand: 0 });
+    });
+    // Existencia 0, pedido nuevo de 3: se guarda; el anaquel queda en −3
+    // («Faltan 3») y NUNCA se crea existencia física.
+    const saved = await saveOrderWithStockTx(user, makeOrder("demand-zero", "p-demand-zero", 3), null, "demand-zero-create");
+    expect(await stock("p-demand-zero")).toBe(-3);
+    expect(saved.order.items[0].quantity).toBe(3);
+    // Con 2 disponibles y 5 solicitadas: cubre 2 y deja 3 de faltante.
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await setDoc(doc(ctx.firestore(), "products/p-demand-partial"), { storeId: "tx-store", quantityOnHand: 2 });
+    });
+    const partial = await saveOrderWithStockTx(user, makeOrder("demand-partial", "p-demand-partial", 5), null, "demand-partial-create");
+    expect(await stock("p-demand-partial")).toBe(-3);
+    // Cancelar libera exactamente lo demandado; el anaquel vuelve a su físico.
+    await saveOrderWithStockTx(user, { ...partial.order, orderStatus: "cancelled" }, partial.order.revision!, "demand-partial-cancel");
+    expect(await stock("p-demand-partial")).toBe(2);
+  });
+
   it("a member of another store cannot reserve through the payment path", async () => {
     await env.withSecurityRulesDisabled(async (ctx) => {
       await setDoc(doc(ctx.firestore(), "adminStores/other-store"), { ownerUid: "tx-other", memberUids: ["tx-other"] });
@@ -265,13 +284,16 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("installment reservation a
     const reserved = (await orderDoc("res-edit"))!;
     expect(await stock("p-res-edit")).toBe(1);
     // A stale form can omit the mark; the canonical document must preserve it.
+    // #930: expansion PAST physical stock records demand — the shelf goes
+    // negative («Faltan N») with the money-backed witness intact, atomically.
     const tooLarge = { ...created.order, items: makeOrder("res-edit", "p-res-edit", 4).items };
-    await expect(saveOrderWithStockTx(user, tooLarge, reserved.revision, "res-too-large")).rejects.toBeInstanceOf(InsufficientStockError);
-    expect(await stock("p-res-edit")).toBe(1);
-    expect((await orderDoc("res-edit"))?.revision).toBe(reserved.revision);
+    const expandedDemand = await saveOrderWithStockTx(user, tooLarge, reserved.revision, "res-too-large");
+    expect(await stock("p-res-edit")).toBe(-1);
+    expect(expandedDemand.order.installmentsReservedAt).toBe(reserved.installmentsReservedAt);
     expect(await paymentCount("res-edit")).toBe(1);
 
-    const expanded = await saveOrderWithStockTx(user, { ...created.order, items: makeOrder("res-edit", "p-res-edit", 3).items }, reserved.revision, "res-expand");
+    // Returning one demanded piece lifts the deficit back to zero.
+    const expanded = await saveOrderWithStockTx(user, { ...created.order, items: makeOrder("res-edit", "p-res-edit", 3).items }, expandedDemand.order.revision!, "res-expand");
     expect(await stock("p-res-edit")).toBe(0);
     expect(expanded.order.installmentsReservedAt).toBe(reserved.installmentsReservedAt);
     const cancelled = await saveOrderWithStockTx(user, { ...expanded.order, installments: undefined, installmentsReservedAt: undefined, orderStatus: "cancelled" }, expanded.order.revision!, "res-no-plan");
@@ -287,7 +309,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("installment reservation a
     expect(await paymentCount("res-edit")).toBe(1);
   });
 
-  it("rejects adding a new zero-stock product to an already-reserved plan atomically", async () => {
+  it("adds a zero-stock product to an already-reserved plan as pending demand (#930)", async () => {
     await env.withSecurityRulesDisabled(async (ctx) => {
       await setDoc(doc(ctx.firestore(), "products/p-res-new-line"), { storeId: "tx-store", quantityOnHand: 2 });
       await setDoc(doc(ctx.firestore(), "products/p-new-zero"), { storeId: "tx-store", quantityOnHand: 0 });
@@ -303,15 +325,13 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("installment reservation a
       ],
     };
 
-    const rejected = await saveOrderWithStockTx(user, withNewProduct, reserved.revision, "res-new-line-expand")
-      .catch((error) => error as InsufficientStockError);
-    expect(rejected).toBeInstanceOf(InsufficientStockError);
-    if (!(rejected instanceof InsufficientStockError)) throw rejected;
-    expect(rejected.shortages).toEqual([{ productId: "p-new-zero", missing: 1 }]);
+    // #930: the new zero-stock line saves as demand — the shelf records −1
+    // («Falta 1»), the abono and the original reservation stay untouched.
+    const saved = await saveOrderWithStockTx(user, withNewProduct, reserved.revision, "res-new-line-expand");
     expect(await stock("p-res-new-line")).toBe(1);
-    expect(await stock("p-new-zero")).toBe(0);
-    expect((await orderDoc("res-new-line"))?.revision).toBe(reserved.revision);
-    expect((await orderDoc("res-new-line"))?.items).toHaveLength(1);
+    expect(await stock("p-new-zero")).toBe(-1);
+    expect(saved.order.installmentsReservedAt).toBe(reserved.installmentsReservedAt);
+    expect((await orderDoc("res-new-line"))?.items).toHaveLength(2);
     expect(await paymentCount("res-new-line")).toBe(1);
   });
 
@@ -352,8 +372,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("installment reservation a
     await saveOrderWithStockTx(user, backorder, null, "cycle-backorder-create");
     expect((await getDoc(doc(holder.db, "products/p-color-added-yesterday"))).data()?.variants[0].quantityOnHand).toBe(-1);
 
-    // A new line on an already money-backed order is different: it must wait
-    // for canonical stock. Rejection is atomic and preserves both records.
+    // A new line on an already money-backed order records demand (#930): the
+    // color shelf goes to −2 and reception covers the deficit piece by piece.
     const withNewColor = {
       ...reservedOrder.order,
       items: [
@@ -361,24 +381,22 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("installment reservation a
         { lineId: "cycle-plan-color-line", productId: "p-color-added-yesterday", variantId: "color-amatista", variantColor: "Amatista", productName: "Pulsera nueva", quantity: 1, unitPrice: 200, subtotal: 200 },
       ],
     } as Order;
-    const blocked = await saveOrderWithStockTx(user, withNewColor, financiallyReserved.revision, "cycle-plan-expand-before-receive")
-      .catch((error) => error as InsufficientStockError);
-    expect(blocked).toBeInstanceOf(InsufficientStockError);
-    if (!(blocked instanceof InsufficientStockError)) throw blocked;
-    expect(blocked.shortages).toEqual([{ productId: "p-color-added-yesterday", variantId: "color-amatista", missing: 2 }]);
-    expect((await orderDoc("cycle-plan-order"))?.revision).toBe(financiallyReserved.revision);
-    expect((await orderDoc("cycle-plan-order"))?.items).toHaveLength(1);
+    const expandedDemand = await saveOrderWithStockTx(user, withNewColor, financiallyReserved.revision, "cycle-plan-expand-before-receive");
+    expect(expandedDemand.order.items).toHaveLength(2);
+    expect(expandedDemand.order.installmentsReservedAt).toBe(financiallyReserved.installmentsReservedAt);
     expect(await paymentCount("cycle-plan-order")).toBe(1);
-    expect((await getDoc(doc(holder.db, "products/p-color-added-yesterday"))).data()?.variants[0].quantityOnHand).toBe(-1);
+    expect((await getDoc(doc(holder.db, "products/p-color-added-yesterday"))).data()?.variants[0].quantityOnHand).toBe(-2);
 
     const received = await receivePurchaseTx("cycle-color-purchase");
     expect(received.variantUpdates?.get("p-color-added-yesterday")?.variants[0]).toMatchObject({
-      id: "color-amatista", quantityOnHand: 2, cost: 80,
+      id: "color-amatista", quantityOnHand: 1, cost: 80,
     });
     expect((await getDoc(doc(holder.db, "purchases/cycle-color-purchase"))).data()).toMatchObject({ status: "received", lines: [{ variantId: "color-amatista" }] });
 
-    const retried = await saveOrderWithStockTx(user, withNewColor, financiallyReserved.revision, "cycle-plan-expand-after-receive");
-    expect(retried.order.revision).toBe((financiallyReserved.revision ?? 0) + 1);
+    // Re-saving the already-recorded demand is a no-op: no double demand, no
+    // double reservation, shelf untouched.
+    const persisted = (await orderDoc("cycle-plan-order"))!;
+    const retried = await saveOrderWithStockTx(user, { ...withNewColor, revision: persisted.revision }, persisted.revision, "cycle-plan-expand-after-receive");
     expect(retried.order.items[retried.order.items.length - 1]).toMatchObject({ variantId: "color-amatista", quantity: 1 });
     expect((await getDoc(doc(holder.db, "products/p-color-added-yesterday"))).data()?.variants[0].quantityOnHand).toBe(1);
     expect(await paymentCount("cycle-plan-order")).toBe(1);
@@ -410,14 +428,15 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("installment reservation a
       await registerOrderPaymentTx(payment(`${id}-pay`, 100, id));
     }
     expect(await stock("p-res-race")).toBe(1);
+    // #930: competing expansions BOTH record demand — revisions stay atomic,
+    // and the shelf ends at the exact combined deficit (1 − 2 = −1), never
+    // fabricated stock.
     const results = await Promise.allSettled(["res-race-a", "res-race-b"].map(async (id) => {
       const current = (await orderDoc(id))!;
       return saveOrderWithStockTx(user, makeOrder(id, "p-res-race", 3, { installments: plan }), current.revision, `${id}-expand`);
     }));
-    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
-    const rejected = results.find((result) => result.status === "rejected") as PromiseRejectedResult;
-    expect(rejected.reason).toBeInstanceOf(InsufficientStockError);
-    expect(await stock("p-res-race")).toBe(0);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(2);
+    expect(await stock("p-res-race")).toBe(-1);
     expect(await paymentCount("res-race-a")).toBe(1);
     expect(await paymentCount("res-race-b")).toBe(1);
   });

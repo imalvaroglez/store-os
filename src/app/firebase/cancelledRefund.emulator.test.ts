@@ -217,6 +217,71 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("devoluciones de pedidos c
     await expect(updateDoc(ref, { reservationRelease: null })).rejects.toThrow();
   }, 30000);
 
+  it("#930 cancelación con dinero y déficit real: el callable libera y el anaquel converge al stock físico", async () => {
+    const storeId = "refund-store", orderId = baseOrderId + "-deficit", productId = orderId + "-ring";
+    const product = doc(owner.db, "products", productId);
+    const ref = doc(owner.db, "orders", orderId);
+    const at = new Date().toISOString();
+    const user = { uid: owner.uid, role: "member" } as const;
+    await env.withSecurityRulesDisabled(async ctx => {
+      await setDoc(doc(ctx.firestore(), "products", productId), { storeId, quantityOnHand: 0 });
+    });
+    // Pedido de 3 con anaquel 0: la política #930 guarda el déficit real.
+    const created = await saveOrderWithStockTx(user as any, {
+      id: orderId, storeId, customerId: "c", deposit: 0, orderStatus: "asked", paymentStatus: "unpaid", schemaVersion: 2,
+      createdAt: at, updatedAt: at,
+      installments: { count: 2, frequency: "monthly", firstDueDate: todayInMexico(), agreedAt: at, agreedBy: owner.uid },
+      items: [{ lineId: "ring", productId, productName: "Anillo", quantity: 3, unitPrice: 200, subtotal: 600 }],
+    }, null, "create");
+    expect((await getDoc(product)).get("quantityOnHand")).toBe(-3);
+    await registerOrderPaymentTx({ ...refund("abono", 200), orderId, kind: "payment", amount: 200 });
+    const paid = await saveOrderWithStockTx(user as any, { ...created.order, orderStatus: "cancelled" }, created.order.revision!, "cancel");
+    // La cancelación respaldada retiene hasta el testigo: el déficit −3 queda.
+    expect((await getDoc(product)).get("quantityOnHand")).toBe(-3);
+    expect(paid.order.installmentsReservedAt).toBeTruthy();
+    // Liberación directa con el déficit aún en pie (before = −3): la guarda
+    // vieja (before >= 0) la habría rechazado; converge al stock físico 0.
+    const revision = (await getDoc(ref)).get("revision");
+    const releaseDeficit = () => callRefund({ action: "releaseReservation", storeId, orderId, revision,
+      confirmed: [{ productId, quantity: 3, before: -3 }] });
+    const released = await releaseDeficit();
+    expect(released.data).toMatchObject({ reason: "cancelled_pending_in_store", lines: [{ productId, quantity: 3, before: -3, after: 0 }] });
+    expect((await getDoc(product)).get("quantityOnHand")).toBe(0);
+    expect((await getDoc(ref)).get("paymentsReceivedCents")).toBe(20000);
+    // Idempotente: segunda llamada no mueve existencias.
+    await releaseDeficit();
+    expect((await getDoc(product)).get("quantityOnHand")).toBe(0);
+  }, 30000);
+
+  it("#930 cancelación respaldada con déficit cubierto por recepción: liberar devuelve las piezas al anaquel", async () => {
+    const storeId = "refund-store", orderId = baseOrderId + "-deficit2", productId = orderId + "-ring";
+    const product = doc(owner.db, "products", productId);
+    const ref = doc(owner.db, "orders", orderId);
+    const at = new Date().toISOString();
+    const user = { uid: owner.uid, role: "member" } as const;
+    await env.withSecurityRulesDisabled(async ctx => {
+      await setDoc(doc(ctx.firestore(), "products", productId), { storeId, quantityOnHand: 0 });
+    });
+    const created = await saveOrderWithStockTx(user as any, {
+      id: orderId, storeId, customerId: "c", deposit: 0, orderStatus: "asked", paymentStatus: "unpaid", schemaVersion: 2,
+      createdAt: at, updatedAt: at,
+      installments: { count: 2, frequency: "monthly", firstDueDate: todayInMexico(), agreedAt: at, agreedBy: owner.uid },
+      items: [{ lineId: "ring", productId, productName: "Anillo", quantity: 3, unitPrice: 200, subtotal: 600 }],
+    }, null, "create");
+    await registerOrderPaymentTx({ ...refund("abono", 200), orderId, kind: "payment", amount: 200 });
+    await saveOrderWithStockTx(user as any, { ...created.order, orderStatus: "cancelled" }, created.order.revision!, "cancel");
+    // La recepción cubre el déficit: anaquel vuelve a 0; la liberación
+    // devuelve las 3 piezas retenidas → 3 (= stock físico).
+    await env.withSecurityRulesDisabled(async ctx => {
+      await updateDoc(doc(ctx.firestore(), "products", productId), { quantityOnHand: 0 });
+    });
+    const revision = (await getDoc(ref)).get("revision");
+    const done = await callRefund({ action: "releaseReservation", storeId, orderId, revision,
+      confirmed: [{ productId, quantity: 3, before: 0 }] });
+    expect(done.data).toMatchObject({ lines: [{ productId, quantity: 3, before: 0, after: 3 }] });
+    expect((await getDoc(product)).get("quantityOnHand")).toBe(3);
+  }, 30000);
+
   it("#883 libera la reserva histórica con dinero aún recibido, sin tocar los cobros", async () => {
     const storeId = "refund-store", orderId = baseOrderId + "-hist", productId = orderId + "-ring";
     const ref = doc(owner.db, "orders", orderId);
