@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.45.3",
+    "date": "2026.12.22",
+    "title": "El cierre mensual ya no te deja varado al revisar un corte",
+    "notes": [
+      "Al abrir un corte de punto de venta desde el cierre mensual, «Volver» te regresa al cierre donde estabas (también desde los desgloses y la traza financiera).",
+      "Las excepciones de evidencia sin pedido de origen ya no ofrecen un enlace roto: la fila se lee completa sin botón."
+    ]
+  },
+  {
     "version": "1.45.2",
     "date": "2026.12.22",
     "title": "Los productos archivados pueden volver a venderse en pedidos",
