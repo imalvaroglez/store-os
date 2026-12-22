@@ -203,3 +203,24 @@ describe("mención contextual en el cuerpo sobre historia ya publicada (#914-cas
     expect(r).toEqual({ eligible: true, gated: [] });
   });
 });
+
+describe("mención en cuerpo de un commit ajeno no gating issues abiertas (#885-caso)", () => {
+  const SHA = "8d40ec19af4561b50fc63774f125d91b5ce8de06";
+  it("issue abierta F3 mencionada sólo en el cuerpo del commit de otra historia → no gating", () => {
+    const r = evaluateDictamenGate({
+      commits: [
+        {
+          sha: SHA,
+          message: "feat(release): compuerta de dictámenes (Refs #931)\n\n- compuerta en deploy-functions (producción; Sev-1 preservada #885).",
+          files: [".github/workflows/ci.yml"],
+        },
+      ],
+      issuesById: {
+        885: { state: "open", labels: [{ name: "fin:F3" }] },
+        931: { state: "open", labels: [{ name: "fin:F0" }] },
+      },
+      commentsByIssue: { 885: [], 931: [] },
+    });
+    expect(r).toEqual({ eligible: true, gated: [] });
+  });
+});

@@ -70,24 +70,23 @@ export function evaluateDictamenGate({ commits, issuesById, commentsByIssue, bas
     }
     if (issue.pull_request) continue;
     const subjectMentions = mentioning.filter((m) => m.inSubject);
-    // Sin mención en subject NO hay contenido propio en el rango (cero
-    // menciones no es "archivos desconocidos": es ausencia de declaración).
+    // Regla única de contenido (revisión #936, caso #885): SOLO una mención
+    // en el SUBJECT con archivos de contenido pone a la issue en el rango.
+    // El commit que lleva el contenido de una historia la nombra en el
+    // subject (convención del repo); las menciones en el cuerpo son
+    // contextuales (barreras vecinas, casos de prueba, referencias cruzadas).
+    // Cero menciones en subject no es "archivos desconocidos": es ausencia
+    // de declaración de contenido propio.
     const contentMention = subjectMentions.length > 0 && mentionCarriesContent(subjectMentions.map((m) => m.commit));
-    const anyContentMention = mentionCarriesContent(mentioning.map((m) => m.commit));
+    if (!contentMention) continue;
     if (issue.state !== "open") {
       // #931: cerrar una historia no omite su contenido ("no cerrar historias
-      // sin verificación"). Un cierre posterior al corte exige evidencia sólo
-      // si un commit del rango lleva su contenido nombrándola en el subject;
-      // menciones contextuales en el cuerpo (barreras vecinas, casos de
-      // prueba) sobre una historia ya publicada no son contenido del rango.
+      // sin verificación"). Un cierre posterior al corte exige evidencia;
+      // el cierre ANTERIOR al corte corresponde a contenido ya publicado.
       const closedAt = issue.closed_at ? Date.parse(issue.closed_at) : Number.NaN;
       const cutoff = baseCommittedAt ? Date.parse(baseCommittedAt) : Number.NaN;
       const closedBeforeCutoff = Number.isFinite(closedAt) && Number.isFinite(cutoff) && closedAt < cutoff;
-      if (closedBeforeCutoff || !contentMention) continue;
-    } else if (!anyContentMention) {
-      // Issue abierta: cualquier mención en commit portador de contenido la
-      // pone en el rango; menciones sólo-documentales no (regla del guard).
-      continue;
+      if (closedBeforeCutoff) continue;
     }
     // La API REST entrega etiquetas como objetos {name}; en pruebas llegan
     // como cadenas. Normalizar antes de clasificar (bug de integración #931).
