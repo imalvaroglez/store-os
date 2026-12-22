@@ -292,6 +292,13 @@ export async function step(cfg){
     if(writer?.via==='reserva'){record('titular-activo-local',{issue:mandate.issue,pid:writer.pid});continue}
     if(writer?.via==='pr'){mandate.phase='despachado';record('reanudado',{issue:mandate.issue,via:'pr',pr:writer.pr});continue}
     if(writer?.via==='evidencia'){mandate.phase='con-evidencia';record('siguiente-accion',{issue:mandate.issue,accion:'evaluacion-independiente'});continue}
+    // Un mandato ya recibido en un paso anterior también recupera su
+    // candidato (#928): sin base, la continuación despacharía desde main y
+    // duplicaría el trabajo de Codex en vez de continuarlo.
+    if(!mandate.base){
+      const cand=candidateFor(mandate.issue,cfg)
+      if(cand){mandate.base=cand;record('recuperado',{issue:mandate.issue,rama:cand.branch,sha:cand.sha})}
+    }
     if((mandate.attempts??0)>=3){mandate.phase='inspeccion';record('impedimento',{issue:mandate.issue,causa:'intentos-agotados',recuperable:false});continue}
     const cooldowns=state.providers
     const eligible=(cfg.providers??[]).filter(p=>!(cooldowns[p.id]?.until>cfg.now()))

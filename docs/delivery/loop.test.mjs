@@ -282,3 +282,27 @@ test('#928: preflight antes de reclamar — sin cobertura el acuse no anuncia re
   assert.ok(s.events('impedimento').some(e=>e.issue===997&&e.causa==='sin-ejecutor'),'impedimento sin-ejecutor')
   assert.equal(JSON.stringify(s.labels()),before,'la issue sigue por-iniciar: no se reclamó sin ejecutor')
 })
+
+test('#928: un mandato ya pendiente en estado también recupera su candidato antes de despachar',async t=>{
+  const s=setup(t)
+  g(s.repo,'checkout','-qb','codex/923-partners')
+  writeFileSync(join(s.repo,'sim','entrega.txt'),'candidato previo\n')
+  g(s.repo,'-c','user.name=t','-c','user.email=t@sim.invalid','commit','-qam','candidato previo')
+  g(s.repo,'checkout','-q','@{-1}')
+  setIssue(s.dir,{number:923,title:'[sintético] Partners',state:'open',user:{login:'imalvaroglez'},
+    labels:[{name:'status:en-progreso'}],created_at:'2026-12-20T10:00:00Z',body:'contrato'})
+  // el mandato ya fue recibido en un paso anterior (sin comentario nuevo que
+  // re-detecte): está en estado, fase pendiente, sin base
+  const state=loadState(s.cfg.inboxDir)
+  state.mandates['alta:923:preexistente']={key:'alta:923:preexistente',kind:'alta',issue:923,
+    contract:'preexistente',created_at:'2026-12-21T19:26:50Z',
+    received:1,ack:{commentId:1},attempts:0,phase:'pendiente'}
+  saveState(s.cfg.inboxDir,state)
+  const captured=[]
+  s.cfg.dispatch=async(m,p,c)=>{captured.push({issue:m.issue,base:m.base});return {sha:'c'.repeat(40),pr:'sim-pr'}}
+  await step(s.cfg)
+  const disp923=captured.find(d=>d.issue===923)
+  assert.ok(disp923,'despacho ocurrió para #923')
+  assert.equal(disp923.base?.branch,'codex/923-partners','el trabajador continúa sobre la rama de Codex')
+  assert.ok(s.events('recuperado').some(e=>e.issue===923))
+})
