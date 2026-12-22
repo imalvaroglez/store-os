@@ -44,15 +44,19 @@ function mentionCarriesContent(commitsMentioning) {
   });
 }
 
-export function evaluateDictamenGate({ commits, issuesById, commentsByIssue }) {
-  // Índice de menciones: issue → commits del rango que la mencionan.
+export function evaluateDictamenGate({ commits, issuesById, commentsByIssue, baseCommittedAt = undefined }) {
+  // Índice de menciones: issue → commits del rango que la mencionan, con la
+  // bandera de si la mención aparece en el SUBJECT (convención del repo: el
+  // commit que lleva el contenido de una historia la nombra en el subject)
+  // o sólo en el cuerpo (menciones contextuales, p. ej. barreras vecinas).
   const mentions = new Map();
   for (const commit of commits ?? []) {
     const message = String(commit?.message ?? "");
+    const subject = message.split("\n", 1)[0] ?? "";
     for (const m of message.matchAll(/#(\d+)/g)) {
       const number = Number(m[1]);
       if (!mentions.has(number)) mentions.set(number, []);
-      mentions.get(number).push(commit);
+      mentions.get(number).push({ commit, inSubject: subject.includes(`#${number}`) });
     }
   }
 
@@ -64,8 +68,27 @@ export function evaluateDictamenGate({ commits, issuesById, commentsByIssue }) {
       gated.push({ number, missing: ["obtención-de-issue (fail-closed)"] });
       continue;
     }
-    if (issue.pull_request || issue.state !== "open") continue;
-    if (!mentionCarriesContent(mentioning)) continue;
+    if (issue.pull_request) continue;
+    const subjectMentions = mentioning.filter((m) => m.inSubject);
+    // Sin mención en subject NO hay contenido propio en el rango (cero
+    // menciones no es "archivos desconocidos": es ausencia de declaración).
+    const contentMention = subjectMentions.length > 0 && mentionCarriesContent(subjectMentions.map((m) => m.commit));
+    const anyContentMention = mentionCarriesContent(mentioning.map((m) => m.commit));
+    if (issue.state !== "open") {
+      // #931: cerrar una historia no omite su contenido ("no cerrar historias
+      // sin verificación"). Un cierre posterior al corte exige evidencia sólo
+      // si un commit del rango lleva su contenido nombrándola en el subject;
+      // menciones contextuales en el cuerpo (barreras vecinas, casos de
+      // prueba) sobre una historia ya publicada no son contenido del rango.
+      const closedAt = issue.closed_at ? Date.parse(issue.closed_at) : Number.NaN;
+      const cutoff = baseCommittedAt ? Date.parse(baseCommittedAt) : Number.NaN;
+      const closedBeforeCutoff = Number.isFinite(closedAt) && Number.isFinite(cutoff) && closedAt < cutoff;
+      if (closedBeforeCutoff || !contentMention) continue;
+    } else if (!anyContentMention) {
+      // Issue abierta: cualquier mención en commit portador de contenido la
+      // pone en el rango; menciones sólo-documentales no (regla del guard).
+      continue;
+    }
     // La API REST entrega etiquetas como objetos {name}; en pruebas llegan
     // como cadenas. Normalizar antes de clasificar (bug de integración #931).
     const labelNames = (issue.labels ?? [])

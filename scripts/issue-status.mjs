@@ -14,7 +14,7 @@
 // (preserva el resto de las etiquetas, read-after-write, sin regresiones).
 
 import { execFileSync } from "node:child_process";
-import { collectPromotionEvidence } from "./dictamen-evidence.mjs";
+import { collectPromotionEvidence, issueRequiresFinancialDictamen } from "./dictamen-evidence.mjs";
 import {
   STATUS_LABELS,
   planLabelRepair,
@@ -87,20 +87,22 @@ function fetchIssueComments(number) {
 async function cmdSet(number, opts) {
   if (!opts.to) usage();
   // Compuerta #931: hacia por-liberar el CLI acredita la evidencia leyendo
-  // los comentarios reales; sin --sha no hay promoción ni bypass.
+  // los comentarios reales; sin --sha no hay promoción ni bypass. La
+  // idempotencia (estado ya vigente) no exige evidencia (contrato lib).
   let promotionEvidence;
-  if (opts.to === "por-liberar") {
+  if (opts.to === "por-liberar" && tryStatusFromLabels(gh.getIssueLabels(number)) !== "por-liberar") {
     if (!opts.sha) {
       process.stderr.write(
         "MISSING_CANDIDATE_SHA: promover a por-liberar exige --sha <sha40> del candidato (issue #931).\n",
       );
       process.exit(2);
     }
+    const labels = gh.getIssueLabels(number);
     const evidence = collectPromotionEvidence(fetchIssueComments(number), opts.sha);
     promotionEvidence = { sha: opts.sha, evidence };
     const faltan = [];
     if (!evidence.testing) faltan.push("Testing");
-    if (!evidence.financial) faltan.push("Integridad Financiera (fin:F2/F3)");
+    if (issueRequiresFinancialDictamen(labels) && !evidence.financial) faltan.push("Integridad Financiera (fin:F2/F3)");
     console.error(
       `evidencia #${number} @${opts.sha.slice(0, 8)}: testing=${evidence.testing} financiera=${evidence.financial}` +
         (faltan.length ? ` — falta: ${faltan.join(", ")}` : " — completa"),

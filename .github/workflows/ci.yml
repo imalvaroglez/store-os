@@ -457,6 +457,8 @@ jobs:
     environment: ${{ github.event_name == 'workflow_dispatch' && inputs.release_production && 'Production' || 'Preview' }}
     permissions:
       contents: read
+      # issues: read — la compuerta de dictámenes #931 lee issues y comentarios.
+      issues: read
     outputs:
       functions-before: ${{ steps.before.outputs.snapshot }}
     steps:

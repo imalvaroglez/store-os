@@ -54,3 +54,17 @@ describe("reconocimiento de evidencia de dictámenes", () => {
     expect(issueRequiresFinancialDictamen(["bug"])).toBe(false);
   });
 });
+
+describe("polaridad del veredicto en la evidencia", () => {
+  const SHA = "8d40ec19af4561b50fc63774f125d91b5ce8de06";
+  it("un comentario que NO acredita (pendiente/negación) no cuenta como dictamen", () => {
+    const pendiente = `Falta el dictamen de Integridad Financiera sobre ${SHA}; pendiente de Testing independiente.`;
+    const negado = `Dictamen de Testing independiente sobre ${SHA}: NO APTO, devuelto a Development.`;
+    expect(commentHasFinancialDictamen(pendiente)).toBe(false);
+    expect(commentHasTestingDictamen(negado)).toBe(false);
+  });
+  it("SHA en mayúsculas se reconoce", () => {
+    const upper = `Dictamen Testing independiente — SHA ${SHA.toUpperCase()}: APTO`;
+    expect(commentHasTestingDictamen(upper)).toBe(true);
+  });
+});

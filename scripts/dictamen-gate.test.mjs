@@ -63,7 +63,10 @@ describe("evaluateDictamenGate", () => {
   it("issues cerradas y F0 del rango no se gating", () => {
     const f = fixture();
     f.commits.push({ sha: "f".repeat(40), message: "fix(orders): precio (#914)" });
-    f.issuesById[914] = { state: "closed", labels: ["bug", "fin:F3"] };
+    f.issuesById[914] = { state: "closed", closed_at: "2026-12-21T14:47:06Z", labels: ["bug", "fin:F3"] };
+    // Cierre ANTERIOR al corte del rango: el contenido ya publicó en una
+    // liberación previa; la mención del rango no reabre su gating.
+    f.baseCommittedAt = "2026-12-21T20:02:24Z";
     expect(evaluateDictamenGate(f).eligible).toBe(true);
   });
 
@@ -144,5 +147,59 @@ describe("menciones en commits sólo-documentales no constituyen contenido (#931
       commentsByIssue: { 628: [] },
     });
     expect(desconocido.eligible).toBe(false);
+  });
+});
+
+describe("issues cerradas después del corte no eluden la compuerta (#931)", () => {
+  const SHA = "8d40ec19af4561b50fc63774f125d91b5ce8de06";
+  it("F3 cerrada tras la fecha del corte, sin dictámenes → bloqueada", () => {
+    const r = evaluateDictamenGate({
+      baseCommittedAt: "2026-12-21T20:02:24Z",
+      commits: [{ sha: SHA, message: "feat(close): contenido (Refs #628)", files: ["src/lib/monthlyClose.ts"] }],
+      issuesById: { 628: { state: "closed", closed_at: "2026-12-22T01:00:00Z", labels: [{ name: "fin:F3" }] } },
+      commentsByIssue: { 628: [] },
+    });
+    expect(r.eligible).toBe(false);
+  });
+  it("F3 cerrada ANTES del corte con dictámenes (o sin referencia de contenido) no bloquea", () => {
+    const cerradaAntes = evaluateDictamenGate({
+      baseCommittedAt: "2026-12-21T20:02:24Z",
+      commits: [{ sha: SHA, message: "chore: contexto (Refs #628)", files: ["src/lib/monthlyClose.ts"] }],
+      issuesById: { 628: { state: "closed", closed_at: "2026-12-20T00:00:00Z", labels: [{ name: "fin:F3" }] } },
+      commentsByIssue: { 628: [] },
+    });
+    expect(cerradaAntes.eligible).toBe(true);
+    const cerradaConEvidencia = evaluateDictamenGate({
+      baseCommittedAt: "2026-12-21T20:02:24Z",
+      commits: [{ sha: SHA, message: "feat: contenido (Refs #628)", files: ["src/lib/monthlyClose.ts"] }],
+      issuesById: { 628: { state: "closed", closed_at: "2026-12-22T01:00:00Z", labels: [{ name: "fin:F3" }] } },
+      commentsByIssue: { 628: [`Dictamen de Integridad Financiera F3 — SHA ${SHA}: APTO CON OBSERVACIONES`, `Dictamen Testing independiente — SHA ${SHA}: APTO`] },
+    });
+    expect(cerradaConEvidencia.eligible).toBe(true);
+  });
+});
+
+describe("mención contextual en el cuerpo sobre historia ya publicada (#914-caso)", () => {
+  const SHA = "8d40ec19af4561b50fc63774f125d91b5ce8de06";
+  const evidencia917 = [`Dictamen de Integridad Financiera F3 — SHA ${SHA}: APTO CON OBSERVACIONES`, `Dictamen Testing independiente — SHA ${SHA}: APTO`];
+  it("issue F3 cerrada tras el corte, mencionada sólo en el cuerpo de un commit ajeno → no gating", () => {
+    const r = evaluateDictamenGate({
+      baseCommittedAt: "2026-12-21T20:02:24Z",
+      commits: [
+        {
+          sha: SHA,
+          message: "feat(close): referencia canónica de cierres (Refs #917)\n\n- periodHasAuthorizedClose centraliza las tres barreras (#773, #914 precio, #915 empaques).",
+          files: ["src/app/firebase/firestoreData.ts"],
+        },
+      ],
+      issuesById: {
+        914: { state: "closed", closed_at: "2026-12-21T20:47:06Z", labels: [{ name: "fin:F3" }] },
+        917: { state: "open", labels: [{ name: "fin:F3" }] },
+        773: { state: "closed", closed_at: "2026-12-19T00:00:00Z", labels: [{ name: "fin:F1" }] },
+        915: { state: "open", labels: [{ name: "fin:F3" }] },
+      },
+      commentsByIssue: { 914: [], 917: evidencia917, 915: evidencia917 },
+    });
+    expect(r).toEqual({ eligible: true, gated: [] });
   });
 });

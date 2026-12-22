@@ -47,10 +47,12 @@ concurrency:
   cancel-in-progress: false
 
 # actions: write — el paso de despacho necesita disparar ci.yml (API de
-# workflow_dispatch) y observar el run; contents: write — para taggear.
+# workflow_dispatch) y observar el run; contents: write — para taggear;
+# issues: read — la compuerta de dictámenes #931 lee issues y comentarios.
 permissions:
   contents: write
   actions: write
+  issues: read
 
 jobs:
   window:
@@ -170,8 +172,13 @@ jobs:
           BASE=""
           if git rev-parse -q --verify "refs/tags/release/last" >/dev/null; then
             BASE="$(git rev-parse release/last)"
+          else
+            # Primera ventana (sin release/last): el guard de versión del paso
+            # candidato ya decide; no hay rango que auditar.
+            echo "- Compuerta de dictámenes: omitida (primera ventana, sin release/last)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
-          node scripts/release-dictamen-gate.mjs --head "${{ steps.candidate.outputs.sha }}" ${BASE:+--base "$BASE"}
+          node scripts/release-dictamen-gate.mjs --head "${{ steps.candidate.outputs.sha }}" --base "$BASE"
 
       # #851 — Compuerta mecánica de evidencia CI por SHA exacto: tras congelar
       # el candidato, exigir que el SHA tenga (o adquiera en el dispatch) un run

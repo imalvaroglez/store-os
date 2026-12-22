@@ -72,6 +72,19 @@ try {
   }
   const base = resolveBase(opts.base);
   const comparison = ghApi(`repos/${REPO}/compare/${base}...${opts.head}`);
+  // Fail-closed (#936 revisión): la compare API trunca a 250 commits; un
+  // rango truncado no se puede auditar completo. Y si release/last no es
+  // ancestro del candidato (tag movido), el rango vacío no audita nada.
+  if ((comparison?.total_commits ?? 0) > (comparison?.commits?.length ?? 0)) {
+    process.stderr.write(`FALLO DE COMPUERTA (fail-closed): el rango ${base.slice(0, 8)}...${opts.head.slice(0, 8)} tiene ${comparison.total_commits} commits y la API truncó la lista; no se puede auditar completo.\n`);
+    process.exit(1);
+  }
+  const mergeBase = comparison?.merge_base_commit?.sha;
+  if (mergeBase && mergeBase !== base) {
+    process.stderr.write(`FALLO DE COMPUERTA (fail-closed): release/last (${base.slice(0, 8)}) no es ancestro del candidato (merge-base ${mergeBase.slice(0, 8)}); rango inválido.\n`);
+    process.exit(1);
+  }
+  const baseCommittedAt = comparison?.base_commit?.commit?.committer?.date;
   const commits = (comparison?.commits ?? []).map((c) => ({ sha: c.sha, message: c.commit?.message ?? "" }));
 
   // Archivos por commit que menciona issues: distingue contenido real de una
@@ -101,7 +114,7 @@ try {
     }
   }
 
-  const result = evaluateDictamenGate({ commits, issuesById, commentsByIssue });
+  const result = evaluateDictamenGate({ commits, issuesById, commentsByIssue, baseCommittedAt });
   const payload = {
     eligible: result.eligible,
     base,
