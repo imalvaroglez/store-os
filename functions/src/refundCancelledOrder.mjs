@@ -475,7 +475,9 @@ async function previewReservation(data, uid, admin) {
       if (product.status === "archived") blockers.push(`la ficha ${line.productId} está archivada`);
       if (product.mergedInto) blockers.push(`la ficha ${line.productId} está fusionada en ${product.mergedInto}`);
       const shelf = resolveShelfRow(product, line.variantId, line.variantSizeId, precise);
-      precise(Number.isSafeInteger(shelf.quantityOnHand) && shelf.quantityOnHand >= 0,
+      // #930: same math as the release — a deficit shelf (negative before) is
+      // releasable, so the preview must not reject it either.
+      precise(Number.isSafeInteger(shelf.quantityOnHand),
         `la existencia de ${line.productId} no es una cantidad válida (${String(shelf.quantityOnHand)})`);
       precise(Number.isSafeInteger(shelf.quantityOnHand + line.quantity),
         `la existencia proyectada de ${line.productId} excede la precisión admitida`);
