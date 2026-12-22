@@ -1,0 +1,5 @@
+{
+  "903": ["status:testing", "fin:F1"],
+  "996": ["status:por-iniciar"],
+  "997": ["status:por-iniciar", "capa:infraestructura", "fin:F0"]
+}

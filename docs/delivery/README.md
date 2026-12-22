@@ -45,6 +45,20 @@ Al iniciar o retomar, ejecutar desde main confiable `node docs/delivery/next.mjs
 
 El Engineer conserva en el registro de responsabilidad la siguiente acción y su condición de cierre. Al terminar un paso, ejecuta el siguiente dentro de la misma misión. Si requiere independencia o juicio externo, registra la dependencia y sigue los casos disponibles. Un PR abierto, un borrador, una consulta fallida o una espera de CI no justifican devolver el control al PO. Ante tres fallos equivalentes, aislar la causa y cambiar de estrategia. Una petición de reanudación evitable se contabiliza como defecto de autonomía.
 
+## Entrada operativa y lazo local
+
+GitHub es el canal durable de entrada: issues del PO en `status:por-iniciar` y comentarios `MANDATO` del PO sobre historias abiertas. `docs/delivery/inbox.mjs` detecta y acusa con recepción acreditada antes de publicar; el estado durable vive en `~/.local/state/store-os/inbox/`. El lazo local es el coordinador único de continuación:
+
+```sh
+node docs/delivery/inbox.mjs                          # una pasada: detectar + acusar
+node docs/delivery/loop.mjs --once                    # un paso completo (diagnóstico → despacho)
+node docs/delivery/loop.mjs                           # lazo continuo, pacing >= 300 s, Ctrl-C = parada segura
+node docs/delivery/loop.mjs --status                  # mandatos, fases, impedimentos y eventos
+STORE_OS_INBOX_SIM=1 node docs/delivery/sim.mjs demo  # demo simulada; nunca publica
+```
+
+Requiere equipo despierto, gh autenticado y, para despachar, cobertura GLM confirmada (`OLIVIA_GLM_PLAN=confirmed`). Respeta PAUSE (`~/.local/state/store-os/reviews/PAUSE`); la cuota agotada pasa al siguiente proveedor elegible y, sin ejecutor, el impedimento queda visible sin prometer ejecución. No sustituye aprobaciones ni compuertas. No abrir un segundo coordinador sobre el mismo trabajo.
+
 ## Comparación reproducible
 
 Desde un checkout limpio y aislado del SHA candidato con dependencias locales y Chromium de Playwright, usar el programa y contrato de la revisión de gobierno confiable, separados del candidato.

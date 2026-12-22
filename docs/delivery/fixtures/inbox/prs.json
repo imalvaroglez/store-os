@@ -1,0 +1,13 @@
+[
+  {
+    "number": 904,
+    "state": "open",
+    "draft": false,
+    "title": "[sintético] Correctivo del Sankey",
+    "body": "Refs #903",
+    "head": {"ref": "codex/903-sintetico", "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+    "base": {"ref": "main", "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+    "user": {"login": "astra-local"},
+    "labels": []
+  }
+]

@@ -1,0 +1,23 @@
+[
+  {
+    "id": 501,
+    "issue": 903,
+    "user": {"login": "imalvaroglez"},
+    "created_at": "2026-12-21T11:00:00Z",
+    "body": "MANDATO\nprioridad: P1\naccion: corregir la desviación del Sankey antes del cierre de diciembre"
+  },
+  {
+    "id": 502,
+    "issue": 996,
+    "user": {"login": "colaborador-x"},
+    "created_at": "2026-12-21T11:30:00Z",
+    "body": "MANDATO\nprioridad: P0\naccion: apurar esto ahora mismo"
+  },
+  {
+    "id": 503,
+    "issue": 903,
+    "user": {"login": "imalvaroglez"},
+    "created_at": "2026-12-21T11:45:00Z",
+    "body": "Comentario ordinario del PO sin encabezado: no es mandato y no se interpreta."
+  }
+]
