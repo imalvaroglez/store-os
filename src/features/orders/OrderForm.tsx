@@ -30,8 +30,11 @@ import { attributeProjectedShortageToLines, orderWillHoldPieces, stockDimensionK
 import {
   cancelDeliveryConfirmationRequired,
   cancelDeliveryExceptionNote,
+  cancelDeliveryReconciliationNote,
   cancelDeliveryRows,
+  linkedDeliveryReconciliation,
   resolveCancelDeliveryConfirmation,
+  type CancelDeliveryConfirmation,
   type CancelDeliveryDimensionRow,
   type CancelDeliveryIntent,
 } from "../../lib/cancelDeliveryConfirmation";
@@ -155,8 +158,59 @@ export function OrderForm({
   onDone: () => void;
   onCancel?: () => void;
 }) {
-  const { state, activeStore, upsertOrder, draftOwnerId } = useStore();
+  const { state, activeStore, upsertOrder, applyDeliveryReconciliation, draftOwnerId } = useStore();
   const toast = useToast();
+  // #886 inc.2: capture state for the authorized reconciliation of one
+  // discrepant cancellation confirmation — the owner states the REAL final
+  // quantities and the resulting financial adjustment; the trusted callable
+  // writes the append-only trail (the original evidence is never rewritten).
+  const [reconciliationDraft, setReconciliationDraft] = useState<{
+    confirmationId: string;
+    confirmed: string[];
+    amount: string;
+    note: string;
+  } | null>(null);
+  const [reconciliationBusy, setReconciliationBusy] = useState(false);
+  const openDeliveryReconciliation = (record: CancelDeliveryConfirmation) => {
+    setReconciliationDraft({
+      confirmationId: record.id,
+      confirmed: record.lines.map((line) => String(line.confirmed)),
+      amount: "",
+      note: "",
+    });
+  };
+  const submitDeliveryReconciliation = async (record: CancelDeliveryConfirmation) => {
+    const draft = reconciliationDraft;
+    if (!draft || draft.confirmationId !== record.id || reconciliationBusy) return;
+    if (!draft.note.trim()) {
+      toast.error("Escribe el motivo de la reconciliación.");
+      return;
+    }
+    const lines = record.lines.map((line, index) => ({
+      productId: line.productId,
+      ...(line.variantId ? { variantId: line.variantId } : {}),
+      ...(line.variantSizeId ? { variantSizeId: line.variantSizeId } : {}),
+      confirmed: Math.max(0, Math.round(parseAmount(draft.confirmed[index] ?? String(line.confirmed)) || 0)),
+      recorded: line.recorded,
+      pending: line.pending,
+    }));
+    const amountCents = moneyToCents(parseAmount(draft.amount) || 0);
+    if (!Number.isFinite(amountCents)) {
+      toast.error("El ajuste financiero no es válido.");
+      return;
+    }
+    setReconciliationBusy(true);
+    try {
+      await applyDeliveryReconciliation(order, record.id, { lines, amountCents, note: draft.note.trim() });
+      setReconciliationDraft(null);
+      toast.success("Reconciliación registrada; la excepción queda cerrada con evidencia.");
+    } catch (error: unknown) {
+      const message = error instanceof Error && error.message ? error.message : "No se pudo registrar la reconciliación.";
+      toast.error(message);
+    } finally {
+      setReconciliationBusy(false);
+    }
+  };
   const operationalCaptureEnabled = isDevelopmentIncidentCaptureEnabled(import.meta.env.DEV, import.meta.env.VITE_FIREBASE_PROJECT_ID, import.meta.env.VITE_STORE_OS_DIAGNOSTICS_ENABLED === "true");
   const operationalSession = useRef(`ses_${crypto.randomUUID().replace(/-/g, "")}`);
   const operationalContext = useRef(createIncidentContext("order", order.storeId, operationalSession.current));
@@ -1860,12 +1914,75 @@ export function OrderForm({
       </div>
       {/* #886: a delivery discrepancy recorded at cancellation stays visible
           on the order until a linked, authorized correction reconciles it —
-          the recorded evidence is never rewritten silently. */}
-      {(order.cancelDeliveryConfirmations ?? []).map((record) => ({ record, note: cancelDeliveryExceptionNote(record) }))
-        .filter((entry) => entry.note)
-        .map(({ record, note }) => (
-          <div key={record.id} className="rounded-xl bg-surface p-3 ring-1 ring-edge" role="status">
-            <p className="text-xs text-on-surface-soft">{note}</p>
+          the recorded evidence is never rewritten silently.
+          #886 inc.2: once the owner registers the linked reconciliation
+          (trusted callable, append-only), the exception stops rendering and
+          the reconciliation shows with its own evidence instead. */}
+      {(order.cancelDeliveryConfirmations ?? []).map((record) => ({
+        record,
+        note: cancelDeliveryExceptionNote(record),
+        reconciliation: linkedDeliveryReconciliation(order, record.id),
+      }))
+        .filter((entry) => entry.reconciliation || entry.note)
+        .map(({ record, note, reconciliation }) => (
+          <div key={record.id} className="space-y-2 rounded-xl bg-surface p-3 ring-1 ring-edge" role="status">
+            {reconciliation ? (
+              <>
+                <p className="text-xs text-on-surface-soft">{cancelDeliveryReconciliationNote(reconciliation)}</p>
+                <p className="text-xs text-on-surface-soft">
+                  Reconcilió {reconciliation.by} · {new Date(reconciliation.at).toLocaleString("es-MX")}
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="text-xs text-on-surface-soft">{note}</p>
+                {reconciliationDraft?.confirmationId === record.id ? (
+                  <div className="space-y-2">
+                    {record.lines.map((line, index) => (
+                      <TextField
+                        key={`${record.id}:${index}`}
+                        label={`Piezas realmente entregadas${line.variantSizeId ? ` (talla ${line.variantSizeId})` : ""}`}
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        value={reconciliationDraft.confirmed[index] ?? String(line.confirmed)}
+                        onChange={(event) => setReconciliationDraft((current) => current && current.confirmationId === record.id
+                          ? { ...current, confirmed: current.confirmed.map((value, i) => (i === index ? sanitizeIntegerInput(event.target.value) : value)) }
+                          : current)}
+                      />
+                    ))}
+                    <TextField
+                      label="Ajuste financiero (usar − para devolución)"
+                      type="text"
+                      inputMode="text"
+                      value={reconciliationDraft.amount}
+                      onChange={(event) => setReconciliationDraft((current) => current && current.confirmationId === record.id
+                        ? { ...current, amount: event.target.value }
+                        : current)}
+                      hint="La diferencia de importe que resulta de las cantidades reales; queda como evento financiero del pedido."
+                    />
+                    <TextField
+                      label="Motivo de la reconciliación"
+                      value={reconciliationDraft.note}
+                      onChange={(event) => setReconciliationDraft((current) => current && current.confirmationId === record.id
+                        ? { ...current, note: event.target.value }
+                        : current)}
+                      placeholder="p. ej. la clienta confirmó recibir solo una de las dos piezas"
+                    />
+                    <div className="flex gap-2">
+                      <Button disabled={reconciliationBusy} onClick={() => void submitDeliveryReconciliation(record)}>
+                        {reconciliationBusy ? "Registrando…" : "Registrar reconciliación"}
+                      </Button>
+                      <Button variant="ghost" disabled={reconciliationBusy} onClick={() => setReconciliationDraft(null)}>Cancelar</Button>
+                    </div>
+                  </div>
+                ) : (
+                  <Button variant="ghost" onClick={() => openDeliveryReconciliation(record)}>
+                    Registrar corrección vinculada
+                  </Button>
+                )}
+              </>
+            )}
           </div>
         ))}
       {hasPaymentEvidence &&

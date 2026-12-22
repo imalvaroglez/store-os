@@ -1,6 +1,7 @@
 import type {
   CancelDeliveryConfirmation,
   CancelDeliveryConfirmationLine,
+  DeliveryReconciliation,
   Order,
   OrderDelivery,
   OrderDeliveryLine,
@@ -8,8 +9,9 @@ import type {
 } from "../types";
 import { pendingDeliveryLines, stockDimensionKey } from "./inventory";
 import { effectiveOrderStatus, orderItems } from "./orders";
+import { formatMoney } from "./money";
 
-export type { CancelDeliveryConfirmation, CancelDeliveryConfirmationLine };
+export type { CancelDeliveryConfirmation, CancelDeliveryConfirmationLine, DeliveryReconciliation };
 
 // #886 — the operator's delivery confirmation at cancellation (PO mandate:
 // "si un pedido se cancela se pide confirmación de piezas entregadas
@@ -286,8 +288,47 @@ export function cancelDeliveryExceptionNote(record: CancelDeliveryConfirmation):
   return `Al cancelar, la confirmación de entregas no coincidió con el registro (${parts.join("; ")}). La evidencia registrada se conserva; reconciliar requiere una corrección vinculada autorizada.`;
 }
 
-/** True when the record contradicts its recorded base — the card badge's one
- * derivation (same function the form banner reads). */
-export function orderHasDeliveryDiscrepancy(order: Pick<Order, "cancelDeliveryConfirmations">): boolean {
-  return (order.cancelDeliveryConfirmations ?? []).some((record) => cancelDeliveryDiscrepancy(record).length > 0);
+/** True when the record contradicts its recorded base AND no linked,
+ * authorized reconciliation has closed it — the card badge's one derivation
+ * (same function the form banner reads). #886 inc.2: a confirmation with a
+ * linked reconciliation is closed evidence, never a live exception; the
+ * reconciliation itself carries the visible correction. */
+export function orderHasDeliveryDiscrepancy(
+  order: Pick<Order, "cancelDeliveryConfirmations" | "deliveryReconciliations">,
+): boolean {
+  const reconciled = new Set((order.deliveryReconciliations ?? []).map((entry) => entry.confirmationId));
+  return (order.cancelDeliveryConfirmations ?? [])
+    .some((record) => !reconciled.has(record.id) && cancelDeliveryDiscrepancy(record).length > 0);
 }
+
+/** The reconciliation linked to one confirmation record, or null. */
+export function linkedDeliveryReconciliation(
+  order: Pick<Order, "deliveryReconciliations">,
+  confirmationId: string,
+): DeliveryReconciliation | null {
+  return (order.deliveryReconciliations ?? []).find((entry) => entry.confirmationId === confirmationId) ?? null;
+}
+
+/** Spanish (Mexico) evidence note for an authorized reconciliation — what
+ * the exception block shows once the discrepancy is closed: real final
+ * quantities, signed adjustment, motive, author. */
+export function cancelDeliveryReconciliationNote(reconciliation: DeliveryReconciliation): string {
+  const parts = reconciliation.lines.map((line) => {
+    const label = `pieza${line.variantId ? ` ${line.variantId}` : ""}${line.variantSizeId ? ` talla ${line.variantSizeId}` : ""}`;
+    return `${label}: entregadas realmente ${line.confirmed}`;
+  });
+  const adjustment = reconciliation.amountCents === 0
+    ? "sin ajuste financiero"
+    : reconciliation.amountCents > 0
+      ? `la clienta debe ${formatMoney(reconciliation.amountCents / 100)}`
+      : `se debe devolver ${formatMoney(-reconciliation.amountCents / 100)}`;
+  return `Entrega reconciliada (${parts.join("; ")}). Ajuste: ${adjustment}. Motivo: ${reconciliation.note}`;
+}
+
+/** True when the record contradicts its recorded base — its old single
+ * derivation, now scoped to ONE record (the live-exception helpers above
+ * combine it with the reconciliation trail). */
+export function recordHasDeliveryDiscrepancy(record: CancelDeliveryConfirmation): boolean {
+  return cancelDeliveryDiscrepancy(record).length > 0;
+}
+

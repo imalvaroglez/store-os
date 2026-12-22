@@ -1065,6 +1065,12 @@ service cloud.firestore {
       let changed = after.diff(before).affectedKeys();
       return !('convertedToPointId' in before)
         && !('convertedToPointId' in after)
+        // #886 inc.2: the delivery reconciliations and their money
+        // accumulator are owner-only trusted-callable evidence — a client
+        // SDK write can never create, edit or drop them (a forged trail
+        // entry would HIDE the «Entrega por reconciliar» exception, so this
+        // is a total lock, stricter than the append-only evidence fields).
+        && !changed.hasAny(['deliveryReconciliations', 'deliveryReconciliationAdjustmentCents'])
         && !changed.hasAny(['creditAppliedCents', 'creditConsumedCents', 'creditLedger', 'incidentRefundCommittedCents', 'incidentRefundCommitments'])
         && (!changed.hasAny(['incidents'])
           || 'incidentRefundCommittedCents' in before)
@@ -1080,6 +1086,7 @@ service cloud.firestore {
           'incidentRefundCommittedCents', 'incidentRefundCommitments',
           'paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision',
           'deposit', 'depositCorrections', 'priceCorrections', 'costCorrections', 'deliveries', 'cancelDeliveryConfirmations',
+          'deliveryReconciliations', 'deliveryReconciliationAdjustmentCents',
           'deliveredWithBalanceCents', 'deliveredWithBalanceConfirmedAt', 'deliveredWithBalanceConfirmedBy',
           'installmentsReservedAt'
         ])
@@ -1266,7 +1273,7 @@ service cloud.firestore {
       allow list: if canOperateStore(resource.data.storeId);
       allow create: if canOperateStore(request.resource.data.storeId)
         && partnerMatchesCustomer(request.resource.data)
-        && !request.resource.data.keys().hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision', 'depositCorrections', 'priceCorrections', 'costCorrections', 'deliveries', 'cancelDeliveryConfirmations', 'convertedToPointId', 'incidents', 'incidentEvents', 'reservationRelease', 'installmentsReservedAt'])
+        && !request.resource.data.keys().hasAny(['paymentsReceivedCents', 'inheritedDepositMaterialized', 'lastPaymentId', 'paymentsRevision', 'depositCorrections', 'priceCorrections', 'costCorrections', 'deliveries', 'cancelDeliveryConfirmations', 'deliveryReconciliations', 'deliveryReconciliationAdjustmentCents', 'convertedToPointId', 'incidents', 'incidentEvents', 'reservationRelease', 'installmentsReservedAt'])
         // #380 (revisión r2, CRÍTICO): a fabricated create must not arrive
         // with credit either — cancellation would launder it into real,
         // spendable saldo a favor. Same deny-list discipline as money.

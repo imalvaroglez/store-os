@@ -461,6 +461,12 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
       {/* #886: a delivery discrepancy confirmed at cancellation is a visible
           exception on the order — it never resolves silently. */}
       {orderHasDeliveryDiscrepancy(order) && <Badge tone="warning">Entrega por reconciliar</Badge>}
+      {/* #886 inc.2: a closed discrepancy shows its authorized correction —
+          the reconciliation trail carries the evidence (note, author,
+          adjustment); the original confirmation was never rewritten. */}
+      {!orderHasDeliveryDiscrepancy(order) && (order.deliveryReconciliations?.length ?? 0) > 0 && (
+        <Badge tone="info">Entrega reconciliada</Badge>
+      )}
       {/* #524: converted order — the merchandise (and its money) lives at a
           point of sale now; history stays readable, commercial actions close. */}
       {isConverted && (

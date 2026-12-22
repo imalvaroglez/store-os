@@ -488,6 +488,15 @@ export type Order = {
    * carried verbatim by ordinary saves). Written only by the cancellation
    * save; a discrepancy record is the visible exception on the order. */
   cancelDeliveryConfirmations?: CancelDeliveryConfirmation[];
+  /** #886 inc.2: the authorized reconciliations of discrepant confirmation
+   * evidence (append-only, owner-signed, carried verbatim by ordinary
+   * saves). Written ONLY by the trusted callable, never by a client save. */
+  deliveryReconciliations?: DeliveryReconciliation[];
+  /** #886 inc.2: Σ signed adjustment cents of the reconciliations above,
+   * maintained by the trusted callable in the SAME transaction as each
+   * append. Admin-owned money evidence — a client save carries it verbatim
+   * and can never create or change it. */
+  deliveryReconciliationAdjustmentCents?: number;
   /** PO 2026-11-03 R9: evidence stamped when the operator explicitly confirmed
    * delivering with an uncovered balance (retroactive / cash-on-delivery
    * flows). The delivery gate still fires by default — this is the recorded
@@ -899,6 +908,43 @@ export type CancelDeliveryConfirmation = {
   by: string;
   discrepancyAcknowledged: boolean;
   lines: CancelDeliveryConfirmationLine[];
+};
+
+/** #886 inc.2: the final REAL state of one confirmed dimension, as verified
+ * by the authorized reconciliation. Same shape as the confirmation line so
+ * the two can be compared dimension by dimension. */
+export type DeliveryReconciliationLine = {
+  productId: string;
+  variantId?: string;
+  variantSizeId?: string;
+  /** What was ACTUALLY delivered, per the owner's verification. */
+  confirmed: number;
+  /** The recorded evidence this reconciliation corrects (carried from the
+   * linked confirmation so the entry is self-contained). */
+  recorded: number;
+  /** Pieces that were actually still pending at cancellation. */
+  pending: number;
+};
+
+/** #886 inc.2: append-only, owner-signed reconciliation of a discrepant
+ * cancellation delivery confirmation. The original confirmation is NEVER
+ * rewritten (append-only evidence barrier in firestore.rules); the
+ * reconciliation is a NEW linked entry that states the real final quantities
+ * and the resulting financial adjustment (exact cents, signed: positive =
+ * the clienta owes for pieces she kept, negative = the store owes). The
+ * linked `confirmationId` is verified by membership in
+ * `cancelDeliveryConfirmations` inside the trusted callable's transaction. */
+export type DeliveryReconciliation = {
+  /** Stable per intent (id-idempotent) — a retry never duplicates the entry. */
+  id: string;
+  confirmationId: string;
+  lines: DeliveryReconciliationLine[];
+  /** Signed financial adjustment in exact cents applied to the order. */
+  amountCents: number;
+  /** Mandatory motive, in the owner's words. */
+  note: string;
+  at: string;
+  by: string;
 };
 
 /** #189: one compensation event between orders of the same clienta/store.

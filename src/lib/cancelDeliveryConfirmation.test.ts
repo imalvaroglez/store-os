@@ -5,7 +5,10 @@ import {
   cancelDeliveryConfirmationRequired,
   cancelDeliveryDiscrepancy,
   cancelDeliveryExceptionNote,
+  cancelDeliveryReconciliationNote,
   cancelDeliveryRows,
+  linkedDeliveryReconciliation,
+  orderHasDeliveryDiscrepancy,
   resolveCancelDeliveryConfirmation,
   type CancelDeliveryIntent,
 } from "./cancelDeliveryConfirmation";
@@ -351,5 +354,81 @@ describe("stock oracle shared with the reservation model (#886 literals)", () =>
     // The confirmed 2 stay consumed; the still-pending 2 remain held (the
     // row reads cancelled) until the #883 callable releases them exactly once.
     expect(committedForProduct([moneyCancelled], STORE, "prod-a")).toBe(2);
+  });
+});
+
+describe("entrega por reconciliar → reconciliación vinculada (#886 inc.2)", () => {
+  // Hand-derived from the business rule: a discrepancy record is a LIVE
+  // exception until an authorized reconciliation linked by confirmationId
+  // closes it; the original evidence is never rewritten, the reconciliation
+  // carries its own visible evidence (real quantities, signed adjustment,
+  // motive, author).
+  const discrepant = {
+    id: "mut-1-cancel-delivery",
+    at: "2026-12-20T18:00:00.000Z",
+    by: "uid-opener",
+    discrepancyAcknowledged: true,
+    lines: [{ productId: "prod-a", confirmed: 1, recorded: 2, pending: 0 }],
+  };
+
+  const reconciliation = {
+    id: "reconciliation-1",
+    confirmationId: "mut-1-cancel-delivery",
+    lines: [{ productId: "prod-a", confirmed: 1, recorded: 2, pending: 0 }],
+    amountCents: 9500,
+    note: "La clienta confirmó recibir solo una de las dos piezas",
+    at: "2026-12-21T20:00:00.000Z",
+    by: "uid-owner",
+  };
+
+  it("orderHasDeliveryDiscrepancy stays true while no reconciliation exists", () => {
+    const target = order({
+      orderStatus: "cancelled",
+      items: [item({ productId: "prod-a", productName: "Anillo", quantity: 2 })],
+      cancelDeliveryConfirmations: [discrepant],
+    });
+    expect(orderHasDeliveryDiscrepancy(target)).toBe(true);
+  });
+
+  it("a linked reconciliation closes the visible exception", () => {
+    const target = order({
+      orderStatus: "cancelled",
+      items: [item({ productId: "prod-a", productName: "Anillo", quantity: 2 })],
+      cancelDeliveryConfirmations: [discrepant],
+      deliveryReconciliations: [reconciliation],
+    });
+    expect(orderHasDeliveryDiscrepancy(target)).toBe(false);
+  });
+
+  it("a reconciliation linked to ANOTHER confirmation hides nothing", () => {
+    const target = order({
+      orderStatus: "cancelled",
+      items: [item({ productId: "prod-a", productName: "Anillo", quantity: 2 })],
+      cancelDeliveryConfirmations: [discrepant],
+      deliveryReconciliations: [{ ...reconciliation, confirmationId: "other-confirmation" }],
+    });
+    expect(orderHasDeliveryDiscrepancy(target)).toBe(true);
+  });
+
+  it("linkedDeliveryReconciliation resolves by confirmationId and reads null when absent", () => {
+    const target = order({
+      items: [item({ productId: "prod-a", productName: "Anillo", quantity: 2 })],
+      cancelDeliveryConfirmations: [discrepant],
+      deliveryReconciliations: [reconciliation],
+    });
+    expect(linkedDeliveryReconciliation(target, "mut-1-cancel-delivery")).toEqual(reconciliation);
+    expect(linkedDeliveryReconciliation(target, "no-link")).toBeNull();
+  });
+
+  it("cancelDeliveryReconciliationNote states real quantities, adjustment and motive", () => {
+    const note = cancelDeliveryReconciliationNote(reconciliation);
+    expect(note).toContain("entregadas realmente 1");
+    expect(note).toContain("la clienta debe $95");
+    expect(note).toContain("La clienta confirmó recibir solo una de las dos piezas");
+  });
+
+  it("a negative adjustment reads as money back to the clienta", () => {
+    const note = cancelDeliveryReconciliationNote({ ...reconciliation, amountCents: -2500 });
+    expect(note).toContain("se debe devolver $25");
   });
 });

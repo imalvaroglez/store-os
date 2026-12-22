@@ -1,5 +1,5 @@
 import { agreedCommissionCents, orderTotalCents } from "../../functions/src/creditMath.mjs";
-import type { CancelDeliveryConfirmation, CancelDeliveryConfirmationLine, InstallmentFrequency, Order, OrderCommercialDateEdit, OrderCreditLedgerEntry, OrderDelivery, OrderDeliveryLine, OrderIncident, OrderIncidentEvent, OrderItem, OrderSaleExpense, OrderStatus, PaymentStatus, PriceTierDef } from "../types";
+import type { CancelDeliveryConfirmation, CancelDeliveryConfirmationLine, DeliveryReconciliation, DeliveryReconciliationLine, InstallmentFrequency, Order, OrderCommercialDateEdit, OrderCreditLedgerEntry, OrderDelivery, OrderDeliveryLine, OrderIncident, OrderIncidentEvent, OrderItem, OrderSaleExpense, OrderStatus, PaymentStatus, PriceTierDef } from "../types";
 import { CURRENT_ORDER_SCHEMA_VERSION } from "../types";
 import { incidentsRefundCommittedCents, incidentsSaleAdjustmentCents } from "./orderMoney";
 import { formatMoney } from "./money";
@@ -476,6 +476,26 @@ function isWellFormedCancelDeliveryConfirmation(entry: unknown): entry is Cancel
     });
 }
 
+/** #886 inc.2: a well-formed delivery reconciliation — carried verbatim only
+ * when intact (append-only evidence, owned by the trusted callable). */
+function isWellFormedDeliveryReconciliation(entry: unknown): entry is DeliveryReconciliation {
+  const record = entry as Partial<DeliveryReconciliation> & Record<string, unknown>;
+  return typeof record.id === "string" && !!record.id
+    && typeof record.confirmationId === "string" && !!record.confirmationId
+    && typeof record.at === "string" && !!record.at
+    && typeof record.by === "string" && !!record.by
+    && typeof record.note === "string" && !!record.note
+    && typeof record.amountCents === "number" && Number.isSafeInteger(record.amountCents)
+    && Array.isArray(record.lines) && record.lines.length > 0
+    && record.lines.every((line) => {
+      const candidate = line as Partial<DeliveryReconciliationLine>;
+      return typeof candidate.productId === "string" && !!candidate.productId
+        && Number.isInteger(candidate.confirmed) && (candidate.confirmed as number) >= 0
+        && Number.isInteger(candidate.recorded) && (candidate.recorded as number) >= 0
+        && Number.isInteger(candidate.pending) && (candidate.pending as number) >= 0;
+    });
+}
+
 export function migrateOrder(rawOrder: unknown, now = new Date().toISOString()): Order {
   const raw = (rawOrder ?? {}) as Partial<Order> & Record<string, unknown>;
   const id = String(raw.id ?? "");
@@ -571,6 +591,15 @@ export function migrateOrder(rawOrder: unknown, now = new Date().toISOString()):
     ...(Array.isArray(raw.cancelDeliveryConfirmations)
       && raw.cancelDeliveryConfirmations.some(isWellFormedCancelDeliveryConfirmation)
       ? { cancelDeliveryConfirmations: raw.cancelDeliveryConfirmations.filter(isWellFormedCancelDeliveryConfirmation) } : {}),
+    // #886 inc.2: the authorized reconciliations and their Admin-owned
+    // money accumulator are evidence — carried verbatim when well-formed,
+    // never rebuilt or dropped (the trusted callable is the only writer).
+    ...(Array.isArray(raw.deliveryReconciliations)
+      && raw.deliveryReconciliations.some(isWellFormedDeliveryReconciliation)
+      ? { deliveryReconciliations: raw.deliveryReconciliations.filter(isWellFormedDeliveryReconciliation) } : {}),
+    ...(typeof raw.deliveryReconciliationAdjustmentCents === "number"
+      && Number.isSafeInteger(raw.deliveryReconciliationAdjustmentCents)
+      ? { deliveryReconciliationAdjustmentCents: raw.deliveryReconciliationAdjustmentCents } : {}),
     ...(typeof raw.deliveredWithBalanceCents === "number" ? { deliveredWithBalanceCents: raw.deliveredWithBalanceCents } : {}),
     ...(typeof raw.deliveredWithBalanceConfirmedAt === "string" ? { deliveredWithBalanceConfirmedAt: raw.deliveredWithBalanceConfirmedAt } : {}),
     ...(typeof raw.deliveredWithBalanceConfirmedBy === "string" ? { deliveredWithBalanceConfirmedBy: raw.deliveredWithBalanceConfirmedBy } : {}),
