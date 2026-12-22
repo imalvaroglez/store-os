@@ -11,9 +11,9 @@ export function evaluateReleaseWindowTrigger(input) {
   if (!SHA_RE.test(mainSha)) {
     return { eligible: false, frozenSha: "", reuseCi: false, reason: "invalid-main-sha" };
   }
-  if (input?.releasedToday === true) {
-    return { eligible: false, frozenSha: mainSha, reuseCi: false, reason: "already-released-today" };
-  }
+  // PO 2026-12-22 (#923): la ventana diaria es respaldo, no límite — varias
+  // publicaciones elegibles el mismo día son válidas. La deduplicación por
+  // versión/SHA vive en el release guard (check-release.cjs).
   if (eventName === "schedule" || eventName === "workflow_dispatch") {
     return { eligible: true, frozenSha: mainSha, reuseCi: false, reason: "eligible" };
   }
@@ -44,7 +44,6 @@ if (process.argv.includes("--evaluate")) {
     workflowSha: process.env.WORKFLOW_SHA,
     mainSha: process.env.MAIN_SHA,
     localMinutes: process.env.LOCAL_MINUTES,
-    releasedToday: process.env.RELEASE_TODAY === "true",
   });
   process.stdout.write(`${JSON.stringify(result)}\n`);
   if (!result.eligible && result.reason === "invalid-main-sha") process.exitCode = 1;

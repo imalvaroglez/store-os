@@ -344,7 +344,7 @@ describe("#317 fallback por evento conserva la ventana diaria", () => {
     expect(result.eligible).toBe(false);
   });
 
-  it("acepta CI verde de main a las 06:43 antes del cron y bloquea ejecuciones previas a 06:00, SHA obsoleto o segunda publicación", () => {
+  it("acepta CI verde de main a las 06:43 antes del cron y bloquea ejecuciones previas a 06:00 o SHA obsoleto", () => {
     expect(evaluateWindowTrigger({ WORKFLOW_SHA: "f".repeat(40) }).result.eligible).toBe(false);
     expect(evaluateWindowTrigger({ LOCAL_MINUTES: "403" }).result).toEqual({
       eligible: true,
@@ -353,7 +353,17 @@ describe("#317 fallback por evento conserva la ventana diaria", () => {
       reason: "eligible",
     });
     expect(evaluateWindowTrigger({ LOCAL_MINUTES: "359" }).result.eligible).toBe(false);
-    expect(evaluateWindowTrigger({ RELEASE_TODAY: "true" }).result.eligible).toBe(false);
+  });
+
+  it("PO 2026-12-22 (#923): la ventana es respaldo, no límite — segunda publicación el mismo día sigue elegible", () => {
+    // El tag release-window/$LOCAL_DATE ya existente NO bloquea: la dedupe
+    // por versión/SHA vive en el release guard (check-release.cjs).
+    const { result } = evaluateWindowTrigger();
+    expect(result).toEqual({ eligible: true, frozenSha: FROZEN_SHA, reuseCi: true, reason: "eligible" });
+    expect(WORKFLOW).toContain('git tag -f "release-window/$LOCAL_DATE" "$SHA"');
+    expect(WORKFLOW).toContain('git push -f origin "release-window/$LOCAL_DATE"');
+    expect(WORKFLOW).not.toContain("RELEASE_TODAY");
+    expect(POLICY_SCRIPT && readFileSync(POLICY_SCRIPT, "utf8")).not.toContain("already-released-today");
   });
 
   it("mantiene el schedule y despacho manual como respaldo sin marcar reuso de CI por evento", () => {
