@@ -20,6 +20,12 @@ export function partnerPercentText(micros?: number): string {
   return (micros / 1000000).toFixed(6).replace(/\.?0+$/, "");
 }
 
+// M1 (UX #923): porcentaje fuera de rango nunca se renderiza como «%» vacío.
+export function partnerPercentLabel(micros?: number): string {
+  const text = partnerPercentText(micros);
+  return text ? `${text}%` : "por verificar";
+}
+
 export function orderSegment(order: Order, current?: Customer): keyof typeof segmentLabels {
   if (order.partner) return "partner";
   return current?.segment === "entrepreneur" ? "entrepreneur" : "regular";

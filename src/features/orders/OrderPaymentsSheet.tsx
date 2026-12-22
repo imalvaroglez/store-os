@@ -385,7 +385,9 @@ export function OrderPaymentsSheet({
         </p>
         <div className={cancelled ? "grid grid-cols-2 gap-3 md:grid-cols-4" : "grid grid-cols-3 gap-3"}>
           {order.partner && <>
-            <StatRow label="Bruto"><Money exact amount={(summary.totalCents + order.partner.commissionCents) / 100} /></StatRow>
+            {/* M3 (UX #923): el bruto del acuerdo es el congelado en el
+                documento, no una derivación del neto actual. */}
+            <StatRow label="Bruto"><Money exact amount={(order.partner.grossCents ?? summary.totalCents + order.partner.commissionCents) / 100} /></StatRow>
             <StatRow label="Comisión retenida"><Money exact amount={-order.partner.commissionCents / 100} /></StatRow>
           </>}
           <StatRow label={order.partner ? "Neto" : "Total"}>

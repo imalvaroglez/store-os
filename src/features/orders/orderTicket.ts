@@ -1,4 +1,4 @@
-import { partnerPercentText } from "../../lib/partner";
+import { partnerPercentLabel } from "../../lib/partner";
 import type { Order, OrderItem } from "../../types";
 import { formatMoneyPlain, moneyToCents } from "../../lib/money";
 import { orderAmountCents } from "../../lib/orderMoney";
@@ -82,7 +82,7 @@ export function orderTicketText(order: Order, storeName: string, currentCustomer
     return lines.join("\n");
   }
   if (order.partner) {
-    lines.push(`*Comisión retenida (${partnerPercentText(order.partner.percentMicros)}%)* −${formatMoneyPlain(order.partner.commissionCents / 100)}`,
+    lines.push(`*Comisión retenida (${partnerPercentLabel(order.partner.percentMicros)})* −${formatMoneyPlain(order.partner.commissionCents / 100)}`,
       `*Neto a cobrar* ${formatMoneyPlain(orderDebtCents(order) / 100)}`,
       `*Cobrado* ${formatMoneyPlain(totals.paid)}`);
     if (totals.appliedCredit) lines.push(`*Saldo a favor aplicado* ${formatMoneyPlain(totals.appliedCredit)}`);
@@ -170,7 +170,7 @@ export function orderTicketData(order: Order, storeName: string, currentCustomer
     cobrado: formatMoneyPlain(receivedCents / 100),
     ...(order.partner ? { partner: {
       ...(cancelledPartner ? { cancelled: true as const } : {}),
-      percent: partnerPercentText(order.partner.percentMicros),
+      percent: partnerPercentLabel(order.partner.percentMicros),
       commission: formatMoneyPlain(order.partner.commissionCents / 100),
       net: formatMoneyPlain(orderDebtCents(order) / 100),
       ...(totals.appliedCredit ? { applied: formatMoneyPlain(totals.appliedCredit) } : {}),

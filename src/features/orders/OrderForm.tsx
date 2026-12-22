@@ -1752,7 +1752,7 @@ export function OrderForm({
         </Card>
       )}
       <div className={`grid grid-cols-1 gap-3 max-w-4xl ${installmentsOn ? "sm:grid-cols-2" : "sm:grid-cols-2 lg:grid-cols-3"}`}>
-        {!installmentsOn && (!isPartner || numberFromText(deposit) !== 0) && (
+        {!installmentsOn && !isPartner && (
           <TextField
             label="Anticipo"
             disabled={order.inheritedDepositMaterialized === true}
@@ -1763,6 +1763,9 @@ export function OrderForm({
             value={deposit}
             onChange={(event) => setDeposit(sanitizeDecimalInput(event.target.value))}
           />
+        )}
+        {!installmentsOn && isPartner && (
+          <p className="text-xs text-on-surface-soft self-end">El anticipo de un pedido partner se registra en Cobros después de confirmar el pedido.</p>
         )}
         <TextField label="Fecha prometida" type="date" value={promisedDate} onChange={(event) => setPromisedDate(event.target.value)} />
         <SelectField label="Estado del pedido" value={orderStatus} onChange={setOrderStatus} options={partnerLocked ? STATUS_OPTIONS.filter(({ value }) => !["asked", "quoted"].includes(value)) : STATUS_OPTIONS} />

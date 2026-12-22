@@ -13,7 +13,7 @@ import {
   TextArea,
   useToast,
 } from "../../design-system";
-import { editableQuote, partnerPercentText } from "../../lib/partner";
+import { editableQuote, partnerPercentLabel } from "../../lib/partner";
 import { effectiveOrderStatus, orderDebtCents, orderFolioLabel, orderFolioLabelById, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
 import { cancelledRefundView } from "./payments";
 import { cdmxToday } from "../../lib/monthlyClose";
@@ -306,7 +306,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
       </div>
 
       <div className="flex flex-wrap gap-2 mt-3 text-xs text-ink-soft">
-        {order.partner && <Badge tone="neutral">Partner · {partnerPercentText(order.partner.percentMicros)}%</Badge>}
+        {order.partner && <Badge tone="neutral">Partner · {partnerPercentLabel(order.partner.percentMicros)}</Badge>}
         <span>{items.length} {items.length === 1 ? "producto" : "productos"}</span>
         <span>·</span>
         <span>{totals.pieces} {totals.pieces === 1 ? "pieza" : "piezas"}</span>
@@ -315,7 +315,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
       </div>
 
       {order.partner && (
-        <div className="mt-3 grid grid-cols-3 gap-2 text-sm">
+        <div className="mt-3 grid grid-cols-2 gap-2 text-sm md:grid-cols-3">
           <StatRow label="Bruto"><Money exact amount={totals.estimatedTotal} /></StatRow>
           <StatRow label="Comisión retenida"><Money exact amount={-order.partner.commissionCents / 100} /></StatRow>
           <StatRow label={status === "cancelled" ? "Neto histórico" : "Neto a cobrar"}><Money exact amount={orderDebtCents(order) / 100} /></StatRow>
@@ -495,7 +495,7 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
             existing records. New incident handling belongs to Puntos de venta. */}
         {((isConverted && (order.incidents?.length ?? 0) > 0)
           || (!isConverted && (status !== "cancelled" || (order.incidents?.length ?? 0) > 0))) && (
-          <Button variant="ghost" onClick={() => order.partner ? toast.info("Antes de devolver o cambiar piezas de partner se debe autorizar el ajuste de comisión.") : setIncidentOpen(true)}>Incidencia{(order.incidents?.length ?? 0) > 0 ? ` (${order.incidents!.length})` : ""}</Button>
+          <Button variant="ghost" disabled={!!order.partner} title={order.partner ? "Antes de devolver o cambiar piezas de partner se debe autorizar el ajuste de comisión." : undefined} onClick={() => setIncidentOpen(true)}>Incidencia{(order.incidents?.length ?? 0) > 0 ? ` (${order.incidents!.length})` : ""}</Button>
         )}
       </div>
       {/* #369: a cancelled order admits no new cobros — hide the charge row;
