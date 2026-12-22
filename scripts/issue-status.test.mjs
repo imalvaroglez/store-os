@@ -104,7 +104,12 @@ describe("transiciones del SDLC", () => {
 describe("setIssueStatus", () => {
   it("sustituye el estado preservando etiquetas funcionales y financieras", async () => {
     const gh = fakeGh({ 632: ["area:cierre-resultados", "fin:F3", "status:testing"] });
-    const result = await setIssueStatus({ gh, number: 632, to: "por-liberar" });
+    const result = await setIssueStatus({
+      gh,
+      number: 632,
+      to: "por-liberar",
+      promotionEvidence: { sha: "8d40ec19af4561b50fc63774f125d91b5ce8de06", evidence: { testing: true, financial: true } },
+    });
     expect(result).toMatchObject({ from: "testing", to: "por-liberar", changed: true });
     expect(gh.calls[0].names).toEqual(["area:cierre-resultados", "fin:F3", "status:por-liberar"]);
   });
@@ -152,7 +157,12 @@ describe("setIssueStatus", () => {
       writes += 1;
       if (writes === 1) scratch[number] = [...names, "bug", "capa:datos"];
     };
-    const result = await setIssueStatus({ gh, number: 5, to: "por-liberar" });
+    const result = await setIssueStatus({
+      gh,
+      number: 5,
+      to: "por-liberar",
+      promotionEvidence: { sha: "8d40ec19af4561b50fc63774f125d91b5ce8de06", evidence: { testing: true, financial: true } },
+    });
     expect(result.changed).toBe(true);
     expect([...scratch[5]].sort()).toEqual(["bug", "capa:datos", "status:por-liberar"]);
   });
@@ -183,7 +193,14 @@ describe("setIssueStatus", () => {
     gh.replaceLabels = async (number, names) => {
       await base(number, [...names.filter((n) => !n.startsWith("status:")), "status:done"]);
     };
-    await expect(setIssueStatus({ gh, number: 6, to: "por-liberar" })).rejects.toMatchObject({
+    await expect(
+      setIssueStatus({
+        gh,
+        number: 6,
+        to: "por-liberar",
+        promotionEvidence: { sha: "8d40ec19af4561b50fc63774f125d91b5ce8de06", evidence: { testing: true, financial: true } },
+      }),
+    ).rejects.toMatchObject({
       code: "CONCURRENT_CHANGE",
     });
   });
@@ -212,5 +229,79 @@ describe("cierre de issues", () => {
     expect(statusForClosedIssue({ stateReason: "not_planned" })).toBe("cancelado");
     expect(statusForClosedIssue({ stateReason: "completed", labelNames: ["duplicate"] })).toBe("cancelado");
     expect(statusForClosedIssue({ stateReason: undefined })).toBe("done");
+  });
+});
+
+describe("compuerta de promoción por dictámenes (#931)", () => {
+  const SHA = "8d40ec19af4561b50fc63774f125d91b5ce8de06";
+  const evidenciaCompleta = { sha: SHA, evidence: { testing: true, financial: true } };
+  const evidenciaSinFinanciero = { sha: SHA, evidence: { testing: true, financial: false } };
+
+  it("rechaza promover a por-liberar sin ejecutar la comprobación de evidencia (fail-closed, sin bypass)", async () => {
+    const gh = fakeGh({ 20: ["status:testing"] });
+    await expect(setIssueStatus({ gh, number: 20, to: "por-liberar" })).rejects.toMatchObject({
+      code: "MISSING_PROMOTION_EVIDENCE_CHECK",
+    });
+    expect(gh.calls).toHaveLength(0);
+  });
+
+  it("exige el SHA del candidato (40 hex) para promover a por-liberar", async () => {
+    const gh = fakeGh({ 21: ["status:testing"] });
+    await expect(
+      setIssueStatus({
+        gh,
+        number: 21,
+        to: "por-liberar",
+        promotionEvidence: { evidence: { testing: true, financial: true } },
+      }),
+    ).rejects.toMatchObject({ code: "MISSING_CANDIDATE_SHA" });
+    await expect(
+      setIssueStatus({
+        gh,
+        number: 21,
+        to: "por-liberar",
+        promotionEvidence: { sha: "abc123", evidence: { testing: true, financial: true } },
+      }),
+    ).rejects.toMatchObject({ code: "MISSING_CANDIDATE_SHA" });
+    expect(gh.calls).toHaveLength(0);
+  });
+
+  it("F3 exige dictamen de Integridad Financiera además de Testing", async () => {
+    const gh = fakeGh({ 23: ["fin:F3", "status:testing"] });
+    await expect(
+      setIssueStatus({ gh, number: 23, to: "por-liberar", promotionEvidence: evidenciaSinFinanciero }),
+    ).rejects.toMatchObject({ code: "MISSING_DICTAMEN_EVIDENCE" });
+    expect(gh.calls).toHaveLength(0);
+    await expect(
+      setIssueStatus({ gh, number: 23, to: "por-liberar", promotionEvidence: evidenciaCompleta }),
+    ).resolves.toMatchObject({ to: "por-liberar", changed: true });
+    expect(gh.calls[0].names).toEqual(["fin:F3", "status:por-liberar"]);
+  });
+
+  it("F0 exige Testing pero no dictamen financiero", async () => {
+    const gh = fakeGh({ 24: ["fin:F0", "status:testing"] });
+    await expect(
+      setIssueStatus({ gh, number: 24, to: "por-liberar", promotionEvidence: evidenciaSinFinanciero }),
+    ).resolves.toMatchObject({ to: "por-liberar", changed: true });
+  });
+
+  it("la ausencia de Testing bloquea también en F0", async () => {
+    const gh = fakeGh({ 25: ["fin:F0", "status:testing"] });
+    await expect(
+      setIssueStatus({
+        gh,
+        number: 25,
+        to: "por-liberar",
+        promotionEvidence: { sha: SHA, evidence: { testing: false, financial: true } },
+      }),
+    ).rejects.toMatchObject({ code: "MISSING_DICTAMEN_EVIDENCE" });
+    expect(gh.calls).toHaveLength(0);
+  });
+
+  it("la idempotencia no exige evidencia cuando el estado ya es por-liberar", async () => {
+    const gh = fakeGh({ 26: ["status:por-liberar"] });
+    const result = await setIssueStatus({ gh, number: 26, to: "por-liberar" });
+    expect(result.changed).toBe(false);
+    expect(gh.calls).toHaveLength(0);
   });
 });

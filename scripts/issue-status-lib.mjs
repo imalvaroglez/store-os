@@ -3,7 +3,11 @@
 // tablero de GitHub Projects es una representación derivada. Este módulo
 // centraliza la taxonomía, la validación de transiciones y la sustitución
 // idempotente de la etiqueta mediante la API REST, con verificación
-// read-after-write. Ninguna operación aquí depende de GraphQL.
+// read-after-write. Ninguna operación aquí depende de GraphQL. Desde #931
+// (PO 2026-12-21) la promoción a por-liberar exige además evidencia de
+// dictámenes acreditada en la issue (ver validatePromotionEvidence).
+
+import { isValidCandidateSha, issueRequiresFinancialDictamen } from "./dictamen-evidence.mjs";
 
 export const STATUS_KEYS = [
   "por-iniciar",
@@ -154,6 +158,38 @@ export function validateTransition({ from, to }) {
 }
 
 /**
+ * Compuerta de dictámenes para la promoción a por-liberar (#931, PO
+ * 2026-12-21): exige el SHA del candidato (40 hex), evidencia de dictamen de
+ * Testing y — para issues fin:F2/fin:F3 — evidencia de Integridad Financiera.
+ * `evidence` es el resultado de `collectPromotionEvidence` sobre los
+ * comentarios reales de la issue; el llamador debe acreditarlo: no existe
+ * bandera de bypass. La idempotencia (estado ya vigente) no exige evidencia.
+ */
+export function validatePromotionEvidence({ labels = [], sha, evidence }) {
+  if (!evidence || typeof evidence !== "object") {
+    throw new StatusError(
+      "MISSING_PROMOTION_EVIDENCE_CHECK",
+      "promover a por-liberar exige acreditar la evidencia de dictámenes de la issue (comentarios con la frase canónica y el SHA del candidato); ningún llamador puede omitir la comprobación y no existe flag de bypass (issue #931).",
+    );
+  }
+  if (!isValidCandidateSha(sha)) {
+    throw new StatusError(
+      "MISSING_CANDIDATE_SHA",
+      "la promoción a por-liberar exige el SHA del candidato (40 hex) y su evidencia de dictámenes (--sha <sha40>).",
+    );
+  }
+  const missing = [];
+  if (evidence.testing !== true) missing.push("Testing");
+  if (issueRequiresFinancialDictamen(labels) && evidence.financial !== true) missing.push("Integridad Financiera");
+  if (missing.length) {
+    throw new StatusError(
+      "MISSING_DICTAMEN_EVIDENCE",
+      `no se promueve a por-liberar: falta evidencia de dictamen (${missing.join(", ")}) en un comentario que cite el SHA del candidato ${sha}. Publica primero los dictámenes exigidos (issue #931); no existe flag de bypass.`,
+    );
+  }
+}
+
+/**
  * Sustituye la etiqueta de estado de una issue vía REST preservando el resto
  * de las etiquetas. `gh` es un adaptador con { getIssueLabels(number),
  * replaceLabels(number, names) } para inyectar una API falsa en pruebas.
@@ -164,8 +200,16 @@ export function validateTransition({ from, to }) {
  *   el estado cambió a un tercero, reintenta una vez; si persiste, falla con
  *   CONCURRENT_CHANGE sin sobrescribir el trabajo ajeno.
  * - Verifica con read-after-write y falla si el resultado no coincide.
+ * - Compuerta #931: hacia por-liberar exige promotionEvidence acreditada.
  */
-export async function setIssueStatus({ gh, number, to, from = undefined, allowInitial = false }) {
+export async function setIssueStatus({
+  gh,
+  number,
+  to,
+  from = undefined,
+  allowInitial = false,
+  promotionEvidence = undefined,
+}) {
   const target = labelForKey(to);
   const read = async () => {
     const labels = await gh.getIssueLabels(number);
@@ -190,6 +234,13 @@ export async function setIssueStatus({ gh, number, to, from = undefined, allowIn
     );
   }
   if (verdict.noOp) return { number, from: status, to, changed: false };
+
+  // Compuerta #931: la promoción a por-liberar exige evidencia de dictámenes
+  // acreditada (Testing siempre; Integridad Financiera para fin:F2/fin:F3),
+  // citando el SHA del candidato. Fail-closed antes de cualquier mutación.
+  if (to === "por-liberar") {
+    validatePromotionEvidence({ labels, sha: promotionEvidence?.sha, evidence: promotionEvidence?.evidence });
+  }
 
   const kept = labels.filter((name) => !LABEL_TO_KEY.has(name));
   const next = [...kept, target].sort();

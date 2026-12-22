@@ -461,6 +461,21 @@ jobs:
       functions-before: ${{ steps.before.outputs.snapshot }}
     steps:
       - uses: actions/checkout@v4
+      - name: Compuerta de dictámenes del rango (producción, fail-closed) — #931
+        # Segunda capa de la compuerta #931: ni el despacho directo de
+        # producción libera contenido fin:F2/fin:F3 sin dictámenes vigentes,
+        # aunque el CI sea verde. Independiente de etiquetas de estado y
+        # fail-closed ante errores de obtención. La vía Sev-1 autorizada
+        # conserva sus controles propios (#885) y omite esta compuerta.
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          inputs.release_production == true &&
+          inputs.sev1_reuse_ci != true &&
+          inputs.sev1_reuse_tree == ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STORE_OS_REPO: ${{ github.repository }}
+        run: node scripts/release-dictamen-gate.mjs --head "${{ github.sha }}"
       - name: Release guard — versión incrementada y con notas (solo producción)
         run: node scripts/check-release.cjs --probe-url https://store-os-alpha.vercel.app
         # (guard moved from deploy-rules: functions are now the FIRST
