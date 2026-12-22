@@ -74,6 +74,16 @@ test('cambio de mandato por edición del cuerpo de una historia en curso',()=>{
   assert.equal(detect([poIssue(912,'v2')],[],alta,{po:PO}).filter(m=>m.key.startsWith('cambio-body')).length,0)
 })
 
+test('una épica no es despachable: se rechaza de forma estable',()=>{
+  const state=fresh()
+  const epicas=[poIssue(423,'épica empaques',['status:por-iniciar','epica']),poIssue(628,'épica cierre',['status:por-iniciar','epica'])]
+  assert.deepEqual(detect(epicas,[],state,{po:PO}),[])
+  assert.equal(state.rejected['alta:423'].reason,'epica-no-despachable')
+  assert.equal(state.rejected['alta:628'].reason,'epica-no-despachable')
+  detect(epicas,[],state,{po:PO})
+  assert.deepEqual(Object.keys(state.rejected).sort(),['alta:423','alta:628'])
+})
+
 test('acuse acredita recepción antes de publicar y es idempotente',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'inbox-ack-'))
   t.after(()=>rmSync(dir,{recursive:true,force:true}))
