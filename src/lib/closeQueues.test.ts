@@ -90,6 +90,16 @@ describe("pendingQueues (#457)", () => {
     }));
     expect(queues.pedidosSinFecha.total).toBe(0);
   });
+
+  it("#880 — una excepción sin pedido de origen entra a la cola SIN deep link (nunca /pedidos//ver)", () => {
+    const queues = pendingQueues(inputs({
+      coverage: { ...inputs().coverage, unreadableData: [{ orderId: "", reference: "ref_sin_origen", reason: "Confirmación de fecha de cobro sin pedido de origen (pay_9)." }] },
+      orders: [order("order_demo01")],
+    }));
+    const row = queues.evidenciaPendiente.rows.find((r) => r.orderId === "");
+    expect(row).toBeTruthy();
+    expect(row!.linkPath).toBe("");
+  });
 });
 
 describe("#457 r2 — deep links y conteo por piezas", () => {
