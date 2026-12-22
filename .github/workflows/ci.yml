@@ -185,7 +185,9 @@ jobs:
             ~/.cache/firebase/emulators
           key: firestore-emulator-${{ runner.os }}
       - name: Install Playwright browsers
-        run: npx playwright install --with-deps chromium
+        # #943 exercises the customer picker in WebKit with real touch input;
+        # install its engine alongside Chromium so the emulator E2E gate can run.
+        run: npx playwright install --with-deps chromium webkit
       - name: Install PDF text extractor
         run: sudo apt-get update && sudo apt-get install -y poppler-utils
       - name: Build (emulator-only E2E)
