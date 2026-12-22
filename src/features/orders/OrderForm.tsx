@@ -507,6 +507,7 @@ export function OrderForm({
       detail: [
         product.sku,
         colors.length > 0 ? `Colores: ${colors.join(", ")}` : "",
+        product.status === "archived" ? "Archivado" : "",
         price == null ? "Sin precio" : formatMoney(price),
         isTiered && typeof product.quantityOnHand === "number" ? `Existencia ${product.quantityOnHand}` : "",
       ].filter(Boolean).join(" · "),
@@ -734,10 +735,14 @@ export function OrderForm({
       return;
     }
     recordOperational({ type: "order_product_selected", productId: product.id, productStatus: product.status ?? "published" });
-    if (product.status === "archived") {
-      recordOperational({ type: "order_validation_rejected", reason: "archived_product", productId: product.id, productStatus: "archived" });
+    // #949 (PO 22-dic): an ORDINARY archived product is sellable in admin
+    // orders (stock demand follows #930); only a RETIRED identity (fused into
+    // a canonical ficha, #461) may not take reservations — point to the
+    // canonical ficha instead.
+    if (product.mergedInto) {
+      recordOperational({ type: "order_validation_rejected", reason: "archived_product", productId: product.id, productStatus: product.status ?? "archived" });
       void flushOperational();
-      toast.error("No se puede agregar un producto archivado a un pedido.");
+      toast.error("Esta ficha se fusionó en otra pieza; elige la ficha canónica en el catálogo.");
       return;
     }
     const manualTier = isTiered && line.priceSource === "manual" && !!line.priceTier;

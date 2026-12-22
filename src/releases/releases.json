@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.45.2",
+    "date": "2026.12.22",
+    "title": "Los productos archivados pueden volver a venderse en pedidos",
+    "notes": [
+      "Puedes agregar a un pedido un producto archivado del catálogo interno, con o sin existencias; si faltan piezas, el faltante queda registrado (caso #930).",
+      "Lo archivado sigue fuera del catálogo público y del filtro normal de Productos: solo tus pedidos pueden usarlo.",
+      "Las fichas que se fusionaron en otra pieza (identidad retirada) siguen sin aceptar reservas: el pedido pide la ficha canónica."
+    ]
+  },
+  {
     "version": "1.45.1",
     "date": "2026.12.22",
     "title": "El selector de clientas vuelve a funcionar al tocar en celular",
