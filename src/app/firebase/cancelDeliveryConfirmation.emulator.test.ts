@@ -489,7 +489,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("confirmación de entregas
     expect(data?.orderStatus).toBe("cancelled");
     expect(data?.deliveries).toBeDefined();
     expect(data?.cancelDeliveryConfirmations?.[0]?.lines).toEqual([
-      expect.objectContaining({ productId, confirmed: 10, recorded: 0, pending: 0 }),
+      expect.objectContaining({ productId, confirmed: 10, recorded: 0, pending: 10 }),
     ]);
   }, 30000);
 
