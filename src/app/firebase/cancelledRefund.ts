@@ -64,3 +64,31 @@ export async function previewCancelledReservation(params: {
   const result = await call({ ...params, action: "previewReservation" });
   return result.data;
 }
+
+/** #883 lado servidor — completa las liberaciones de reservas de pedidos
+ * cancelados que la vía client-side (best-effort) no logró. El `before` se
+ * lee SIEMPRE fresco dentro de la transacción del servidor; las dimensiones
+ * ambiguas se saltan y se reportan como excepciones, nunca se incrementan
+ * especulativamente. Idempotente: el testigo reservationRelease es la llave
+ * de unicidad. Solo dueña del store o admin de plataforma. */
+export type ReservationReconciliationLine = {
+  productId: string; variantId?: string; variantSizeId?: string;
+  quantity: number; before: number; after: number;
+};
+export type ReservationReconciliationResult = {
+  action: "reconcile";
+  storeId: string;
+  scanned: number;
+  released: Array<{ orderId: string; lines: ReservationReconciliationLine[] }>;
+  skipped: Array<{ orderId: string; reason: string }>;
+  exceptions: Array<{ orderId: string; reasons: string[] }>;
+};
+
+export async function reconcileCancelledReservations(storeId: string): Promise<ReservationReconciliationResult> {
+  const call = httpsCallable<{ storeId: string; action: string }, ReservationReconciliationResult>(
+    functionsInstance(),
+    "refundCancelledOrder",
+  );
+  const result = await call({ storeId, action: "reconcile" });
+  return result.data;
+}

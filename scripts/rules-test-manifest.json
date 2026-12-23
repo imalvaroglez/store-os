@@ -292,6 +292,11 @@
       "required": true
     },
     {
+      "file": "src/app/firebase/reservationReconciliation.emulator.test.ts",
+      "runner": "functions",
+      "required": true
+    },
+    {
       "file": "src/app/firebase/securityMatrix.emulator.test.ts",
       "runner": "firestore",
       "required": true

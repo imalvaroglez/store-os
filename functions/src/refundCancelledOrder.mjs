@@ -156,6 +156,9 @@ export const refundCancelledOrder = onCall(
     if (req.data?.action === "previewReservation") {
       return previewReservation(req.data, uid, isPlatformAdmin(req.auth));
     }
+    if (req.data?.action === "reconcile") {
+      return reconcileReservations(req.data, uid, isPlatformAdmin(req.auth));
+    }
     const input = validateRequest(req.data);
     const platformAdmin = isPlatformAdmin(req.auth);
     const db = getFirestore();
@@ -298,9 +301,6 @@ async function releaseReservation(data, uid, admin) {
     // paths can never drift apart.
     const pending = collectPendingDimensions(order, storeId, orderId, check);
     check(confirmed.length === pending.size);
-    const products = new Map();
-    const lines = [];
-    const at = new Date().toISOString();
     for (const { productId, variantId, variantSizeId, quantity, before } of confirmed) {
       const key = JSON.stringify([productId, variantId, variantSizeId]);
       // #930: before puede ser negativo (déficit real: la reserva held
@@ -311,32 +311,46 @@ async function releaseReservation(data, uid, admin) {
       check(pending.has(key) && pending.get(key) === quantity && Number.isSafeInteger(before)
         && Number.isSafeInteger(before + quantity));
       pending.delete(key);
-      if (!products.has(productId)) {
-        const product = (await tx.get(db.collection("products").doc(productId))).data();
-        check(product?.storeId === storeId && product.status !== "archived" && !product.mergedInto);
-        products.set(productId, product);
-      }
-      const product = products.get(productId);
-      const shelf = resolveShelfRow(product, variantId, variantSizeId, check);
-      check(shelf.quantityOnHand === before);
-      shelf.quantityOnHand += quantity;
-      shelf.updatedAt = at;
-      lines.push({ productId, ...(variantId && { variantId }), ...(variantSizeId && { variantSizeId }),
-        quantity, before, after: shelf.quantityOnHand });
     }
-    for (const [id, product] of products) {
-      tx.update(db.collection("products").doc(id), { updatedAt: at, ...(product.variants?.length
-        ? { variants: product.variants } : { quantityOnHand: product.quantityOnHand }) });
-    }
-    const reservationRelease = {
-      by: uid, at, reason: "cancelled_pending_in_store", revision, lines,
-      // #883: the release no longer requires a refund receipt; keep the link
-      // only when the last payment still exists as evidence.
-      ...(validId(order.lastPaymentId) ? { paymentId: order.lastPaymentId } : {}),
-    };
-    tx.update(ref, { reservationRelease, revision: revision + 1, updatedAt: at });
-    return reservationRelease;
+    return applyReleaseDelta(tx, db, storeId, ref, order, uid, confirmed, check);
   });
+}
+
+// Phase of writing shared by the operator release and the #883 server-side
+// reconciliation: per-dimension shelf delta (fresh in-transaction reads,
+// caller-presented `before` re-verified) plus the single-use
+// reservationRelease witness. One implementation — the two paths can never
+// drift. Any failed `check` throws before the first write, so the
+// transaction aborts with zero side effects.
+async function applyReleaseDelta(tx, db, storeId, ref, order, uid, entries, check, products = new Map()) {
+  const lines = [];
+  const at = new Date().toISOString();
+  for (const { productId, variantId, variantSizeId, quantity, before } of entries) {
+    if (!products.has(productId)) {
+      const product = (await tx.get(db.collection("products").doc(productId))).data();
+      check(product?.storeId === storeId && product.status !== "archived" && !product.mergedInto);
+      products.set(productId, product);
+    }
+    const product = products.get(productId);
+    const shelf = resolveShelfRow(product, variantId, variantSizeId, check);
+    check(shelf.quantityOnHand === before);
+    shelf.quantityOnHand += quantity;
+    shelf.updatedAt = at;
+    lines.push({ productId, ...(variantId && { variantId }), ...(variantSizeId && { variantSizeId }),
+      quantity, before, after: shelf.quantityOnHand });
+  }
+  for (const [id, product] of products) {
+    tx.update(db.collection("products").doc(id), { updatedAt: at, ...(product.variants?.length
+      ? { variants: product.variants } : { quantityOnHand: product.quantityOnHand }) });
+  }
+  const reservationRelease = {
+    by: uid, at, reason: "cancelled_pending_in_store", revision: order.revision, lines,
+    // #883: the release no longer requires a refund receipt; keep the link
+    // only when the last payment still exists as evidence.
+    ...(validId(order.lastPaymentId) ? { paymentId: order.lastPaymentId } : {}),
+  };
+  tx.update(ref, { reservationRelease, revision: order.revision + 1, updatedAt: at });
+  return reservationRelease;
 }
 
 // #887: the pending-dimension accumulation shared by the release and its
@@ -491,5 +505,114 @@ async function previewReservation(data, uid, admin) {
       eligible: true, wouldWrite: true,
       revision: order.revision, pending: pendingLines, plan, blockers: [],
     };
+  });
+}
+
+// #883 lado servidor — reconciliación idempotente de liberaciones de reserva
+// que la vía client-side (best-effort desde el estado local del cliente,
+// silenciosamente perdida offline o con estantes stale) nunca completó.
+// Una sola acción del callable EXISTENTE: mismos permisos (dueña del store o
+// admin de plataforma), la MISMA matemática canónica
+// (collectPendingDimensions/resolveShelfRow) y el MISMO testigo único
+// reservationRelease — nunca un camino de liberación nuevo ni campos nuevos.
+// El `before` del lado servidor se lee SIEMPRE fresco dentro de la
+// transacción por pedido (jamás se adivina desde el cliente). Una dimensión
+// ambigua (ficha archivada/fusionada, anaquel inconsistente, revisión o
+// credo/incidencia colgando) se SALTA y se reporta como excepción sin tocar
+// existencias — nunca un incremento especulativo. Idempotente: si el testigo
+// existe, el pedido no se toca. La exclusividad tx↔callable se conserva: la
+// liberación del operador y esta reconciliación comparten transacción por
+// pedido y testigo, así que una doble-liberación es imposible.
+async function reconcileReservations(data, uid, admin) {
+  const { storeId } = data ?? {};
+  if (!validId(storeId)) throw new HttpsError("invalid-argument", "Falta la tienda o su identificador no es válido.");
+  const db = getFirestore();
+  if (!admin && (await db.collection("adminStores").doc(storeId).get()).get("ownerUid") !== uid) {
+    throw new HttpsError("permission-denied", "Solo la dueña puede reconciliar las reservas de la tienda.");
+  }
+  // Lectura admin (el callable corre con privilegios de servicio): el
+  // filtrado fino es en memoria, la consulta solo acota store + cancelado.
+  const snapshot = await db.collection("orders")
+    .where("storeId", "==", storeId)
+    .where("orderStatus", "==", "cancelled")
+    .get();
+  const candidates = snapshot.docs.filter(snap => {
+    const order = snap.data();
+    return typeof order.installmentsReservedAt === "string" && !!order.installmentsReservedAt
+      && !order.reservationRelease;
+  });
+  const released = [];
+  const skipped = [];
+  const exceptions = [];
+  for (const snap of candidates) {
+    const result = await reconcileOneOrder(db, storeId, snap.id, uid);
+    if (result.reason) skipped.push({ orderId: snap.id, reason: result.reason });
+    else if (result.exception) exceptions.push({ orderId: snap.id, reasons: result.exception });
+    else released.push({ orderId: snap.id, lines: result.lines });
+  }
+  return { action: "reconcile", storeId, scanned: candidates.length, released, skipped, exceptions };
+}
+
+// One transaction per order: re-read fresh, bail with a reason if the order
+// stopped being a candidate (idempotency + exclusivity with the operator
+// release), collect every ambiguity as an exception instead of throwing, and
+// only then apply the shared delta. Zero writes unless the whole order is
+// provably clean.
+async function reconcileOneOrder(db, storeId, orderId, uid) {
+  const ref = db.collection("orders").doc(orderId);
+  return db.runTransaction(async tx => {
+    const order = (await tx.get(ref)).data();
+    if (!order || order.storeId !== storeId || order.orderStatus !== "cancelled"
+      || order.reservationRelease
+      || typeof order.installmentsReservedAt !== "string" || !order.installmentsReservedAt) {
+      return { reason: "el pedido ya no es candidato (estado cambiado o reserva ya liberada)" };
+    }
+    const reasons = [];
+    const collect = (ok, reason) => { if (!ok) reasons.push(reason ?? "estado ambiguo"); };
+    const pending = collectPendingDimensions(order, storeId, orderId, collect);
+    if (pending.size === 0) return { reason: "sin piezas pendientes que liberar (entregas registradas cubren los renglones)" };
+    // The same eligibility envelope as the operator release: credit and
+    // incident entanglements stay reviewable exceptions, never auto-released.
+    if (!Number.isSafeInteger(order.revision) || order.revision <= 0) reasons.push("la revisión del pedido no es válida");
+    if ((order.creditAppliedCents ?? 0) !== 0) reasons.push(`el pedido tiene saldo a favor aplicado (${order.creditAppliedCents} centavos)`);
+    if ((order.creditConsumedCents ?? 0) !== 0) reasons.push(`el pedido consumió saldo a favor de otra reserva (${order.creditConsumedCents} centavos)`);
+    if ((order.incidentRefundCommittedCents ?? 0) !== 0) reasons.push(`el pedido tiene devoluciones por incidencia comprometidas (${order.incidentRefundCommittedCents} centavos)`);
+    if (order.incidents?.length) reasons.push(`el pedido tiene ${order.incidents.length} incidencia(s) registrada(s)`);
+    if (order.incidentEvents?.length) reasons.push(`el pedido tiene ${order.incidentEvents.length} evento(s) de incidencia`);
+    if (order.convertedToPointId) reasons.push(`el pedido se convirtió en el surtido «${order.convertedToPointId}»`);
+    if (reasons.length > 0) return { exception: reasons };
+    // Fresh in-transaction shelf walk: every dimension must resolve exactly,
+    // negative `before` allowed (#930) — anything else is an exception.
+    const products = new Map();
+    const entries = [];
+    for (const [key, quantity] of pending) {
+      const [productId, variantId, variantSizeId] = JSON.parse(key);
+      if (!products.has(productId)) {
+        const product = (await tx.get(db.collection("products").doc(productId))).data();
+        collect(product && product.storeId === storeId, `la ficha ${productId} no existe o pertenece a otra tienda`);
+        collect(product && product.status !== "archived", `la ficha ${productId} está archivada`);
+        collect(product && !product.mergedInto, `la ficha ${productId} está fusionada${product?.mergedInto ? ` en ${product.mergedInto}` : ""}`);
+        products.set(productId, product ?? {});
+      }
+      const product = products.get(productId);
+      // Ficha ausente: la excepción ya quedó registrada; no hay anaquel que
+      // caminar y el pedido entero se descarta más abajo.
+      if (!product) continue;
+      const shelf = resolveShelfRow(product, variantId, variantSizeId, collect);
+      collect(Number.isSafeInteger(shelf?.quantityOnHand),
+        `la existencia de ${productId} no es una cantidad válida (${String(shelf?.quantityOnHand)})`);
+      collect(Number.isSafeInteger(shelf?.quantityOnHand + quantity),
+        `la existencia proyectada de ${productId} excede la precisión admitida`);
+      entries.push({ productId, ...(variantId && { variantId }), ...(variantSizeId && { variantSizeId }),
+        quantity, before: shelf?.quantityOnHand });
+    }
+    if (reasons.length > 0) return { exception: reasons };
+    // Fail-closed: the write phase must find EXACTLY the state this same
+    // transaction just validated; any divergence aborts the whole order tx.
+    const enforce = (ok, reason) => {
+      if (!ok) throw new HttpsError("internal", `La reconciliación divergió de su propia validación: ${reason ?? "estado ambiguo"}.`);
+    };
+    const reservationRelease = await applyReleaseDelta(tx, db, storeId, ref, order, uid, entries, enforce, products);
+    return { lines: reservationRelease.lines };
   });
 }

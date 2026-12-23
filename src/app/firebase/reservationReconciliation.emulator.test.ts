@@ -1,0 +1,251 @@
+// #883 lado servidor — reconciliación idempotente de liberaciones de reserva
+// de pedidos cancelados que la vía client-side (best-effort desde el estado
+// local) no completó. Una acción "reconcile" del callable EXISTENTE
+// refundCancelledOrder: mismos permisos, la misma matemática canónica
+// (collectPendingDimensions/resolveShelfRow) y el MISMO testigo único
+// reservationRelease. El `before` se lee fresco dentro de la transacción del
+// servidor; una dimensión ambigua se SALTA y se reporta como excepción sin
+// tocar existencias. CI corre esta suite contra el emulador (runner
+// `functions`: Auth emulado + callable real).
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
+import { connectFirestoreEmulator, doc, getDoc, initializeFirestore, setDoc, type Firestore } from "firebase/firestore";
+import { initializeApp, deleteApp, type FirebaseApp } from "firebase/app";
+import { connectAuthEmulator, createUserWithEmailAndPassword, getAuth } from "firebase/auth";
+import { connectFunctionsEmulator, getFunctions, httpsCallable } from "firebase/functions";
+import { readFileSync } from "node:fs";
+
+const holder = vi.hoisted(() => ({ db: null as any, app: null as any, auth: null as any }));
+vi.mock("./config", () => ({
+  getFirebase: () => ({ app: holder.app, db: holder.db, auth: holder.auth }),
+  isFirebaseConfigured: () => true,
+  FIREBASE_EMULATOR_ENABLED: true,
+}));
+
+let env: RulesTestEnvironment;
+type EmulatedClient = { app: FirebaseApp; uid: string; email: string; db: Firestore };
+let owner: EmulatedClient;
+let member: EmulatedClient;
+
+const STORE = "recon883-store";
+const RUN = `recon883-${Date.now()}`;
+const p = (n: string) => `${RUN}-${n}`;
+const o = (n: string) => `${RUN}-${n}`;
+
+const item = (lineId: string, productId: string, quantity = 1) =>
+  ({ lineId, productId, productName: "Anillo", quantity, unitPrice: 200, subtotal: 200 * quantity });
+
+const deliveryEvent = (orderId: string, productId: string, quantity = 1) =>
+  ({ id: `${orderId}-ent1`, orderId, storeId: STORE, date: "2026-12-20", lines: [item(`${orderId}-ent1-l1`, productId, quantity)] });
+
+/** Cancelled money-backed order WITHOUT the release witness — exactly the
+ * historical shape the server-side reconciliation exists to complete. */
+const candidateOrder = (id: string, items: Array<Record<string, unknown>>, extra: Record<string, unknown> = {}) =>
+  ({
+    id, storeId: STORE, customerId: "c1", items, deposit: 0,
+    orderStatus: "cancelled", paymentStatus: "unpaid", revision: 3,
+    installmentsReservedAt: "2026-12-15T10:00:00.000Z",
+    paymentsReceivedCents: 0,
+    createdAt: "2026-12-15T10:00:00.000Z", updatedAt: "2026-12-16T10:00:00.000Z",
+    ...extra,
+  });
+
+async function emulatedClientApp(name: string): Promise<EmulatedClient> {
+  // El emulador de Auth a veces suelta el primer fetch en tandas largas de
+  // CI; reintenta el bootstrap antes de fallar (patrón deliveryReconciliation).
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const app = initializeApp({
+        projectId: "store-os-dev",
+        apiKey: "demo-api-key",
+        authDomain: "store-os-dev.firebaseapp.com",
+      }, name);
+      const auth = getAuth(app);
+      connectAuthEmulator(auth, `http://${process.env.FIREBASE_AUTH_EMULATOR_HOST ?? "127.0.0.1:9099"}`, { disableWarnings: true });
+      const email = `${name}@example.test`;
+      const created = await createUserWithEmailAndPassword(auth, email, "password123");
+      const db = initializeFirestore(app, { experimentalAutoDetectLongPolling: true });
+      const [host, port] = (process.env.FIRESTORE_EMULATOR_HOST ?? "127.0.0.1:8080").split(":");
+      connectFirestoreEmulator(db, host, Number(port));
+      return { app, uid: created.user.uid, email, db };
+    } catch (err) {
+      if (attempt >= 3) throw err;
+      await new Promise((r) => setTimeout(r, 500 * attempt));
+    }
+  }
+}
+
+type ReconcileLine = { productId: string; variantId?: string; variantSizeId?: string; quantity: number; before: number; after: number };
+type ReconcileResult = {
+  action: "reconcile"; storeId: string; scanned: number;
+  released: Array<{ orderId: string; lines: ReconcileLine[] }>;
+  skipped: Array<{ orderId: string; reason: string }>;
+  exceptions: Array<{ orderId: string; reasons: string[] }>;
+};
+
+const clientFns = new WeakMap<EmulatedClient, ReturnType<typeof getFunctions>>();
+function callReconcile(client: EmulatedClient, storeId = STORE) {
+  let fns = clientFns.get(client);
+  if (!fns) {
+    fns = getFunctions(client.app, "us-east1");
+    const [host, port] = (process.env.FIREBASE_FUNCTIONS_EMULATOR_HOST ?? "127.0.0.1:5001").split(":");
+    connectFunctionsEmulator(fns, host, Number(port));
+    clientFns.set(client, fns);
+  }
+  return httpsCallable(fns, "refundCancelledOrder")({ storeId, action: "reconcile" })
+    .then((r) => r.data as ReconcileResult);
+}
+
+const findReleased = (r: ReconcileResult, orderId: string) => r.released.find((row) => row.orderId === orderId);
+const findSkipped = (r: ReconcileResult, orderId: string) => r.skipped.find((row) => row.orderId === orderId);
+const findException = (r: ReconcileResult, orderId: string) => r.exceptions.find((row) => row.orderId === orderId);
+
+async function shelfQuantity(productId: string): Promise<number> {
+  const snap = await getDoc(doc(owner.db, "products", productId));
+  return snap.data()?.quantityOnHand as number;
+}
+async function witnessOf(orderId: string) {
+  return (await getDoc(doc(owner.db, "orders", orderId))).data()?.reservationRelease ?? null;
+}
+
+async function seed() {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await setDoc(doc(db, `users/${owner.uid}`), { role: "member" });
+    await setDoc(doc(db, `users/${member.uid}`), { role: "member" });
+    await setDoc(doc(db, `adminStores/${STORE}`), { ownerUid: owner.uid, memberUids: [owner.uid, member.uid] });
+    await setDoc(doc(db, `stores/${STORE}`), {
+      id: STORE, name: "Tienda reconciliación", slug: STORE, type: "inventory_tiered",
+      createdAt: "", updatedAt: "",
+    });
+    const products = [
+      [p("p1"), 5], [p("p2"), 10], [p("p3"), 3], [p("p4"), 7],
+      [p("p5"), 4], // p5: ficha archivada → excepción, existencia intacta
+    ] as const;
+    for (const [id, qty] of products) {
+      await setDoc(doc(db, "products", id), {
+        id, storeId: STORE, name: "Anillo de prueba", category: "other", slug: `anillo-${id}`,
+        status: id === p("p5") ? "archived" : "published", isPublic: true, quantityOnHand: qty,
+        cost: 20, prices: { t_retail: 200 }, createdAt: "", updatedAt: "",
+      });
+    }
+    // 1) cancelado sin dinero (histórico sin testigo) → delta directo.
+    await setDoc(doc(db, "orders", o("o1")), candidateOrder(o("o1"), [item("l1", p("p1"), 2)]));
+    // 2) cancelado CON dinero recibido → el dinero ya no bloquea la pieza.
+    await setDoc(doc(db, "orders", o("o2")), candidateOrder(o("o2"), [item("l1", p("p2"), 1)], { paymentsReceivedCents: 15000 }));
+    // 3) parcial: 2 pedidas, 1 entregada → libera exactamente 1.
+    await setDoc(doc(db, "orders", o("o3")), candidateOrder(o("o3"), [item("l1", p("p3"), 2)], {
+      deliveries: [deliveryEvent(o("o3"), p("p3"), 1)],
+    }));
+    // 4) entrega completa: nada pendiente → skip sin tocar existencias.
+    await setDoc(doc(db, "orders", o("o4")), candidateOrder(o("o4"), [item("l1", p("p4"), 1)], {
+      deliveries: [deliveryEvent(o("o4"), p("p4"), 1)],
+    }));
+    // 5) dimensión ambigua: ficha archivada → excepción, cero escrituras.
+    await setDoc(doc(db, "orders", o("o5")), candidateOrder(o("o5"), [item("l1", p("p5"), 1)]));
+  });
+}
+
+describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(`#883 reconciliación server-side de reservas (${RUN})`, () => {
+  beforeAll(async () => {
+    env = await initializeTestEnvironment({
+      projectId: "store-os-dev",
+      firestore: { rules: readFileSync("firestore.rules", "utf8") },
+    });
+    owner = await emulatedClientApp(`${RUN}-owner`);
+    member = await emulatedClientApp(`${RUN}-member`);
+    await seed();
+    holder.app = owner.app;
+    holder.db = owner.db;
+    holder.auth = getAuth(owner.app);
+  });
+
+  afterAll(async () => {
+    await env?.cleanup();
+    await deleteApp(owner?.app).catch(() => undefined);
+    await deleteApp(member?.app).catch(() => undefined);
+  });
+
+  it("miembro (no dueña) recibe permission-denied", async () => {
+    await expect(callReconcile(member)).rejects.toThrow(/permission-denied|Solo la dueña/);
+  });
+
+  it("libera pendientes: sin dinero (delta directo) y con dinero recibido", async () => {
+    const result = await callReconcile(owner);
+    const r1 = findReleased(result, o("o1"));
+    expect(r1?.lines).toEqual([{ productId: p("p1"), quantity: 2, before: 5, after: 7 }]);
+    const r2 = findReleased(result, o("o2"));
+    expect(r2?.lines).toEqual([{ productId: p("p2"), quantity: 1, before: 10, after: 11 }]);
+    expect(await shelfQuantity(p("p1"))).toBe(7);
+    expect(await shelfQuantity(p("p2"))).toBe(11);
+    const witness = await witnessOf(o("o1"));
+    expect(witness?.reason).toBe("cancelled_pending_in_store");
+    expect(witness?.by).toBe(owner.uid);
+    expect(witness?.revision).toBe(3);
+    // El testigo vive en el pedido con la revisión incrementada.
+    const order = (await getDoc(doc(owner.db, "orders", o("o1")))).data();
+    expect(order?.revision).toBe(4);
+  });
+
+  it("parcial: 2 pedidas / 1 entregada libera exactamente 1", async () => {
+    const result = await callReconcile(owner);
+    expect(findReleased(result, o("o3"))?.lines).toEqual([{ productId: p("p3"), quantity: 1, before: 3, after: 4 }]);
+    expect(await shelfQuantity(p("p3"))).toBe(4);
+  });
+
+  it("entrega completa: skip sin tocar existencias ni escribir testigo", async () => {
+    const result = await callReconcile(owner);
+    expect(findSkipped(result, o("o4"))?.reason).toMatch(/sin piezas pendientes/);
+    expect(await shelfQuantity(p("p4"))).toBe(7);
+    expect(await witnessOf(o("o4"))).toBeNull();
+  });
+
+  it("dimensión ambigua (ficha archivada): excepción sin tocar stock", async () => {
+    const result = await callReconcile(owner);
+    const exception = findException(result, o("o5"));
+    expect(exception?.reasons.join(" ")).toMatch(/archivada/);
+    expect(await shelfQuantity(p("p5"))).toBe(4);
+    expect(await witnessOf(o("o5"))).toBeNull();
+  });
+
+  it("idempotente: segunda corrida no repite liberaciones ni deltas", async () => {
+    const result = await callReconcile(owner);
+    expect(findReleased(result, o("o1"))).toBeUndefined();
+    expect(findReleased(result, o("o2"))).toBeUndefined();
+    expect(findReleased(result, o("o3"))).toBeUndefined();
+    // o1, o2 y o3 ya traen testigo → ni siquiera son candidatos: no aparecen
+    // en ninguna lista de la segunda corrida.
+    const touched = [...result.released, ...result.skipped, ...result.exceptions].map((row) => row.orderId);
+    for (const done of [o("o1"), o("o2"), o("o3")]) {
+      expect(touched).not.toContain(done);
+    }
+    expect(await shelfQuantity(p("p1"))).toBe(7);
+    expect(await shelfQuantity(p("p2"))).toBe(11);
+    expect(await shelfQuantity(p("p3"))).toBe(4);
+  });
+
+  it("concurrente: Promise.all libera el pedido UNA sola vez", async () => {
+    // Pedido + ficha frescos, sembrados aquí para que ninguna corrida previa
+    // los haya tocado.
+    const cOrder = o("o8");
+    const cProduct = p("p8");
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, "products", cProduct), {
+        id: cProduct, storeId: STORE, name: "Dije de prueba", category: "other", slug: `dije-${cProduct}`,
+        status: "published", isPublic: true, quantityOnHand: 6,
+        cost: 20, prices: { t_retail: 200 }, createdAt: "", updatedAt: "",
+      });
+      await setDoc(doc(db, "orders", cOrder), candidateOrder(cOrder, [item("l1", cProduct, 1)]));
+    });
+    const [a, b] = await Promise.all([callReconcile(owner), callReconcile(owner)]);
+    const releasedForOrder = [...a.released, ...b.released].filter((row) => row.orderId === cOrder);
+    expect(releasedForOrder).toHaveLength(1);
+    expect(releasedForOrder[0].lines).toEqual([{ productId: cProduct, quantity: 1, before: 6, after: 7 }]);
+    // El perdedor ve el testigo y lo reporta como no-candidato (skip), jamás doble delta.
+    const losers = [...a.skipped, ...b.skipped].filter((row) => row.orderId === cOrder);
+    expect(losers).toHaveLength(1);
+    expect(await shelfQuantity(cProduct)).toBe(7);
+    expect(await witnessOf(cOrder)).not.toBeNull();
+  });
+});
