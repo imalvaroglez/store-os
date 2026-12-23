@@ -1,11 +1,12 @@
 [
   {
     "version": "1.46.0",
-    "date": "2026-12-22",
+    "date": "2026.12.23",
     "notes": [
       "#886 inc.2: reconciliación autorizada de entregas discrepantes al cancelar — trail firmado en el pedido, callable solo para la dueña, la confirmación original jamás se altera",
       "#915 brecha 2: corrección firmada del costo de líneas entregadas (ledger costCorrections, espejo de priceCorrections), con motivo obligatorio y barrera tras cierre autorizado"
-    ]
+    ],
+    "title": "Reconciliación de entregas y corrección de costo"
   },
   {
     "version": "1.45.3",
