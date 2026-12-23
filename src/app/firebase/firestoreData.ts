@@ -1858,6 +1858,13 @@ export async function saveOrderWithStockTx(
       // save may append one (with its resolved delta event, right below).
       cancelDeliveryConfirmations: Array.isArray(docData?.cancelDeliveryConfirmations)
         ? (docData.cancelDeliveryConfirmations as Order["cancelDeliveryConfirmations"]) : undefined,
+      // #886 inc.2: the authorized reconciliations (and their Admin-owned
+      // money accumulator) are owned by the trusted callable — an ordinary
+      // save carries them verbatim and can never create, edit or drop them.
+      deliveryReconciliations: Array.isArray(docData?.deliveryReconciliations)
+        ? (docData.deliveryReconciliations as Order["deliveryReconciliations"]) : undefined,
+      deliveryReconciliationAdjustmentCents: typeof docData?.deliveryReconciliationAdjustmentCents === "number"
+        ? docData.deliveryReconciliationAdjustmentCents : undefined,
       // #370: the signed "delivered with balance" authorization (who/when/how
       // much) is evidence stamped by the R9 delivery gate — an ordinary save
       // carries it verbatim and can never drop it. A FRESH delivery stamps
@@ -2588,6 +2595,16 @@ export async function getOrderFreshRevision(orderId: string): Promise<number | n
   if (!snap.exists()) return null;
   const revision = snap.data().revision;
   return typeof revision === "number" && Number.isSafeInteger(revision) ? revision : null;
+}
+
+/** #886 inc.2: the saved order truth straight from the server, canonical
+ * v2 — the trusted-callable flows (incident events, delivery reconciliations)
+ * land THIS in state, never the caller's possibly stale session copy. */
+export async function readOrderFresh(orderId: string): Promise<Order> {
+  const { db } = getFirebase();
+  const snap = await getDocFromServer(doc(db, "orders", orderId));
+  if (!snap.exists()) throw new Error("No se encontró el pedido.");
+  return migrateOrder({ ...snap.data(), id: orderId });
 }
 
 /** Release the canonical reservation and delete the matching revision atomically. */

@@ -107,6 +107,11 @@
       "required": true
     },
     {
+      "file": "src/app/firebase/deliveryReconciliation.emulator.test.ts",
+      "runner": "functions",
+      "required": true
+    },
+    {
       "file": "src/app/firebase/distributionHolders.emulator.test.ts",
       "runner": "firestore",
       "required": true

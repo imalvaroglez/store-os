@@ -2,6 +2,7 @@ import { initializeApp } from "firebase-admin/app";
 export { applyCredit, releaseCredit } from "./applyCredit.mjs";
 export { refundCancelledOrder } from "./refundCancelledOrder.mjs";
 export { applyOrderIncidentFinancialEvent, ensureOrderIncidentCommitmentSnapshot, releaseIncidentCreditReservation } from "./incidentRefundCommitment.mjs";
+export { applyOrderDeliveryReconciliation } from "./deliveryReconciliation.mjs";
 export { convertOrderToFirstSurtido } from "./convertOrderToPoint.mjs";
 export { registerPointCut, registerPointCutPayment, annulPointCut, correctPointCut, refundPointCutCredit, applyPointCutCredit, applyPendingPointCutAdjustment } from "./pointCut.mjs";
 export { managePointOperationIntent } from "./pointOperationIntents.mjs";

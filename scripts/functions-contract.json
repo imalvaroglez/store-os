@@ -43,6 +43,7 @@
     "applyCredit",
     "releaseCredit",
     "refundCancelledOrder",
+    "applyOrderDeliveryReconciliation",
     "applyOrderIncidentFinancialEvent",
     "ensureOrderIncidentCommitmentSnapshot",
     "releaseIncidentCreditReservation",

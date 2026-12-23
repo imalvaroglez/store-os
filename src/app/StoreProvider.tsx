@@ -25,6 +25,7 @@ import type {
   PricingRulesConfig,
   PricingRule,
   OrderDeliveryLine,
+  DeliveryReconciliationLine,
   CardPayment,
   PurchasePaymentMethod,
   PointOfSale,
@@ -38,6 +39,7 @@ import { nowIso, todayIso } from "../lib/dates";
 import { pendingDeliveryLines, reservationDeltasForOrderChange } from "../lib/inventory";
 import type { CancelDeliveryIntent } from "../lib/cancelDeliveryConfirmation";
 import { releaseCancelledReservation } from "./firebase/cancelledRefund";
+import { applyDeliveryReconciliationTrusted } from "./firebase/deliveryReconciliation";
 import { stockCorrectionChangesStock, stockCorrectionResultNeedsRepublish } from "../lib/pointOfSale";
 import { receivedProductsFromStockUpdates } from "../lib/purchases";
 import { ruleChangeEvent } from "../lib/priceDiagnostics";
@@ -155,6 +157,7 @@ import {
   openIncidentTx,
   registerDeliveryTx,
   applyIncidentEventTx,
+  readOrderFresh,
   assignExpenseTx,
   consumeSupplyTx,
   StaleOrderError,
@@ -530,6 +533,14 @@ type StoreContextValue = {
     incidentId: string,
     event: Omit<OrderIncidentEvent, "at" | "by">,
     extra?: { resolution?: OrderIncident["resolution"]; replacement?: OrderIncident["replacement"] }
+  ) => Promise<void>;
+  /** #886 inc.2: the authorized reconciliation of a discrepant cancellation
+   * delivery confirmation — the trusted callable writes the trail + money
+   * adjustment; the refreshed order lands in state via UPDATE_ORDER. */
+  applyDeliveryReconciliation: (
+    order: Order,
+    confirmationId: string,
+    draft: { lines: DeliveryReconciliationLine[]; amountCents: number; note: string },
   ) => Promise<void>;
   /** #184 loose expenses. */
   saveExpense: (expense: LooseExpense) => Promise<void>;
@@ -2062,6 +2073,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           );
         }
       }
+    },
+    // #886 inc.2: the authorized reconciliation of a discrepant cancellation
+    // delivery confirmation. The trusted callable is the ONLY writer of
+    // `deliveryReconciliations` + the money accumulator; here we just relay
+    // the draft and land the refreshed server truth in state (same contract
+    // as applyIncidentEvent above).
+    applyDeliveryReconciliation: async (order, confirmationId, draft) => {
+      requireAuthenticatedUser();
+      await applyDeliveryReconciliationTrusted({
+        storeId: order.storeId,
+        orderId: order.id,
+        confirmationId,
+        reconciliation: {
+          id: uid("reconciliation"),
+          lines: draft.lines,
+          amountCents: draft.amountCents,
+          note: draft.note,
+        },
+      });
+      // The callable wrote the doc; land the saved server truth in state.
+      dispatch({ type: "UPDATE_ORDER", order: await readOrderFresh(order.id) });
     },
     // #184 loose expenses: register/classify; assignment and consumption run
     // through their transactions and land via the entity listeners.
