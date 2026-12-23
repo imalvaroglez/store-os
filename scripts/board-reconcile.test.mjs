@@ -66,7 +66,7 @@ function fakeAdapters({ labelsByIssue, items, columns }) {
       const q = args[3].replace("query=", "");
       const v = {};
       for (let i = 4; i + 1 < args.length; i += 2) {
-        if (args[i] === "-F") v[args[i + 1].split("=")[0]] = args[i + 1].slice(args[i + 1].indexOf("=") + 1);
+        if (args[i] === "-F" || args[i] === "-f") v[args[i + 1].split("=")[0]] = args[i + 1].slice(args[i + 1].indexOf("=") + 1);
       }
       return JSON.stringify({ data: graphqlImpl(q, v) });
     }
