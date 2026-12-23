@@ -292,6 +292,10 @@ jobs:
       needs.build-test.result == 'skipped' && needs.rules-and-e2e.result == 'skipped'))
     runs-on: ubuntu-latest
     environment: ${{ github.event_name == 'workflow_dispatch' && inputs.release_production && 'Production' || 'Preview' }}
+    # contents: write — #940: el despacho directo con release_production=true
+    # debe dejar la misma trazabilidad que la ventana (tags + GitHub Release).
+    permissions:
+      contents: write
     # The Vercel CLI reads ORG/PROJECT id from .vercel/project.json OR these env
     # vars. The file is gitignored, so we expose both env vars job-wide here
     # AND recreate the file in the first step for maximum robustness.
@@ -388,6 +392,18 @@ jobs:
           URL="$(cat deploy-url.txt | tr -d '[:space:]')"
           echo "Deployed to: $URL"
           echo "url=$URL" >> "$GITHUB_OUTPUT"
+      - name: Trazabilidad de publicación — tags + GitHub Release (#940)
+        # Post-posverificación (el candidato ya está servido): el despacho
+        # directo de producción acredita la publicación igual que la ventana.
+        # Idempotente (mismo SHA → no-op; tag de versión con otro SHA → fallo
+        # claro, sin sobreescribir). Posterior a la posverificación, así el
+        # camino Sev-1 (#885) no añade compuertas previas.
+        if: github.event_name == 'workflow_dispatch' && inputs.release_production == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CANDIDATE_SHA: ${{ github.sha }}
+          RELEASE_NOTES_FILE: src/releases/releases.json
+        run: node scripts/release-traceability.mjs --apply
 
   # ───────────────────── release-ci-verify (#227, #317, #885) ───────────────
   # For the daily window and the separate Sev-1 path, skip the suites ONLY
@@ -759,4 +775,7 @@ jobs:
           export RELEASE_TAG="release/$RELEASE_VERSION"
           export RELEASE_TAG_SHA="$TAG_SHA"
           export RELEASE_TAG_SHA_STATUS="$TAG_SHA_STATUS"
-          node scripts/release-components-report.mjs --collect
+          # #940: la salida cruda de ls-remote es la fuente de comparación para
+          # que el informe resuelva «desconocido» cuando los tags sí existen.
+          RELEASE_REMOTE_TAGS_RAW="$LAST_TAG_RESULT"$'\n'"$VERSION_TAG_RESULT" \
+            node scripts/release-components-report.mjs --collect

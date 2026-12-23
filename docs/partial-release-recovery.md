@@ -44,6 +44,17 @@ Desde la raíz del repositorio ejecuta `npm run test:release-recovery`. Los fixt
 
 Resultados esperados: forward-fix pendiente de aprobación; HOLD por compatibilidad de componente desconocida; HOLD por cache desconocido; reconciliación de metadatos sin redeploy; rollback pendiente de aprobación; STOP al faltar evidencia de recuperación. Estas pruebas verifican únicamente la lógica sintética; no validan proveedores, IAM, reglas desplegadas, datos, compatibilidad real ni recuperación efectiva.
 
+**#940 — Trazabilidad como fuente de comparación.** El camino
+`reconcile-release-metadata` se aplica cuando todos los componentes reportan
+el SHA del candidato pero el tag aún no lo acredita; con la escritura
+compartida de `scripts/release-traceability.mjs` (ci.yml y release-window), el
+tag `release/<versión>` se crea automáticamente tras la posverificación de
+cualquier publicación a producción, así que este camino queda reservado para
+publicaciones anteriores a #940 o ejecuciones manuales. El informe de
+componentes (`--collect` o `<input.json> <output.md>`) resuelve «desconocido»
+en `previousSha`/`releaseTagSha` cuando la salida cruda de `git ls-remote`
+(vía `remoteRefsRaw` o `RELEASE_REMOTE_TAGS_RAW`) muestra los tags presentes.
+
 ## Registro, reintento y cierre
 
 Para cada observación conserva fuente, hora UTC, corrida, SHA y estado del componente. Separa `observed` de `hypothesis`; adjunta solo IDs/referencias protegidas. Testing registra su evidencia independiente por SHA. El PO deja decisión y autorización explícitas en la issue/ventana. **Cada reintento comienza de cero con evidencia nueva:** inventario completo por componente con hora, corrida y SHA; registro de cada acción de la tentativa anterior y su efecto observado; reevaluación explícita de compatibilidad e idempotencia. No reutilices el plan ni las pruebas del intento previo como estado actual. Si falta evidencia, un efecto es desconocido, o la compatibilidad/idempotencia no puede probarse, aplica **HOLD** y no ejecutes el reintento. Release pasa los guards ordinarios del pipeline, verifica el resultado de CI y vuelve a comprobar frontend, Functions, Firestore Rules, Storage Rules y tags. No cierra #684 ni marca publicación completa hasta reconciliar las cinco filas.

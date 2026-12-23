@@ -308,8 +308,22 @@ describe("#565 estructura de release-window.yml (gates sin cambios)", () => {
     const tagsIdx = WORKFLOW.indexOf("Tag diario idempotente y trazabilidad");
     expect(verifyIdx).toBeGreaterThan(-1);
     expect(tagsIdx).toBeGreaterThan(verifyIdx); // verify BEFORE tagging
-    expect(WORKFLOW).toContain('git tag -f "release/$VERSION" "$SHA"');
-    expect(WORKFLOW).toContain("git push -f origin");
+    // #940: la escritura de tags vive en el escritor compartido; el paso debe
+    // invocarlo con el SHA congelado (idempotencia y orden los acredita
+    // scripts/release-traceability.test.mjs).
+    const tagsStep = WORKFLOW.slice(tagsIdx, tagsIdx + 1200);
+    expect(tagsStep).toContain("node scripts/release-traceability.mjs --apply");
+    expect(tagsStep).toContain('CANDIDATE_SHA="$SHA"');
+  });
+
+  it("#940: el guard de la ventana consulta la trazabilidad existente (no-op acreditado)", () => {
+    const guardIdx = WORKFLOW.indexOf("GUARD DE TRAZABILIDAD");
+    expect(guardIdx).toBeGreaterThan(-1);
+    const guardBlock = WORKFLOW.slice(guardIdx, guardIdx + 900);
+    expect(guardBlock).toContain("node scripts/release-traceability.mjs --guard");
+    expect(guardBlock).toContain('CANDIDATE_SHA="$SHA"');
+    expect(guardBlock).toContain("skip_reason=");
+    expect(guardBlock).toContain("SIN LIBERAR");
   });
 
   it("el dry-run no despacha ni taggea; la concurrencia única se conserva", () => {
@@ -360,8 +374,11 @@ describe("#317 fallback por evento conserva la ventana diaria", () => {
     // por versión/SHA vive en el release guard (check-release.cjs).
     const { result } = evaluateWindowTrigger();
     expect(result).toEqual({ eligible: true, frozenSha: FROZEN_SHA, reuseCi: true, reason: "eligible" });
-    expect(WORKFLOW).toContain('git tag -f "release-window/$LOCAL_DATE" "$SHA"');
-    expect(WORKFLOW).toContain('git push -f origin "release-window/$LOCAL_DATE"');
+    // #940: el tag diario lo escribe el escritor compartido (con force, sin
+    // RELEASE_TODAY); su idempotencia está acreditada en
+    // scripts/release-traceability.test.mjs.
+    expect(WORKFLOW).toContain("node scripts/release-traceability.mjs --apply");
+    expect(WORKFLOW).toContain("RELEASE_LOCAL_DATE=\"$LOCAL_DATE\"");
     expect(WORKFLOW).not.toContain("RELEASE_TODAY");
     expect(POLICY_SCRIPT && readFileSync(POLICY_SCRIPT, "utf8")).not.toContain("already-released-today");
   });
