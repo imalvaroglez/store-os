@@ -182,3 +182,36 @@ test("#940 contrato 4: los estados aportados por CI no se sobreescriben con la r
   });
   assert.equal(report.previousShaStatus, "ausente");
 });
+
+test("#940: el plan preserva el orden de tags — versión, luego release/last y release-window con force", () => {
+  const plan = planTraceability({
+    candidateSha: SHA,
+    version: "1.48.0",
+    localDate: "2026-12-23",
+    remoteRefs: emptyRefs(),
+  });
+  assert.deepEqual(
+    plan.actions.map((a) => `${a.ref}:${a.kind}:${a.action}`),
+    [
+      "release/1.48.0:tag:create",
+      "refs/tags/release/last:tag-force:update",
+      "release-window/2026-12-23:tag-force:update",
+      "gh-release:release/1.48.0:gh-release:create",
+    ]
+  );
+});
+
+test("#940: release/last y release-window ya acreditando al candidato son no-op (idempotencia por tag)", () => {
+  const plan = planTraceability({
+    candidateSha: SHA,
+    version: "1.48.0",
+    localDate: "2026-12-23",
+    remoteRefs: new Map([
+      ["refs/tags/release/last", SHA],
+      ["refs/tags/release-window/2026-12-23", SHA],
+    ]),
+    githubReleaseExists: true,
+  });
+  const forced = plan.actions.filter((a) => a.kind === "tag-force");
+  assert.ok(forced.length === 2 && forced.every((a) => a.action === "no-op"));
+});
