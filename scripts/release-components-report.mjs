@@ -1,6 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+// #940: los tags del remoto son la fuente de comparación para dejar de decir
+// «desconocido» cuando la trazabilidad sí existe.
+import { parseLsRemote, resolveReportRefs } from "./release-traceability.mjs";
 
 // Keep these expected resources aligned with CI. The live list adds any
 // environment-specific function; retained functions stay visible if that read fails.
@@ -116,16 +119,30 @@ export function buildReleaseComponentReport(input) {
   const candidateVersion = clean(input?.candidateVersion, 48);
   const previousSha = validSha(input?.previousSha);
   const project = PROJECTS.has(input?.project) ? input.project : null;
+  // #940: si los SHAs de trazabilidad no llegaron (o llegaron «desconocido»)
+  // pero sí hay salida de git ls-remote del remoto, resuélvelos desde ahí en
+  // vez de reportar un estado que los tags ya acreditan.
+  const resolvedRefs = (() => {
+    if (!input?.remoteRefsRaw || !candidateSha || !candidateVersion) return null;
+    try {
+      return resolveReportRefs({ candidateSha, version: candidateVersion, remoteRefs: parseLsRemote(input.remoteRefsRaw) });
+    } catch {
+      return null;
+    }
+  })();
+  const effectivePreviousSha = previousSha || validSha(resolvedRefs?.previousSha);
+  const releaseTagSha = validSha(input?.releaseTagSha) || validSha(resolvedRefs?.releaseTagSha);
+  const releaseTag = clean(input?.releaseTag, 80) || (releaseTagSha ? `release/${candidateVersion}` : "");
   return {
     schemaVersion: 1,
     observedAt: clean(input?.observedAt, 48),
     candidateSha,
     candidateVersion,
-    previousSha,
-    previousShaStatus: clean(input?.previousShaStatus, 24) || (previousSha ? "observado" : "desconocido"),
-    releaseTag: clean(input?.releaseTag, 80),
-    releaseTagSha: validSha(input?.releaseTagSha),
-    releaseTagShaStatus: clean(input?.releaseTagShaStatus, 24) || (validSha(input?.releaseTagSha) ? "observado" : "desconocido"),
+    previousSha: effectivePreviousSha,
+    previousShaStatus: clean(input?.previousShaStatus, 24) || (effectivePreviousSha ? "observado" : "desconocido"),
+    releaseTag,
+    releaseTagSha,
+    releaseTagShaStatus: clean(input?.releaseTagShaStatus, 24) || (releaseTagSha ? "observado" : "desconocido"),
     project,
     runUrl: clean(input?.runUrl, 180),
     jobResults: Object.fromEntries(["buildTest", "rulesE2e", "functions", "rules", "frontend"].map((key) => [key, clean(input?.jobResults?.[key], 32) || "unknown"])),
@@ -195,6 +212,7 @@ function run(args) {
       releaseTag: process.env.RELEASE_TAG,
       releaseTagSha: process.env.RELEASE_TAG_SHA,
       releaseTagShaStatus: process.env.RELEASE_TAG_SHA_STATUS,
+      remoteRefsRaw: process.env.RELEASE_REMOTE_TAGS_RAW || null,
       project: process.env.RELEASE_FIREBASE_PROJECT,
       runUrl: process.env.GITHUB_RUN_URL,
       observedAt: new Date().toISOString(),
@@ -360,6 +378,7 @@ async function collect() {
     releaseTag: process.env.RELEASE_TAG,
     releaseTagSha: process.env.RELEASE_TAG_SHA,
     releaseTagShaStatus: process.env.RELEASE_TAG_SHA_STATUS,
+    remoteRefsRaw: process.env.RELEASE_REMOTE_TAGS_RAW || null,
     runUrl: process.env.GITHUB_RUN_URL || null,
     observedAt: new Date().toISOString(),
     jobResults: {

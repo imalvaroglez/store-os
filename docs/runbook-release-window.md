@@ -71,7 +71,21 @@ producto ni relaja los existentes.
    `https://store-os-alpha.vercel.app` hasta coincidir con la versión del
    candidato; sin coincidencia → fail-closed.
 7. **Trazabilidad**: tras la posverificación, tags `release/<versión>`,
-   `release/last` y `release-window/AAAA-MM-DD` sobre el SHA.
+   `release/last` y `release-window/AAAA-MM-DD` sobre el SHA, además del
+   GitHub Release correspondiente.
+
+**#940 — Escritor único de trazabilidad.** La escritura vive en
+`scripts/release-traceability.mjs`, invocado por la ventana Y por el despacho
+directo de `ci.yml` con `release_production=true` (incluida la vía Sev-1 del
+runbook #885): todo despacho que publica a producción deja la misma
+acreditación. El script es idempotente (mismo SHA → no-op; el tag de versión
+apuntando a otro SHA → fallo claro, nunca sobreescribe en silencio). El guard
+de la ventana consulta la trazabilidad existente: si `release/<versión>` ya
+acredita al SHA del candidato en el remoto, la ventana concluye SIN LIBERAR de
+forma acreditada (no-op con evidencia en el summary) en vez de dejar tags
+stale. El informe de componentes
+(`scripts/release-components-report.mjs`) usa los tags del remoto como fuente
+de comparación para resolver estados «desconocido».
 
 Anti-carreras: `concurrency: release-window` (una ventana a la vez; una
 ventana tardía jamás cancela la anterior). Anti-duplicado: guard de versión

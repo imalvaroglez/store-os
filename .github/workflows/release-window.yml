@@ -139,6 +139,18 @@ jobs:
           fi
           echo "- Versión del candidato: **$VERSION** (guard de versión/notas ✔)" >> "$GITHUB_STEP_SUMMARY"
 
+          # GUARD DE TRAZABILIDAD (#940): si el tag release/$VERSION ya acredita
+          # al SHA del candidato en el remoto, la publicación YA ocurrió (p.ej.
+          # por un despacho directo de ci.yml o una ventana previa). La ventana
+          # concluye SIN LIBERAR de forma acreditada (no-op con evidencia) en
+          # vez de releer guardes ni dejar tags stale. Consulta, no escritura.
+          if CANDIDATE_SHA="$SHA" node scripts/release-traceability.mjs --guard 2>/dev/null; then
+            GUARD_REASON="$(CANDIDATE_SHA="$SHA" node scripts/release-traceability.mjs --guard)"
+            echo "skip_reason=trazabilidad ya acreditada: $GUARD_REASON" >> "$GITHUB_OUTPUT"
+            echo "- Resultado: **SIN LIBERAR** — $GUARD_REASON. No-op acreditado (#940)." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
           # Reuse is a hint only until the same-SHA verifier proves the exact
           # successful main push and both required suite jobs. Any uncertainty
           # falls back to a fresh full CI dispatch; it never skips the gate.
@@ -250,19 +262,18 @@ jobs:
       - name: Tag diario idempotente y trazabilidad — versión + último SHA
         if: steps.candidate.outputs.skip_reason == '' && inputs.dry_run != true
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SHA: ${{ steps.candidate.outputs.sha }}
           VERSION: ${{ steps.candidate.outputs.version }}
           LOCAL_DATE: ${{ steps.candidate.outputs.local_date }}
         run: |
           set -euo pipefail
-          git tag -f "release/$VERSION" "$SHA"
-          git tag -f release/last "$SHA"
-          # Idempotente: varias publicaciones el mismo día mueven el tag diario
-          # al último release; la trazabilidad histórica vive en release/$VERSION.
-          git tag -f "release-window/$LOCAL_DATE" "$SHA"
-          git push -f origin "release/$VERSION" release/last
-          git push -f origin "release-window/$LOCAL_DATE"
-          echo "- Tags: \`release/$VERSION\`, \`release/last\` y \`release-window/$LOCAL_DATE\` → $SHA" >> "$GITHUB_STEP_SUMMARY"
+          # #940: el escritor de trazabilidad es compartido con ci.yml
+          # (scripts/release-traceability.mjs) — idempotente y fail-closed ante
+          # conflicto de SHA. La ventana ya no es único escritor.
+          CANDIDATE_SHA="$SHA" RELEASE_LOCAL_DATE="$LOCAL_DATE" \
+            node scripts/release-traceability.mjs --apply
+          echo "- Tags: \`release/$VERSION\`, \`release/last\` y \`release-window/$LOCAL_DATE\` → $SHA (GitHub Release incluido)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Dry-run — plan sin ejecución
         if: inputs.dry_run == true

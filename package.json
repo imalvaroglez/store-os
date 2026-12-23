@@ -29,7 +29,7 @@
     "deploy:rules": "firebase deploy --only firestore,storage --project store-os-dev",
     "check:rules": "node scripts/check-rules-deployed.cjs",
     "test:backup": "node --test --test-concurrency=1 scripts/backups/core.test.mjs scripts/backups/components.test.mjs scripts/backups/component-cli.test.mjs",
-    "test:release-recovery": "node --test --test-concurrency=1 scripts/partial-release-recovery.test.mjs",
+    "test:release-recovery": "node --test --test-concurrency=1 scripts/partial-release-recovery.test.mjs scripts/release-traceability.test.mjs",
     "test:backup:emulator": "firebase emulators:exec --project store-os-dev --config firebase.emulator.json --only auth,firestore,storage \"scripts/run-emulator-test.sh auth,firestore,storage node --test --test-concurrency=1 scripts/backups/roundtrip.emulator.mjs scripts/backups/cli-acceptance.emulator.mjs scripts/backups/components.emulator.mjs\"",
     "backup": "node scripts/backups/cli.mjs"
   },
