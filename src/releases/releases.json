@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.47.0",
+    "date": "2026.12.23",
+    "title": "Reservas recuperadas sin depender de la conexión",
+    "notes": [
+      "#883: las piezas reservadas de un pedido cancelado se devuelven al inventario desde el servidor, aunque la app se cierre o pierda conexión antes de completar la liberación.",
+      "Los casos dudosos (ficha archivada o fusionada, inconsistencia de inventario) nunca se modifican solos: quedan como excepciones revisables por la dueña."
+    ]
+  },
+  {
     "version": "1.46.0",
     "date": "2026.12.23",
     "notes": [
