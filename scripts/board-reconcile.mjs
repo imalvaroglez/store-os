@@ -79,7 +79,11 @@ export function runGraphql(adapter, query, variables) {
     raw = adapter.exec("gh", [
       "api", "graphql",
       "-f", `query=${query}`,
-      ...Object.entries(variables).flatMap(([key, value]) => ["-F", `${key}=${value}`]),
+      // -F interpreta valores numéricos como Int y rompe los ids de opción
+      // String! que son solo dígitos (issue #900): strings via -f, números via -F.
+      ...Object.entries(variables).flatMap(([key, value]) =>
+        typeof value === "number" ? ["-F", `${key}=${value}`] : ["-f", `${key}=${value}`],
+      ),
     ]);
   } catch (error) {
     if (/rate limit/i.test(String(error.stderr || error.message))) {
@@ -166,7 +170,7 @@ function moveItem(adapter, cache, itemId, key) {
     projectId: cache.project,
     itemId,
     fieldId: cache.field,
-    optionId,
+    optionId: String(optionId),
   });
 }
 
