@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.48.0",
+    "date": "2026.12.24",
+    "title": "Trazabilidad de publicación automática",
+    "notes": [
+      "#940: toda publicación a producción deja su rastro (tags de versión, release/last y GitHub Release) en el mismo pipeline que la verifica, incluso los despachos directos y las urgencias Sev-1.",
+      "La ventana diaria ya no duplica publicaciones: si el contenido ya está acreditado, concluye con evidencia en lugar de dejar etiquetas viejas."
+    ]
+  },
+  {
     "version": "1.47.0",
     "date": "2026.12.23",
     "title": "Reservas recuperadas sin depender de la conexión",
