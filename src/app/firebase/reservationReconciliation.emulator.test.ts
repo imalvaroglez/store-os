@@ -271,15 +271,25 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(`#883 reconciliación serv
     const [a, b] = await Promise.all([callReconcile(owner, storeId), callReconcile(owner, storeId)]);
     for (const result of [a, b]) {
       expect(result.storeId).toBe(storeId);
-      expect(result.scanned).toBe(1);
     }
+    // Invariante válido para cualquier interleaving: si el snapshot de la
+    // consulta del perdedor se tomó DESPUÉS de que el ganador confirmó el
+    // testigo, legítimamente escanea 0 candidatas. La ganadora de la tx la
+    // vio necesariamente.
+    expect([a, b].map((r) => r.scanned).reduce((s, n) => s + n, 0)).toBeGreaterThanOrEqual(1);
     const releasedForOrder = [...a.released, ...b.released].filter((row) => row.orderId === o("o8"));
     expect(releasedForOrder).toHaveLength(1);
     expect(releasedForOrder[0].lines).toEqual([{ productId: p("p8"), quantity: 1, before: 6, after: 7 }]);
-    // El perdedor ve el testigo y lo reporta como no-candidato (skip), jamás doble delta.
-    expect([...a.skipped, ...b.skipped].filter((row) => row.orderId === o("o8"))).toHaveLength(1);
+    // El perdedor, si alcanzó a ver la candidata, la reporta como skip
+    // (nunca doble delta); si su consulta ya no la vio, no reporta nada.
+    expect([...a.skipped, ...b.skipped].filter((row) => row.orderId === o("o8")).length).toBeLessThanOrEqual(1);
     expect([...a.exceptions, ...b.exceptions]).toHaveLength(0);
     expect(await shelfQuantity(p("p8"))).toBe(7);
     expect(await witnessOf(o("o8"))).not.toBeNull();
+    // Una sola mutación de revisión: el testigo quedó con la revisión original
+    // (3) y el pedido avanzó exactamente una vez (a 4), sin doble delta.
+    const order = (await getDoc(doc(owner.db, "orders", o("o8")))).data();
+    expect(order?.revision).toBe(4);
+    expect((order?.reservationRelease as { revision?: number } | undefined)?.revision).toBe(3);
   });
 });
