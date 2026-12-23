@@ -7,6 +7,10 @@
 // servidor; una dimensión ambigua se SALTA y se reporta como excepción sin
 // tocar existencias. CI corre esta suite contra el emulador (runner
 // `functions`: Auth emulado + callable real).
+// Diseño: UNA TIENDA POR ESCENARIO. La reconciliación escanea la tienda
+// completa en cada llamada, así que compartir una tienda entre escenarios
+// cruzaría candidatos de un test con las corridas de otro (causa raíz de los
+// fallos de CI 51239422697); con tiendas aisladas cada corrida es exacta.
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
 import { connectFirestoreEmulator, doc, getDoc, initializeFirestore, setDoc, type Firestore } from "firebase/firestore";
@@ -27,22 +31,22 @@ type EmulatedClient = { app: FirebaseApp; uid: string; email: string; db: Firest
 let owner: EmulatedClient;
 let member: EmulatedClient;
 
-const STORE = "recon883-store";
 const RUN = `recon883-${Date.now()}`;
 const p = (n: string) => `${RUN}-${n}`;
 const o = (n: string) => `${RUN}-${n}`;
+const scenario = (n: string) => `${RUN}-store-${n}`;
 
 const item = (lineId: string, productId: string, quantity = 1) =>
   ({ lineId, productId, productName: "Anillo", quantity, unitPrice: 200, subtotal: 200 * quantity });
 
-const deliveryEvent = (orderId: string, productId: string, quantity = 1) =>
-  ({ id: `${orderId}-ent1`, orderId, storeId: STORE, date: "2026-12-20", lines: [item(`${orderId}-ent1-l1`, productId, quantity)] });
+const deliveryEvent = (orderId: string, storeId: string, productId: string, quantity = 1) =>
+  ({ id: `${orderId}-ent1`, orderId, storeId, date: "2026-12-20", lines: [item(`${orderId}-ent1-l1`, productId, quantity)] });
 
 /** Cancelled money-backed order WITHOUT the release witness — exactly the
  * historical shape the server-side reconciliation exists to complete. */
-const candidateOrder = (id: string, items: Array<Record<string, unknown>>, extra: Record<string, unknown> = {}) =>
+const candidateOrder = (id: string, storeId: string, items: Array<Record<string, unknown>>, extra: Record<string, unknown> = {}) =>
   ({
-    id, storeId: STORE, customerId: "c1", items, deposit: 0,
+    id, storeId, customerId: "c1", items, deposit: 0,
     orderStatus: "cancelled", paymentStatus: "unpaid", revision: 3,
     installmentsReservedAt: "2026-12-15T10:00:00.000Z",
     paymentsReceivedCents: 0,
@@ -84,7 +88,7 @@ type ReconcileResult = {
 };
 
 const clientFns = new WeakMap<EmulatedClient, ReturnType<typeof getFunctions>>();
-function callReconcile(client: EmulatedClient, storeId = STORE) {
+function callReconcile(client: EmulatedClient, storeId: string) {
   let fns = clientFns.get(client);
   if (!fns) {
     fns = getFunctions(client.app, "us-east1");
@@ -100,50 +104,41 @@ const findReleased = (r: ReconcileResult, orderId: string) => r.released.find((r
 const findSkipped = (r: ReconcileResult, orderId: string) => r.skipped.find((row) => row.orderId === orderId);
 const findException = (r: ReconcileResult, orderId: string) => r.exceptions.find((row) => row.orderId === orderId);
 
+/** Planos de una tienda-escenario: control plane + consulta de candidatas. */
+async function seedScenarioStore(storeId: string) {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await setDoc(doc(db, `adminStores/${storeId}`), { ownerUid: owner.uid, memberUids: [owner.uid, member.uid] });
+    await setDoc(doc(db, `stores/${storeId}`), {
+      id: storeId, name: `Tienda ${storeId}`, slug: storeId, type: "inventory_tiered",
+      createdAt: "", updatedAt: "",
+    });
+  });
+}
+
+async function seedProduct(storeId: string, productId: string, quantityOnHand: number, overrides: Record<string, unknown> = {}) {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), "products", productId), {
+      id: productId, storeId, name: "Anillo de prueba", category: "other", slug: `anillo-${productId}`,
+      status: "published", isPublic: true, quantityOnHand,
+      cost: 20, prices: { t_retail: 200 }, createdAt: "", updatedAt: "",
+      ...overrides,
+    });
+  });
+}
+
+async function seedOrder(orderId: string, storeId: string, items: Array<Record<string, unknown>>, extra: Record<string, unknown> = {}) {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), "orders", orderId), candidateOrder(orderId, storeId, items, extra));
+  });
+}
+
 async function shelfQuantity(productId: string): Promise<number> {
   const snap = await getDoc(doc(owner.db, "products", productId));
   return snap.data()?.quantityOnHand as number;
 }
 async function witnessOf(orderId: string) {
   return (await getDoc(doc(owner.db, "orders", orderId))).data()?.reservationRelease ?? null;
-}
-
-async function seed() {
-  await env.withSecurityRulesDisabled(async (ctx) => {
-    const db = ctx.firestore();
-    await setDoc(doc(db, `users/${owner.uid}`), { role: "member" });
-    await setDoc(doc(db, `users/${member.uid}`), { role: "member" });
-    await setDoc(doc(db, `adminStores/${STORE}`), { ownerUid: owner.uid, memberUids: [owner.uid, member.uid] });
-    await setDoc(doc(db, `stores/${STORE}`), {
-      id: STORE, name: "Tienda reconciliación", slug: STORE, type: "inventory_tiered",
-      createdAt: "", updatedAt: "",
-    });
-    const products = [
-      [p("p1"), 5], [p("p2"), 10], [p("p3"), 3], [p("p4"), 7],
-      [p("p5"), 4], // p5: ficha archivada → excepción, existencia intacta
-    ] as const;
-    for (const [id, qty] of products) {
-      await setDoc(doc(db, "products", id), {
-        id, storeId: STORE, name: "Anillo de prueba", category: "other", slug: `anillo-${id}`,
-        status: id === p("p5") ? "archived" : "published", isPublic: true, quantityOnHand: qty,
-        cost: 20, prices: { t_retail: 200 }, createdAt: "", updatedAt: "",
-      });
-    }
-    // 1) cancelado sin dinero (histórico sin testigo) → delta directo.
-    await setDoc(doc(db, "orders", o("o1")), candidateOrder(o("o1"), [item("l1", p("p1"), 2)]));
-    // 2) cancelado CON dinero recibido → el dinero ya no bloquea la pieza.
-    await setDoc(doc(db, "orders", o("o2")), candidateOrder(o("o2"), [item("l1", p("p2"), 1)], { paymentsReceivedCents: 15000 }));
-    // 3) parcial: 2 pedidas, 1 entregada → libera exactamente 1.
-    await setDoc(doc(db, "orders", o("o3")), candidateOrder(o("o3"), [item("l1", p("p3"), 2)], {
-      deliveries: [deliveryEvent(o("o3"), p("p3"), 1)],
-    }));
-    // 4) entrega completa: nada pendiente → skip sin tocar existencias.
-    await setDoc(doc(db, "orders", o("o4")), candidateOrder(o("o4"), [item("l1", p("p4"), 1)], {
-      deliveries: [deliveryEvent(o("o4"), p("p4"), 1)],
-    }));
-    // 5) dimensión ambigua: ficha archivada → excepción, cero escrituras.
-    await setDoc(doc(db, "orders", o("o5")), candidateOrder(o("o5"), [item("l1", p("p5"), 1)]));
-  });
 }
 
 describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(`#883 reconciliación server-side de reservas (${RUN})`, () => {
@@ -154,7 +149,11 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(`#883 reconciliación serv
     });
     owner = await emulatedClientApp(`${RUN}-owner`);
     member = await emulatedClientApp(`${RUN}-member`);
-    await seed();
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, `users/${owner.uid}`), { role: "member" });
+      await setDoc(doc(db, `users/${member.uid}`), { role: "member" });
+    });
     holder.app = owner.app;
     holder.db = owner.db;
     holder.auth = getAuth(owner.app);
@@ -167,15 +166,25 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(`#883 reconciliación serv
   });
 
   it("miembro (no dueña) recibe permission-denied", async () => {
-    await expect(callReconcile(member)).rejects.toThrow(/permission-denied|Solo la dueña/);
+    const storeId = scenario("denied");
+    await seedScenarioStore(storeId);
+    await expect(callReconcile(member, storeId)).rejects.toThrow(/permission-denied|Solo la dueña/);
   });
 
   it("libera pendientes: sin dinero (delta directo) y con dinero recibido", async () => {
-    const result = await callReconcile(owner);
-    const r1 = findReleased(result, o("o1"));
-    expect(r1?.lines).toEqual([{ productId: p("p1"), quantity: 2, before: 5, after: 7 }]);
-    const r2 = findReleased(result, o("o2"));
-    expect(r2?.lines).toEqual([{ productId: p("p2"), quantity: 1, before: 10, after: 11 }]);
+    const storeId = scenario("directo");
+    await seedScenarioStore(storeId);
+    // 1) cancelado sin dinero (histórico sin testigo) → delta directo.
+    // 2) cancelado CON dinero recibido → el dinero ya no bloquea la pieza.
+    await seedOrder(o("o1"), storeId, [item("l1", p("p1"), 2)]);
+    await seedProduct(storeId, p("p1"), 5);
+    await seedOrder(o("o2"), storeId, [item("l1", p("p2"), 1)], { paymentsReceivedCents: 15000 });
+    await seedProduct(storeId, p("p2"), 10);
+
+    const result = await callReconcile(owner, storeId);
+    expect(result.storeId).toBe(storeId);
+    expect(findReleased(result, o("o1"))?.lines).toEqual([{ productId: p("p1"), quantity: 2, before: 5, after: 7 }]);
+    expect(findReleased(result, o("o2"))?.lines).toEqual([{ productId: p("p2"), quantity: 1, before: 10, after: 11 }]);
     expect(await shelfQuantity(p("p1"))).toBe(7);
     expect(await shelfQuantity(p("p2"))).toBe(11);
     const witness = await witnessOf(o("o1"));
@@ -188,64 +197,89 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)(`#883 reconciliación serv
   });
 
   it("parcial: 2 pedidas / 1 entregada libera exactamente 1", async () => {
-    const result = await callReconcile(owner);
+    const storeId = scenario("parcial");
+    await seedScenarioStore(storeId);
+    await seedProduct(storeId, p("p3"), 3);
+    await seedOrder(o("o3"), storeId, [item("l1", p("p3"), 2)], {
+      deliveries: [deliveryEvent(o("o3"), storeId, p("p3"), 1)],
+    });
+
+    const result = await callReconcile(owner, storeId);
     expect(findReleased(result, o("o3"))?.lines).toEqual([{ productId: p("p3"), quantity: 1, before: 3, after: 4 }]);
     expect(await shelfQuantity(p("p3"))).toBe(4);
   });
 
   it("entrega completa: skip sin tocar existencias ni escribir testigo", async () => {
-    const result = await callReconcile(owner);
+    const storeId = scenario("completa");
+    await seedScenarioStore(storeId);
+    await seedProduct(storeId, p("p4"), 7);
+    await seedOrder(o("o4"), storeId, [item("l1", p("p4"), 1)], {
+      deliveries: [deliveryEvent(o("o4"), storeId, p("p4"), 1)],
+    });
+
+    const result = await callReconcile(owner, storeId);
     expect(findSkipped(result, o("o4"))?.reason).toMatch(/sin piezas pendientes/);
+    expect(result.released).toHaveLength(0);
     expect(await shelfQuantity(p("p4"))).toBe(7);
     expect(await witnessOf(o("o4"))).toBeNull();
   });
 
   it("dimensión ambigua (ficha archivada): excepción sin tocar stock", async () => {
-    const result = await callReconcile(owner);
+    const storeId = scenario("ambigua");
+    await seedScenarioStore(storeId);
+    await seedProduct(storeId, p("p5"), 4, { status: "archived" });
+    await seedOrder(o("o5"), storeId, [item("l1", p("p5"), 1)]);
+
+    const result = await callReconcile(owner, storeId);
     const exception = findException(result, o("o5"));
     expect(exception?.reasons.join(" ")).toMatch(/archivada/);
+    expect(result.released).toHaveLength(0);
     expect(await shelfQuantity(p("p5"))).toBe(4);
     expect(await witnessOf(o("o5"))).toBeNull();
   });
 
   it("idempotente: segunda corrida no repite liberaciones ni deltas", async () => {
-    const result = await callReconcile(owner);
-    expect(findReleased(result, o("o1"))).toBeUndefined();
-    expect(findReleased(result, o("o2"))).toBeUndefined();
-    expect(findReleased(result, o("o3"))).toBeUndefined();
-    // o1, o2 y o3 ya traen testigo → ni siquiera son candidatos: no aparecen
-    // en ninguna lista de la segunda corrida.
-    const touched = [...result.released, ...result.skipped, ...result.exceptions].map((row) => row.orderId);
-    for (const done of [o("o1"), o("o2"), o("o3")]) {
-      expect(touched).not.toContain(done);
-    }
-    expect(await shelfQuantity(p("p1"))).toBe(7);
-    expect(await shelfQuantity(p("p2"))).toBe(11);
-    expect(await shelfQuantity(p("p3"))).toBe(4);
+    const storeId = scenario("idem");
+    await seedScenarioStore(storeId);
+    await seedProduct(storeId, p("p6"), 9);
+    await seedOrder(o("o6"), storeId, [item("l1", p("p6"), 2)]);
+
+    const first = await callReconcile(owner, storeId);
+    expect(findReleased(first, o("o6"))?.lines).toEqual([{ productId: p("p6"), quantity: 2, before: 9, after: 11 }]);
+    expect(await shelfQuantity(p("p6"))).toBe(11);
+
+    const second = await callReconcile(owner, storeId);
+    // Con testigo, el pedido ni siquiera es candidato: cero cambios.
+    expect(second.scanned).toBe(0);
+    expect(second.released).toHaveLength(0);
+    expect(second.skipped).toHaveLength(0);
+    expect(second.exceptions).toHaveLength(0);
+    expect(await shelfQuantity(p("p6"))).toBe(11);
+    expect((await getDoc(doc(owner.db, "orders", o("o6")))).data()?.revision).toBe(4);
   });
 
   it("concurrente: Promise.all libera el pedido UNA sola vez", async () => {
-    // Pedido + ficha frescos, sembrados aquí para que ninguna corrida previa
-    // los haya tocado.
-    const cOrder = o("o8");
-    const cProduct = p("p8");
-    await env.withSecurityRulesDisabled(async (ctx) => {
-      const db = ctx.firestore();
-      await setDoc(doc(db, "products", cProduct), {
-        id: cProduct, storeId: STORE, name: "Dije de prueba", category: "other", slug: `dije-${cProduct}`,
-        status: "published", isPublic: true, quantityOnHand: 6,
-        cost: 20, prices: { t_retail: 200 }, createdAt: "", updatedAt: "",
-      });
-      await setDoc(doc(db, "orders", cOrder), candidateOrder(cOrder, [item("l1", cProduct, 1)]));
-    });
-    const [a, b] = await Promise.all([callReconcile(owner), callReconcile(owner)]);
-    const releasedForOrder = [...a.released, ...b.released].filter((row) => row.orderId === cOrder);
+    // Tienda-escenario dedicada: la ÚNICA candidata es o8, así que ambas
+    // corridas concurrentes solo pueden disputarse ese pedido.
+    const storeId = scenario("conc");
+    await seedScenarioStore(storeId);
+    await seedProduct(storeId, p("p8"), 6);
+    await seedOrder(o("o8"), storeId, [item("l1", p("p8"), 1)]);
+    // Confirma que la candidata ya es visible por consulta antes de correr.
+    expect((await getDoc(doc(owner.db, "orders", o("o8")))).exists()).toBe(true);
+
+    const [a, b] = await Promise.all([callReconcile(owner, storeId), callReconcile(owner, storeId)]);
+    for (const result of [a, b]) {
+      expect(result.storeId).toBe(storeId);
+      expect(result.scanned).toBe(1);
+    }
+    const releasedForOrder = [...a.released, ...b.released].filter((row) => row.orderId === o("o8"));
     expect(releasedForOrder).toHaveLength(1);
-    expect(releasedForOrder[0].lines).toEqual([{ productId: cProduct, quantity: 1, before: 6, after: 7 }]);
+    expect(releasedForOrder[0].lines).toEqual([{ productId: p("p8"), quantity: 1, before: 6, after: 7 }]);
     // El perdedor ve el testigo y lo reporta como no-candidato (skip), jamás doble delta.
-    const losers = [...a.skipped, ...b.skipped].filter((row) => row.orderId === cOrder);
-    expect(losers).toHaveLength(1);
-    expect(await shelfQuantity(cProduct)).toBe(7);
-    expect(await witnessOf(cOrder)).not.toBeNull();
+    expect([...a.skipped, ...b.skipped].filter((row) => row.orderId === o("o8"))).toHaveLength(1);
+    expect([...a.exceptions, ...b.exceptions]).toHaveLength(0);
+    expect(await shelfQuantity(p("p8"))).toBe(7);
+    expect(await witnessOf(o("o8"))).not.toBeNull();
   });
 });
