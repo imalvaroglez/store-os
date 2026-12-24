@@ -6,6 +6,8 @@ import {
   planTraceability,
   evaluateTraceabilityGuard,
   resolveReportRefs,
+  tagCommandArgs,
+  shortTagName,
 } from "./release-traceability.mjs";
 import { buildReleaseComponentReport } from "./release-components-report.mjs";
 
@@ -214,4 +216,52 @@ test("#940: release/last y release-window ya acreditando al candidato son no-op 
   });
   const forced = plan.actions.filter((a) => a.kind === "tag-force");
   assert.ok(forced.length === 2 && forced.every((a) => a.action === "no-op"));
+});
+
+test("GH014: ningún argv de git push lleva un argumento-fuente que empiece con refs/tags (nombre corto)", () => {
+  const plan = planTraceability({
+    candidateSha: SHA,
+    version: "1.48.0",
+    localDate: "2026-12-23",
+    remoteRefs: emptyRefs(),
+  });
+  const commands = plan.actions
+    .filter((a) => a.kind === "tag" || a.kind === "tag-force")
+    .flatMap((a) => tagCommandArgs({ kind: a.kind, version: "1.48.0", ref: a.ref, candidateSha: SHA }));
+  const pushes = commands.filter(([cmd, args]) => cmd === "git" && args[0] === "push");
+  assert.equal(pushes.length, 3);
+  for (const [, args] of pushes) {
+    for (const arg of args) {
+      assert.ok(!/^refs\/tags/.test(arg), `argv de push no debe contener ${arg}`);
+    }
+  }
+});
+
+test("GH014: el push forzado de release/last usa el nombre corto (caso exacto del run 51454987547)", () => {
+  const commands = tagCommandArgs({
+    kind: "tag-force",
+    version: "1.48.0",
+    ref: "refs/tags/release/last",
+    candidateSha: SHA,
+  });
+  const [tagCmd, pushCmd] = commands;
+  assert.deepEqual(tagCmd, ["git", ["tag", "-f", "release/last", SHA]]);
+  assert.deepEqual(pushCmd, ["git", ["push", "-f", "origin", "release/last"]]);
+});
+
+test("GH014: el push del tag de versión y de release-window usan nombre corto y forma correcta", () => {
+  const version = tagCommandArgs({ kind: "tag", version: "1.48.0", ref: "release/1.48.0", candidateSha: SHA });
+  assert.deepEqual(version[1], ["git", ["push", "origin", "release/1.48.0"]]);
+  const window = tagCommandArgs({
+    kind: "tag-force",
+    version: "1.48.0",
+    ref: "release-window/2026-12-23",
+    candidateSha: SHA,
+  });
+  assert.deepEqual(window[1], ["git", ["push", "-f", "origin", "release-window/2026-12-23"]]);
+});
+
+test("shortTagName elimina el prefijo refs/tags/ y deja intacto el nombre corto", () => {
+  assert.equal(shortTagName("refs/tags/release/last"), "release/last");
+  assert.equal(shortTagName("release-window/2026-12-23"), "release-window/2026-12-23");
 });

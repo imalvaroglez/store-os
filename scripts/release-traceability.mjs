@@ -142,6 +142,26 @@ function run(cmd, args) {
   return execFileSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
+/** Nombre corto del tag: GitHub rechaza `git push ... refs/tags/X` como fuente suelta (GH014). */
+export function shortTagName(ref) {
+  return ref.startsWith("refs/tags/") ? ref.slice("refs/tags/".length) : ref;
+}
+
+/**
+ * Comandos git para acreditar un tag (puro, sin ejecutar). El push usa SIEMPRE
+ * el nombre corto del tag — nunca un argumento-fuente que empiece con `refs/`,
+ * porque el remoto lo rechaza con GH014 (bug observado en run 51454987547).
+ */
+export function tagCommandArgs({ kind, version, ref, candidateSha }) {
+  const tagName = kind === "tag" ? `release/${version}` : shortTagName(ref);
+  return [
+    kind === "tag" ? ["git", ["tag", tagName, candidateSha]] : ["git", ["tag", "-f", tagName, candidateSha]],
+    kind === "tag"
+      ? ["git", ["push", "origin", tagName]]
+      : ["git", ["push", "-f", "origin", tagName]],
+  ];
+}
+
 function apply(plan, { version, candidateSha, localDate, notesFile }) {
   // Conflicto → falla cerrada ANTES de mutar nada (no hay escritura parcial).
   if (!plan.ok) throw new Error(`Conflicto de trazabilidad: ${plan.conflict}`);
@@ -151,13 +171,10 @@ function apply(plan, { version, candidateSha, localDate, notesFile }) {
       summary.push(`${action.ref}: no-op (ya acredita al candidato)`);
       continue;
     }
-    if (action.kind === "tag") {
-      run("git", ["tag", `release/${version}`, candidateSha]);
-      run("git", ["push", "origin", `release/${version}`]);
-    } else if (action.kind === "tag-force") {
-      const ref = action.ref;
-      run("git", ["tag", "-f", ref, candidateSha]);
-      run("git", ["push", "-f", "origin", ref]);
+    if (action.kind === "tag" || action.kind === "tag-force") {
+      for (const [cmd, args] of tagCommandArgs({ kind: action.kind, version, ref: action.ref, candidateSha })) {
+        run(cmd, args);
+      }
     } else if (action.kind === "gh-release") {
       const notes = notesFile
         ? run("node", ["-e", `const r=JSON.parse(require('fs').readFileSync(${JSON.stringify(notesFile)},'utf8'));const v=r.find(x=>x.version===${JSON.stringify(version)});process.stdout.write('# '+(v?.title??v??'')+'\\n'+(Array.isArray(v?.notes)?v.notes.map(n=>'- '+n).join('\\n'):''))`])
