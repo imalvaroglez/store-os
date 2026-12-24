@@ -220,3 +220,13 @@ test("candidate source excludes dev-only environmentExceptions from the contract
   const evidence = collectPreflightEvidence({ project: base.project, sha: base.sha, contract, sourceCallables, source, read });
   assert.ok(evidence, "collector must accept source names that carry dev-only exceptions");
 });
+
+test("the real functions-contract.json carries the preflight API inventory (#683 H-1)", async () => {
+  // Guard against contract drift: without preflightRequiredApis the collector
+  // receives undefined requiredApis and every real preflight run fails with
+  // api-inventory-incomplete-or-inaccessible — a broken, always-blocking gate.
+  const contract = JSON.parse(await readFile(new URL("./functions-contract.json", import.meta.url), "utf8"));
+  assert.ok(Array.isArray(contract.preflightRequiredApis) && contract.preflightRequiredApis.length > 0,
+    "functions-contract.json must define a non-empty preflightRequiredApis array");
+  for (const api of contract.preflightRequiredApis) assert.match(api, /^[a-z0-9.-]+\.googleapis\.com$/);
+});
