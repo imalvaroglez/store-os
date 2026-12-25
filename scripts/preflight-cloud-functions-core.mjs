@@ -1,0 +1,80 @@
+const COMMIT_SHA = /^[0-9a-f]{40}$/i;
+/** Classify a supplied read-only preflight envelope. This function performs no I/O. */
+export function classifyPreflight(evidence, expected) {
+  const failures = [];
+  if (!evidence || typeof evidence !== "object" || Array.isArray(evidence)) {
+    return { ok: false, failures: ["missing-or-invalid-evidence"] };
+  }
+  if (!expected || !COMMIT_SHA.test(expected.sha ?? "")) failures.push("expected-sha-invalid");
+  if (typeof expected?.project !== "string" || !expected.project.trim()) failures.push("expected-project-missing");
+  if (!Array.isArray(expected?.callables) || expected.callables.length === 0) failures.push("expected-callable-inventory-missing");
+  if (!COMMIT_SHA.test(evidence.sha ?? "") || evidence.sha !== expected?.sha) failures.push("candidate-sha-mismatch");
+  if (typeof evidence.project !== "string" || evidence.project !== expected?.project) failures.push("project-mismatch");
+
+  const inventory = evidence.inventory;
+  if (inventory?.status !== "verified" || inventory.project !== expected?.project || !Array.isArray(inventory.names)) {
+    failures.push("inventory-incomplete-or-inaccessible");
+  } else {
+    const observed = [...new Set(inventory.names)].sort();
+    const required = [...new Set(expected.inventoryCallables || expected.callables || [])].sort();
+    if (observed.length !== required.length || observed.some((name, index) => name !== required[index])) {
+      failures.push("callable-inventory-mismatch");
+    }
+  }
+
+  if (evidence.apis?.status !== "verified" || evidence.apis.project !== expected?.project
+    || !Array.isArray(evidence.apis.enabled) || !Array.isArray(expected?.requiredApis)) {
+    failures.push("api-inventory-incomplete-or-inaccessible");
+  } else {
+    const enabled = new Set(evidence.apis.enabled);
+    for (const api of expected.requiredApis) if (!enabled.has(api)) failures.push(`api-not-enabled:${api}`);
+  }
+
+  if (!evidence.runtime || evidence.runtime.status !== "verified" || evidence.runtime.count === 0
+    || evidence.runtime.project !== expected?.project
+    || evidence.runtime.region !== expected?.region
+    || evidence.runtime.generation !== expected?.generation
+    || evidence.runtime.runtime !== expected?.runtime) {
+    failures.push("runtime-region-or-generation-incompatible");
+  }
+
+  if (!Array.isArray(evidence.retained) || !Array.isArray(expected?.retained)) {
+    failures.push("retained-resource-inventory-incomplete");
+  } else if (evidence.retained.some((name) => !(expected.retained || []).includes(name))) {
+    failures.push("retained-resource-inventory-unknown");
+  }
+
+  for (const name of expected?.callables || []) {
+    const callable = evidence.callables?.[name];
+    if (callable?.probe === "required-after-deploy" && callable.resourceProject === expected?.project && callable.serviceName === name) continue;
+    if (!callable || callable.resourceProject !== expected?.project || callable.serviceName !== name
+      || typeof callable.url !== "string" || !callable.url.startsWith("https://")) {
+      failures.push(`${name}:url-absent-or-wrong-project`);
+      continue;
+    }
+    const iam = evidence.iam?.[name];
+    if (iam?.status !== "verified" || iam.project !== expected?.project || iam.callable !== name || iam.invoker !== "verified") {
+      failures.push(`${name}:iam-api-or-invoker-permission-unverified`);
+    }
+  }
+  for (const name of evidence.outsideContract || []) {
+    if (!(expected?.retained || []).includes(name) && !(expected?.environmentExceptions || []).includes(name)) {
+      failures.push(`unexpected-existing-resource:${name}`);
+    }
+  }
+  const expectedRetiring = new Set(expected?.retiring || []);
+  if (!Array.isArray(evidence.retiring)) failures.push("retired-resource-inventory-incomplete");
+  const observedRetiring = new Set(evidence.retiring || []);
+  if ([...expectedRetiring].some((name) => !observedRetiring.has(name))) failures.push("retired-resource-disposition-unverified");
+  if (evidence.postDeployProbe?.status !== "pending-after-deploy") failures.push("post-deploy-callable-probe-contract-missing");
+  return { ok: failures.length === 0, failures };
+}
+
+export function classifyPostDeployProbe({ httpStatus, contentType, body }) {
+  if (httpStatus === 403) return { ok: false, reason: "http-403-infrastructure" };
+  const normalizedType = String(contentType || "").split(";")[0].trim().toLowerCase();
+  const status = body?.error?.status;
+  const validStatus = status === "UNAUTHENTICATED" || status === "INVALID_ARGUMENT";
+  const ok = [400, 401].includes(httpStatus) && normalizedType === "application/json" && validStatus;
+  return { ok, reason: ok ? "firebase-callable-response" : "callable-response-unrecognized" };
+}

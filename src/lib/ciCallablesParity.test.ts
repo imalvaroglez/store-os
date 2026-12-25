@@ -38,9 +38,26 @@ function deployList(): string[] {
 
 function probeList(): string[] {
   const ci = read(".github/workflows/ci.yml");
-  const probe = ci.match(/for fn in ([^;]+); do/);
+  // #683: the probe loop is contract-driven (`for fn in $CALLABLES; do` with
+  // CALLABLES extracted from scripts/functions-contract.json), so the probed
+  // set is the contract itself — the wiring assertion below keeps the loop
+  // honest against the same file the deploy list is audited against.
+  if (!/for fn in \$CALLABLES; do/.test(ci)) {
+    return legacyProbeList(ci);
+  }
+  const wired = /CALLABLES="\$\(node -e '[^']*functions-contract\.json[^']*\.callables\.join\(" "\)/.test(ci);
+  if (!wired) throw new Error("El bucle 'for fn in $CALLABLES' no extrae CALLABLES de scripts/functions-contract.json (#683).");
+  return contractCallables();
+}
+
+function legacyProbeList(ci: string): string[] {
+  const probe = ci.match(/for fn in ([^;$]+); do/);
   if (!probe) throw new Error("No se encontró el bucle 'for fn in …' de verificación de callables en ci.yml.");
-  return probe[1].trim().split(/\s+/);
+  return probe[1].trim().split(/\s+/).filter((name) => /^[A-Za-z]/.test(name));
+}
+
+function contractCallables(): string[] {
+  return JSON.parse(read("scripts/functions-contract.json")).callables ?? [];
 }
 
 function developmentOnlyList(kind: "deploy" | "probe"): string[] {

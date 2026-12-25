@@ -39,6 +39,13 @@
     "concurrency": 80,
     "ingress": "ALLOW_ALL"
   },
+  "preflightRequiredApis": [
+    "cloudfunctions.googleapis.com",
+    "run.googleapis.com",
+    "cloudbuild.googleapis.com",
+    "artifactregistry.googleapis.com",
+    "serviceusage.googleapis.com"
+  ],
   "callables": [
     "applyCredit",
     "releaseCredit",
