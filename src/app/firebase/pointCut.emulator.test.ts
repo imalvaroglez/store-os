@@ -1299,7 +1299,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       }
     });
 
-    it("a payment racing the annulment: exactly one lands and the pieces reconcile", async () => {
+    it("a payment racing the annulment: the annulment always lands and the pieces reconcile", async () => {
       const point = await seedPoint("pt594i", [{ id: "pe594i", entryDate: "2026-12-01", quantity: 5 }]);
       await sell(point, "i0", "2026-12-10", 2);
       const [paid, annulled] = await Promise.allSettled([
@@ -1310,17 +1310,22 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
           storeId: point.storeId, pointId: point.pointId, corteId: "corte_i0", intentId: "i_annul", motive: "Carrera",
         }),
       ]);
-      expect([paid, annulled].filter((outcome) => outcome.status === "fulfilled")).toHaveLength(1);
+      // When the payment commits first, the annulment still lands legitimately
+      // on a cobrado cut (dueCents === 0) and reconciles the receipt into
+      // available credit — the same outcome the stray-payment test above
+      // validates. Both fulfilled is a legal interleaving, not a violation.
+      // The annulment always lands: it refuses only an already-anulado cut,
+      // and a cobrado cut with dueCents === 0 is a legal annulment target.
+      if (annulled.status !== "fulfilled") throw new Error(JSON.stringify(annulled.reason));
+      expect(resData(annulled.value)).toMatchObject({ registered: true });
       const corte = await opOf("corte_i0");
-      const cobroExists = await opExists("cobro_i_pay");
+      expect(corte).toMatchObject({ status: "anulado", annulmentOperationId: "anul_i_annul" });
+      expect(await leftOf("pe594i")).toBe(5);
       if (paid.status === "fulfilled") {
-        expect(corte).toMatchObject({ status: "cobrado", paymentOperationId: "cobro_i_pay" });
-        expect(cobroExists).toBe(true);
-        expect(await leftOf("pe594i")).toBe(3);
+        expect(resData(paid.value)).toMatchObject({ registered: true });
+        expect(await opOf("cobro_i_pay")).toMatchObject({ amountCents: 16_000 });
       } else {
-        expect(corte).toMatchObject({ status: "anulado", annulmentOperationId: "anul_i_annul" });
-        expect(cobroExists).toBe(false);
-        expect(await leftOf("pe594i")).toBe(5);
+        expect(await opExists("cobro_i_pay")).toBe(false);
       }
     });
 

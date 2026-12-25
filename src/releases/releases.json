@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.49.0",
+    "title": "Compuerta de preflight para el despacho a producción",
+    "date": "2026.12.24",
+    "notes": [
+      "#683: el despacho a producción ejecuta un preflight solo-lectura (inventario, APIs, runtime, IAM y SHA del candidato) antes de la primera mutación de functions; cualquier evidencia insuficiente detiene la liberación sin tocar nada.",
+      "#683: el sondeo de callables se lee del contrato vigente y un 403 de infraestructura ya no se acepta como respuesta válida; el test de paridad #626 audita el cableado del contrato."
+    ]
+  },
+  {
     "version": "1.48.0",
     "date": "2026.12.24",
     "title": "Trazabilidad de publicación automática",
