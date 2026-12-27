@@ -1723,7 +1723,9 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#524 cortes, cobro y anul
       expect(pendingClose.coverage.pendingPointAdjustments).toEqual([
         { correctionId: "corr_619_closed_correct", sourcePeriod: "2026-12", pointId: point.pointId },
       ]);
-      expect(pendingClose.coverage.complete).toBe(false);
+      // #968: complete es cómputo confiable — el ajuste pendiente es un
+      // aviso consultable (closeAuthorization), no rebaja la confianza.
+      expect(pendingClose.coverage.complete).toBe(true);
       const applied = await callCut(operator.app, "applyPendingPointCutAdjustment", {
         storeId: point.storeId, pointId: point.pointId, sourceOperationId: "corr_619_closed_correct", intentId: "619_closed_apply", date: "2027-01-05",
       });
