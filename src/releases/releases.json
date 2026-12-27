@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.50.0",
+    "title": "Cierre de mes con los datos registrados",
+    "date": "2026.12.27",
+    "notes": [
+      "#968: el cierre mensual ya no bloquea por información pendiente: el resultado operativo se calcula con lo registrado, reconciliado al centavo, y las pendencias quedan como avisos consultables.",
+      "#968: el mes en curso puede cerrarse como corte anticipado — la fecha y hora real del corte quedan registradas y las operaciones posteriores entran en versiones nuevas.",
+      "#968: un fallo técnico de lectura de cobros detiene el cierre pero nunca oculta las cifras de ventas y costo."
+    ]
+  },
+  {
     "version": "1.49.0",
     "title": "Compuerta de preflight para el despacho a producción",
     "date": "2026.12.24",
