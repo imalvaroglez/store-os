@@ -40,6 +40,10 @@ describe("loadCloseCore → monthlyClose", () => {
       const close = monthlyClose({ ...core, storeId: "s1", month, paymentsByOrder: {} });
       expect(close.coverage.pointCortesWithoutCost).toMatchObject([{ corteId: "cut", field: "soldCostCents" }]);
       expect([close.salesCents, close.costCents, close.expensesCents]).toEqual([50000, 0, 15000]);
-      expect(closeStatus({ month, today: "2026-12-02", close }).canClose).toBe(false);
+      // #968: la falta histórica del dato es un aviso consultable — el
+      // resultado operativo se calcula con lo registrado y no bloquea.
+      const status = closeStatus({ month, today: "2026-12-02", close });
+      expect(status.canClose).toBe(true);
+      expect(status.notices.length).toBeGreaterThan(0);
     });
 });

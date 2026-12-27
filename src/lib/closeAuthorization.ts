@@ -25,6 +25,7 @@ export type ExistingClose = {
     collectionsCents?: number;
   };
   coverageComplete?: boolean;
+  cutScope?: { kind: string; cutAt: string; throughDate: string };
 };
 
 export type CloseStatus = {
@@ -32,7 +33,12 @@ export type CloseStatus = {
   /** Financial preparation is independent from calendar eligibility to close. */
   preparation: "al_dia" | "requiere_atencion";
   canClose: boolean;
+  /** #968 (PO 27-dic): ONLY technical failures (a source that could not be
+   *  READ, a partial activation policy conflict) block the authorization. */
   impediments: CloseImpediment[];
+  /** Evidence gaps (fechas/costos/cobros/cortes sin acreditar, cotejo
+   *  desactualizado) — consultable information, never a blocker. */
+  notices: CloseImpediment[];
   closedBy?: string;
   closedAt?: string;
   closedVersion?: number;
@@ -79,6 +85,7 @@ export function closeStatus(input: {
       preparation: "al_dia",
       canClose: false,
       impediments: [],
+      notices: [],
       closedBy: existing.authorizedByUid,
       closedAt: existing.authorizedAt,
       closedVersion: existing.version,
@@ -89,32 +96,38 @@ export function closeStatus(input: {
 
   const firstDay = `${month.year}-${String(month.month).padStart(2, "0")}-01`;
   const partialFromActivation = !!input.activationDate && input.activationDate > firstDay;
-  if (partialFromActivation) {
-    return {
-      state: periodOpen ? "en_curso" : "en_revision",
-      preparation: "requiere_atencion",
-      canClose: false,
-      impediments: [
-        {
-          reason: `Periodo financiero parcial desde la activación (${input.activationDate}) — declararlo íntegro requiere una política explícita`,
-        },
-      ],
-    };
-  }
 
+  // #968 (PO 27-dic): la decisión de negocio está tomada — cerrar con lo que
+  // existe. Los vacíos de evidencia son AVISOS consultables; sólo un fallo
+  // técnico de lectura impide construir un corte confiable. El periodo puede
+  // autorizarse incluso en curso (corte anticipado, con fecha y alcance
+  // reales persistidos en el snapshot).
   const impediments: CloseImpediment[] = [];
   if (input.sourcesIssue) impediments.push({ reason: input.sourcesIssue });
   if (input.paymentsFailed) impediments.push({ reason: "No se pudieron verificar los cobros del periodo" });
   if (input.adjustmentsFailed) impediments.push({ reason: "No se pudieron verificar las correcciones pendientes del periodo" });
+  // #968: `coverage.complete` is now the TRUSTWORTHY-COMPUTE flag (all five
+  // figures are safe integers). A non-integer figure is a technical failure —
+  // sealing it would freeze an unreliable cut — so it blocks here, while the
+  // evidence gaps below only become notices.
+  if (close.coverage.complete !== true) impediments.push({ reason: "No se pudo calcular un resultado confiable: hay importes ilegibles en los datos del periodo" });
+  if (impediments.length > 0) {
+    return { state: periodOpen ? "en_curso" : "en_revision", preparation: "requiere_atencion", canClose: false, impediments, notices: [] };
+  }
+
+  const notices: CloseImpediment[] = [];
+  if (partialFromActivation) {
+    notices.push({ reason: `Periodo financiero parcial desde la activación (${input.activationDate}); el resultado refleja únicamente lo registrado desde esa fecha.` });
+  }
   const c = close.coverage;
   if (c.deliveredWithoutDate.length > 0) {
-    impediments.push({ reason: `Faltan fechas de entrega verificables que podrían afectar ${monthName}`, queue: "pedidos" });
+    notices.push({ reason: `Entregas sin fecha verificable quedan fuera de las ventas de ${monthName}`, queue: "pedidos" });
   }
   if (!close.settlement && c.unconfirmedCollections.length > 0) {
-    impediments.push({ reason: "Hay cobros sin periodo confirmado; revisa su impacto antes de cerrar o repartir", queue: "cobros" });
+    notices.push({ reason: "Hay cobros sin periodo confirmado; quedan fuera de los cobros del corte", queue: "cobros" });
   }
   if (c.linesWithoutCost.length > 0) {
-    impediments.push({ reason: `Hay un costo desconocido que podría afectar ${monthName}`, queue: "costo" });
+    notices.push({ reason: `Hay piezas vendidas con costo desconocido; el resultado se calcula con el costo registrado de ${monthName}`, queue: "costo" });
   }
   // #524 M2 (QA 25-nov): a month with point cuts whose cost is still pending
   // is a PARTIAL calculation — same discipline as linesWithoutCost. Sealing it
@@ -137,29 +150,28 @@ export function closeStatus(input: {
     // #633 B3: the corte list is its OWN queue (point/corte/pieces) — the
     // generic "costo" queue derives from linesWithoutCost and stays empty
     // here, which read as "nothing to review".
-    impediments.push({ reason: `Cortes de puntos de venta con ${reasons.join(" y ")} que podrían afectar ${monthName}`, queue: "cortes" });
+    notices.push({ reason: `Cortes de puntos de venta con ${reasons.join(" y ")}; su costo pendiente queda fuera del corte`, queue: "cortes" });
   }
   if (c.deliveredWithoutLine.length > 0 || c.unreadableData.length > 0) {
     // #633 B3: "pedidos" opens deliveredWithoutDate; these rows are their own
     // evidence queue so the button always opens a sheet WITH rows.
-    impediments.push({ reason: close.settlement ? "Hay pedidos o liquidaciones con evidencia pendiente de verificar" : "Hay entregas con evidencia que no se puede interpretar del todo", queue: "evidencia" });
+    notices.push({ reason: close.settlement ? "Hay pedidos o liquidaciones con evidencia pendiente de verificar (excluidas del cómputo)" : "Hay entregas con evidencia que no se puede interpretar del todo (excluidas del cómputo)", queue: "evidencia" });
   }
   if (c.unreadableExpenses.length > 0) {
-    impediments.push({ reason: "Hay gastos con fecha no interpretable que podrían afectar este periodo" });
+    notices.push({ reason: "Hay gastos con fecha no interpretable; quedan fuera del corte hasta que su registro sea legible" });
+  }
+  if (c.pendingPointAdjustments.length > 0) {
+    notices.push({ reason: `Hay ${c.pendingPointAdjustments.length} corrección(es) de cortes de periodos cerrados pendiente(s) de aplicar en un mes abierto` });
   }
   if (input.reconciliationStale && !close.settlement) {
-    impediments.push({ reason: "La conciliación de cobros quedó desactualizada: los cobros cambiaron después de cotejarse. Vuelve a cotejar y guardar." });
+    notices.push({ reason: "La conciliación de cobros quedó desactualizada: los cobros cambiaron después de cotejarse. Puedes volver a cotejar antes de cerrar." });
   }
 
-  if (!c.complete && impediments.length === 0) {
-    impediments.push({ reason: "La cobertura financiera del periodo está incompleta." });
-  }
-  if (impediments.length > 0) {
-    return { state: periodOpen ? "en_curso" : "en_revision", preparation: "requiere_atencion", canClose: false, impediments };
-  }
+  // #968: the authorization never blocks on evidence gaps — only the technical
+  // failures above reach this return with canClose false.
   return periodOpen
-    ? { state: "en_curso", preparation: "al_dia", canClose: false, impediments: [] }
-    : { state: "listo", preparation: "al_dia", canClose: true, impediments: [] };
+    ? { state: "en_curso", preparation: "al_dia", canClose: true, impediments: [], notices }
+    : { state: "listo", preparation: "al_dia", canClose: true, impediments: [], notices };
 }
 
 /** Deterministic doc id: retry of the same intent = the same doc. */
@@ -318,6 +330,10 @@ export function buildCloseSnapshot(input: {
     current: boolean;
     media: MediumReconciliation[];
   };
+  /** #968: an EARLY close (period still in the calendar) records the real
+   *  cut instant and its inclusive date scope — later operations stay out and
+   *  keep their trace through the adjustments mechanism. */
+  cutScope?: { cutAt: string; throughDate: string };
 }) {
   const { storeId, close, uid, now, version } = input;
   // B2: verify BEFORE building — an incoherent reconciliation can never be
@@ -347,6 +363,7 @@ export function buildCloseSnapshot(input: {
       collectionsCents: close.collectionsCents,
     },
     coverageComplete: close.coverage.complete,
+    ...(input.cutScope ? { cutScope: { kind: "anticipado" as const, cutAt: input.cutScope.cutAt, throughDate: input.cutScope.throughDate } } : {}),
     fingerprint: snapshotFingerprint(close),
     state: "closed" as const,
     authorizedByUid: uid,
@@ -374,6 +391,8 @@ export type CloseSnapshotDoc = {
     collectionsCents: number;
   };
   coverageComplete: boolean;
+  /** #968: present only when the period was sealed BEFORE the calendar ended. */
+  cutScope?: { kind: "anticipado"; cutAt: string; throughDate: string };
   fingerprint: string;
   state: "closed";
   authorizedByUid: string;

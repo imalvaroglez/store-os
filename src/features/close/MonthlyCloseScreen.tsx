@@ -503,6 +503,10 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     : stateStatus === "error" || (sources && Object.values(sources).some((source) => source.status === "rejected"))
     ? "No se pudieron verificar todas las fuentes financieras del periodo."
     : !sources ? "Las fuentes financieras del periodo todavía se están cargando." : undefined;
+  // #968: a failed PAYMENTS read blocks the close (closeStatus) but never
+  // hides the sales arithmetic — las ventas no dependen de los cobros.
+  const figuresReady = !!sources && sources.financial.status === "fulfilled"
+    && Object.entries(sources).every(([key, source]) => source.status !== "rejected" || key === "payments");
 
   // #631: the period's collections reconciliation — Fer's observed totals per
   // medium plus personal-card/prior-distribution annotations (owner writes).
@@ -876,6 +880,9 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       const snapshot = buildCloseSnapshot({
         storeId: activeStoreId, close: recalculated, uid: draftOwnerId,
         now: new Date().toISOString(), version: nextCloseVersion(resultOf(fresh.existing)?.version),
+        // #968: closing the in-progress month is an early cut — persist the
+        // real cut date/time so rules allow it and the version is traceable.
+        cutScope: isCurrentMonth ? { cutAt: new Date().toISOString(), throughDate: cdmxToday() } : undefined,
         // The exact reviewed calculation, saved observations and distribution
         // links are checked above. Never seal unsaved input values.
         reconciliation: { current: reviewCurrent, media: savedView.media },
@@ -1071,7 +1078,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   // #455 r2 (revisión): a partial estimate is indeterminate — even a positive
   // result gets the NEUTRAL tone while a cost is missing.
   const resultTone = sealedCloseResultUnavailable ? "default"
-    : !existingClose && (sourcesIssue || !close.coverage.complete) ? "default"
+    : !existingClose && !figuresReady ? "default"
     : displayedResultCents < 0 ? "danger"
       : displayedResultCents > 0 && (existingClose !== null || !close.costCoverage.partialByMissingCost) ? "success"
         : "default";
@@ -1126,10 +1133,11 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     distributions: distributions.filter((doc) => doc.storeId === activeStoreId),
   });
   const verified = !loading && !sourcesIssue && !reconciliationStale && distributionsLoaded && !distributionsFailed;
+  // #968: "current" means the review is anchored to live reads and the
+  // distribution links resolve — evidence gaps (undated collections,
+  // unconfirmed periods, notes) are notices and never gate authorization.
   const reviewCurrent = verified && !!verifiedReconciliation && !savedView.unresolvedDistributionLinks.length &&
-    !savedView.overattributedDistributionLinks.length && !close.collectionsByMedium.undatedCents &&
-    !close.collectionsByMedium.adjustmentsCents && !close.coverage.unconfirmedCollections.length &&
-    !close.settlement?.reconciliationNotes?.length;
+    !savedView.overattributedDistributionLinks.length;
   const reconciled = reviewCurrent && close.coverage.complete && official.impediments.length === 0 &&
     savedView.media.every((row) => row.status === "cuadra");
   const hasDifference = verified && savedView.media.some((row) => row.status === "diferencia_pendiente");
@@ -1157,25 +1165,24 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   const shippingExcluded = c.customerPaidShipping?.reduce((sum, row) =>
     sum + (row.excludedFromSales ? row.amountCents : 0), 0) ?? 0;
   const salesLabel = close.settlement ? "Ventas de pedidos liquidados y puntos" : "Ventas de productos entregados";
-  const salesSourcesPending = loading || !!(paymentsFailed && close.settlement) || !!(sourcesIssue && !paymentsFailed) || sources?.adjustments.status === "rejected"
-    || !!(c.unreadableData.length || c.pendingPointAdjustments.length || c.deliveredWithoutLine.length || c.deliveredWithoutDate.length);
-  const salesPending = salesSourcesPending || !Number.isSafeInteger(close.salesCents)
-    || c.pointCortesWithoutCost.some(gap => gap.field === "grossSaleCents");
+  // #968 (PO 27-dic): a pending state is now TECHNICAL ONLY — a failed read
+  // or a non-integer figure. Evidence gaps no longer hide figures: the
+  // registered-data arithmetic stays visible with «parcial» labels.
+  const salesSourcesPending = !figuresReady || sources?.adjustments.status === "rejected";
+  const salesPending = salesSourcesPending || !Number.isSafeInteger(close.salesCents);
   const shippingInReceipts = c.unreadableData.some(item => item.shippingChargeCents !== undefined);
-  const otherGaps = c.unreadableData.some(item => item.shippingChargeCents === undefined);
-  const costPending = !Number.isSafeInteger(close.costCents) || close.costCoverage.partialByMissingCost || (salesSourcesPending && (
-    !shippingInReceipts || otherGaps || !!sourcesIssue || loading || !!c.pendingPointAdjustments.length
-    || !!c.deliveredWithoutLine.length || !!c.deliveredWithoutDate.length));
+  const costPending = !Number.isSafeInteger(close.costCents) || !figuresReady;
   const marginPending = salesPending || costPending || !Number.isSafeInteger(close.grossMarginCents);
-  const expensesPending = !Number.isSafeInteger(close.expensesCents)
-    || c.pointCortesWithoutCost.some(gap => gap.field === "writeOffCostCents" || gap.field === "commissionCents")
-    || loading || !!(sourcesIssue && !paymentsFailed) || !!(c.unreadableExpenses.length || c.pendingPointAdjustments.length || otherGaps);
+  const expensesPending = !Number.isSafeInteger(close.expensesCents) || !figuresReady;
   // #903 (PO 21-dic): only FORMULA gaps hide the result — a cobro-only gap
   // (p. ej. una fecha por confirmar) never propagates uncertainty to the
   // ventas/costo/margen/gastos/resultado composition, which does not depend
   // on cobros.
   const formulaIncomplete = !sealed && (marginPending || expensesPending);
-  const showFlow = !sealedCloseResultUnavailable && (sealed || (liveSourcesComplete && !formulaIncomplete)) && supportsFinancialFlow(flowTotals);
+  // #968: a safe-integer composition is always presentable — the registered-
+  // data result. Gaps only add «parcial» labels; the figure never hides.
+  const registeredDataResult = !sealed && !formulaIncomplete;
+  const showFlow = !sealedCloseResultUnavailable && (sealed || (figuresReady && !formulaIncomplete)) && supportsFinancialFlow(flowTotals);
   const progress = !sourcesIssue && !existingClose && !loading && !sealedCloseResultUnavailable && formulaIncomplete && !!financial;
   const channels = close.salesByChannel.filter(channel => channel.totalCents > 0);
   const knownSales = progress && close.salesCents > 0
@@ -1196,9 +1203,10 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   // month get DISTINCT headers — Fer must never read December's advance as a
   // finished result, nor November's pending close as a running month.
   const heroLabel = sealedCloseResultUnavailable ? "RESULTADO NO DISPONIBLE"
-    : existingClose ? "RESULTADO OPERATIVO AUTORIZADO"
+    : existingClose ? (existingClose.cutScope ? "RESULTADO OPERATIVO AUTORIZADO · CORTE ANTICIPADO" : "RESULTADO OPERATIVO AUTORIZADO")
     : formulaIncomplete ? (isCurrentMonth ? "AVANCE DEL MES" : "CIERRE POR PREPARAR")
     : reconciled ? "RESULTADO OPERATIVO CONCILIADO"
+    : isCurrentMonth && registeredDataResult ? "RESULTADO OPERATIVO · CON DATOS REGISTRADOS"
     : displayedResultCents < 0 ? "PÉRDIDA OPERATIVA ESTIMADA" : "RESULTADO OPERATIVO ESTIMADO";
 
   const livePeriod = sources?.existing.status === "fulfilled" && existingClose === null;
@@ -1440,32 +1448,50 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                     {item.onOpen && <Button size="sm" variant="ghost" onClick={item.onOpen}>{item.actionLabel}</Button>}
                   </div>
                 ))}
-                {c.unreadableData.filter(item => !queues.evidenciaPendiente.rows.some(row => row.orderId === item.orderId)).map((item, index) =>
-                  <p key={index} className="text-sm">{item.reference} · {item.reason}</p>)}
-                {close.coverage.pendingPointAdjustments.map((item) => (
-                  <div key={item.correctionId} className="flex flex-wrap items-center gap-2">
-                    <span>Corrección de punto pendiente · {item.sourcePeriod}</span>
-                    <Button size="sm" variant="secondary" onClick={() => navigate(`/ventas/puntos/${encodeURIComponent(item.pointId)}`)}>Ver punto</Button>
-                  </div>
-                ))}
-                {official.impediments.filter(item => !item.queue && !(c.unreadableExpenses.length && item.reason.startsWith("Hay gastos con fecha"))).map(item =>
+                {official.impediments.map(item =>
                   <p key={item.reason} className="text-sm">{item.reason}</p>)}
               </div>
-            ) : isCurrentMonth ? (
-              <p className="text-sm text-on-surface-soft mt-2">
-                El mes sigue abierto. El cierre oficial sólo se habilita al concluir el periodo.
-              </p>
-            ) : isOwner && official.canClose ? (
-              <div className="mt-2">
-                <p className="text-xs text-on-surface-soft">
-                  {reconciled ? "Periodo íntegro y verificado." : "El cálculo cumple las condiciones de cierre. El cotejo de cobros sigue pendiente."} Cerrar fija una versión del periodo; no autoriza ni realiza un reparto.
-                </p>
-                <Button className="mt-2" onClick={() => setReviewed(readyReview)}>Cerrar {close.monthLabel}</Button>
-              </div>
             ) : (
-              <p className="text-xs text-on-surface-soft mt-1">
-                Periodo verificado. Solo la dueña de la tienda puede confirmar este cierre.
-              </p>
+              <>
+                {isOwner && official.canClose ? (
+                  <div className="mt-2">
+                    <p className="text-xs text-on-surface-soft">
+                      {isCurrentMonth
+                        ? `Corte anticipado: se cierra con lo registrado hasta ahora (corte al ${formatDate(cdmxToday())}, hora CDMX). Las operaciones posteriores no entran en esta versión; quedan trazables vía correcciones (#202).`
+                        : reconciled ? "Periodo íntegro y verificado." : "El cálculo cumple las condiciones de cierre. El cotejo de cobros sigue pendiente."}{" "}
+                      Cerrar fija una versión del periodo; no autoriza ni realiza un reparto.
+                    </p>
+                    {official.notices.length > 0 && (
+                      <p className="text-xs text-on-surface-soft mt-1">
+                        Con datos registrados: {official.notices.length === 1 ? "hay 1 nota informativa" : `hay ${official.notices.length} notas informativas`} —{" "}
+                        {official.notices[0].reason} {official.notices.length > 1 ? "(y otras)." : ""}
+                      </p>
+                    )}
+                    <Button className="mt-2" onClick={() => setReviewed(readyReview)}>
+                      {isCurrentMonth ? `Cerrar ${close.monthLabel} · corte anticipado` : `Cerrar ${close.monthLabel}`}
+                    </Button>
+                  </div>
+                ) : (
+                  <p className="text-xs text-on-surface-soft mt-1">
+                    Periodo verificado. Solo la dueña de la tienda puede confirmar este cierre.
+                  </p>
+                )}
+                {/* #968: evidence gaps are consultable secondary information —
+                    the queues stay reachable without a blocking semaphore. */}
+                {!loading && pendings.length > 0 && (
+                  <div className="mt-3">
+                    <h4 className="text-xs font-semibold tracking-wide text-on-surface-soft">Datos pendientes de acreditar · informativo</h4>
+                    <div className="mt-1 space-y-1">
+                      {pendings.map(item => (
+                        <div key={item.label} className="flex items-center justify-between gap-2 py-1 text-sm border-b border-rule">
+                          <span>{item.count} {item.label}</span>
+                          {item.onOpen && <Button size="sm" variant="ghost" onClick={item.onOpen}>{item.actionLabel}</Button>}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
             )}
             {close.settlement && !loading && (
               <div className="mt-3">
@@ -1891,8 +1917,9 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             {formatMoneyExact(close.collectionsCents / 100)}.
           </p>
           <p className="text-xs text-on-surface-soft mt-2">
+            {isCurrentMonth && `Corte anticipado al ${formatDate(cdmxToday())} (CDMX): esta versión no incluye operaciones posteriores. `}
             {!reconciled && "Conciliación pendiente. El cierre no confirma los importes observados. "}
-            Cobertura del periodo: {close.coverage.complete ? "completa" : "incompleta"}. Cerrar fija una versión
+            Resultado calculado con los datos registrados. Cerrar fija una versión
             inmutable del periodo a tu nombre. No autoriza ni realiza un reparto; las correcciones posteriores generan
             versiones nuevas, nunca editan ésta.
           </p>
@@ -1909,7 +1936,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           <p className="mb-3">Anticipos y saldos pendientes son seguimiento normal.</p>
         )}
         {pendings.length === 0 && <p>Sin pendientes detectados para este periodo.</p>}
-        <p>El cierre oficial sólo se habilita al concluir el periodo. Cerrar no autoriza reparto.</p>
+        <p>{isCurrentMonth ? "El cierre puede hacerse en cualquier momento como corte anticipado; las operaciones posteriores quedan en versiones nuevas (#202)." : "Cerrar fija una versión del periodo."} No autoriza reparto.</p>
         <Button full variant="secondary" className="mt-4" onClick={() => setDetail(null)}>Volver al cierre</Button>
       </Sheet>
 

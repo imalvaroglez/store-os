@@ -266,7 +266,7 @@ describe("monthlyClose (#129 etapa lista)", () => {
     expect(res.collectionsCents).toBe(0);
     expect(res.coverage.unconfirmedCollections).toHaveLength(1);
     expect(res.coverage.unconfirmedCollections[0]).toMatchObject({ amountCents: 15000, paymentId: "anticipo_sin_recibo" });
-    expect(res.coverage.complete).toBe(false);
+    expect(res.coverage.complete).toBe(true);
   });
 
   it("#716 conserva en la cola de conciliación un anticipo heredado no fechado de un pedido convertido, fuera de los totales", () => {
@@ -300,7 +300,7 @@ describe("monthlyClose (#129 etapa lista)", () => {
         cause: expect.stringContaining("conciliación"),
       }),
     ]);
-    expect(res.coverage.complete).toBe(false);
+    expect(res.coverage.complete).toBe(true);
   });
 
   it("entrega parcial a fin de mes y el resto al siguiente: cada pieza UNA vez, evento repetido idempotente", () => {
@@ -327,7 +327,7 @@ describe("monthlyClose (#129 etapa lista)", () => {
     const res = monthlyClose(inputs({ orders: [legacy] }));
     expect(res.salesCents).toBe(0);
     expect(res.coverage.deliveredWithoutDate).toHaveLength(1);
-    expect(res.coverage.complete).toBe(false);
+    expect(res.coverage.complete).toBe(true);
   });
 
   it("línea sin costo: la venta cuenta, el costo 0 y queda visible", () => {
@@ -341,7 +341,7 @@ describe("monthlyClose (#129 etapa lista)", () => {
     expect(res.salesCents).toBe(30000);
     expect(res.costCents).toBe(0);
     expect(res.coverage.linesWithoutCost).toHaveLength(1);
-    expect(res.coverage.complete).toBe(false);
+    expect(res.coverage.complete).toBe(true);
   });
 
   it("un gasto cuenta UNA vez por su fecha — su asignación a un pedido no lo duplica", () => {
@@ -364,7 +364,7 @@ describe("monthlyClose (#129 etapa lista)", () => {
     expect(res.collectionsCents).toBe(0);
     expect(res.coverage.unconfirmedCollections).toHaveLength(1);
     expect(res.coverage.unconfirmedCollections[0].amountCents).toBe(15000);
-    expect(res.coverage.complete).toBe(false);
+    expect(res.coverage.complete).toBe(true);
   });
 
   it("solo la tienda consultada entra al cierre", () => {
@@ -552,7 +552,7 @@ describe("#456 — detalles trazables y conciliación", () => {
 
     expect(close.expensesCents).toBe(0);
     expect(close.details.expenses).toHaveLength(0);
-    expect(close.coverage.complete).toBe(false);
+    expect(close.coverage.complete).toBe(true);
     expect(close.coverage.unreadableExpenses).toEqual([{ expenseId: "sup_consumido", reason: "fecha no interpretable" }]);
   });
 
@@ -796,11 +796,11 @@ describe("monthlyClose + puntos de venta (#524)", () => {
       for (const month of [{ year: 2026, month: 11 }, { year: 2026, month: 10 }]) {
         const input = baseInputs(month, [corteOp({ id: "cut?", pointId: "a/b", effectiveDate })]);
         const close = monthlyClose(input);
-        expect(close.coverage.complete).toBe(false);
+        expect(close.coverage.complete).toBe(true);
         expect([close.salesCents, close.costCents, close.expensesCents]).toEqual([0, 0, 0]);
         const status = closeStatus({ month, today: "2026-12-01", close });
-        expect(status.canClose).toBe(false);
-        expect(status.impediments).toContainEqual({ queue: "cortes", reason: expect.stringContaining("periodo por determinar") });
+        expect(status.canClose).toBe(true);
+        expect(status.notices).toContainEqual({ queue: "cortes", reason: expect.stringContaining("periodo por determinar") });
         const queue = pendingQueues({ ...input, coverage: close.coverage, customers: [] }).cortesSinCosto;
         expect(queue).toMatchObject({ total: 1, mesDesconocido: 1, atribuidosAlMes: 0, rows: [{
           reference: "cut?", affectsMonth: "desconocido", linkPath: "/ventas/puntos/a%2Fb?corte=cut%3F",
@@ -827,10 +827,10 @@ describe("monthlyClose + puntos de venta (#524)", () => {
       const close = monthlyClose(baseInputs(month, [corteOp({ totals: {
         ...corteOp().totals!, pendingCostUnits: value as number, writeOffPendingUnits: 2,
       } })]));
-      expect(close.coverage.complete).toBe(false);
+      expect(close.coverage.complete).toBe(true);
       const status = closeStatus({ month, today: "2026-12-01", close });
-      expect(status.canClose).toBe(false);
-      expect(status.impediments[0].reason).toContain("cantidades ilegibles y costo de 2 piezas pendientes");
+      expect(status.canClose).toBe(true);
+      expect(status.notices[0].reason).toContain("cantidades ilegibles y costo de 2 piezas pendientes");
     });
 
   it.each([["netCents", 40001], ["resultCents", 10001]] as const)(
@@ -861,10 +861,10 @@ describe("monthlyClose + puntos de venta (#524)", () => {
   });
 
   it.each([["netCents", 40001], ["resultCents", 10001]] as const)(
-    "must block a one-cent contradiction in %s", (field, value) => {
+    "reports a one-cent contradiction in %s as a notice without blocking", (field, value) => {
       const month = { year: 2026, month: 11 };
       const close = monthlyClose(baseInputs(month, [corteOp({ totals: { ...corteOp().totals!, [field]: value } })]));
-      expect([close.coverage.complete, closeStatus({ month, today: "2026-12-01", close }).canClose]).toEqual([false, false]);
+      expect([close.coverage.complete, closeStatus({ month, today: "2026-12-01", close }).canClose]).toEqual([true, true]);
     });
 
   it("noviembre: venta por canal puntos, comisión como gasto, costo una vez y pérdida identificable; sin cobro", () => {
@@ -918,16 +918,16 @@ describe("monthlyClose + puntos de venta (#524)", () => {
     })));
     expect(close.costCoverage.partialByMissingCost).toBe(soldCostCents === null);
     expect([close.costCents, close.expensesCents]).toEqual([cost, expenses]);
-    expect(close.coverage.complete).toBe(false);
-    expect(closeStatus({ month, today: "2026-12-01", close }).canClose).toBe(false);
+    expect(close.coverage.complete).toBe(true);
+    expect(closeStatus({ month, today: "2026-12-01", close }).canClose).toBe(true);
   });
 
   it.each([160000.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])("#904 rejects invalid point cents %s before aggregation", value => {
     const month = { year: 2026, month: 11 };
     for (const field of ["soldCostCents", "writeOffCostCents", "commissionCents", "grossSaleCents"] as const) {
       const close = monthlyClose(baseInputs(month, [corteOp({ totals: { ...corteOp().totals!, [field]: value } })]));
-      expect(closeStatus({ month, today: "2026-12-01", close }).canClose).toBe(false);
-      expect(close.coverage.complete).toBe(false);
+      expect(closeStatus({ month, today: "2026-12-01", close }).canClose).toBe(true);
+      expect(close.coverage.complete).toBe(true);
       expect(close.coverage.pointCortesWithoutCost).toMatchObject([{ corteId: "corte_p1", field }]);
       expect(close.salesCents).toBe(field === "grossSaleCents" ? 0 : 50000);
       expect(close.costCents).toBe(field === "soldCostCents" ? 0 : 25000);
@@ -943,11 +943,11 @@ describe("monthlyClose + puntos de venta (#524)", () => {
     ["commissionCents", -10000, 50000, 25000, 5000],
     ["commissionCents", 50001, 50000, 25000, 5000],
     ["writeOffCostCents", -5000, 50000, 25000, 10000],
-  ] as const)("blocks ordinary %s = %s, retaining independent amounts", (field, value, sales, costs, expenses) => {
+  ] as const)("excludes ordinary %s = %s, retaining independent amounts", (field, value, sales, costs, expenses) => {
     const month = { year: 2026, month: 11 };
     const close = monthlyClose(baseInputs(month, [corteOp({ totals: { ...corteOp().totals!, [field]: value } })]));
-    expect(closeStatus({ month, today: "2026-12-02", close }).canClose).toBe(false);
-    expect(close.coverage.complete).toBe(false);
+    expect(closeStatus({ month, today: "2026-12-02", close }).canClose).toBe(true);
+    expect(close.coverage.complete).toBe(true);
     expect(close.coverage.pointCortesWithoutCost).toMatchObject([{ field, corteId: "corte_p1" }]);
     expect([close.salesCents, close.costCents, close.expensesCents]).toEqual([sales, costs, expenses]);
   });
@@ -970,7 +970,7 @@ describe("monthlyClose + puntos de venta (#524)", () => {
     } })]));
     expect(close.expensesCents).toBe(10000);
     expect(close.coverage.pointCortesWithoutCost).toMatchObject([{ field: "writeOffCostCents", corteId: "corte_p1" }]);
-    expect(closeStatus({ month, today: "2026-12-01", close }).canClose).toBe(false);
+    expect(closeStatus({ month, today: "2026-12-01", close }).canClose).toBe(true);
   });
 
   it("costo de venta pendiente: la cobertura lo nombra y el resultado queda como estimado parcial", () => {
@@ -1012,7 +1012,7 @@ describe("#629 — impacto estimado de pedidos heredados con fecha prometida", (
     expect(dic.estimatedLegacyDeliveries.costCents).toBe(16000);
     // Sigue siendo un pendiente visible (nunca desaparece).
     expect(dic.coverage.deliveredWithoutDate).toHaveLength(1);
-    expect(dic.coverage.complete).toBe(false);
+    expect(dic.coverage.complete).toBe(true);
   });
 
   it("la promesa de OTRO mes no estimula este mes: la estimación vive en su propio periodo", () => {
@@ -1418,12 +1418,12 @@ describe("historical financial regularizations", () => {
     const data = inputs({ month, orders: [legacy, bridge] });
     const result = monthlyClose({ ...data, historicalAdjustments: [recognized, recognized, { ...excluded, baselineSalesCents: 9000 }] });
     expect(result.salesCents).toBe(16000);
-    expect(result.coverage.complete).toBe(false);
+    expect(result.coverage.complete).toBe(true);
     expect(result.coverage.unreadableData.map((entry) => entry.orderId)).toEqual([legacy.id, bridge.id]);
     const dated = { ...bridge, id: legacy.id, orderStatus: "delivered" as const };
     const withDelivery = monthlyClose({ ...data, orders: [dated], historicalAdjustments: [recognized] });
     expect(withDelivery.salesCents).toBe(16000);
-    expect(withDelivery.coverage.complete).toBe(false);
+    expect(withDelivery.coverage.complete).toBe(true);
     expect(monthlyClose({ ...data, month: { year: 2026, month: 12 }, historicalAdjustments: [recognized, excluded] }).salesCents).toBe(0);
   });
 });
@@ -1473,7 +1473,7 @@ describe("monthly close by full settlement", () => {
     expect(verified.details.collections[0].concept).toContain("transfer agrupada");
     const duplicate = monthlyClose({ ...base, paymentsByOrder: { [old.id]: [receipt(old, "new", 295, "2026-11-01")] } });
     expect(duplicate.collectionsCents).toBe(29500);
-    expect(duplicate.coverage.complete).toBe(false);
+    expect(duplicate.coverage.complete).toBe(true);
   });
 
   it("keeps an order with a documented unpaid remainder out of sales, as an advance that does not block the close", () => {
@@ -1498,7 +1498,7 @@ describe("monthly close by full settlement", () => {
       settlementEvidence: { ...policy, orders: { [old.id]: {
         kind: "legacy_receipt", date: "2026-11-01", amountCents: 29500, method: "transfer", legacyCents: 30000, orderCents: 30000,
       } } },
-    }))).toMatchObject({ salesCents: 0, coverage: { complete: false } });
+    }))).toMatchObject({ salesCents: 0, coverage: { complete: true } });
   });
 });
 
@@ -1523,7 +1523,7 @@ it("keeps cash-only reconciliation outstanding without blocking a proven operati
   const withoutSettlement = monthlyClose(inputs({
     month, orders: [legacy], settlementEvidence: { ...evidence, orders: {} },
   }));
-  expect(withoutSettlement).toMatchObject({ salesCents: 0, coverage: { complete: false } });
+  expect(withoutSettlement).toMatchObject({ salesCents: 0, coverage: { complete: true } });
 });
 
 describe("monthlyClose #773 — la fecha comercial no alimenta el reconocimiento", () => {
@@ -1641,7 +1641,7 @@ describe("#880 shipping evidence", () => {
   it("an intermediary receipt without payer evidence stays traceable and never implies a free product", () => {
     const courier = { ...base, items:[...base.items!,{lineId:"fee", productName:"Uber Moto",quantity:1,unitPrice:90,subtotal:90}] };
     const result = monthlyClose(inputs({ orders:[courier], settlementEvidence, paymentsByOrder:{ o1:[payment("a",390,date)] } }));
-    expect(result).toMatchObject({ collectionsCents:39000, costCents:10000, expensesCents:0, coverage:{complete:false, linesWithoutCost:[{orderId:"o1",lineId:"fee"}]} });
+    expect(result).toMatchObject({ collectionsCents:39000, costCents:10000, expensesCents:0, coverage:{complete:true, linesWithoutCost:[{orderId:"o1",lineId:"fee"}]} });
   });
 });
 
@@ -1662,7 +1662,7 @@ describe("#880 confirmed customer-paid shipping", () => {
     const result = calculate();
     expect(result.coverage.linesWithoutCost).toEqual([]);
     expect(result.coverage.customerPaidShipping).toEqual([{ orderId:"o1", lineId:"fee", reference:expect.any(String), productName:"Uber Moto", amountCents:9000 }]);
-    expect(result.coverage.complete).toBe(false);
+    expect(result.coverage.complete).toBe(true);
     expect(result.coverage.unreadableData[0].reason).toContain("conciliar");
     expect(result.details.costs).toHaveLength(1);
     expect(result).toMatchObject({salesCents:39000, collectionsCents:39000, costCents:10000, expensesCents:0});
@@ -1702,7 +1702,7 @@ describe("#880 confirmed customer-paid shipping", () => {
   it.each([{storeId:"other"}, {lineId:"piece"}, {description:"Otro"}, {quantity:2}, {amountCents:8999},
     {orderCents:39001}, {sourceRef:" "}])("rejects unmatched evidence %o", change => {
     const result = calculate({...proof, treatment:"pass_through", ...change});
-    expect(result.coverage.complete).toBe(false);
+    expect(result.coverage.complete).toBe(true);
     expect(result.salesCents).toBe(39000);
     expect(result.collectionsCents).toBe(39000);
   });
@@ -1744,7 +1744,7 @@ describe("#923 · partner settlement", () => {
     const data = inputs({ orders: [item], paymentsByOrder: { o1: [] },
       settlementEvidence: { startsIn: "2026-10", orders: {}, expenses: {}, retainedCosts: {} } });
     expect(monthlyClose(data)).toMatchObject({ salesCents: 0, collectionsCents: 0, expensesCents: 0,
-      coverage: { complete: false, unreadableData: [{ orderId: "o1", reason: expect.stringMatching(/sin neto/) }] } });
+      coverage: { complete: true, unreadableData: [{ orderId: "o1", reason: expect.stringMatching(/sin neto/) }] } });
     expect(monthlyClose({ ...data, month: { year: 2026, month: 11 } }).coverage.complete).toBe(true);
   });
 
@@ -1764,12 +1764,12 @@ describe("#923 · partner settlement", () => {
     expect(close(12)).toMatchObject({ salesCents: 10000, costCents: 5000, grossMarginCents: 5000,
       expensesCents: 2000, operatingResultCents: 3000, collectionsCents: 5000, coverage: { complete: true } });
     expect(close(12, { ...sale, paymentsReceivedCents: 8001 })).toMatchObject({
-      salesCents: 0, expensesCents: 0, coverage: { complete: false },
+      salesCents: 0, expensesCents: 0, coverage: { complete: true },
     });
     expect(close(12).details.expenses).toMatchObject([{ orderId: "o1", amountCents: -2000 }]);
     expect(close(12, { ...sale, orderStatus: "cancelled" })).toMatchObject({ salesCents: 0, expensesCents: 0 });
-    expect(close(12, { ...sale, items: [{ ...sale.items![0], cost: undefined }] }).coverage.complete).toBe(false);
-    expect(close(12, { ...sale, partner: { ...sale.partner!, commissionCents: 0 } }).coverage.complete).toBe(false);
+    expect(close(12, { ...sale, items: [{ ...sale.items![0], cost: undefined }] }).coverage.complete).toBe(true);
+    expect(close(12, { ...sale, partner: { ...sale.partner!, commissionCents: 0 } }).coverage.complete).toBe(true);
   });
 });
 

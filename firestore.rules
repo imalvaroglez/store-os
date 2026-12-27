@@ -275,13 +275,28 @@ service cloud.firestore {
     // immutable for everyone — corrections are linked adjustments, not edits.
     match /closes/{id} {
       // The clock and canonical key must agree even for stale clients.
+      // #968 (PO 27-dic): the CURRENT month may also be sealed as an EARLY
+      // close — only with an explicit cutScope (kind, real cut instant and
+      // the inclusive through-date inside the period), so the snapshot can
+      // never pretend the month already ended. Past months keep the original
+      // path. coverageComplete is the trustworthy-compute flag (#968): the
+      // totals reconcile to the cent; evidence gaps never gate here.
       function finishedClosePeriod(data) {
         let period = data.get("period", data.get("month", ""));
         let parts = period.split('-');
         let today = request.time - duration.value(6, 'h');
+        let periodStart = timestamp.date(int(parts[0]), int(parts[1]), 1);
+        let thisMonth = timestamp.date(today.year(), today.month(), 1);
+        // El emulador no resuelve rutas punteadas en get(): leer el map con
+        // defaults y acceder por miembro (evita también errores por ausencia).
+        let cs = data.get("cutScope", {"kind": "", "cutAt": "", "throughDate": ""});
+        let earlyCut = cs.get("kind", "") == 'anticipado'
+          && cs.get("cutAt", "") is string
+          && cs.get("cutAt", "").matches("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$")
+          && cs.get("throughDate", "") is string
+          && cs.get("throughDate", "").matches("^" + period + "-[0-9]{2}$");
         return period.matches("[0-9]{4}-(0[1-9]|1[0-2])")
-          && timestamp.date(int(parts[0]), int(parts[1]), 1)
-            < timestamp.date(today.year(), today.month(), 1)
+          && (periodStart < thisMonth || (periodStart == thisMonth && earlyCut))
           && data.get("month", period) == period
           && data.version is int && data.version > 0
           && id == data.storeId + '__' + period + '__v' + string(data.version)
