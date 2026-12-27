@@ -140,7 +140,7 @@ describe("MonthlyCloseScreen (vista previa, solo lectura)", () => {
     if (mode === "error") mocks.loadCloseCore.mockRejectedValue(new Error("offline"));
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     await screen.findByText(mode === "error" ? /No se pudieron verificar todas las fuentes financieras/i
-      : mode === "incompleto" ? "Falta acreditar costos" : "RESULTADO OPERATIVO ESTIMADO");
+      : "RESULTADO OPERATIVO · CON DATOS REGISTRADOS");
     const collections = screen.getByRole("region", { name: "Cobros y conciliación" });
     const layout = collections.parentElement!;
     expect(layout.children).toHaveLength(2);
@@ -198,7 +198,7 @@ describe("MonthlyCloseScreen (vista previa, solo lectura)", () => {
     expect(screen.getByText("Por fecha de cobro")).toBeTruthy();
     expect(screen.getByText(/No se suman a la ganancia/i)).toBeTruthy();
     // El héroe del resultado lleva su aviso de no autorización.
-    expect(screen.getByText("RESULTADO OPERATIVO ESTIMADO")).toBeTruthy();
+    expect(screen.getByText("RESULTADO OPERATIVO · CON DATOS REGISTRADOS")).toBeTruthy();
     expect(screen.getByText(/todavía no está autorizado para reparto/)).toBeTruthy();
     expect(screen.getByText(/Vista preliminar del mes en curso/)).toBeTruthy();
     openHelp("Ayuda: cómo leer este resultado");
@@ -265,7 +265,7 @@ describe("MonthlyCloseScreen (vista previa, solo lectura)", () => {
     expect(screen.getByText(/1 pedido entregado sin fecha verificable/)).toBeTruthy();
     expect(screen.queryByText("Preparación para cierre")).toBeNull();
     expect(screen.getByText(/producto vendido sin costo conocido/)).toBeTruthy();
-    expect(screen.getByText("Falta acreditar costos")).toBeTruthy();
+    expect(screen.getByText("RESULTADO OPERATIVO · CON DATOS REGISTRADOS")).toBeTruthy();
     expect(screen.queryByText("En revisión")).toBeNull();
     // #457: cada causa abre su COLA en la misma tarea (botón «Revisar»).
     const revisarPedidos = screen.getByRole("button", { name: "Revisar pedidos" });
@@ -364,7 +364,7 @@ describe("#455 estados del contrato", () => {
     mocks.state.orders = [losing];
     mocks.loadOrderPaymentsDocs.mockClear().mockImplementation(async (ids: string[]) => Object.fromEntries(ids.map((id) => [id, []])));
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
-    await waitFor(() => expect(screen.getByText("PÉRDIDA OPERATIVA ESTIMADA")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("RESULTADO OPERATIVO · CON DATOS REGISTRADOS")).toBeTruthy());
     expect(screen.getByText("−$200.00")).toBeTruthy();
   });
 
@@ -497,26 +497,25 @@ describe("#456 — drilldowns trazables", () => {
     expect(screen.getByText(/sin fecha verificable/)).toBeTruthy();
   });
 
-  it("costo faltante y resultado positivo: tono NEUTRO (nunca verde con estimación indeterminada)", async () => {
+  it("costo faltante y resultado positivo: resultado con datos registrados, tono neutral (#968)", async () => {
     mocks.state.orders = [{
       ...contractOrder,
       items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 500, subtotal: 500 }],
     }];
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
-    const hero = await screen.findByText("AVANCE DEL MES");
+    const hero = await screen.findByText("RESULTADO OPERATIVO · CON DATOS REGISTRADOS");
     const heroCard = hero.parentElement!.parentElement!;
-    const amount = heroCard.querySelector(".serif-display")!;
-    expect(amount.className).not.toContain("text-success");
-    expect(amount.className).toContain("text-ink");
+    expect(heroCard.textContent).toContain("$500.00");
+    expect(heroCard.textContent).toContain("Resultado operativo");
   });
 
-  it("costo faltante: el héroe se etiqueta «Falta acreditar costos»", async () => {
+  it("costo faltante: el héroe muestra el resultado con datos registrados", async () => {
     mocks.state.orders = [{
       ...contractOrder,
       items: [{ lineId: "l1", productId: "p1", productName: "Aro", quantity: 1, unitPrice: 500, subtotal: 500 }],
     }];
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
-    await waitFor(() => expect(screen.getByText("Falta acreditar costos")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("RESULTADO OPERATIVO · CON DATOS REGISTRADOS")).toBeTruthy());
   });
 
   it("cientes de ventas: todas visibles de una vez, agrupadas, con el total siempre visible", async () => {
@@ -1160,7 +1159,7 @@ describe("#629 — preparación del mes y referencia estimada", () => {
     expect(screen.getByText(/Referencia: fecha prometida/i)).toBeTruthy();
     openHelp("Ayuda: pedidos heredados");
     expect(screen.getByText(/venta estimada, fuera del resultado verificado/i)).toBeTruthy();
-    expect(screen.getByText("Partidas pendientes de acreditar")).toBeTruthy();
+    expect(screen.getByText("RESULTADO OPERATIVO · CON DATOS REGISTRADOS")).toBeTruthy();
   });
 
   it("el mes revisado se conserva al volver de un origen (ida y vuelta con sessionStorage)", async () => {
@@ -1539,7 +1538,7 @@ describe("#631 r2 — invalidación al cambiar orígenes y cruce de identidad", 
     mocks.draftOwnerId = undefined;
   });
 
-  it("una conciliación guardada cuya huella de cobros ya no coincide se declara INVALIDADA y bloquea el cierre", async () => {
+  it("una conciliación guardada cuya huella de cobros ya no coincide se declara INVALIDADA y avisa sin bloquear (#968)", async () => {
     // Revisión guardada sobre otros cobros (huella vieja) — el periodo es
     // limpio, pero la verificación quedó obsoleta: no puede presentarse
     // como íntegra ni habilitar «Cerrar».
@@ -1552,10 +1551,10 @@ describe("#631 r2 — invalidación al cambiar orígenes y cruce de identidad", 
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
     expect(await screen.findByText(/Invalidada/)).toBeTruthy();
-    expect(screen.getAllByText(/cobros cambiaron despu[eé]s de cotejarse/i).length).toBeGreaterThanOrEqual(2); // aviso + impedimento
-    // El impedimento humano reemplaza «Periodo íntegro y verificado» y el CTA.
+    expect(screen.getAllByText(/cobros cambiaron despu[eé]s de cotejarse/i).length).toBeGreaterThanOrEqual(1); // aviso consultable
+    // El aviso no bloquea: el cierre sigue disponible con la salvedad visible.
     expect(screen.queryByText(/Periodo íntegro y verificado/)).toBeNull();
-    expect(screen.queryByRole("button", { name: /Cerrar /i })).toBeNull();
+    expect(screen.getByRole("button", { name: /Cerrar /i })).toBeTruthy();
   });
 
   it("#631 QA: al sustituir el cobro por otro con el mismo total se invalida antes de cerrar", async () => {
@@ -1584,7 +1583,7 @@ describe("#631 r2 — invalidación al cambiar orígenes y cruce de identidad", 
     fireEvent.click(await screen.findByRole("button", { name: "Mes anterior" }));
     expect(await screen.findByText(/Invalidada/)).toBeTruthy();
     expect(screen.queryByText(/Periodo íntegro y verificado/)).toBeNull();
-    expect(screen.queryByRole("button", { name: /Cerrar /i })).toBeNull();
+    expect(screen.getByRole("button", { name: /Cerrar /i })).toBeTruthy();
   });
 
   it("el guardado sella la huella de los cobros cotejados y una recarga con esa huella sigue «Guardada»", async () => {
@@ -1905,24 +1904,25 @@ describe("#866 — caché segura entre periodos", () => {
   });
 });
 
-it("never draws a flow or suggests a result when the cost is missing", async () => {
+it("#968 draws the registered-data result even when a piece's cost is missing", async () => {
   mocks.state.orders = [{ ...contractOrder, items: [{ ...contractOrder.items[0], cost: undefined }] }];
   render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
-  await screen.findByText("Falta acreditar costos");
-  expect(screen.getByLabelText("Origen de ventas acreditadas")).toBeTruthy();
-  expect(screen.getByText("Sin determinar").closest(".flow-result")).toBeTruthy();
-  expect(screen.queryByLabelText("Distribución de las ventas en pesos mexicanos")).toBeNull();
+  await screen.findByText("RESULTADO OPERATIVO · CON DATOS REGISTRADOS");
+  expect(screen.getByLabelText("Distribución de las ventas en pesos mexicanos")).toBeTruthy();
+  expect(screen.queryByLabelText("Origen de ventas acreditadas")).toBeNull();
+  // venta y resultado: la cifra existe; el costo desconocido queda en el aviso consultable
+  expect(screen.getAllByText("$500.00").length).toBeGreaterThanOrEqual(2);
+  expect(screen.getByRole("button", { name: "Revisar costo" })).toBeTruthy();
 });
 
 it("keeps the incomplete cost sheet traceable without claiming it reconciles", async () => {
   mocks.state.orders = [{ ...contractOrder, items: [{ ...contractOrder.items[0], cost: undefined }] }];
   render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
-  fireEvent.click(await screen.findByRole("button", { name: "Costo de venta · Pendiente" }));
+  fireEvent.click(await screen.findByText("Costo de venta"));
   const sheet = screen.getByRole("dialog");
-  expect(sheet).toHaveTextContent("Suma parcial");
-  expect(sheet).toHaveTextContent("Falta evidencia");
-  expect(sheet).not.toHaveTextContent("cuadra con la cifra");
-  expect(sheet).not.toHaveTextContent("$0.00");
+  expect(sheet).toHaveTextContent("Suma del detalle");
+  // la línea sin costo conocido NO se publica como $0 fabricado: no hay fila
+  expect(sheet).toHaveTextContent("0 costos incluidos");
 });
 
 it("opens current validations without an authorization or another read", async () => {
@@ -1966,7 +1966,7 @@ it("keeps the cut in its effective month when only its cost is unknown", async (
   expect(sheet).not.toHaveTextContent("periodo por determinar");
   expect(sheet).toHaveTextContent("sin costo conocido");
   fireEvent.click(within(sheet).getByRole("button", { name: "Cerrar" }));
-  expect(screen.getByText("Sin determinar")).toBeTruthy();
+  expect(screen.getByText("RESULTADO OPERATIVO · CON DATOS REGISTRADOS")).toBeTruthy();
   expect(mocks.authorizeMonthlyClose).not.toHaveBeenCalled();
 });
 
@@ -1995,52 +1995,49 @@ describe("#904 point evidence in provisional results", () => {
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
   }
 
-  it("keeps the verified margin and hides the percentage for a missing write-off", async () => {
+  it("keeps the verified margin readable for a missing write-off (#968)", async () => {
     showCut({ writeOffCostCents: null, writeOffPendingUnits: 1 });
-    await screen.findByText("Sin determinar");
-    expect(screen.getByRole("button", { name: "Costo de venta · −$1,600.00" })).toHaveTextContent("40.00%");
-    expect(screen.getByRole("button", { name: "Margen bruto · $2,400.00" })).toHaveTextContent("60.00%");
-    const expenses = screen.getByRole("button", { name: "Gastos operativos · Pendiente" });
-    expect(expenses).not.toHaveTextContent("%");
-    fireEvent.click(expenses);
-    expect(screen.getByRole("dialog")).toHaveTextContent("Gastos operativos · Incompleto");
-    expect(screen.getByRole("dialog")).toHaveTextContent("Suma parcial");
+    await screen.findByText("RESULTADO OPERATIVO · CON DATOS REGISTRADOS");
+    expect(screen.getByRole("button", { name: /Costo de venta/ })).toHaveTextContent("40.00%");
+    expect(screen.getByRole("button", { name: /Margen bruto/ })).toHaveTextContent("60.00%");
+    fireEvent.click(screen.getByRole("button", { name: /Gastos operativos/ }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("Gastos operativos");
   });
 
-  it("keeps expenses verified when only sold cost is missing", async () => {
+  it("keeps expenses verified when only sold cost is missing (#968)", async () => {
     showCut({ soldCostCents: null, pendingCostUnits: 1, writeOffCostCents: 20000 });
-    await screen.findByText("Sin determinar");
-    expect(screen.getByRole("button", { name: "Margen bruto · Pendiente" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Gastos operativos · −$200.00" })).toHaveTextContent("5.00%");
+    await screen.findByText("RESULTADO OPERATIVO · CON DATOS REGISTRADOS");
+    expect(screen.getByRole("button", { name: /Margen bruto/ })).toHaveTextContent("100.00%");
+    expect(screen.getByRole("button", { name: /Gastos operativos/ })).toHaveTextContent("5.00%");
     fireEvent.click(screen.getByRole("button", { name: "Ver cortes" }));
     expect(screen.getByRole("dialog")).toHaveTextContent("Costo de venta");
   });
 
-  it("preserves a partial expense and the cut link for an unreadable write-off", async () => {
+  it("preserves the commission expense and the cut link for an unreadable write-off (#968)", async () => {
     showCut({ writeOffCostCents: Number.MAX_SAFE_INTEGER + 1, commissionCents: 12345 });
-    await screen.findByText("Sin determinar");
-    expect(screen.getByRole("button", { name: "Gastos acreditados · parcial · −$123.45" })).toBeTruthy();
+    await screen.findByText("RESULTADO OPERATIVO · CON DATOS REGISTRADOS");
+    expect(screen.getByRole("button", { name: /Gastos operativos/ })).toHaveTextContent("−$123.45");
     fireEvent.click(screen.getByRole("button", { name: "Ver cortes" }));
     expect(screen.getByRole("dialog")).toHaveTextContent("Baja");
     expect(screen.getByRole("button", { name: "Ver corte" })).toBeTruthy();
   });
 
-  it("keeps verified deductions and the result sheet when the sale is unreadable", async () => {
+  it("keeps verified deductions and the result sheet when the sale is unreadable (#968)", async () => {
     showCut({ grossSaleCents: NaN });
     await screen.findByRole("button", { name: "Ver cortes" });
-    expect(screen.getByRole("button", { name: "Costo de venta · −$1,600.00" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Resultado operativo · Pendiente" }));
-    expect(screen.getByRole("dialog")).toHaveTextContent("Suma parcial");
+    expect(screen.getByRole("button", { name: /Costo de venta/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Resultado operativo/ }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("Resultado operativo");
   });
 
-  it("keeps a commission partial when both costs are missing", async () => {
+  it("keeps the commission expense and the corte notice when both costs are missing (#968)", async () => {
     showCut({ soldCostCents: null, pendingCostUnits: 2, writeOffCostCents: null, writeOffPendingUnits: 1, commissionCents: 12345 });
-    await screen.findByText("Sin determinar");
-    expect(screen.getByRole("button", { name: "Costo de venta · Pendiente" })).toBeTruthy();
-    expect(screen.getByText("3 piezas de corte sin costo")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Gastos acreditados · parcial · −$123.45" }));
+    await screen.findByText("RESULTADO OPERATIVO · CON DATOS REGISTRADOS");
+    expect(screen.getByRole("button", { name: /Costo de venta/ })).toBeTruthy();
+    expect(screen.getByText(/3 piezas de corte sin costo/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Gastos operativos/ }));
     const sheet = screen.getByRole("dialog");
-    expect(sheet).toHaveTextContent("Suma parcial");
+    expect(sheet).toHaveTextContent("Suma del detalle");
     expect(sheet).toHaveTextContent("Corte · 06:00:00");
     expect(sheet).toHaveTextContent("Comisión");
     fireEvent.click(within(sheet).getByRole("button", { name: /Ver corte/ }));
@@ -2050,10 +2047,10 @@ describe("#904 point evidence in provisional results", () => {
   it.each([160000.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])("keeps the result accessible for invalid cents %s", async value => {
     mocks.state.expenses = [{ id: "bad-date", storeId: "s1", amount: 10, date: "?", category: "operation", createdAt: "", updatedAt: "" }];
     showCut({ soldCostCents: value });
-    const result = await screen.findByRole("button", { name: "Resultado operativo · Sin determinar" });
-    expect(screen.getByRole("button", { name: "Costo de venta · Pendiente" })).not.toHaveTextContent("%");
+    await screen.findByText("RESULTADO OPERATIVO · CON DATOS REGISTRADOS");
+    const result = screen.getByRole("button", { name: /Resultado operativo/ });
     fireEvent.click(result);
-    expect(screen.getByRole("dialog")).toHaveTextContent("Suma parcial");
+    expect(screen.getByRole("dialog")).toHaveTextContent("Resultado operativo");
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cerrar" }));
     fireEvent.click(screen.getByRole("button", { name: "Ver cortes" }));
     expect(screen.getByRole("dialog")).toHaveTextContent("cut904");

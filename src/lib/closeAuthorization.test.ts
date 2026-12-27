@@ -31,22 +31,25 @@ const baseClose = (over: Partial<MonthlyClose> = {}): MonthlyClose => ({
 });
 
 describe("closeStatus (#458)", () => {
-  it("mes en curso: Periodo en curso, sin CTA aunque los números cuadren", () => {
+  it("mes en curso (#968): en_curso con cierre anticipado disponible", () => {
     const status = closeStatus({ month: NOV, today: "2026-11-15", close: baseClose() });
     expect(status.state).toBe("en_curso");
     expect(status.preparation).toBe("al_dia");
-    expect(status.canClose).toBe(false);
+    expect(status.canClose).toBe(true);
     expect(status.impediments).toEqual([]);
+    expect(status.notices).toEqual([]);
   });
 
-  it("mes abierto muestra impedimentos del preflight sin permitir cierre anticipado", () => {
+  it("mes abierto: los vacíos de evidencia son avisos consultables, nunca bloqueo (#968)", () => {
     const close = baseClose();
     close.coverage.linesWithoutCost = [{ orderId: "o2", reference: "#B", productName: "Aro", quantity: 1 }];
     const status = closeStatus({ month: { year: 2026, month: 12 }, today: "2026-12-08", close: { ...close, month: { year: 2026, month: 12 } } });
     expect(status.state).toBe("en_curso");
-    expect(status.preparation).toBe("requiere_atencion");
-    expect(status.canClose).toBe(false);
-    expect(status.impediments.map((item) => item.reason)).toContain("Hay un costo desconocido que podría afectar diciembre");
+    expect(status.preparation).toBe("al_dia");
+    expect(status.canClose).toBe(true);
+    expect(status.impediments).toEqual([]);
+    expect(status.notices.map((item) => item.reason)).toContain("Hay piezas vendidas con costo desconocido; el resultado se calcula con el costo registrado de diciembre");
+    expect(status.notices[0].queue).toBe("costo");
   });
 
   it("1 de diciembre (CDMX) habilita el preflight para noviembre", () => {
@@ -55,25 +58,27 @@ describe("closeStatus (#458)", () => {
     expect(status.canClose).toBe(true);
   });
 
-  it("mes pasado con pendientes relevantes: En revisión con la razón humana y su cola", () => {
+  it("mes pasado con pendientes relevantes: listo con avisos humanos y su cola (#968)", () => {
     const close = baseClose();
     close.coverage.deliveredWithoutDate = [{ orderId: "o1", reference: "#A" }];
     close.coverage.linesWithoutCost = [{ orderId: "o2", reference: "#B", productName: "Aro", quantity: 1 }];
     const status = closeStatus({ month: NOV, today: "2026-12-01", close });
-    expect(status.state).toBe("en_revision");
-    expect(status.canClose).toBe(false);
-    const reasons = status.impediments.map((i) => i.reason);
-    expect(reasons).toContain("Faltan fechas de entrega verificables que podrían afectar noviembre");
-    expect(reasons).toContain("Hay un costo desconocido que podría afectar noviembre");
-    expect(status.impediments[0].queue).toBe("pedidos");
+    expect(status.state).toBe("listo");
+    expect(status.canClose).toBe(true);
+    const reasons = status.notices.map((i) => i.reason);
+    expect(reasons).toContain("Entregas sin fecha verificable quedan fuera de las ventas de noviembre");
+    expect(reasons).toContain("Hay piezas vendidas con costo desconocido; el resultado se calcula con el costo registrado de noviembre");
+    expect(status.notices[0].queue).toBe("pedidos");
+    expect(status.impediments).toEqual([]);
   });
 
-  it("cobros sin fecha relevantes bloquean con su razón", () => {
+  it("cobros sin fecha relevantes quedan como aviso con su razón (#968)", () => {
     const close = baseClose();
     close.coverage.unconfirmedCollections = [{ orderId: "o3", reference: "#C", paymentId: "p", amountCents: 17000 }];
     const status = closeStatus({ month: NOV, today: "2026-12-01", close });
-    expect(status.canClose).toBe(false);
-    expect(status.impediments.map((i) => i.reason)).toContain("Hay cobros sin periodo confirmado; revisa su impacto antes de cerrar o repartir");
+    expect(status.canClose).toBe(true);
+    expect(status.notices.map((i) => i.reason)).toContain("Hay cobros sin periodo confirmado; quedan fuera de los cobros del corte");
+    expect(status.notices[0].queue).toBe("cobros");
   });
 
   it("cobros no disponibles por falla de carga impiden declarar integro el periodo", () => {
@@ -133,10 +138,10 @@ describe("#458 r2 — mayores de revisión", () => {
     expect(cdmxToday()).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
-  it("periodo parcial desde la activación: impedimento explícito, sin CTA", () => {
+  it("periodo parcial desde la activación: aviso explícito sin bloquear (#968)", () => {
     const status = closeStatus({ month: NOV, today: "2026-12-01", close: baseClose(), activationDate: "2026-11-15" });
-    expect(status.canClose).toBe(false);
-    expect(status.impediments[0].reason).toContain("Periodo financiero parcial desde la activación");
+    expect(status.canClose).toBe(true);
+    expect(status.notices[0].reason).toContain("Periodo financiero parcial desde la activación");
   });
 
   it("mes completo ANTERIOR a la activación: sin marca de parcialidad", () => {
@@ -145,27 +150,25 @@ describe("#458 r2 — mayores de revisión", () => {
   });
 });
 
-describe("#524 M2 — costo de punto pendiente impide el cierre", () => {
+describe("#524 M2 — costo de punto pendiente: aviso consultable (#968)", () => {
   it.each([
     { units: [-1], expected: "cantidades ilegibles" },
     { units: [2, -2, 0, 1], expected: "importes ilegibles y cantidades ilegibles y costo de 3 piezas pendientes" },
     { units: [0], expected: "importes ilegibles" },
     { units: [2, 0, 1], expected: "importes ilegibles y costo de 3 piezas pendientes" },
-  ])("bloquea cortes con importes ilegibles y piezas pendientes $units", ({ units, expected }) => {
+  ])("avisa cortes con importes ilegibles y piezas pendientes $units", ({ units, expected }) => {
     const close = baseClose();
-    close.coverage.complete = false;
     close.coverage.pointCortesWithoutCost = units.map((pendingUnits, index) => ({
       corteId: `corte_${index}`, pointName: "Mostrador centro", pendingUnits,
     }));
     const status = closeStatus({ month: NOV, today: "2026-12-02", close });
-    expect(status.state).toBe("en_revision");
-    expect(status.canClose).toBe(false);
-    const reason = status.impediments.find((item) => item.queue === "cortes")?.reason;
+    expect(status.canClose).toBe(true);
+    const reason = status.notices.find((item) => item.queue === "cortes")?.reason;
     expect(reason).toContain(expected);
     expect(reason).not.toContain("0 piezas");
   });
 
-  it("un mes con cortes de punto sin costo queda en revisión (cola cortes)", () => {
+  it("un mes con cortes de punto sin costo avisa por la cola cortes sin bloquear", () => {
     const close = baseClose({
       coverage: {
         deliveredWithoutDate: [], linesWithoutCost: [], unconfirmedCollections: [],
@@ -174,33 +177,40 @@ describe("#524 M2 — costo de punto pendiente impide el cierre", () => {
         unreadableExpenses: [],
         pointCortesWithoutCost: [{ corteId: "corte_x", pointName: "Mostrador centro", pendingUnits: 3 }],
         purchaseTicketsWithoutMethod: [], pendingPointAdjustments: [],
-        complete: false,
+        complete: true,
       },
       costCoverage: { partialByMissingCost: true },
     });
     const status = closeStatus({ month: NOV, today: "2026-12-02", close });
-    expect(status.state).toBe("en_revision");
-    expect(status.canClose).toBe(false);
-    const reason = status.impediments.find((item) => item.queue === "cortes")?.reason;
+    expect(status.canClose).toBe(true);
+    const reason = status.notices.find((item) => item.queue === "cortes")?.reason;
     expect(reason).toContain("costo de 3 piezas pendientes");
     expect(reason).not.toContain("importes ilegibles");
   });
 
-  it("una fecha de gasto ilegible bloquea el cierre sin inventar su periodo", () => {
+  it("un cómputo NO confiable (complete=false) sí bloquea: fallo técnico (#968)", () => {
+    const close = baseClose();
+    close.coverage.complete = false;
+    const status = closeStatus({ month: NOV, today: "2026-12-02", close });
+    expect(status.canClose).toBe(false);
+    expect(status.impediments.map((item) => item.reason)).toContain("No se pudo calcular un resultado confiable: hay importes ilegibles en los datos del periodo");
+    expect(status.notices).toEqual([]);
+  });
+
+  it("una fecha de gasto ilegible avisa sin inventar su periodo", () => {
     const close = baseClose({
       coverage: {
         deliveredWithoutDate: [], linesWithoutCost: [], unconfirmedCollections: [],
         deliveredWithoutLine: [], unreadableData: [],
         linesWithInheritedCost: [],
         unreadableExpenses: [{ expenseId: "sup_consumido", reason: "fecha no interpretable" }],
-        pointCortesWithoutCost: [], complete: false,
+        pointCortesWithoutCost: [], complete: true,
         purchaseTicketsWithoutMethod: [], pendingPointAdjustments: [],
       },
     });
     const status = closeStatus({ month: NOV, today: "2026-12-02", close });
-    expect(status.state).toBe("en_revision");
-    expect(status.canClose).toBe(false);
-    expect(status.impediments.map((item) => item.reason)).toContain("Hay gastos con fecha no interpretable que podrían afectar este periodo");
+    expect(status.canClose).toBe(true);
+    expect(status.notices.map((item) => item.reason)).toContain("Hay gastos con fecha no interpretable; quedan fuera del corte hasta que su registro sea legible");
   });
 });
 
@@ -239,21 +249,23 @@ describe("#631 r2 — huella de los orígenes de la conciliación", () => {
     expect(collectionsSourcesFingerprint(a)).not.toBe(collectionsSourcesFingerprint(b));
   });
 
-  it("conciliación desactualizada: en revisión, sin CTA y con la razón humana", () => {
+  it("conciliación desactualizada: aviso consultable sin bloquear (#968)", () => {
     const status = closeStatus({ month: NOV, today: "2026-12-01", close: baseClose(), reconciliationStale: true });
-    expect(status.state).toBe("en_revision");
-    expect(status.canClose).toBe(false);
-    expect(status.impediments.map((i) => i.reason).join(" ")).toMatch(/conciliaci[oó]n de cobros.*desactualizada/i);
+    expect(status.state).toBe("listo");
+    expect(status.canClose).toBe(true);
+    expect(status.notices.map((i) => i.reason).join(" ")).toMatch(/conciliaci[oó]n de cobros.*desactualizada/i);
+    expect(status.impediments).toEqual([]);
   });
 
-  it("sin conciliación guardada el impedimento no aparece", () => {
+  it("sin conciliación guardada el aviso no aparece", () => {
     const status = closeStatus({ month: NOV, today: "2026-12-01", close: baseClose() });
     expect(status.canClose).toBe(true);
+    expect(status.notices).toHaveLength(0);
     expect(status.impediments).toHaveLength(0);
   });
 });
 
-it("allows the operating close despite cash-only verification, never despite material uncertainty", () => {
+it("allows the operating close despite cash-only verification; only a failed READ blocks (#968)", () => {
   const close = baseClose({ settlement: {
     advanceCents: 0, receivablesCents: 0, refundExposureCents: 0,
     equipmentCents: 0, packagingPurchasesCents: 0, pendingExpensesCents: 0,
@@ -265,7 +277,18 @@ it("allows the operating close despite cash-only verification, never despite mat
   expect(buildCloseSnapshot({ storeId: "s", close, uid: "owner", now: "2026-12-01", version: 1 }).reconciliationPending).toBe(true);
   expect(closeStatus({ ...inputs, sourcesIssue: "No se pudo leer la fuente" }).canClose).toBe(false);
   close.coverage.unreadableData.push({ orderId: "b", reference: "#B", reason: "Liquidación no acreditada" });
-  expect(closeStatus(inputs).canClose).toBe(false);
+  expect(closeStatus(inputs).canClose).toBe(true);
+  expect(closeStatus(inputs).notices.some((item) => item.queue === "evidencia")).toBe(true);
+});
+
+it("#968: the snapshot records an EARLY cut (cutScope) when the period is sealed in progress", () => {
+  const snapshot = buildCloseSnapshot({
+    storeId: "s1", close: baseClose(), uid: "fer", now: "2026-12-29T21:00:00.000Z", version: 1,
+    cutScope: { cutAt: "2026-12-29T21:00:00.000Z", throughDate: "2026-12-29" },
+  });
+  expect(snapshot.cutScope).toEqual({ kind: "anticipado", cutAt: "2026-12-29T21:00:00.000Z", throughDate: "2026-12-29" });
+  const plain = buildCloseSnapshot({ storeId: "s1", close: baseClose(), uid: "fer", now: "2026-12-02T10:00:00.000Z", version: 1 });
+  expect(plain.cutScope).toBeUndefined();
 });
 
 // #633 B2 (devolución Testing 13-dic): the reconciliation invariants are

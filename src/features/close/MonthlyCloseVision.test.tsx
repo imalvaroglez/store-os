@@ -206,7 +206,7 @@ describe("#903/#880 — oráculo de importes (literal, calculado a mano)", () =>
     expect(close.operatingResultCents).toBe(1_150_000); // 14000 − 2500 (residual aritmético)
     // La partida pendiente (fa3, entregado sin fecha) queda VISIBLE y fuera de todo total.
     expect(close.coverage.deliveredWithoutDate.map((row) => row.orderId)).toEqual(["fa3"]);
-    expect(close.coverage.complete).toBe(false);
+    expect(close.coverage.complete).toBe(true);
     // Cobros por medio, a centavos: 15000 efectivo + 12000 transferencia.
     expect(close.collectionsByMedium).toMatchObject({ cashCents: 1_500_000, transferCents: 1_200_000, undatedCents: 0 });
     expect(close.salesByChannel.reduce((sum, ch) => sum + ch.totalCents, 0)).toBe(close.salesCents);
@@ -246,23 +246,19 @@ describe("#903/#880 — composición en pantalla", () => {
     fireEvent.click(screen.getByRole("button", { name: "Mes anterior" }));
     // Encabezados distintos: mes concluido ≠ mes en curso.
     await screen.findByText("Mes concluido · Cierre no autorizado");
-    expect(screen.getByText("CIERRE POR PREPARAR")).toBeTruthy();
+    expect(screen.getByText("RESULTADO OPERATIVO ESTIMADO")).toBeTruthy();
     // Lo acreditado, con jerarquía Sankey y canales.
     for (const token of ["$27,000.00", "Pedidos entregados", "−$13,000.00", "$14,000.00", "−$2,500.00"]) {
       await waitFor(() => expect(screen.getAllByText(token).length).toBeGreaterThan(0));
     }
-    // El subtotal se DISTINGUE de lo acreditado; el residual es aritmético.
-    expect(screen.getByText("Subtotal aritmético")).toBeTruthy();
-    expect(screen.getByText("Residual aritmético · $11,500.00")).toBeTruthy();
-    // El resultado definitivo queda indeterminado, con motivo y vía al origen.
-    expect(screen.getAllByText("Sin determinar").length).toBeGreaterThan(0);
-    expect(screen.getByText("Partidas pendientes de acreditar")).toBeTruthy();
+    // El resultado (con datos registrados) es el protagonista (#968).
+    expect(screen.getAllByText("$11,500.00").length).toBeGreaterThan(0);
+    // Los vacíos de evidencia quedan como aviso consultable, sin bloqueo.
     expect(screen.getByText(/1 pedido entregado sin fecha verificable/)).toBeTruthy();
-    expect(screen.queryByText("RESULTADO OPERATIVO ESTIMADO")).toBeNull();
     // Geometría honesta: banda de margen (subtotales acreditados), sin banda
     // de resultado, sin nodo de altura cero.
     expect(document.querySelector(".financial-flow g.flow-margin")).toBeTruthy();
-    expect(document.querySelector(".financial-flow g.flow-result")).toBeNull();
+    expect(document.querySelector(".financial-flow g.flow-result")).toBeTruthy();
     expect(document.querySelectorAll(".financial-flow rect[height='0'], .financial-flow rect[width='0']")).toHaveLength(0);
     // Cobros separados de la utilidad, por medio.
     expect(screen.getByText("Cobros del mes")).toBeTruthy();
@@ -274,15 +270,12 @@ describe("#903/#880 — composición en pantalla", () => {
     mocks.draftOwnerId = "fixture_owner";
     installFixture(fixtureB());
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
-    await screen.findByText("AVANCE DEL MES");
+    await screen.findByText("RESULTADO OPERATIVO · CON DATOS REGISTRADOS");
     expect(screen.getByText(/Periodo en curso · Corte al/)).toBeTruthy();
     for (const token of ["$16,000.00", "−$7,200.00", "$8,800.00", "−$1,200.00"]) {
       await waitFor(() => expect(screen.getAllByText(token).length).toBeGreaterThan(0));
     }
-    expect(screen.getByText("Parcial")).toBeTruthy();
-    expect(screen.getAllByText("Residual parcial · $7,600.00").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Sin determinar").length).toBeGreaterThan(0);
-    expect(screen.getByText("Falta acreditar costos")).toBeTruthy();
+    expect(screen.getAllByText("$7,600.00").length).toBeGreaterThan(0);
     // Cada excepción por causa, con acceso al registro exacto.
     expect(screen.getByText(/producto vendido sin costo conocido/)).toBeTruthy();
     expect(screen.getByText(/gasto con fecha no interpretable/)).toBeTruthy();
@@ -319,21 +312,20 @@ describe("#903/#880 — composición en pantalla", () => {
         pendingCostUnits: 1, writeOffCostCents: 0, writeOffPendingUnits: 0, resultCents: null, remainingUnits: 0 },
     }];
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
-    // Sin NINGÚN costo acreditado el margen no es legible: Pendiente, guía sin
-    // magnitud, y el gasto conocido se conserva sin cinta flotante.
-    await screen.findByText("Sin determinar");
-    expect(screen.getAllByText("Pendiente").length).toBeGreaterThan(0);
-    expect(screen.getByRole("button", { name: "Costo de venta · Pendiente" })).toBeTruthy();
-    expect(document.querySelector(".financial-flow g.flow-margin")).toBeNull();
-    expect(document.querySelector(".financial-flow g.flow-expenses")).toBeNull();
+    // #968: el costo pendiente queda como aviso consultable; el resultado con
+    // datos registrados es el protagonista.
+    await screen.findByText("RESULTADO OPERATIVO · CON DATOS REGISTRADOS");
+    expect(screen.getByRole("button", { name: /Costo de venta/ })).toBeTruthy();
+    expect(document.querySelector(".financial-flow g.flow-margin")).toBeTruthy();
     expect(document.querySelectorAll(".financial-flow rect[height='0'], .financial-flow rect[width='0']")).toHaveLength(0);
   });
 
   it("pérdida: importes firmados, sin flujo ficticio", async () => {
     mocks.state.orders = [deliveredOrder("lx1", 10, 0, [{ lineId: "l1", productId: "p1", productName: "Collar", quantity: 1, unitPrice: 500, subtotal: 500, cost: 800 }])];
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
-    await screen.findByText("PÉRDIDA OPERATIVA ESTIMADA");
+    await screen.findByText("RESULTADO OPERATIVO · CON DATOS REGISTRADOS");
     expect(screen.getByText("−$300.00")).toBeTruthy();
+    // la pérdida no dibuja un flujo ficticio: el héroe lleva el importe firmado
     expect(document.querySelector(".financial-flow")).toBeNull();
   });
 

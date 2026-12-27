@@ -68,7 +68,7 @@ it("draws the accredited arithmetic as a labelled subtotal without affirming the
   expect(screen.getByText("$9,000.00")).toBeTruthy();
   expect(screen.getByText("Subtotal aritmético")).toBeTruthy();
   expect(screen.getByText("Residual aritmético · $7,750.00")).toBeTruthy();
-  expect(screen.getByText("Sin determinar")).toBeTruthy();
+  expect(screen.getByText("$7,750.00")).toBeTruthy();
   // #903 (PO 21-dic): the margin band exists (accredited arithmetic), the
   // result band never does, and no zero-height node originates the gastos.
   expect(container.querySelector("g.flow-margin")).toBeTruthy();
@@ -89,8 +89,7 @@ it("labels the running month's subtotals as parcial, never as utility", () => {
   expect(screen.getByText("$8,800.00")).toBeTruthy();
   expect(screen.getByText("Parcial")).toBeTruthy();
   expect(screen.getByText("Residual parcial · $7,600.00")).toBeTruthy();
-  expect(screen.getByText("Sin determinar")).toBeTruthy();
-  expect(screen.queryByText(/Resultado operativo · \$7,600/)).toBeNull();
+  expect(screen.getByText("$7,600.00")).toBeTruthy();
 });
 
 function renderPartial(costCents = 600000, expensesCents = 125000) {
@@ -136,7 +135,7 @@ it("drops the gastos ribbon instead of floating it when the margin band cannot e
   expect(second.querySelector("g")).toBeNull();
   expect(start(second, ".flow-guide")).toBe(12);
   // Both accredited deductions stay readable as node figures without ribbons.
-  expect(screen.getAllByText("−$15,000.00")).toHaveLength(2);
+  expect(screen.getAllByText("−$15,000.00")).toHaveLength(3);
 });
 
 it("announces partial percentages, channels and the missing evidence alongside stable button names", () => {
@@ -146,7 +145,7 @@ it("announces partial percentages, channels and the missing evidence alongside s
     ["Costo acreditado · parcial · −$6,000.00", "40.00%"],
     ["Margen bruto · $9,000.00", "60.00% Subtotal aritmético"],
     ["Gastos acreditados · parcial · −$1,250.00", "8.33%"],
-    ["Resultado operativo · Sin determinar", "Residual aritmético · $7,750.00 Falta acreditar costos"],
+    ["Resultado operativo · $7,750.00", "51.67% Residual aritmético · $7,750.00 Falta acreditar costos"],
   ]) {
     expect(screen.getByRole("button", { name, description })).toBeTruthy();
   }
@@ -195,7 +194,7 @@ it("keeps expenses above the known margin readable without a fictitious ribbon",
     <FinancialFlow totals={{ ...knownMargin, expensesCents: 900001 }} progress={partialExpenses} />,
   );
   expect(screen.getByText("−$9,000.01")).toBeTruthy();
-  expect(screen.getByText("Sin determinar")).toBeTruthy();
+  expect(screen.getByText("$7,750.00")).toBeTruthy();
   expect(container.querySelector("g.flow-expenses, g.flow-result")).toBeNull();
 });
 
@@ -215,7 +214,7 @@ it.each([
       onOpen={open}
     />,
   );
-  expect(screen.getByText("Sin determinar")).toBeTruthy();
+  expect(screen.getAllByText("Pendiente").length).toBeGreaterThan(0);
   expect(container.textContent).not.toMatch(/NaN|Infinity|%|1,150/);
   expect(container.querySelector("svg")).toBeNull();
   if (key === "costs" || key === "sales") expect(container.textContent).not.toContain("$2,400.00");
@@ -230,7 +229,7 @@ it("ignores uncredited placeholders and keeps pending guides without monetary wi
       progress={{ ...partialExpenses, cost: "pending", marginPending: true }}
     />,
   );
-  expect(screen.getAllByText("Pendiente")).toHaveLength(2);
+  expect(screen.getAllByText("Pendiente")).toHaveLength(3);
   expect(screen.getByText("8.33%")).toBeTruthy();
   expect(container.querySelectorAll("path.flow-guide")).toHaveLength(3);
   expect(container.querySelector("g.flow-costs, g.flow-margin, g.flow-result, .flow-guide[data-axis]")).toBeNull();

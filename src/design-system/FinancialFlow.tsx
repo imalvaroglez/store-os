@@ -23,9 +23,12 @@ type Props = {
     marginPending: boolean;
     reason: string;
     /** #903 (PO 21-dic): wording of the arithmetic subtotals — «aritmético»
-     * for a concluded period, «parcial» while the month runs. Labeling a
-     * subtotal never affirms the result: the residual stays «Sin determinar». */
+     * for a concluded period, «parcial» while the month runs. #968: a safe
+     * result is never hidden under «Sin determinar»; the result node shows
+     * the registered-data arithmetic with its explicit label. */
     subtotal?: "aritmético" | "parcial";
+    /** #968: explicit scope wording of the result node. */
+    resultLabel?: string;
   };
 };
 export function supportsFinancialFlow(t: Totals) {
@@ -75,12 +78,21 @@ export function FinancialFlow({ totals, progress, channels = [], onOpen, salesLa
   // The residual is arithmetic over accredited components only — shown as a
   // secondary subtotal under the INDETERMINATE result, never as the result.
   const residualCents = progress && marginCents !== null && cents[3] !== null ? marginCents - e : null;
+  // #968 (PO 27-dic): a safe-integer result is ALWAYS the protagonist — even
+  // mid-period, even with evidence gaps («con datos registrados»). Only a
+  // genuinely unreadable component can leave the result without a figure.
+  const resultKnown = Number.isSafeInteger(r)
+    && Number.isSafeInteger(s)
+    && Number.isSafeInteger(m)
+    && (progress?.cost === "pending" ? false : Number.isSafeInteger(c))
+    && (progress?.expenses === "pending" ? false : Number.isSafeInteger(e));
+  cents[4] = resultKnown ? r : null;
   const labels = [
     salesLabel,
     progress?.cost === "partial" ? "Costo acreditado · parcial" : "Costo de venta",
     "Margen bruto",
     progress?.expenses === "partial" ? "Gastos acreditados · parcial" : "Gastos operativos",
-    onOpen ? "Resultado operativo" : "Resultado sellado",
+    progress?.resultLabel ?? (onOpen ? "Resultado operativo" : "Resultado sellado"),
   ];
   const origins =
     !invalidSales && channels.every((x) => Number.isSafeInteger(x.totalCents) && x.totalCents >= 0) &&
@@ -93,7 +105,7 @@ export function FinancialFlow({ totals, progress, channels = [], onOpen, salesLa
     // Round only the displayed percentage (nearest basis point, ties up).
     const basis = hasInvalidAmount || value === null ? null : (BigInt(Math.abs(value)) * 10000n + BigInt(s) / 2n) / BigInt(s);
     const formatted = invalid[j] ? "Importe inválido"
-      : value === null ? key === "result" ? "Sin determinar" : "Pendiente"
+      : value === null ? "Pendiente"
       : amount(value);
     const detailId = progress && onOpen ? id + "-" + key : undefined;
     const descriptions = detailId ? [

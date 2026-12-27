@@ -45,6 +45,29 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("#202 closes & ajustes (re
     }
   });
 
+  it("#968: el mes en curso se cierra SOLO como corte anticipado — cutScope válido pasa, malformado se rechaza", async () => {
+    const owner = env.authenticatedContext("fer-uid").firestore();
+    const now = new Date(Date.now() - 6 * 3600000).toISOString();
+    const current = now.slice(0, 7);
+    const good = {
+      id: `olivia__${current}__v1`, storeId: "olivia", period: current, version: 1,
+      createdBy: "fer-uid", coverageComplete: true, state: "closed", authorizedByUid: "fer-uid",
+      cutScope: { kind: "anticipado", cutAt: now, throughDate: now.slice(0, 10) },
+    };
+    await expect(setDoc(doc(owner, "closes", good.id), good)).resolves.toBeUndefined();
+    const { cutScope: _omit, ...withoutCut } = good;
+    const bad = [
+      withoutCut, // mes en curso sin cutScope
+      { ...good, cutScope: { kind: "anticipado", cutAt: "no-es-iso", throughDate: current } },
+      { ...good, cutScope: { kind: "parcial", cutAt: "2026-12-29T21:00:00.000Z", throughDate: current } },
+      { ...good, cutScope: { kind: "anticipado", cutAt: "2026-12-29T21:00:00.000Z", throughDate: "2027-01-05" } },
+    ];
+    for (const [i, body] of bad.entries()) {
+      await expect(setDoc(doc(owner, "closes", `olivia__${current}__v${i + 2}`), body))
+        .rejects.toMatchObject({ code: "permission-denied" });
+    }
+  });
+
   it("la dueña crea una versión de cierre; guardada, ni ella puede editarla ni borrarla", async () => {
     const owner = env.authenticatedContext("fer-uid").firestore();
     await setDoc(doc(owner, "closes/olivia__2026-11__v1"), {

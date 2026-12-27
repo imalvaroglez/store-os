@@ -63,7 +63,10 @@ export type MonthlyCloseCoverage = {
    * classification is still pending; informational for the close (the debt is
    * real regardless of method), never a figure invented as cash or zero. */
   purchaseTicketsWithoutMethod: Array<{ purchaseId: string; ticketId: string; label: string; amount: number }>;
-  /** false = hay vacíos a la vista; NO habilita un cierre oficial. */
+  /** #968 (PO 27-dic): true = las cinco cifras son aritmética segura y
+   *  concilian al centavo con la fuente (cómputo confiable). Los vacíos de
+   *  evidencia siguen visibles arriba y FUERA de los totales; nunca bloquean
+   *  el cierre. Un fallo técnico de lectura se gating en closeStatus. */
   complete: boolean;
 };
 
@@ -1151,16 +1154,15 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
 
   const grossMarginCents = salesCents - costCents;
   const operatingResultCents = grossMarginCents - expensesCents;
+  // #968 (PO 27-dic): «complete» is the TRUSTWORTHY-COMPUTE flag — the sums
+  // reconcile to the cent with the same canonical rules. Evidence gaps
+  // (fechas/costos/cobros sin acreditar, cortes pendientes) stay visible in
+  // their coverage queues and OUT of the totals; they never block the close
+  // nor turn the result into «Sin determinar» (unknown ≠ zero). Technical
+  // read failures gate in closeStatus (paymentsFailed/adjustmentsFailed/
+  // sourcesIssue), never here — a failed read cannot build a reliable cut.
   coverage.complete =
-    [salesCents, costCents, grossMarginCents, expensesCents, operatingResultCents].every(Number.isSafeInteger) &&
-    coverage.deliveredWithoutDate.length === 0 &&
-    coverage.linesWithoutCost.length === 0 &&
-    (settlement !== undefined || coverage.unconfirmedCollections.length === 0) &&
-    coverage.deliveredWithoutLine.length === 0 &&
-    coverage.unreadableData.length === 0 &&
-    coverage.unreadableExpenses.length === 0 &&
-    coverage.pointCortesWithoutCost.length === 0;
-  coverage.complete = coverage.complete && coverage.pendingPointAdjustments.length === 0;
+    [salesCents, costCents, grossMarginCents, expensesCents, operatingResultCents].every(Number.isSafeInteger);
 
   // #629 (PO 30-nov): legacy «Entregado» without evidence, promised to THIS
   // month — its would-be figures read APART, origin «promesa». No delivery is
