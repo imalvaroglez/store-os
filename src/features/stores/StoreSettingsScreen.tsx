@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { useStore } from "../../app/StoreProvider";
 import { useAuth } from "../../app/firebase/AuthProvider";
-import { Button, TextField, SelectField, Dialog, Sheet, useToast } from "../../design-system";
+import { Button, FormRow, TextField, SelectField, Dialog, Sheet, useToast } from "../../design-system";
 import { STORE_TYPE_LABELS } from "../../lib/labels";
 import {
   PublicCatalogConflictError,
@@ -336,16 +336,18 @@ export function StoreSettingsScreen({
   return (
     <div className="space-y-5">
       {isOwnerOrAdmin && <div className="space-y-3">
-        <TextField label="Nombre" value={name} onChange={(e) => { setName(e.target.value); setSavedCatalogUrl(null); }} />
-        <SelectField
-          label="Tipo de tienda"
-          value={store.type}
-          onChange={(t) => void changeType(t as StoreType)}
-          options={[
-            { value: "on_demand" as StoreType, label: STORE_TYPE_LABELS.on_demand },
-            { value: "inventory_tiered" as StoreType, label: STORE_TYPE_LABELS.inventory_tiered },
-          ]}
-        />
+        <FormRow>
+          <TextField label="Nombre" value={name} onChange={(e) => { setName(e.target.value); setSavedCatalogUrl(null); }} />
+          <SelectField
+            label="Tipo de tienda"
+            value={store.type}
+            onChange={(t) => void changeType(t as StoreType)}
+            options={[
+              { value: "on_demand" as StoreType, label: STORE_TYPE_LABELS.on_demand },
+              { value: "inventory_tiered" as StoreType, label: STORE_TYPE_LABELS.inventory_tiered },
+            ]}
+          />
+        </FormRow>
         <TextField
           label="Teléfono de WhatsApp"
           hint="Se usará para pedidos y contacto. Incluye la clave de país, ej. 5215512345678"
