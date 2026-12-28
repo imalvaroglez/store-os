@@ -1105,7 +1105,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           }))) && (
         <p className="text-xs text-warning mt-2">
           Los datos actuales del periodo difieren de esta versión sellada. Revisa el impacto y registra una corrección
-          nueva si corresponde (#202); este cierre y sus importes no se editan.
+          nueva si corresponde; este cierre y sus importes no se editan.
         </p>
       )}
       {existingClose && !liveSourcesComplete && (
@@ -1315,16 +1315,12 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
               : sealedCloseResultUnavailable
                 ? "No se mostró el resultado porque la versión sellada está incompleta."
               : existingClose
-              ? "Importe de la versión sellada."
-              : incomplete ? null : "Este monto todavía no está autorizado para reparto."}{" "}
+              ? "Autorizado para reparto · versión sellada."
+              : incomplete ? null : "Cierra el mes y este monto queda autorizado para reparto."}{" "}
             <HelpTip label="Ayuda: cómo leer este resultado">
               {existingClose
-                ? "Los cambios posteriores a la versión sellada generan una versión nueva (#202); este importe no se edita."
-                : close.settlement
-                  // #865 QA: the base-de-cálculo line above already states the
-                  // settlement rule; the tip adds only what it doesn't say.
-                  ? "Costo y gastos en su fecha efectiva. Cerrar fija una versión; no autoriza reparto."
-                  : "Ventas según la política de reconocimiento de la tienda, cobros en su fecha real y gastos contados una sola vez. Cerrar fija una versión; no autoriza reparto."}
+                ? "Los cambios posteriores generan una versión nueva; este importe no se edita."
+                : "Cerrar fija esta cifra como base del reparto. Costo y gastos cuentan en su fecha efectiva; los cobros van por separado."}
             </HelpTip>
           </p>}
           {!existingClose && !loading && (close.settlement || isCurrentMonth) && <p className="mt-1 text-xs text-on-surface-soft">
@@ -1430,7 +1426,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             {sealedCloseNotices}
             <p className="text-xs text-on-surface-soft mt-1">
               Autorizado por {ownerName || "la dueña"} el {official.closedAt?.slice(0, 10)}. Los importes de esta versión son
-              inmutables; correcciones posteriores generan una nueva versión (#202), nunca editan ésta.
+              inmutables; correcciones posteriores generan una nueva versión, nunca editan ésta.
             </p>
           </Card>
         ) : (
@@ -1457,9 +1453,9 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                   <div className="mt-2">
                     <p className="text-xs text-on-surface-soft">
                       {isCurrentMonth
-                        ? `Corte anticipado: se cierra con lo registrado hasta ahora (corte al ${formatDate(cdmxToday())}, hora CDMX). Las operaciones posteriores no entran en esta versión; quedan trazables vía correcciones (#202).`
+                        ? `Corte anticipado: se cierra con lo registrado hasta hoy (${formatDate(cdmxToday())}, hora CDMX). Lo que ocurra después queda en una corrección nueva sobre esta base.`
                         : reconciled ? "Periodo íntegro y verificado." : "El cálculo cumple las condiciones de cierre. El cotejo de cobros sigue pendiente."}{" "}
-                      Cerrar fija una versión del periodo; no autoriza ni realiza un reparto.
+                      Al cerrar, esta cifra queda fija como base; el reparto se hace desde Reparto de utilidades.
                     </p>
                     {official.notices.length > 0 && (
                       <p className="text-xs text-on-surface-soft mt-1">
@@ -1540,12 +1536,9 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             </strong>
           </Button>
           <p className="text-sm text-on-surface-soft mt-2">
-            <span>Por fecha de cobro</span>, incluidos los anticipos. No se suman a la ganancia.{" "}
+            Por fecha de cobro, incluidos los anticipos.{" "}
             <HelpTip label="Ayuda: cobros del periodo">
-              Incluye pagos registrados en {MONTH_NAMES[month.month - 1]}, aunque correspondan a ventas de otros meses o anticipos. La diferencia con ventas no es una ganancia ni un faltante.{" "}
-              {close.settlement
-                ? "La venta se reconoce al liquidar totalmente el pedido; el cobro se registra en su fecha real."
-                : "La venta se reconoce según la política de reconocimiento vigente; el cobro se registra en su fecha real."}
+              Los cobros no son ganancia: la venta se reconoce al liquidar totalmente el pedido; el cobro se registra en su fecha real, aunque sea de otro mes o un anticipo.
             </HelpTip>
           </p>
         </Card>
@@ -1595,44 +1588,37 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             {reconciliationStale && !reviewing && <p className="text-sm text-warning">Invalidada · los cobros cambiaron después de cotejarse. Revisa los importes registrados.</p>}
             {canPrepareReconciliation && <Button full className="mt-3" size="sm" variant={reviewing ? "secondary" : "primary"} onClick={() => setReviewing(!reviewing)}>{reviewing ? "Ocultar captura" : "Revisar conciliación"}</Button>}
             {awaitingReview && <p className="text-center text-sm text-ink-soft mt-2">Sin cotejar</p>}
-            {(reviewing || !canPrepareReconciliation) && <section aria-label="Detalle de conciliación" className="mt-3 border-t border-rule pt-3">
+            {(reviewing || !canPrepareReconciliation) && <section aria-label="Detalle de conciliación" className="mt-3 border-t border-rule pt-3 max-w-2xl">
             <p className="text-xs text-on-surface-soft mt-0.5">
-              Contrasta lo registrado con lo observado, por medio.{" "}
-              <HelpTip label="Ayuda: conciliación de cobros">
-                Compara contra tu estado de cuenta o arqueo. Una diferencia queda pendiente: no se clasifica sola.
-              </HelpTip>
+              Compara con tu arqueo o estado de cuenta; una diferencia queda pendiente, no se clasifica sola.
             </p>
             {reconError && <p role="alert" className="text-sm text-danger mt-2">No se pudo cargar la conciliación del periodo.</p>}
             <div className="mt-2 space-y-2">
               {reconciliationView.media.map((row) => (
-                <div key={row.medium} className="flex flex-wrap items-end justify-between gap-2 border-b border-rule/60 pb-2 last:border-0">
+                <div key={row.medium} className="grid grid-cols-[minmax(0,1fr)_9rem_auto] items-end gap-3 border-b border-rule/60 pb-2 last:border-0">
                   <div>
                     <p className="text-sm text-ink">{row.label}</p>
                     <p className="text-xs text-on-surface-soft">Registrado: <span className="tnum">{loading || paymentsFailed ? "—" : formatMoneyExact(row.registeredCents / 100)}</span></p>
                   </div>
-                  <div className="flex items-end gap-2">
-                    {canPrepareReconciliation ? (
-                      <div className="w-36">
-                        <TextField
-                          label={`Observado (${row.label.toLowerCase()})`}
-                          inputMode="decimal"
-                          placeholder="0.00"
-                          value={row.medium === "cash" ? observedCashText : observedTransferText}
-                          onChange={(event) => (row.medium === "cash" ? setObservedCashText(event.target.value) : setObservedTransferText(event.target.value))}
-                        />
-                      </div>
-                    ) : (
-                      <p className="text-xs tnum text-on-surface-soft">
-                        Observado: {row.observedCents === null ? "sin cotejar" : formatMoneyExact(row.observedCents / 100)}
-                      </p>
-                    )}
-                    <span className="pb-2 text-xs">
-                      {!loading && !paymentsFailed && distributionsLoaded && !distributionsFailed && row.status === "cuadra" && <Badge tone="success">{row.attributedCents > 0 ? `cuadra · ${signedMoney(row.attributedCents)} de repartos previos` : "cuadra"}</Badge>}
-                      {!loading && !paymentsFailed && distributionsLoaded && !distributionsFailed && row.status === "diferencia_pendiente" && <Badge tone="warning">diferencia {row.differenceCents == null ? "—" : signedMoney(row.differenceCents)}{row.attributedCents > 0 ? ` · ${signedMoney(row.attributedCents)} de repartos previos` : ""}</Badge>}
-                      {!distributionsLoaded && <Badge>Verificando repartos previos…</Badge>}
-                      {row.status === "sin_cotejar" && <Badge>sin cotejar</Badge>}
-                    </span>
-                  </div>
+                  {canPrepareReconciliation ? (
+                    <TextField
+                      label={`Observado (${row.label.toLowerCase()})`}
+                      inputMode="decimal"
+                      placeholder="0.00"
+                      value={row.medium === "cash" ? observedCashText : observedTransferText}
+                      onChange={(event) => (row.medium === "cash" ? setObservedCashText(event.target.value) : setObservedTransferText(event.target.value))}
+                    />
+                  ) : (
+                    <p className="text-xs tnum text-on-surface-soft pb-2">
+                      Observado: {row.observedCents === null ? "sin cotejar" : formatMoneyExact(row.observedCents / 100)}
+                    </p>
+                  )}
+                  <span className="pb-2 text-xs">
+                    {!loading && !paymentsFailed && distributionsLoaded && !distributionsFailed && row.status === "cuadra" && <Badge tone="success">{row.attributedCents > 0 ? `cuadra · ${signedMoney(row.attributedCents)} de repartos previos` : "cuadra"}</Badge>}
+                    {!loading && !paymentsFailed && distributionsLoaded && !distributionsFailed && row.status === "diferencia_pendiente" && <Badge tone="warning">diferencia {row.differenceCents == null ? "—" : signedMoney(row.differenceCents)}{row.attributedCents > 0 ? ` · ${signedMoney(row.attributedCents)} de repartos previos` : ""}</Badge>}
+                    {!distributionsLoaded && <Badge>Verificando repartos previos…</Badge>}
+                    {row.status === "sin_cotejar" && <Badge>sin cotejar</Badge>}
+                  </span>
                 </div>
               ))}
               {!canPrepareReconciliation && (
@@ -1681,12 +1667,9 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
 
                 <p className="pt-2 text-sm font-semibold text-ink">Estado de la tarjeta compartida</p>
                 <p className="text-xs text-on-surface-soft">
-                  Total compartido y parte de negocio.{" "}
-                  <HelpTip label="Ayuda: estado de la tarjeta compartida">
-                    Lo restante sigue «sin clasificar»: no se considera deuda de la tienda ni gasto personal.
-                  </HelpTip>
+                  Lo que no sea negocio queda «sin clasificar»: ni deuda de la tienda ni gasto personal.
                 </p>
-                <div className="max-w-xs">
+                <div className="mt-2 grid gap-3 sm:grid-cols-3">
                   <TextField
                     label="Total del estado compartido (opcional)"
                     inputMode="decimal"
@@ -1702,7 +1685,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                     onChange={(event) => setCardStatementText(event.target.value)}
                   />
                   {(typeof reconciliation?.cardStatement?.sharedCents === "number" || typeof reconciliation?.cardStatement?.businessCents === "number") && (
-                    <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-on-surface-soft">
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-on-surface-soft sm:col-span-3">
                       <p>
                         Confirmado actualmente: {typeof reconciliation.cardStatement.sharedCents === "number" ? `compartido ${formatMoneyExact(reconciliation.cardStatement.sharedCents / 100)}` : ""}
                         {typeof reconciliation.cardStatement.sharedCents === "number" && typeof reconciliation.cardStatement.businessCents === "number" ? " · " : ""}
@@ -1718,7 +1701,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
                     onChange={(event) => { setDueDateText(event.target.value); setDueDateChangeReason(""); }}
                   />
                   {reconciliation?.cardStatement?.dueDate && (
-                    <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-on-surface-soft">
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-on-surface-soft sm:col-span-3">
                       <span>Fecha límite confirmada: {formatDate(reconciliation.cardStatement.dueDate)}</span>
                       <Button size="sm" variant="ghost" onClick={() => { setDueDateRemovalReason(""); setDueDateRemovalOpen(true); }}>Quitar fecha confirmada</Button>
                     </div>
@@ -1936,7 +1919,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           <p className="mb-3">Anticipos y saldos pendientes son seguimiento normal.</p>
         )}
         {pendings.length === 0 && <p>Sin pendientes detectados para este periodo.</p>}
-        <p>{isCurrentMonth ? "El cierre puede hacerse en cualquier momento como corte anticipado; las operaciones posteriores quedan en versiones nuevas (#202)." : "Cerrar fija una versión del periodo."} No autoriza reparto.</p>
+        <p>{isCurrentMonth ? "El cierre puede hacerse en cualquier momento como corte anticipado; lo posterior queda en correcciones nuevas sobre esta base." : "Cerrar fija esta cifra como base del periodo."} El reparto se hace desde Reparto de utilidades.</p>
         <Button full variant="secondary" className="mt-4" onClick={() => setDetail(null)}>Volver al cierre</Button>
       </Sheet>
 

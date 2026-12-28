@@ -262,7 +262,7 @@ describe("#903/#880 — composición en pantalla", () => {
     expect(document.querySelectorAll(".financial-flow rect[height='0'], .financial-flow rect[width='0']")).toHaveLength(0);
     // Cobros separados de la utilidad, por medio.
     expect(screen.getByText("Cobros del mes")).toBeTruthy();
-    expect(screen.getByText(/No se suman a la ganancia/i)).toBeTruthy();
+    expect(screen.queryByText(/No se suman a la ganancia/i)).toBeNull();
   });
 
   it("fixture B (en curso): margen PARCIAL y residual parcial, múltiples excepciones sin propagarse a conceptos independientes", async () => {
