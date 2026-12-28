@@ -1,7 +1,7 @@
 import { parsePartnerPercent, partnerPercentText, rateError, segmentOptions } from "../../lib/partner";
 import { useState } from "react";
 import { useStore } from "../../app/StoreProvider";
-import { Button, Dialog, SelectField, TextField, TextArea, useToast } from "../../design-system";
+import { Button, Dialog, FormRow, SelectField, TextField, TextArea, useToast } from "../../design-system";
 
 /** #219 (Clientas): a phone typed or pasted from WhatsApp keeps the
  * separators Fer uses (spaces, dashes, parens, dots, +) — anything else
@@ -100,27 +100,31 @@ export function CustomerForm({
 
   return (
     <div className="space-y-4">
-      <TextField
-        label="Nombre"
-        placeholder="Ej. María López"
-        value={draft.name}
-        onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-        autoFocus
-      />
-      <TextField
-        label="Teléfono"
-        inputMode="tel"
-        placeholder="5512345678"
-        value={draft.phone ?? ""}
-        onChange={(e) => setDraft({ ...draft, phone: sanitizePhoneInput(e.target.value) || undefined })}
-      />
-      <TextField
-        label="Instagram"
-        placeholder="@usuario"
-        value={draft.instagram ?? ""}
-        onChange={(e) => setDraft({ ...draft, instagram: e.target.value.replace(/\s+/g, "") || undefined })}
-      />
-      <SelectField label="Tipo de cliente" value={draft.segment ?? "regular"} onChange={(segment) => setDraft({ ...draft, segment })} options={segmentOptions} />
+      <FormRow>
+        <TextField
+          label="Nombre"
+          placeholder="Ej. María López"
+          value={draft.name}
+          onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+          autoFocus
+        />
+        <TextField
+          label="Teléfono"
+          inputMode="tel"
+          placeholder="5512345678"
+          value={draft.phone ?? ""}
+          onChange={(e) => setDraft({ ...draft, phone: sanitizePhoneInput(e.target.value) || undefined })}
+        />
+      </FormRow>
+      <FormRow>
+        <TextField
+          label="Instagram"
+          placeholder="@usuario"
+          value={draft.instagram ?? ""}
+          onChange={(e) => setDraft({ ...draft, instagram: e.target.value.replace(/\s+/g, "") || undefined })}
+        />
+        <SelectField label="Tipo de cliente" value={draft.segment ?? "regular"} onChange={(segment) => setDraft({ ...draft, segment })} options={segmentOptions} />
+      </FormRow>
       {draft.segment === "partner" && (
         <TextField label="Comisión sugerida (%)" aria-label="Comisión sugerida (%)" inputMode="decimal"
           hint="Solo para pedidos nuevos. Puedes ajustar la comisión en cada pedido."
@@ -137,7 +141,7 @@ export function CustomerForm({
       )}
       {activeStore?.type === "inventory_tiered" && (
         <div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <FormRow>
             <TextField
               label="Iconic desde"
               type="date"
@@ -150,7 +154,7 @@ export function CustomerForm({
               value={iconicUntil}
               onChange={(e) => setIconicUntil(e.target.value)}
             />
-          </div>
+          </FormRow>
           <p className="text-xs text-on-surface-soft mt-1.5">
             El beneficio Iconic se activa al liquidar un pedido de $1,000 o más, y se renueva con cualquier pedido liquidado dentro de la vigencia
             (30 días más). Estas fechas solo agregan una vigencia manual, por ejemplo para otorgarlo a mano.

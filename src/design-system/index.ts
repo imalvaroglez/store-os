@@ -23,6 +23,7 @@ export { Sidebar } from "./Sidebar";
 export { Screen } from "./Screen";
 export type { Tab } from "./navItems";
 export { FormField, TextField, TextArea, CheckboxField, SelectField, fieldBase } from "./FormField";
+export { FormRow } from "./FormRow";
 export { SearchSelect, type SearchSelectOption } from "./SearchSelect";
 export { TONE_BADGE, ORDER_STATUS_TONE, PAYMENT_STATUS_TONE, type StatusTone } from "./tokens";
 
