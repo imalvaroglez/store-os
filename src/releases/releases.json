@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.52.0",
+    "title": "Formularios que aprovechan el escritorio",
+    "date": "2026.12.28",
+    "notes": [
+      "#971: los formularios de Clientes y Configuración ahora organizan sus campos en filas compartidas que aprovechan el ancho de la pantalla de escritorio en lugar de apilarse en una sola columna.",
+      "#971: la franja de acciones de Pedidos es persistente en escritorio — el resumen de Piezas, Total y Saldo queda siempre visible mientras se trabaja el pedido.",
+      "#971: misma primitiva visual (FormRow) en todo el producto, con jerarquía y espaciados consistentes."
+    ]
+  },
+  {
     "version": "1.51.0",
     "title": "Pantalla de cierre comprensible al instante",
     "date": "2026.12.27",
