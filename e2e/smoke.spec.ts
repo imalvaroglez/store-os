@@ -500,7 +500,9 @@ test("create a multi-line order with live totals", async ({ sharedPage: page }, 
       expect(geometry.overflow).toBeLessThanOrEqual(0);
     }
   } else {
-    await expect(page.locator('[aria-label="Acciones del pedido"] [aria-label="Resumen del pedido"]')).toBeHidden();
+    // #971: en escritorio la franja sticky también muestra el resumen (una sola vez).
+    await expect(page.locator('[aria-label="Acciones del pedido"] [aria-label="Resumen del pedido"]')).toBeVisible();
+    await expect(page.locator('[aria-label="Acciones del pedido"] [aria-label="Resumen del pedido"]')).toContainText("Total $132,200.00");
     expect(await page.getByRole("group", { name: "Resumen detallado del pedido" }).evaluate((element) => getComputedStyle(element).position)).toBe("static");
   }
   await page.getByLabel("Anticipo").fill("132200");
