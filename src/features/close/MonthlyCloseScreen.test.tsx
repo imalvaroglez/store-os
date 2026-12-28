@@ -195,14 +195,14 @@ describe("MonthlyCloseScreen (vista previa, solo lectura)", () => {
     expect(screen.getAllByText("$300.00").length).toBe(2);
     expect(screen.getAllByText("$350.00").length).toBeGreaterThanOrEqual(1); // cifra + grupo de origen
     // Cobros como sección independiente con su chip y su párrafo siempre visible.
-    expect(screen.getByText("Por fecha de cobro")).toBeTruthy();
-    expect(screen.getByText(/No se suman a la ganancia/i)).toBeTruthy();
-    // El héroe del resultado lleva su aviso de no autorización.
+    expect(screen.getByText(/Por fecha de cobro, incluidos los anticipos/)).toBeTruthy();
+    expect(screen.queryByText(/No se suman a la ganancia/i)).toBeNull();
+    // #968 UX: el héroe ofrece la acción (cerrar), no un candado.
     expect(screen.getByText("RESULTADO OPERATIVO · CON DATOS REGISTRADOS")).toBeTruthy();
-    expect(screen.getByText(/todavía no está autorizado para reparto/)).toBeTruthy();
+    expect(screen.getByText(/Cierra el mes y este monto queda autorizado para reparto/)).toBeTruthy();
     expect(screen.getByText(/Vista preliminar del mes en curso/)).toBeTruthy();
     openHelp("Ayuda: cómo leer este resultado");
-    expect(screen.getByText(/Cerrar fija una versión; no autoriza reparto/)).toBeTruthy();
+    expect(screen.getByText(/Cerrar fija esta cifra como base del reparto/)).toBeTruthy();
   });
 
   it("si falla la carga de cobros, lo explica y marca los cobros como no disponibles (nunca $0 engañoso)", async () => {
@@ -1753,13 +1753,13 @@ describe("#654 — importación opcional de estado de cuenta", () => {
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     // #866 moved the reconciliation detail behind its review toggle: open it first.
     fireEvent.click(await screen.findByRole("button", { name: "Revisar conciliación" }));
-    await waitFor(() => expect(screen.getByText(/Contrasta lo registrado/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/Compara con tu arqueo o estado de cuenta/)).toBeTruthy());
     expect(screen.getByRole("button", { name: /Importar estado de cuenta/ })).toBeTruthy();
     cleanup();
     (mocks.activeStore as { ownerUid?: string }).ownerUid = "otra_persona";
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     // Non-members see the detail directly (no review toggle).
-    await waitFor(() => expect(screen.getByText(/Contrasta lo registrado/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/Compara con tu arqueo o estado de cuenta/)).toBeTruthy());
     expect(screen.queryByRole("button", { name: /Importar estado de cuenta/ })).toBeNull();
   });
 
@@ -1777,7 +1777,7 @@ describe("#654 — importación opcional de estado de cuenta", () => {
     );
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     fireEvent.click(await screen.findByRole("button", { name: "Revisar conciliación" }));
-    await waitFor(() => expect(screen.getByText(/Contrasta lo registrado/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/Compara con tu arqueo o estado de cuenta/)).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: /Importar estado de cuenta/ }));
     const fileInput = document.querySelector<HTMLInputElement>("input[type=file]");
     expect(fileInput).toBeTruthy();
@@ -1817,7 +1817,7 @@ describe("#654 — importación opcional de estado de cuenta", () => {
     );
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     fireEvent.click(await screen.findByRole("button", { name: "Revisar conciliación" }));
-    await waitFor(() => expect(screen.getByText(/Contrasta lo registrado/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/Compara con tu arqueo o estado de cuenta/)).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: /Importar estado de cuenta/ }));
     const fileInput = document.querySelector<HTMLInputElement>("input[type=file]");
     fireEvent.change(fileInput!, { target: { files: [csv] } });
