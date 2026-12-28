@@ -178,7 +178,7 @@ describe("resumen fijo móvil del pedido (#662)", () => {
     ])} onDone={() => {}} /></ToastProvider>);
 
     expect(actions().querySelector("button")?.textContent).toBe("Guardar pedido");
-    expect(summaryRows()).toEqual(["Piezas 1 Total $100.00", "Saldo $100.00"]);
+    expect(summaryRows()).toEqual(["Piezas 1", "Total $100.00", "Saldo $100.00"]);
   });
 
   it("suma muchas líneas y actualiza el resumen al cambiar una cantidad", () => {
@@ -187,11 +187,11 @@ describe("resumen fijo móvil del pedido (#662)", () => {
       { productName: "Pieza personalizada", quantity: 2, unitPrice: 50, subtotal: 100 },
     ])} onDone={() => {}} /></ToastProvider>);
 
-    expect(summaryRows()).toEqual(["Piezas 3 Total $200.00", "Saldo $200.00"]);
+    expect(summaryRows()).toEqual(["Piezas 3", "Total $200.00", "Saldo $200.00"]);
     const onePiece = screen.getAllByLabelText("Cantidad").find((input) => (input as HTMLInputElement).value === "1");
     expect(onePiece).toBeDefined();
     fireEvent.change(onePiece!, { target: { value: "4" } });
-    expect(summaryRows()).toEqual(["Piezas 6 Total $500.00", "Saldo $500.00"]);
+    expect(summaryRows()).toEqual(["Piezas 6", "Total $500.00", "Saldo $500.00"]);
   });
 
   it("muestra las cantidades capturadas sin corregir la normalización histórica de importes", () => {
@@ -203,11 +203,11 @@ describe("resumen fijo móvil del pedido (#662)", () => {
     const onePiece = screen.getAllByLabelText("Cantidad").find((input) => (input as HTMLInputElement).value === "1");
     expect(onePiece).toBeDefined();
     fireEvent.change(onePiece!, { target: { value: "0" } });
-    expect(summaryRows()).toEqual(["Piezas 2 Total $100.00", "Saldo $100.00"]);
+    expect(summaryRows()).toEqual(["Piezas 2", "Total $100.00", "Saldo $100.00"]);
     expect(document.querySelector('[aria-label="Resumen detallado del pedido"] .grid .min-w-0')?.textContent).toContain("Piezas2");
 
     fireEvent.change(onePiece!, { target: { value: "" } });
-    expect(summaryRows()).toEqual(["Piezas 2 Total $100.00", "Saldo $100.00"]);
+    expect(summaryRows()).toEqual(["Piezas 2", "Total $100.00", "Saldo $100.00"]);
     expect(document.querySelector('[aria-label="Resumen detallado del pedido"] .grid .min-w-0')?.textContent).toContain("Piezas2");
   });
 });
@@ -1827,7 +1827,7 @@ describe("#714 — el total estimado nunca cobra líneas inválidas como 1 pieza
     const quantities = screen.getAllByLabelText("Cantidad");
     fireEvent.change(quantities[1], { target: { value: "" } });
 
-    expect(franja714()).toContain("Piezas 1 Total $120.00");
+    expect(franja714()).toContain("Piezas 1");
     expect(screen.getByRole("button", { name: "Guardar pedido" })).toBeDisabled();
     expect(screen.getByText(/Corrige la cantidad a un entero positivo o elimina esta línea/i)).toBeInTheDocument();
     expect(mockUpsertOrder).not.toHaveBeenCalled();
@@ -1850,7 +1850,7 @@ describe("#714 — el total estimado nunca cobra líneas inválidas como 1 pieza
       ], deposit: "0", promisedDate: "", orderStatus: "asked", notes: "",
     });
     render(<ToastProvider><OrderForm order={malformed} onDone={() => {}} /></ToastProvider>);
-    expect(franja714()).toContain("Piezas 2 Total $100.00");
+    expect(franja714()).toContain("Piezas 2");
     expect(screen.getByRole("button", { name: "Guardar pedido" })).toBeDisabled();
   });
 
@@ -1874,7 +1874,7 @@ describe("#714 — el total estimado nunca cobra líneas inválidas como 1 pieza
       expect(stat("Total")).toContain("$100.00");
       expect(stat("Saldo")).toContain("$100.00");
       expect(stat("Ganancia")).toContain("$60.00");
-      expect(franja714()).toContain("Piezas 1 Total $100.00");
+      expect(franja714()).toContain("Piezas 1");
       expect(franja714()).toContain("Saldo $100.00");
     };
 

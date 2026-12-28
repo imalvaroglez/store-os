@@ -2100,11 +2100,12 @@ export function OrderForm({
           sticks above the bottom nav while the form scrolls (md: the row stays
           in its natural place at the end).
         */}
-        <div ref={actionBarRef} role="group" aria-label="Acciones del pedido" className="fixed inset-x-0 bottom-[var(--bottom-nav-height,4.75rem)] md:static md:inset-auto z-20 mt-4 mb-0 border-t border-edge bg-paper/95 backdrop-blur-sm px-4 py-2.5 shadow-lift md:border-0 md:bg-transparent md:px-0 md:py-0 md:shadow-none md:backdrop-blur-none">
-          <div className="flex flex-col gap-2 md:flex-row md:items-center md:gap-3">
-            <div role="group" aria-label="Resumen del pedido" className="space-y-0.5 text-xs md:hidden">
-              <p className="flex justify-between gap-2"><span>Piezas {draftPieces ?? "—"}</span>{" "}<span className="flex justify-between gap-1"><span>{isPartner ? "Neto" : "Total"}</span>{" "}{totals ? <Money exact amount={totals.netCents / 100} /> : "—"}</span></p>
-              <p className="flex justify-between gap-2"><span>Saldo</span>{" "}{totals ? <Money exact amount={totals.balance} /> : "—"}</p>
+        <div ref={actionBarRef} role="group" aria-label="Acciones del pedido" className="fixed inset-x-0 bottom-[var(--bottom-nav-height,4.75rem)] md:sticky md:bottom-4 md:inset-x-auto z-20 mt-4 mb-0 border border-edge bg-paper/95 backdrop-blur-sm px-4 py-2.5 shadow-lift md:rounded-md">
+          <div className="flex flex-col gap-2 md:flex-row md:items-center md:gap-4">
+            <div role="group" aria-label="Resumen del pedido" className="flex items-center justify-between gap-4 text-xs md:justify-start md:gap-5 md:text-sm">
+              <p><span className="text-on-surface-soft">Piezas </span>{draftPieces ?? "—"}</p>
+              <p><span className="text-on-surface-soft">{isPartner ? "Neto" : "Total"} </span>{totals ? <Money exact amount={totals.netCents / 100} /> : "—"}</p>
+              <p><span className="text-on-surface-soft">Saldo </span>{totals ? <Money exact amount={totals.balance} /> : "—"}</p>
             </div>
             <div className="flex w-full gap-3 md:flex-1">
               {onCancel && <Button variant="ghost" full onClick={() => { recordOperational({ type: "order_cancelled" }); void flushOperational(); onCancel(); }}>Cancelar</Button>}
