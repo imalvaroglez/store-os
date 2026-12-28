@@ -468,7 +468,7 @@ test("create a multi-line order with live totals", async ({ sharedPage: page }, 
       await expect(actionBar).toBeVisible();
       await expect(page.getByRole("group", { name: "Resumen detallado del pedido" })).toBeVisible();
       expect(await page.getByRole("group", { name: "Resumen detallado del pedido" }).evaluate((element) => getComputedStyle(element).position)).toBe("static");
-      await expect(summaryRows).toHaveText(["Piezas 66 Total $132,200.00", "Saldo $132,200.00"]);
+      await expect(summaryRows).toHaveText(["Piezas 66", "Total $132,200.00", "Saldo $132,200.00"]);
       for (const row of await summaryRows.all()) {
         await expect(row).toBeVisible();
         expect(await row.evaluate((element) => element.getBoundingClientRect().width)).toBeGreaterThan(0);
