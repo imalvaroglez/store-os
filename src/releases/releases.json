@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.51.0",
+    "title": "Pantalla de cierre comprensible al instante",
+    "date": "2026.12.27",
+    "notes": [
+      "#968: la pantalla de cierre ahora guía la acción — el héroe dice qué pasa al cerrar y los importes ya no muestran avisos que confundían con trabajo incompleto.",
+      "#968: conciliación y tarjeta compartida rediseñadas en layout compacto, sin espacios muertos ni texto encimado.",
+      "#968: copy sin referencias internas ni dobles negativos; todo comprensible para alguien no técnico."
+    ]
+  },
+  {
     "version": "1.50.0",
     "title": "Cierre de mes con los datos registrados",
     "date": "2026.12.27",
