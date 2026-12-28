@@ -506,7 +506,7 @@ test("create a multi-line order with live totals", async ({ sharedPage: page }, 
   await page.getByLabel("Anticipo").fill("132200");
   await expect(page.getByText("$0").first()).toBeVisible();
   if (testInfo.project.name === "mobile") {
-    await expect(page.locator('[aria-label="Acciones del pedido"] [aria-label="Resumen del pedido"] p').nth(1)).toHaveText("Saldo $0.00");
+    await expect(page.locator('[aria-label="Acciones del pedido"] [aria-label="Resumen del pedido"] p').nth(2)).toHaveText("Saldo $0.00");
   }
   await expect(page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).resolves.toBe(true);
   await page.getByRole("button", { name: "Guardar pedido" }).click();
