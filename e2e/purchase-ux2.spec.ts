@@ -378,7 +378,13 @@ test("50-line review: filters, global resolution, bulk create, receive", async (
   // Totals reconcile (totalConfirmed was seeded to Σ sourceAmount) → receive.
   await page.getByRole("button", { name: "Recibir mercancía" }).click();
   await expect(page.getByText(/el inventario se actualizó/)).toBeVisible({ timeout: 30000 });
-  await expect(page.getByText(/Gastos \$67\.50 · Total \$2,292\.50/)).toBeVisible();
+  // #979 wave 3: the list card carries sourcing gastos and total as separate
+  // StatRows in the profile money stack (the old card's single
+  // "Gastos $X · Total $Y" line is gone) — assert both rows inside #3023's card.
+  const receivedCard = page.getByText("#3023").first().locator("xpath=ancestor::*[contains(@class,'p-4')][1]");
+  await expect(receivedCard.getByText("Gastos", { exact: true })).toBeVisible();
+  await expect(receivedCard.getByText("$67.50", { exact: true })).toBeVisible();
+  await expect(receivedCard.getByText("$2,292.50", { exact: true })).toBeVisible();
 });
 
 // Negative receive paths: a missing product surfaces as a rules read error on a
