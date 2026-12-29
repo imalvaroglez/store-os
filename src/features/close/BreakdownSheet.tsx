@@ -5,6 +5,7 @@ import { setReturnOrigin } from "../../lib/returnOrigin";
 import { formatDate } from "../../lib/dates";
 import { formatMoneyExact } from "../../lib/money";
 import { orderReference } from "../../lib/orders";
+import { expenseFolios } from "../../lib/expenseFilters";
 
 /** #864: one traceable row of ANY figure's drilldown — the same shape the
  * close engine already produces for sales, costs, expenses and collections. */
@@ -158,10 +159,20 @@ export function BreakdownList({
   const [visible, setVisible] = useState(50);
   const [kind, setKind] = useState<string>("todos");
 
+  // #980 r2: two loose expenses sharing a 6-character folio prefix display an
+  // extended folio so the reference stays unambiguous — presentation only,
+  // the engine rows and their sealed fingerprint stay untouched.
+  const displayRows = useMemo(() => {
+    const ids = rows.map((row) => row.expenseId).filter((id): id is string => !!id);
+    if (ids.length === 0) return rows;
+    const folios = expenseFolios(ids);
+    return rows.map((row) => (row.expenseId && row.folio && folios[row.expenseId] !== row.folio ? { ...row, folio: folios[row.expenseId] } : row));
+  }, [rows]);
+
   // #980: rows read by EFFECTIVE date, descending — recognition order, with a
   // stable tiebreak (same input order). Presentation only: the canonical
   // computation and its sealed snapshots stay untouched.
-  const sortedRows = useMemo(() => [...rows].sort((a, b) => b.date.localeCompare(a.date)), [rows]);
+  const sortedRows = useMemo(() => [...displayRows].sort((a, b) => b.date.localeCompare(a.date)), [displayRows]);
 
   const matches = (row: BreakdownRow) => {
     if (kindFilter && kind !== "todos" && row.kind !== kind) return false;

@@ -193,4 +193,21 @@ describe("#980 — gasto suelto: concepto al frente y drilldown al registro", ()
     fireEvent.click(screen.getByRole("button", { name: "Ver gasto · Cintas" }));
     expect(location.pathname + location.search).toBe("/productos/gastos?mes=2026-12&gasto=exp_def456abc");
   });
+
+  it("#980 r2: dos gastos con folio de 6 caracteres colisionado muestran el folio extendido — referencia sin ambigüedad", () => {
+    history.replaceState({}, "", "/productos/cierre");
+    const copas: BreakdownRow = { date: "2026-12-07", reference: "#EXP_E7", concept: "25 Copas de vino rosas",
+      amountCents: -14790, kind: "expense", expenseId: "exp_e7b7897b", folio: "#EXP_E7", expenseClass: "operating" };
+    const botellas: BreakdownRow = { date: "2026-12-08", reference: "#EXP_E7", concept: "Tarjetas para botella de vino",
+      amountCents: -3200, kind: "expense", expenseId: "exp_e7c0d3bf", folio: "#EXP_E7", expenseClass: "operating" };
+    render(<BreakdownSheet open onClose={() => {}} title="Gastos operativos"
+      concept="Gastos operativos del mes" period="diciembre 2026" rows={[copas, botellas]} groupBy="expenseClass" />);
+    expect(screen.getByText(/folio #EXP_E7B7/)).toBeInTheDocument();
+    expect(screen.getByText(/folio #EXP_E7C0/)).toBeInTheDocument();
+    expect(screen.queryByText("folio #EXP_E7")).not.toBeInTheDocument();
+    // La búsqueda sigue al folio mostrado: el folio ambiguo ya no existe.
+    fireEvent.change(screen.getByLabelText("Buscar por folio, clienta o concepto"), { target: { value: "#EXP_E7B7" } });
+    expect(screen.getByText("25 Copas de vino rosas")).toBeInTheDocument();
+    expect(screen.queryByText("Tarjetas para botella de vino")).not.toBeInTheDocument();
+  });
 });

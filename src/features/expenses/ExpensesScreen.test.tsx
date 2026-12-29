@@ -336,6 +336,24 @@ describe("#868 — toolbar de Gastos con patrón de Productos", () => {
     expect(screen.getByText(/3 gastos sueltos/)).toBeTruthy();
   });
 
+  it("#980 r2: dos gastos con prefijo de folio colisionado se buscan por su folio extendido — sin ambigüedad", () => {
+    const now = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Mexico_City", year: "numeric", month: "2-digit" }).format(new Date());
+    mocks.state!.expenses = [
+      expense({ id: "exp_e7b7897b", amount: 147.90, description: "Copas de vino rosas", category: "supplies", paymentMethod: "credit_card", date: `${now}-07` }),
+      expense({ id: "exp_e7c0d3bf", amount: 32, description: "Tarjetas para botella", category: "supplies", paymentMethod: "cash", date: `${now}-08` }),
+    ];
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    expect(screen.getByText(/2 gastos sueltos/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/Buscar gastos/i), { target: { value: "EXP_E7B7" } });
+    expect(screen.getByText(/1 de 2 gastos/)).toBeTruthy();
+    expect(screen.getByText(/Copas de vino rosas/)).toBeTruthy();
+    expect(screen.queryByText(/Tarjetas para botella/)).toBeNull();
+    fireEvent.change(screen.getByLabelText(/Buscar gastos/i), { target: { value: "EXP_E7C0" } });
+    expect(screen.getByText(/1 de 2 gastos/)).toBeTruthy();
+    expect(screen.getByText(/Tarjetas para botella/)).toBeTruthy();
+    expect(screen.queryByText(/Copas de vino rosas/)).toBeNull();
+  });
+
   it("filtra por categoría y forma de pago, combinable, con ceros legítimos", () => {
     render(<ToastProvider><ExpensesScreen /></ToastProvider>);
     fireEvent.change(screen.getByLabelText(/Filtrar por categoría/i), { target: { value: "supplies" } });

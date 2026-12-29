@@ -34,6 +34,7 @@ import { uid } from "../../lib/ids";
 import { formatDate, todayIso } from "../../lib/dates";
 import { cdmxMonthKey, cdmxToday, monthlyClose, type CloseMonth, type CloseContribution } from "../../lib/monthlyClose";
 import { pendingQueues, type Queue, type QueueRow } from "../../lib/closeQueues";
+import { expenseFolios } from "../../lib/expenseFilters";
 import { buildCloseSnapshot, CloseSourcesConflict, closeStatus, collectionsSourcesFingerprint, nextCloseVersion, snapshotFingerprint, type ExistingClose } from "../../lib/closeAuthorization";
 import { Dialog } from "../../design-system/Dialog";
 import { useStore } from "../../app/StoreProvider";
@@ -1925,13 +1926,16 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       </Sheet>
 
       <Sheet open={expenseEvidenceOpen && !existingClose} onClose={() => setExpenseEvidenceOpen(false)} title="Gastos sin periodo acreditado">
-        {c.unreadableExpenses.map(({expenseId, reason}) => {
+        {(() => {
+          const folios = expenseFolios(c.unreadableExpenses.map(({ expenseId }) => expenseId));
+          return c.unreadableExpenses.map(({expenseId, reason}) => {
           const expense = financial?.expenses.find(row => row.id === expenseId && row.storeId === activeStoreId);
           return <div key={expenseId} className="border-b border-rule py-2">
-            <p className="font-semibold">#{expenseId.slice(0, 6).toUpperCase()} · {expense?.description ?? "Gasto"}</p>
+            <p className="font-semibold">{folios[expenseId] ?? `#${expenseId.slice(0, 6).toUpperCase()}`} · {expense?.description ?? "Gasto"}</p>
             <p>{reason}{expense && Number.isFinite(expense.amount) ? " · " + formatMoneyExact(expense.amount) : ""}</p>
           </div>;
-        })}
+          });
+        })()}
       </Sheet>
       <Sheet open={ticketsOpen && !existingClose} onClose={() => setTicketsOpen(false)} title="Forma de pago por ticket">
         {c.purchaseTicketsWithoutMethod.map(ticket => <Button key={JSON.stringify([ticket.purchaseId, ticket.ticketId])}
