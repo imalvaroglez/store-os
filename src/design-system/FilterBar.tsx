@@ -24,6 +24,9 @@ export type FilterControl =
 export interface FilterBarProps {
   chips?: { value: string; onChange: (value: string) => void; options: FilterChipOption[] };
   controls?: FilterControl[];
+  /** Screen-owned toggle/action row under the controls (e.g. "Por surtir",
+   * "Más filtros", "Limpiar") — presentation only, state stays in the screen. */
+  actions?: ReactNode;
 }
 
 const CHIP_COLUMNS: Record<number, string> = {
@@ -33,7 +36,7 @@ const CHIP_COLUMNS: Record<number, string> = {
   4: "sm:grid-cols-4",
 };
 
-export function FilterBar({ chips, controls }: FilterBarProps) {
+export function FilterBar({ chips, controls, actions }: FilterBarProps) {
   const chipColumnClass = chips ? (CHIP_COLUMNS[chips.options.length] ?? "sm:grid-cols-5") : undefined;
   return (
     <>
@@ -74,6 +77,8 @@ export function FilterBar({ chips, controls }: FilterBarProps) {
               <TextField
                 key={control.label}
                 label={control.label}
+                type="search"
+                autoComplete="off"
                 placeholder={control.placeholder}
                 value={control.value}
                 onChange={(event) => control.onChange(event.target.value)}
@@ -82,6 +87,7 @@ export function FilterBar({ chips, controls }: FilterBarProps) {
           )}
         </div>
       )}
+      {actions && <div className="flex flex-wrap items-center gap-2 mb-5">{actions}</div>}
     </>
   );
 }

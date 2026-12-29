@@ -91,6 +91,44 @@ describe("EntityCard (document) — #979", () => {
     expect(container.querySelector(".flex-col.gap-2.mt-3")).toBeNull();
   });
 
+  it("la imagen va junto a la identidad y el menú esquina es click-safe (stopPropagation propiedad de la primitiva)", () => {
+    const onOpen = vi.fn();
+    const menuItem = vi.fn();
+    render(
+      <EntityCard
+        title="Aretes coral"
+        image={{ src: "/x.jpg", alt: "Aretes coral" }}
+        menu={<button type="button" onClick={menuItem}>Acciones</button>}
+        badges={<span>Publicado</span>}
+        onOpen={onOpen}
+        keyboardActionLabel="Editar Aretes coral"
+      />
+    );
+    const identity = screen.getByText("Aretes coral").closest(".min-w-0")!;
+    const identityRow = identity.parentElement!;
+    expect(identityRow).toHaveClass("flex", "items-start", "gap-3");
+    expect(identityRow.querySelector("img")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Acciones" }));
+    expect(menuItem).toHaveBeenCalledTimes(1);
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it("la fila de acciones de document también es click-safe (una tarjeta con onOpen no abre por sus acciones)", () => {
+    const onOpen = vi.fn();
+    render(
+      <EntityCard
+        title="T"
+        actions={<button type="button" onClick={onOpen}>Historial</button>}
+        onOpen={onOpen}
+        keyboardActionLabel="Editar T"
+      />
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Historial" }));
+    // El click del botón SÍ dispara su propia acción y NO burbujea al onOpen
+    // de la tarjeta: una sola llamada, la del botón.
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
   it("delega onOpen + keyboardActionLabel en el patrón Card (el sr-only es el ÚNICO camino de teclado)", () => {
     const onOpen = vi.fn();
     render(<EntityCard title="T" onOpen={onOpen} keyboardActionLabel="Abrir pedido" />);

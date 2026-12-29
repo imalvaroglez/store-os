@@ -428,7 +428,9 @@ test("product history opens the exact received purchase without reading another 
   await switchToStore(page, "Joyería");
   await openCatalog(page);
   const card = page.getByRole("heading", { name: "Reloj historial E2E", exact: true }).locator("xpath=ancestor::*[contains(@class,'p-4')][1]");
-  await card.getByRole("button", { name: "Historial" }).click();
+  // exact:true — the card's sr-only keyboard action ("Editar Reloj historial
+  // E2E") contains "historial", and role-name matching is substring by default.
+  await card.getByRole("button", { name: "Historial", exact: true }).click();
   const purchaseLink = page.getByRole("link", { name: "Recepción de reloj E2E" });
   await expect(purchaseLink).toHaveAttribute("href", `/productos/compras?abrir=${purchaseId}`);
   await expect(page.getByRole("link", { name: "Pedido #DC1597" })).toHaveAttribute("href", `/pedidos/${orderIds[0]}/ver`);
@@ -800,7 +802,7 @@ test("review order lines by category and edit a selected line", async ({ sharedP
   await expect(page.getByLabel("Producto").first()).toBeFocused();
   await page.getByRole("button", { name: "Guardar pedido" }).click();
   await expect(page.getByRole("heading", { name: "Pedidos", exact: true })).toBeVisible();
-  const savedOrder = page.getByText(/Encargo especial/).first().locator("../../..");
+  const savedOrder = page.getByText(/Encargo especial/).first().locator("xpath=ancestor::*[contains(@class,'p-4')][1]");
   await savedOrder.getByRole("button", { name: "Editar pedido", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Editar pedido", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Revisar por categoría" }).click();
@@ -813,6 +815,13 @@ test("copy the saved order detail", async ({ sharedPage: page }) => {
   await page.evaluate(() => {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => { (window as any).__copiedOrder = text; } } });
   });
+  // Anchor on payment-less orders: every seeded order except #SANTI2 carries
+  // a deposit, and a sibling project worker's beforeAll can wipe + reseed the
+  // shared emulator mid-flight — so "first card on the unfiltered list" races.
+  // "Tenis Jordan" matches #SANTI2 (and any test-created order of the same
+  // product); none of them ever carry payments, so the ticket has Total and
+  // NO Saldo regardless of which of them is first.
+  await page.getByLabel("Buscar pedidos").fill("Tenis Jordan");
   await page.getByRole("button", { name: "Ver detalle para compartir" }).first().click();
   const detail = page.getByRole("dialog", { name: "Detalle para compartir" });
   await expect(detail.getByLabel("Detalle del pedido")).toHaveValue(/\*Detalle de pedido #.*\*/);
@@ -832,7 +841,7 @@ test("recorded payments survive reload and an adjustment updates card and histor
   await gotoClean(page, "/pedidos"); // #454: hoja dentro del área Ventas — ruta estable
   const cardHeading = page.getByRole("heading", { name: /^#SANTI1 ·/ });
   const cardIdentity = (await cardHeading.innerText()).trim();
-  const card = cardHeading.locator("../../..");
+  const card = cardHeading.locator("xpath=ancestor::*[contains(@class,'p-4')][1]");
   await card.getByRole("button", { name: "Cobros", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: `Cobros del pedido ${cardIdentity}` });
   await expect(sheet.getByRole("button", { name: "Registrar cobro", exact: true })).toBeEnabled();
@@ -919,7 +928,7 @@ test("cancelled orders show money to return separately from five prior debts", a
 
   await gotoSantiHome(page);
   await gotoClean(page, "/pedidos");
-  const card = page.getByRole("heading", { name: /^#CXL689 ·/ }).locator("../../..");
+  const card = page.getByRole("heading", { name: /^#CXL689 ·/ }).locator("xpath=ancestor::*[contains(@class,'p-4')][1]");
   await card.getByRole("button", { name: "Cobros", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: /^Cobros del pedido/ });
   await expect(sheet.getByRole("heading", { name: "Cobros del pedido #CXL689 · Clienta prueba 689", exact: true })).toBeVisible();
@@ -1019,7 +1028,7 @@ test("canonical money in the order editor survives a notes save and reload (#225
   });
   await gotoSantiHome(page);
   await gotoClean(page, "/pedidos"); // #454: hoja dentro del área Ventas — ruta estable
-  const card = page.getByRole("heading", { name: /^#TOR225 ·/ }).locator("../../..");
+  const card = page.getByRole("heading", { name: /^#TOR225 ·/ }).locator("xpath=ancestor::*[contains(@class,'p-4')][1]");
   await card.getByRole("button", { name: "Cobros", exact: true }).click();
   const sheet = page.getByRole("dialog", { name: /^Cobros del pedido/ });
   await sheet.getByLabel("Monto", { exact: true }).fill("590");
@@ -1116,7 +1125,7 @@ test("choose the exact color when adding a line to an existing order (#394)", as
   // #399: the saved color travels with the line — list preview, shared
   // WhatsApp text and receipt keep the exact piece tellable apart from its
   // homonymous ficha after saving.
-  const savedCard = page.getByRole("heading", { name: /#LOR394/ }).locator("../../..");
+  const savedCard = page.getByRole("heading", { name: /#LOR394/ }).locator("xpath=ancestor::*[contains(@class,'p-4')][1]");
   await expect(savedCard.getByText(/Reloj de prueba · Plateado/)).toBeVisible();
   await savedCard.getByRole("button", { name: "Ver detalle para compartir" }).click();
   await expect(page.getByLabel("Detalle del pedido")).toHaveValue(/Reloj de prueba · Plateado/);

@@ -114,8 +114,10 @@ las llevan. Reglas por situación:
   Chips KPI: `grid grid-cols-2 gap-3 mb-5`; en `sm:` las columnas se adaptan
   al número de opciones (1→1, 2→2, 3→3, 4→4, 5 o más→5, la fila canónica de
   Pedidos). Controles: `grid gap-3 mb-5` con `sm:grid-cols-3` (3+) o
-  `sm:grid-cols-2` (2). La pantalla describe dimensiones; la barra pone la
-  maquetación.
+  `sm:grid-cols-2` (2); el search es `type="search"` con `autoComplete="off"`.
+  Acciones de la pantalla (Por surtir, Más filtros, Limpiar): slot `actions`,
+  fila `flex flex-wrap items-center gap-2 mb-5` bajo los controles. La
+  pantalla describe dimensiones y estado; la barra pone la maquetación.
 - **Listas y grids contenedores**: la lista envuelve las tarjetas en
   `grid grid-cols-1 gap-4`; las tarjetas ricas (Pedidos, Inicio) fluyen a
   `xl:grid-cols-2 2xl:grid-cols-3`, las de producto a
@@ -140,15 +142,18 @@ siempre visible mientras se trabaja.
 
 Una sola gramática, dos anatomías, ninguna hecha a mano fuera de la primitiva:
 
-- **`document`** (referencia: Pedidos) — identidad arriba (título truncado +
-  subtítulo, badges apilados a la derecha), fila meta `xs soft` con wrap,
-  grupos de dinero en grid (`columns`: `"3"`, `"2"`, `"2 md:4"`, `"2 md:3"`;
+- **`document`** (referencias: Pedidos, Catálogo) — identidad arriba (título
+  truncado + subtítulo; `image` opcional junto a la identidad; menú esquina ⋯
+  y badges apilados a la derecha), fila meta `xs soft` con wrap, grupos de
+  dinero en grid (`columns`: `"3"`, `"2"`, `"2 md:4"`, `"2 md:3"`;
   `gap-3` siempre), notas en prosa, bloque de contenido especializado que
-  posee su propia superficie (Preparación), banderas inline (`flex flex-wrap
-  gap-2`), fila de acciones (`mt-3 flex flex-wrap gap-2`), banda primaria de
-  ancho completo (verbo + cobro) y remate posterior. Orden canónico:
-  identidad → meta → dinero → notas → contenido → banderas → acciones →
-  banda primaria → remate.
+  posee su propia superficie (Preparación, el ± de inventario), banderas
+  inline (`flex flex-wrap gap-2`), fila de acciones (`mt-3 flex flex-wrap
+  gap-2`), banda primaria de ancho completo (verbo + cobro) y remate
+  posterior. Orden canónico: identidad → meta → dinero → notas → contenido →
+  banderas → acciones → banda primaria → remate. En `document` la primitiva
+  es dueña del `stopPropagation` del menú esquina y de la fila de acciones:
+  una tarjeta con `onOpen` nunca abre por su menú ni por sus acciones.
 - **`profile`** (referencia: Clientes) — identidad a la izquierda (título,
   subtítulo, meta como fragmento), dinero apilado y alineado a la derecha
   (`text-right space-y-1`), acciones de menú ⋯ protegidas: la primitiva es

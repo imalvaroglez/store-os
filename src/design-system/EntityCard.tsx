@@ -1,6 +1,7 @@
 import type { MouseEvent, ReactNode } from "react";
 import { Card } from "./Card";
 import { StatRow } from "./Money";
+import { ProductImage } from "./ProductImage";
 
 // #979 — the single anatomy for entity cards. Two variants only:
 //
@@ -43,6 +44,11 @@ export interface EntityCardProps {
   variant?: "document" | "profile";
   title: ReactNode;
   subtitle?: ReactNode;
+  /** document: gallery thumb beside the identity (product cards). */
+  image?: { src?: string; alt: string };
+  /** document: corner menu (⋯); its stopPropagation is owned here, like the
+   * profile actions slot — a card with onOpen never opens through its menu. */
+  menu?: ReactNode;
   /** document: the right-hand badge stack. */
   badges?: ReactNode;
   /** document: canonical wrap row (xs, soft). profile: bare fragment placed
@@ -73,6 +79,8 @@ export function EntityCard({
   variant = "document",
   title,
   subtitle,
+  image,
+  menu,
   badges,
   meta,
   money,
@@ -115,11 +123,19 @@ export function EntityCard({
   return (
     <Card onClick={onOpen} keyboardActionLabel={keyboardActionLabel} className={`p-4 sm:p-5 ${className}`}>
       <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <h3 className="font-semibold text-ink truncate">{title}</h3>
-          {subtitle && <p className="text-xs text-ink-soft truncate">{subtitle}</p>}
+        <div className="flex items-start gap-3 min-w-0">
+          {image && <ProductImage src={image.src} alt={image.alt} size="thumb" />}
+          <div className="min-w-0">
+            <h3 className="font-semibold text-ink truncate">{title}</h3>
+            {subtitle && <p className="text-xs text-ink-soft truncate">{subtitle}</p>}
+          </div>
         </div>
-        {badges && <div className="flex flex-col items-end gap-1 shrink-0">{badges}</div>}
+        {(menu || badges) && (
+          <div className="flex flex-col items-end gap-1 shrink-0">
+            {menu && <div onClick={(event) => event.stopPropagation()}>{menu}</div>}
+            {badges && <div className="flex flex-col items-end gap-1">{badges}</div>}
+          </div>
+        )}
       </div>
       {meta && <div className="flex flex-wrap gap-2 mt-3 text-xs text-ink-soft">{meta}</div>}
       {money?.map((group, index) => {
@@ -140,7 +156,11 @@ export function EntityCard({
       {notes}
       {content}
       {flags && <div className="flex flex-wrap gap-2 mt-2">{flags}</div>}
-      {actions && <div className="mt-3 flex flex-wrap gap-2">{actions}</div>}
+      {actions && (
+        <div className="mt-3 flex flex-wrap gap-2" onClick={(event) => event.stopPropagation()}>
+          {actions}
+        </div>
+      )}
       {primaryActions && (primaryActions.main || primaryActions.aside || primaryActions.footnote) && (
         <div className="mt-3 flex flex-col gap-2">
           {(primaryActions.main || primaryActions.aside) && (
