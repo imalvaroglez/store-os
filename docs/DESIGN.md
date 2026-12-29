@@ -154,10 +154,12 @@ Una sola gramática, dos anatomías, ninguna hecha a mano fuera de la primitiva:
   banderas → acciones → banda primaria → remate. En `document` la primitiva
   es dueña del `stopPropagation` del menú esquina y de la fila de acciones:
   una tarjeta con `onOpen` nunca abre por su menú ni por sus acciones.
-- **`profile`** (referencia: Clientes) — identidad a la izquierda (título,
-  subtítulo, meta como fragmento), dinero apilado y alineado a la derecha
-  (`text-right space-y-1`), acciones de menú ⋯ protegidas: la primitiva es
-  dueña del `stopPropagation`, la pantalla nunca lo repite.
+- **`profile`** (referencia: Clientes; Compras como segundo consumidor) —
+  identidad a la izquierda (título, subtítulo, meta como fragmento), dinero
+  apilado y alineado a la derecha (`text-right space-y-1`), acciones de menú ⋯
+  protegidas: la primitiva es dueña del `stopPropagation`, la pantalla nunca lo
+  repite. En Compras el Badge de estado vive en la columna de identidad (meta),
+  nunca en la pila de dinero — el e2e lo localiza vía el padre del heading.
 - **Regla anti-maquetación**: toda tarjeta de entidad nueva o refactorizada
   renderiza vía `EntityCard`; un `flex justify-between` de cabecera o un grid
   de dinero escrito a mano en features es bug de gramática, no estilo.
