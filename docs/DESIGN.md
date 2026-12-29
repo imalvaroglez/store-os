@@ -142,10 +142,10 @@ siempre visible mientras se trabaja.
 
 Una sola gramática, dos anatomías, ninguna hecha a mano fuera de la primitiva:
 
-- **`document`** (referencias: Pedidos, Catálogo) — identidad arriba (título
-  truncado + subtítulo; `image` opcional junto a la identidad; menú esquina ⋯
-  y badges apilados a la derecha), fila meta `xs soft` con wrap, grupos de
-  dinero en grid (`columns`: `"3"`, `"2"`, `"2 md:4"`, `"2 md:3"`;
+- **`document`** (referencias: Pedidos, Catálogo, Gastos) — identidad arriba
+  (título truncado + subtítulo; `image` opcional junto a la identidad; menú
+  esquina ⋯ y badges apilados a la derecha), fila meta `xs soft` con wrap,
+  grupos de dinero en grid (`columns`: `"3"`, `"2"`, `"2 md:4"`, `"2 md:3"`;
   `gap-3` siempre), notas en prosa, bloque de contenido especializado que
   posee su propia superficie (Preparación, el ± de inventario), banderas
   inline (`flex flex-wrap gap-2`), fila de acciones (`mt-3 flex flex-wrap

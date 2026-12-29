@@ -6,6 +6,8 @@ import { Money, Button, EmptyState, Screen, ScreenHeader, FilterBar } from "../.
 import { navigate } from "../../lib/router";
 import { useListRestore } from "../../lib/listRestore";
 import { orderBucket, orderFolioLabel, orderItems, orderTotals, type OrderBucket } from "../../lib/orders";
+import { monthLabelOf } from "../../lib/dates";
+import { cdmxMonthKey } from "../../lib/monthlyClose";
 import { ordersForStore } from "../../lib/selectors";
 import { OrderCard } from "./OrderCard";
 
@@ -23,7 +25,7 @@ export function OrdersScreen() {
   const { state, activeStore } = useStore();
   // #233: leaving for an editor/detail and coming back (back button or after
   // saving) must land on the same filter, search and scroll position.
-  const { filters, setFilters, restoreScroll } = useListRestore("orders", { filter: "all" as Filter, query: "", segment: "", customerId: "" });
+  const { filters, setFilters, restoreScroll } = useListRestore("orders", { filter: "all" as Filter, query: "", segment: "", customerId: "", month: "" });
   const filter = filters.filter as Filter;
   const query = filters.query;
   const setFilter = (next: Filter) => setFilters((previous) => ({ ...previous, filter: next }));
@@ -37,7 +39,22 @@ export function OrdersScreen() {
   const customers = new Map(state.customers.filter(c => c.storeId === storeId).map(c => [c.id, c]));
   const customerNames = new Map(orders.filter(o => o.customerId).map(o => [o.customerId,
     customers.get(o.customerId)?.name ?? o.customerName ?? "Sin nombre"]));
+  // #979 ola 3: el selector de mes filtra por FECHA DE ENTREGA (la misma fecha
+  // efectiva con la que el Cierre aparta ventas — cdmxMonthKey), y su etiqueta
+  // lo nombra: nunca createdAt ni la fecha comercial declarada.
+  const monthOptions = useMemo(() => {
+    const months = new Set<string>();
+    for (const order of orders) {
+      for (const delivery of order.deliveries ?? []) {
+        if (typeof delivery.deliveredAt === "string" && /^\d{4}-\d{2}-\d{2}/.test(delivery.deliveredAt)) months.add(cdmxMonthKey(delivery.deliveredAt));
+      }
+    }
+    return [{ value: "", label: "Todos los meses" }, ...[...months].sort((a, b) => (a < b ? 1 : -1)).map((month) => ({ value: month, label: monthLabelOf(month) }))];
+  }, [orders]);
+  const orderInMonth = (order: (typeof orders)[number], month: string) =>
+    (order.deliveries ?? []).some((delivery) => typeof delivery.deliveredAt === "string" && /^\d{4}-\d{2}-\d{2}/.test(delivery.deliveredAt) && cdmxMonthKey(delivery.deliveredAt) === month);
   const matching = orders.filter((order) => {
+    if (filters.month && !orderInMonth(order, filters.month)) return false;
     if (filters.segment && orderSegment(order, customers.get(order.customerId)) !== filters.segment) return false;
     if (filters.customerId && order.customerId !== filters.customerId) return false;
     const customer = customers.get(order.customerId);
@@ -81,6 +98,9 @@ export function OrdersScreen() {
           })),
         }}
         controls={[
+          { kind: "select", label: "Mes de entrega", value: filters.month ?? "",
+            onChange: (month) => setFilters(previous => ({ ...previous, month })),
+            options: monthOptions },
           { kind: "select", label: "Tipo de cliente", value: filters.segment ?? "",
             onChange: (segment) => setFilters(previous => ({ ...previous, segment })),
             options: [{ value: "", label: "Todos los tipos" }, ...segmentOptions] },
