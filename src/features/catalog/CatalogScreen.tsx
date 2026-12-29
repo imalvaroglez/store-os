@@ -5,22 +5,22 @@ import { useStore, newProduct } from "../../app/StoreProvider";
 import {
   Badge,
   Button,
-  Card,
   Dialog,
+  EntityCard,
+  FilterBar,
   TextField,
   Dropdown,
   DropdownItem,
   DropdownSeparator,
   EmptyState,
   IconButton,
-  ProductImage,
   Screen,
   ScreenHeader,
   SelectField,
   Sheet,
-  StatRow,
   useToast,
 } from "../../design-system";
+import type { EntityMoneyGroup, FilterControl } from "../../design-system";
 import { ProductForm } from "./ProductForm";
 import { MergedIntoLink, ProductConversionSheet } from "./ProductConversionSheet";
 import { ProductHistorySheet } from "./ProductHistorySheet";
@@ -82,6 +82,9 @@ type CatalogFilters = {
   variantFilter: string;
   priceMin: string;
   priceMax: string;
+  /** Current fichas vs archived ones — a list dimension, so it rides
+   * useListRestore with the rest (#979: no ad-hoc useState for list state). */
+  view: "current" | "archived";
 };
 const STOCK_FILTER_OPTIONS = [
   { value: "all", label: "Cualquier existencia" },
@@ -90,6 +93,15 @@ const STOCK_FILTER_OPTIONS = [
   { value: "negative", label: "Negativa" },
   { value: "missing", label: "Sin dato" },
 ] as const;
+
+// Column token for the tier-price group: the row of prices wraps with the same
+// money tokens instead of a hand-rolled flex (N tiers → canonical columns).
+function tierColumns(count: number): EntityMoneyGroup["columns"] {
+  if (count <= 2) return "2";
+  if (count === 3) return "3";
+  if (count === 4) return "2 md:4";
+  return "2 md:3";
+}
 
 // Natural direction per key: Fecha desc (recientes), Nombre/Precio/Disponible/Físico asc,
 // Comprometido desc. Ties always resolve by name ("es" collation, ascending).
@@ -160,6 +172,10 @@ function matchesChoice(value: boolean | undefined, filter: ChoiceFilter): boolea
   return filter === "yes" ? value === true : value !== true;
 }
 
+// #979 wave 2 — the card renders through EntityCard (document): identity +
+// thumb, badges/menu in the corner, tier prices and stock as money groups,
+// ± adjuster as its own surface. Derivations are untouched (publicPrice,
+// stockAlertLevel, totalStock, committed map) — only the anatomy changed.
 function ProductCard({
   product,
   isTiered,
@@ -197,218 +213,163 @@ function ProductCard({
   // FER-09: one derivation for the whole app (default threshold included).
   const alert = isTiered ? stockAlertLevel(product) : null;
   // #124/M5 via #355: "sin dato" is NOT "agotado" — a color design with no
-  // captured shelf shows no existence line at all, never a lying 0.
-  const variantStock = isVariantProduct(product) ? totalStock(product) : null;
+  // captured shelf shows no stock figures at all, never a lying 0.
+  const isVariant = isVariantProduct(product);
+  const variantStock = isVariant ? totalStock(product) : null;
   // #461: pieces of a color that sells by size but hold no talla yet (sold
   // without talla before, or returned by such an order). Real pieces waiting
   // for a talla — said out loud here, distributed from the ficha.
   const unassigned = (product.variants ?? []).reduce((sum, variant) => sum + unassignedPieces(variant), 0);
+  const onHand = typeof product.quantityOnHand === "number" ? product.quantityOnHand : null;
+  const available = isVariant ? variantStock : onHand;
+
+  const money: EntityMoneyGroup[] = [];
+  if (isTiered) {
+    // #294: all levels side by side, aligned across rows — compare a change
+    // without opening each piece. A missing price is shown as such ("—"),
+    // never as $0: the form persists a cleared field as 0 and the app's own
+    // gates treat !(p>0) as absent.
+    money.push({
+      columns: tierColumns(tiers.length),
+      rows: tiers.map((tier) => {
+        const price = product.prices?.[tier.id];
+        const hasPrice = typeof price === "number" && price > 0;
+        return {
+          label: tier.label,
+          children: hasPrice
+            ? formatMoneyPlain(price)
+            : <span title="Sin precio para este nivel" aria-label="Sin precio para este nivel">—</span>,
+        };
+      }),
+    });
+    if (available != null) {
+      money.push({
+        columns: "3",
+        rows: [
+          { label: "Disponible", children: available, tone: alert ? "danger" : "default" },
+          // #463: the WHOLE cell is the tap target — a lone underlined figure
+          // was unreachable on touch. Zero stays a plain number (no dead
+          // control); the card's own click never fires through the cell.
+          ...(committed > 0
+            ? [{
+                label: "Comprometido",
+                nowrapLabel: true,
+                tone: "danger" as const,
+                onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
+                  event.stopPropagation();
+                  onCommitted();
+                },
+                interactiveTitle: `Ver pedidos con piezas comprometidas (${committed})`,
+                children: <span className="underline decoration-dotted underline-offset-2">{committed}</span>,
+              }]
+            : [{ label: "Comprometido", nowrapLabel: true, children: committed }]),
+          { label: "Físico", children: available + committed },
+        ],
+      });
+    }
+  } else {
+    money.push({
+      columns: "2",
+      rows: [
+        { label: "Precio", children: formatMoney(product.price) },
+        ...(est != null ? [{ label: "Ganancia", tone: "success" as const, children: formatMoney(est) }] : []),
+      ],
+    });
+  }
 
   return (
-    <Card onClick={onEdit} keyboardActionLabel={`Editar ${product.name}`} className="p-4 sm:p-5">
-      <div className="flex gap-4">
-        <ProductImage src={primaryThumb(product)} alt={product.name} size="thumb" />
-        <div className="flex-1 min-w-0">
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex flex-col gap-1 min-w-0">
-              <h3 className="font-semibold text-ink truncate">{product.name}</h3>
-              <div className="flex gap-1 flex-wrap">
-                <Badge tone={statusTone(product)}>{statusLabel(product)}</Badge>
-                {product.isFeatured && <Badge tone="accent">★</Badge>}
-                {product.isNew && <Badge tone="info">Nuevo</Badge>}
-                {mergedInto}
-              </div>
-            </div>
-            {/* Stop propagation so opening the menu / picking an item does not
-                also trigger the card's onClick (edit). */}
-            <div onClick={(e) => e.stopPropagation()}>
-              <Dropdown
-                open={menu}
-                onClose={closeMenu}
-                trigger={
-                  <IconButton
-                    variant="ghost"
-                    aria-label="Acciones"
-                    aria-haspopup="menu"
-                    aria-expanded={menu}
-                    onClick={() => setMenu((v) => !v)}
-                    className="text-xl -mr-1"
-                  >
-                    ⋯
-                  </IconButton>
-                }
-              >
-                <DropdownItem onClick={() => { closeMenu(); onEdit(); }}>Editar</DropdownItem>
-                <DropdownSeparator />
-                <DropdownItem tone="danger" onClick={() => { closeMenu(); onDelete(); }}>Eliminar</DropdownItem>
-              </Dropdown>
-            </div>
-          </div>
-          <p className="text-xs text-ink-soft">{CATEGORY_LABELS[product.category]}</p>
-          {showRegistryDate && (
-            <p className="text-xs text-on-surface-soft">
-              Fecha de alta: {product.createdAt ? formatDate(product.createdAt) : "Fecha no disponible"}
-            </p>
-          )}
+    <EntityCard
+      variant="document"
+      title={product.name}
+      image={{ src: primaryThumb(product), alt: product.name }}
+      onOpen={onEdit}
+      keyboardActionLabel={`Editar ${product.name}`}
+      menu={
+        <Dropdown
+          open={menu}
+          onClose={closeMenu}
+          trigger={
+            <IconButton
+              variant="ghost"
+              aria-label="Acciones"
+              aria-haspopup="menu"
+              aria-expanded={menu}
+              onClick={() => setMenu((v) => !v)}
+              className="text-xl -mr-1"
+            >
+              ⋯
+            </IconButton>
+          }
+        >
+          <DropdownItem onClick={() => { closeMenu(); onEdit(); }}>Editar</DropdownItem>
+          <DropdownSeparator />
+          <DropdownItem tone="danger" onClick={() => { closeMenu(); onDelete(); }}>Eliminar</DropdownItem>
+        </Dropdown>
+      }
+      badges={
+        <>
+          <Badge tone={statusTone(product)}>{statusLabel(product)}</Badge>
+          {product.isFeatured && <Badge tone="accent">★</Badge>}
+          {product.isNew && <Badge tone="info">Nuevo</Badge>}
+          {mergedInto}
+        </>
+      }
+      meta={
+        <>
+          <span>{CATEGORY_LABELS[product.category]}</span>
           {(product.sku || product.variants?.length) && (
-            <p className="text-xs text-on-surface-soft">
+            <span>
               {product.sku && <>Clave: {product.sku}</>}
               {product.sku && product.variants?.length ? " · " : ""}
               {product.variants?.map((variant) => {
                 const variantKey = variantSku(product.sku, variant);
                 return `${variant.color}${variantKey ? ` · ${variantKey}` : ""}`;
               }).join(", ")}
-            </p>
+            </span>
           )}
-          <div className="flex flex-wrap items-center justify-between gap-1">
-            <p className="text-xs text-ink-soft">{CATEGORY_LABELS[product.category]}</p>
-            <div onClick={(event) => event.stopPropagation()}>
-              <Button variant="ghost" size="sm" className="px-1.5! py-0! text-on-surface-soft underline decoration-dotted underline-offset-2" onClick={onHistory}>
-                Historial
-              </Button>
+          {showRegistryDate && (
+            <span>Fecha de alta: {product.createdAt ? formatDate(product.createdAt) : "Fecha no disponible"}</span>
+          )}
+        </>
+      }
+      money={money}
+      flags={
+        <>
+          {isTiered && unassigned > 0 && <Badge tone="warning">Sin talla: {unassigned}</Badge>}
+          {alert && available != null && (
+            <Badge tone={alert === "out" ? "danger" : "warning"}>{stockAlertText(product)}</Badge>
+          )}
+        </>
+      }
+      content={
+        // Tiered stats + manual ± moved from the old InventoryScreen
+        // (unified-products). stopPropagation so the buttons don't open the
+        // edit sheet (the whole card is clickable).
+        isTiered && onHand != null && !isVariant ? (
+          <div className="mt-3" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center gap-2">
+              <IconButton variant="secondary" onClick={() => onAdjust(-1)} aria-label="Restar uno">
+                −
+              </IconButton>
+              <span className="w-8 text-center text-lg font-extrabold text-ink">{onHand}</span>
+              <IconButton variant="primary" onClick={() => onAdjust(1)} aria-label="Sumar uno">
+                +
+              </IconButton>
             </div>
           </div>
-
-          {isTiered ? (
-            <>
-              {/* #294: all levels side by side, aligned across rows — compare a
-                  change without opening each piece. A missing price is shown as
-                  such ("—"), never as $0. */}
-              <div className="flex flex-wrap gap-x-4 gap-y-0.5 mt-2 text-xs">
-                {tiers.map((tier) => {
-                  const price = product.prices?.[tier.id];
-                  // #294 r2: 0 is NOT a price either — the form persists a
-                  // cleared field as 0, and the app's own gates treat !(p>0)
-                  // as absent. Never render «Mayoreo $0» as a legit price.
-                  const hasPrice = typeof price === "number" && price > 0;
-                  return (
-                    <span key={tier.id} className={hasPrice ? "text-ink" : "text-on-surface-soft"}>
-                      {tier.label}{" "}
-                      {hasPrice
-                        ? <b>{formatMoneyPlain(price)}</b>
-                        : <span title="Sin precio para este nivel" aria-label="Sin precio para este nivel">—</span>}
-                    </span>
-                  );
-                })}
-              </div>
-              {/* UX misión #461: at 1280px this single line overflowed the page
-                  («Comprometidas» pushed past the grid). Wrap like a sentence. */}
-              <div className="flex flex-wrap gap-x-3 gap-y-1 mt-1 text-xs">
-                {/* #294: the default price already rides the tier row above —
-                    only the stock context remains here (nothing duplicated). */}
-                {isVariantProduct(product) ? (
-                  <>
-                  {unassigned > 0 && <Badge tone="warning">Sin talla: {unassigned}</Badge>}
-                  {variantStock != null ? (
-                    <>
-                      <span className={alert ? "text-danger font-semibold" : "text-on-surface-soft"}>
-                        Existencia: {variantStock} en {product.variants!.length}{" "}
-                        {product.variants!.length === 1 ? "color" : "colores"}
-                      </span>
-                      {/* #365: color designs have no ± block — this badge is
-                          their Agotado/Faltan N/Quedan N, same derivation as
-                          Inicio's "Por surtir". */}
-                      {alert && (
-                        <Badge tone={alert === "out" ? "danger" : "warning"}>
-                          {stockAlertText(product)}
-                        </Badge>
-                      )}
-                      {/* #463: color designs get the same drill-down from
-                          their existence line — the rows carry each color's
-                          pieces. */}
-                      {committed > 0 && (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className="px-1.5! py-0! -my-0.5 text-on-surface-soft underline decoration-dotted underline-offset-2"
-                          aria-label={`Ver pedidos con piezas comprometidas (${committed})`}
-                          onClick={(e) => {
-                            e.stopPropagation(); // same as the ± controls
-                            onCommitted();
-                          }}
-                        >
-                          Comprometidas: {committed}
-                        </Button>
-                      )}
-                    </>
-                  ) : null}
-                  </>
-                ) : typeof product.quantityOnHand === "number" ? (
-                  <span className={alert ? "text-danger font-semibold" : "text-on-surface-soft"}>
-                    Existencia: {product.quantityOnHand}
-                  </span>
-                ) : null}
-              </div>
-              {/* Tiered stats + manual ± moved from the old InventoryScreen
-                  (unified-products): Disponible/Comprometido/Físico right on
-                  the card. stopPropagation so the buttons don't open the edit
-                  sheet (the whole card is clickable). */}
-              {typeof product.quantityOnHand === "number" && !isVariantProduct(product) && (
-                <div className="mt-3" onClick={(e) => e.stopPropagation()}>
-                  <div className="flex items-center gap-2">
-                    <IconButton
-                      variant="secondary"
-                      onClick={() => onAdjust(-1)}
-                      aria-label="Restar uno"
-                    >
-                      −
-                    </IconButton>
-                    <span className="w-8 text-center text-lg font-extrabold text-ink">
-                      {product.quantityOnHand}
-                    </span>
-                    <IconButton variant="primary" onClick={() => onAdjust(1)} aria-label="Sumar uno">
-                      +
-                    </IconButton>
-                    {alert && (
-                      <Badge tone={alert === "out" ? "danger" : "warning"}>
-                        {stockAlertText(product)}
-                      </Badge>
-                    )}
-                  </div>
-                </div>
-              )}
-            </>
-          ) : (
-            <div className="flex gap-3 mt-2 text-xs">
-              <span className="text-ink">
-                Precio <b>{formatMoney(product.price)}</b>
-              </span>
-              {est != null && (
-                <span className="text-success">Ganancia {formatMoney(est)}</span>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-      {isTiered && typeof product.quantityOnHand === "number" && (
-        <div className="grid grid-cols-[minmax(0,1.1fr)_minmax(0,1.2fr)_minmax(0,.8fr)] gap-x-4 mt-4 min-w-0">
-          <StatRow label="Disponible">{product.quantityOnHand}</StatRow>
-          <StatRow
-            label="Comprometido"
-            nowrapLabel
-            tone={committed > 0 ? "danger" : "default"}
-            {...(committed > 0
-              ? {
-                  onClick: (event: React.MouseEvent<HTMLButtonElement>) => {
-                    // The card itself opens the editor on click — the
-                    // drill-down owns its full area without bubbling.
-                    event.stopPropagation();
-                    onCommitted();
-                  },
-                  interactiveTitle: `Ver pedidos con piezas comprometidas (${committed})`,
-                }
-              : {})}
-          >
-            {/* #463 r2 (revisión UX): the WHOLE cell is the tap target — a
-                lone underlined figure was unreachable on touch. The dotted
-                underline stays as the visual affordance; zero stays a plain
-                number (no dead control). */}
-            {committed > 0 ? <span className="underline decoration-dotted underline-offset-2">{committed}</span> : committed}
-          </StatRow>
-          <StatRow label="Físico">{product.quantityOnHand + committed}</StatRow>
-        </div>
-      )}
-    </Card>
+        ) : undefined
+      }
+      actions={
+        <Button
+          variant="ghost"
+          size="sm"
+          className="px-1.5! py-0! text-on-surface-soft underline decoration-dotted underline-offset-2"
+          onClick={onHistory}
+        >
+          Historial
+        </Button>
+      }
+    />
   );
 }
 
@@ -419,7 +380,6 @@ export function CatalogScreen() {
   const [creating, setCreating] = useState(false);
   // #461 (UX misión): the editor captured something — ask before discarding.
   const [formTouched, setFormTouched] = useState(false);
-  const [archivedOnly, setArchivedOnly] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   // #461: assisted conversion of separated fichas into one color×size design.
   const [converting, setConverting] = useState(false);
@@ -432,6 +392,7 @@ export function CatalogScreen() {
     sortKey: "createdAt" as SortKey, sortDesc: true as boolean, categoryFilter: "" as string, restockOnly: false as boolean,
     search: "" as string, availableFilter: "all", committedFilter: "all", physicalFilter: "all",
     statusFilter: "all", featuredFilter: "all", newFilter: "all", variantFilter: "", priceMin: "", priceMax: "",
+    view: "current" as const,
   });
   const [advancedFiltersOpen, setAdvancedFiltersOpen] = useState(false);
   useEffect(() => {
@@ -448,6 +409,7 @@ export function CatalogScreen() {
   const setSortDesc = (next: boolean) => setFilter("sortDesc", next);
   const setCategoryFilter = (next: string) => setFilter("categoryFilter", next);
   const setRestockOnly = (next: boolean) => setFilter("restockOnly", next);
+  const view = filters.view;
 
 
   if (!activeStore) return null;
@@ -457,7 +419,7 @@ export function CatalogScreen() {
   const effectiveSortKey: SortKey = (sortKey === "stock" || sortKey === "committed" || sortKey === "physical") && !isTiered ? "createdAt" : sortKey;
   const defaultId = defaultTier(activeStore)?.id ?? "t_retail";
   const products = productsForStore(state.products, activeStore.id);
-  const viewProducts = products.filter((product) => archivedOnly ? product.status === "archived" : product.status !== "archived");
+  const viewProducts = products.filter((product) => view === "archived" ? product.status === "archived" : product.status !== "archived");
   const categories = activeCategoriesForStore(state.categories, activeStore.id);
   // Filter matches REAL categories (categoryIds, primary or secondary) — not
   // the legacy `category` enum the badges paint. Sorting is local to this
@@ -541,13 +503,28 @@ export function CatalogScreen() {
     setSortDesc(SORT_DEFAULTS[next].desc);
   };
 
+  const catalogControls: FilterControl[] = [
+    { kind: "select", label: "Categoría", value: categoryFilter, onChange: setCategoryFilter, options: [{ value: "", label: "Todas" }, ...categories.map((c) => ({ value: c.id, label: c.name }))] },
+    ...(isTiered
+      ? [{
+          kind: "select" as const,
+          label: "Disponible",
+          value: filters.availableFilter,
+          onChange: (value: string) => setFilter("availableFilter", value as StockFilter),
+          options: STOCK_FILTER_OPTIONS.map((option) => ({ value: option.value, label: option.value === "all" ? "Cualquier cantidad" : option.label })),
+        }]
+      : []),
+    { kind: "select", label: "Ordenar por", value: effectiveSortKey, onChange: (value: string) => changeSort(value as SortKey), options: sortOptions },
+    { kind: "search", label: "Buscar productos", placeholder: "Nombre o clave", value: search, onChange: (value: string) => setFilter("search", value) },
+  ];
+
   return (
     <Screen>
       <ScreenHeader
         title="Catálogo"
         subtitle={
           filterActive
-            ? `${filtered.length} de ${viewProducts.length} ${archivedOnly ? "fichas" : "piezas"}`
+            ? `${filtered.length} de ${viewProducts.length} ${view === "archived" ? "fichas" : "piezas"}`
             : `${viewProducts.length} ${viewProducts.length === 1 ? "producto" : "productos"}`
         }
         // #294 r2: at 390px the three actions overflowed the header (~115px
@@ -586,92 +563,64 @@ export function CatalogScreen() {
       )}
 
       {products.length > 0 && (
-        <div className="mb-5 space-y-2">
-          <div className="w-full">
-            <TextField
-              label="Buscar productos"
-              type="search"
-              value={search}
-              onChange={(event) => setFilter("search", event.target.value)}
-              placeholder="Nombre o clave"
-              autoComplete="off"
-            />
-          </div>
-          <div className="flex flex-wrap items-end gap-2">
-            <div className="w-40 shrink-0">
-              <SelectField
-                label="Vista"
-                value={archivedOnly ? "archived" : "current"}
-                onChange={(value) => setArchivedOnly(value === "archived")}
-                options={[{ value: "current", label: "Productos actuales" }, { value: "archived", label: "Archivados" }]}
-              />
-            </div>
-            <div className="w-[calc(50%-0.25rem)] min-w-36 sm:w-48 sm:min-w-0 sm:flex-1">
-            <SelectField
-              label="Categoría"
-              value={categoryFilter}
-              onChange={setCategoryFilter}
-              options={[
-                { value: "", label: "Todas" },
-                ...categories.map((c) => ({ value: c.id, label: c.name })),
-              ]}
-            />
-          </div>
-          {isTiered && <div className="w-[calc(50%-0.25rem)] min-w-36 sm:w-48 sm:min-w-0 sm:flex-1">
-            <SelectField
-              label="Disponible"
-              value={filters.availableFilter}
-              onChange={(value) => setFilter("availableFilter", value as StockFilter)}
-              options={STOCK_FILTER_OPTIONS.map((option) => ({ value: option.value, label: option.value === "all" ? "Cualquier cantidad" : option.label }))}
-            />
-          </div>}
-          <div className="w-[calc(50%-0.25rem)] min-w-36 sm:w-48 sm:min-w-0 sm:flex-1">
-            <SelectField
-              label="Ordenar por"
-              value={effectiveSortKey}
-              onChange={changeSort}
-              options={sortOptions}
-            />
-          </div>
-          {isTiered && (
-            <Button
-              variant={restockOnly ? "primary" : "secondary"}
-              size="sm"
-              aria-pressed={restockOnly}
-              onClick={() => setRestockOnly(!restockOnly)}
-            >
-              Por surtir
-            </Button>
-          )}
-          <Button variant="secondary" size="sm" aria-expanded={advancedFiltersOpen} onClick={() => setAdvancedFiltersOpen(true)}>
-            Más filtros{advancedFilterCount ? ` (${advancedFilterCount})` : ""}
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            aria-pressed={sortDesc}
-            aria-label={`Orden: ${sortDirectionLabel(effectiveSortKey, sortDesc)}. Cambiar dirección`}
-            onClick={() => setSortDesc(!sortDesc)}
-          >
-            {sortDirectionLabel(effectiveSortKey, sortDesc)}
-          </Button>
+        <>
+          <FilterBar
+            chips={{
+              value: view,
+              onChange: (next) => setFilter("view", next as CatalogFilters["view"]),
+              options: [
+                { value: "current", label: "Actuales", count: products.filter((p) => p.status !== "archived").length },
+                { value: "archived", label: "Archivados", count: products.filter((p) => p.status === "archived").length },
+              ],
+            }}
+            controls={catalogControls}
+            actions={
+              <>
+                {isTiered && (
+                  <Button
+                    variant={restockOnly ? "primary" : "secondary"}
+                    size="sm"
+                    aria-pressed={restockOnly}
+                    onClick={() => setRestockOnly(!restockOnly)}
+                  >
+                    Por surtir
+                  </Button>
+                )}
+                <Button variant="secondary" size="sm" aria-expanded={advancedFiltersOpen} onClick={() => setAdvancedFiltersOpen(true)}>
+                  Más filtros{advancedFilterCount ? ` (${advancedFilterCount})` : ""}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  aria-pressed={sortDesc}
+                  aria-label={`Orden: ${sortDirectionLabel(effectiveSortKey, sortDesc)}. Cambiar dirección`}
+                  onClick={() => setSortDesc(!sortDesc)}
+                >
+                  {sortDirectionLabel(effectiveSortKey, sortDesc)}
+                </Button>
+                {filterActive && (
+                  <Button variant="ghost" size="sm" aria-label="Limpiar filtros" onClick={() => setFilters({
+                    ...filters, categoryFilter: "", restockOnly: false, search: "", availableFilter: "all",
+                    committedFilter: "all", physicalFilter: "all", statusFilter: "all", featuredFilter: "all",
+                    newFilter: "all", variantFilter: "", priceMin: "", priceMax: "",
+                  })}>
+                    Limpiar
+                  </Button>
+                )}
+              </>
+            }
+          />
           {filterActive && (
-            <Button variant="ghost" size="sm" aria-label="Limpiar filtros" onClick={() => setFilters({
-              ...filters, categoryFilter: "", restockOnly: false, search: "", availableFilter: "all",
-              committedFilter: "all", physicalFilter: "all", statusFilter: "all", featuredFilter: "all",
-              newFilter: "all", variantFilter: "", priceMin: "", priceMax: "",
-            })}>
-              Limpiar
-            </Button>
+            <div className="mb-5">
+              <p className="text-sm text-on-surface-soft" aria-live="polite">
+                {filtered.length} de {products.length} productos
+              </p>
+              <div className="flex flex-wrap gap-1 mt-1" aria-label="Filtros activos">
+                {activeFilterLabels.map((label) => <Badge key={label} tone="neutral">{label}</Badge>)}
+              </div>
+            </div>
           )}
-          </div>
-          {filterActive && <p className="text-sm text-on-surface-soft" aria-live="polite">
-            {filtered.length} de {products.length} productos
-          </p>}
-          {filterActive && <div className="flex flex-wrap gap-1" aria-label="Filtros activos">
-            {activeFilterLabels.map((label) => <Badge key={label} tone="neutral">{label}</Badge>)}
-          </div>}
-        </div>
+        </>
       )}
 
       {products.length === 0 ? (

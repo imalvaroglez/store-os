@@ -89,6 +89,25 @@ describe("FilterBar — #979", () => {
     expect(screen.getByLabelText("Cliente").closest(".grid")).toHaveClass("sm:grid-cols-3");
   });
 
+  it("la fila de acciones es un slot de presentación bajo los controles (estado en el módulo)", () => {
+    const toggle = vi.fn();
+    render(
+      <FilterBar
+        controls={[{ kind: "search", label: "Buscar", value: "", onChange: () => {} }]}
+        actions={
+          <button type="button" aria-pressed={false} onClick={toggle}>
+            Por surtir
+          </button>
+        }
+      />
+    );
+    const row = screen.getByText("Por surtir").closest(".flex-wrap")!;
+    expect(row).toHaveClass("flex", "items-center", "gap-2", "mb-5");
+    fireEvent.click(screen.getByRole("button", { name: "Por surtir" }));
+    expect(toggle).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText("Buscar").closest(".grid")).toHaveClass("mb-5");
+  });
+
   it("search delega el valor completo al onChange del módulo (dominio separado de presentación)", () => {
     const onChange = vi.fn();
     render(<FilterBar controls={[{ kind: "search", label: "Buscar", value: "", onChange }]} />);

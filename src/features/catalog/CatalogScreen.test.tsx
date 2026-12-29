@@ -310,7 +310,8 @@ describe("CatalogScreen filtro por categoría real", () => {
     }));
     const view = await renderCatalog(state);
     expect(view.container.querySelector("h3")?.textContent).not.toBe("Anillo anterior");
-    changeSelect("Vista", "archived");
+    // #979: la vista es un chip de FilterBar (con conteo), no un select.
+    fireEvent.click(screen.getByRole("button", { name: /^Archivados/ }));
     await waitFor(() => expect(cardNames()).toEqual(["Anillo anterior"]));
     fireEvent.click(screen.getByRole("button", { name: "Ver diseño unificado" }));
     const editor = await screen.findByRole("dialog", { name: "Editar producto" });
@@ -511,8 +512,12 @@ describe("CatalogScreen filtro por categoría real", () => {
       }),
     ];
     await renderCatalog(state);
-    // La existencia vendible son las 3 de la talla; las 2 sin talla se dicen aparte.
-    expect(screen.getByText(/Existencia: 3 en 1 color/)).toBeTruthy();
+    // La existencia vendible son las 3 de la talla (celda Disponible del grid
+    // de dinero); las 2 sin talla se dicen aparte.
+    const card = screen.getByText("Anillo Sol").closest(".bg-surface") as HTMLElement;
+    const disponible = within(card).getByText("Disponible").closest(".min-w-0")!;
+    expect(disponible.textContent).toContain("3");
+    expect(disponible.textContent).not.toContain("2");
     expect(screen.getByText("Sin talla: 2")).toBeTruthy();
   });
 
@@ -780,7 +785,8 @@ describe("#489 rejected quick stock correction", () => {
     fireEvent.click(screen.getByRole("button", { name: "Restar uno" }));
     await screen.findByText("No se pudo actualizar la existencia. Revisa tu conexión e intenta de nuevo.");
     expect(mocks.saveProduct).toHaveBeenCalledTimes(1);
-    expect(screen.getByText("Existencia: 5")).toBeTruthy();
+    const card = screen.getByText("Reloj prueba").closest(".bg-surface") as HTMLElement;
+    expect(within(card).getByText("Disponible").closest(".min-w-0")!.textContent).toContain("5");
   });
 });
 
