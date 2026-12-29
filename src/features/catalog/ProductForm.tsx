@@ -8,6 +8,7 @@ import {
 import {
   Button,
   Dialog,
+  FormRow,
   TextField,
   TextArea,
   CheckboxField,
@@ -835,41 +836,43 @@ export function ProductForm({
   return (
     <div className="space-y-4">
       <DevelopmentDiagnosticsNotice enabled={import.meta.env.DEV && import.meta.env.VITE_FIREBASE_PROJECT_ID === "store-os-dev" && import.meta.env.VITE_STORE_OS_DIAGNOSTICS_ENABLED === "true"} />
-      <TextField
-        label="Nombre"
-        placeholder="Ej. Anillo de plata 925"
-        value={draft.name}
-        onChange={(e) => {
-          const name = e.target.value;
-          // Auto-suggest the SKU live (base only; collisions resolve on blur/save).
-          // Empty name does NOT clear the SKU so Fer can replace it calmly.
-          if (!skuManuallyEdited && name.trim()) {
-            setDraft({ ...draft, name, sku: suggestSkuBase(name, store.skuPrefix) });
-          } else {
-            setDraft({ ...draft, name });
-          }
-        }}
-        onBlur={() => {
-          if (!skuManuallyEdited && draft.name.trim()) {
-            const resolved = uniqueProductSku(
-              state.products, store.id, product.id,
-              draft.sku ?? "", draft.sku
-            );
-            setDraft({ ...draft, sku: resolved });
-          }
-        }}
-        autoFocus
-      />
-      <TextField
-        label="Clave / SKU"
-        hint="La generamos a partir del nombre. Puedes cambiarla si lo necesitas."
-        placeholder="Ej. OLIV-ANILLO-DE-PLATA-925"
-        value={draft.sku ?? ""}
-        onChange={(e) => {
-          setDraft({ ...draft, sku: e.target.value });
-          setSkuManuallyEdited(true);
-        }}
-      />
+      <FormRow>
+        <TextField
+          label="Nombre"
+          placeholder="Ej. Anillo de plata 925"
+          value={draft.name}
+          onChange={(e) => {
+            const name = e.target.value;
+            // Auto-suggest the SKU live (base only; collisions resolve on blur/save).
+            // Empty name does NOT clear the SKU so Fer can replace it calmly.
+            if (!skuManuallyEdited && name.trim()) {
+              setDraft({ ...draft, name, sku: suggestSkuBase(name, store.skuPrefix) });
+            } else {
+              setDraft({ ...draft, name });
+            }
+          }}
+          onBlur={() => {
+            if (!skuManuallyEdited && draft.name.trim()) {
+              const resolved = uniqueProductSku(
+                state.products, store.id, product.id,
+                draft.sku ?? "", draft.sku
+              );
+              setDraft({ ...draft, sku: resolved });
+            }
+          }}
+          autoFocus
+        />
+        <TextField
+          label="Clave / SKU"
+          hint="La generamos a partir del nombre. Puedes cambiarla si lo necesitas."
+          placeholder="Ej. OLIV-ANILLO-DE-PLATA-925"
+          value={draft.sku ?? ""}
+          onChange={(e) => {
+            setDraft({ ...draft, sku: e.target.value });
+            setSkuManuallyEdited(true);
+          }}
+        />
+      </FormRow>
       {skuManuallyEdited && draft.name.trim() && (
         <Button
           size="sm"
@@ -934,7 +937,7 @@ export function ProductForm({
         </span>
       </div>
 
-      <div className="grid grid-cols-2 gap-2">
+      <FormRow>
         <TextField
           label="Material"
           placeholder="Plata 925"
@@ -947,8 +950,8 @@ export function ProductForm({
             value={draft.finish ?? ""}
             onChange={(e) => setDraft({ ...draft, finish: e.target.value || undefined })}
           />}
-      </div>
-      <div className="grid grid-cols-2 gap-2">
+      </FormRow>
+      <FormRow>
         <TextField
           label="Medidas"
           placeholder="50 cm"
@@ -961,7 +964,7 @@ export function ProductForm({
           value={draft.care ?? ""}
           onChange={(e) => setDraft({ ...draft, care: e.target.value || undefined })}
         />
-      </div>
+      </FormRow>
 
       {!variantsEnabled && <TextField
         label="Costo"
@@ -1320,30 +1323,32 @@ export function ProductForm({
         onChange={(e) => setDraft({ ...draft, privateNotes: e.target.value || undefined })}
       />
 
-      <SelectField
-        label="Estado de publicación"
-        value={draft.status ?? "published"}
-        onChange={(v) => setDraft({ ...draft, status: v as Product["status"] })}
-        options={[
-          { value: "published", label: "Publicado (visible en el catálogo)" },
-          { value: "draft", label: "Borrador (no visible)" },
-          { value: "archived", label: "Archivado (no visible)" },
-        ]}
-      />
-      {isTiered ? (
-        <p className="text-sm text-on-surface-soft">La disponibilidad se calcula con las existencias. Para retirar una pieza del catálogo, elige «Borrador» en Estado de publicación.</p>
-      ) : <SelectField
-        label="Disponibilidad"
-        value={draft.availability ?? "available"}
-        onChange={(v) => setDraft({ ...draft, availability: v as Product["availability"] })}
-        options={[
-          { value: "available", label: "Disponible" },
-          { value: "low_stock", label: "Pocas piezas" },
-          { value: "sold_out", label: "Agotado" },
-        ]}
-      />}
+      <FormRow>
+        <SelectField
+          label="Estado de publicación"
+          value={draft.status ?? "published"}
+          onChange={(v) => setDraft({ ...draft, status: v as Product["status"] })}
+          options={[
+            { value: "published", label: "Publicado (visible en el catálogo)" },
+            { value: "draft", label: "Borrador (no visible)" },
+            { value: "archived", label: "Archivado (no visible)" },
+          ]}
+        />
+        {isTiered ? (
+          <p className="text-sm text-on-surface-soft self-center">La disponibilidad se calcula con las existencias. Para retirar una pieza del catálogo, elige «Borrador» en Estado de publicación.</p>
+        ) : <SelectField
+          label="Disponibilidad"
+          value={draft.availability ?? "available"}
+          onChange={(v) => setDraft({ ...draft, availability: v as Product["availability"] })}
+          options={[
+            { value: "available", label: "Disponible" },
+            { value: "low_stock", label: "Pocas piezas" },
+            { value: "sold_out", label: "Agotado" },
+          ]}
+        />}
+      </FormRow>
 
-      <div className="grid grid-cols-3 gap-2">
+      <FormRow cols={3}>
         <CheckboxField
           label="Novedad"
           checked={draft.isNew ?? false}
@@ -1359,7 +1364,7 @@ export function ProductForm({
           checked={draft.canInquire ?? false}
           onChange={(v) => setDraft({ ...draft, canInquire: v })}
         />
-      </div>
+      </FormRow>
 
       {validationError && (
         <p className="text-sm text-danger font-semibold" role="alert">{validationError}</p>

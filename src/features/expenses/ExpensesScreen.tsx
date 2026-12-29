@@ -12,6 +12,7 @@ import {
   Dialog,
   EmptyState,
   Money,
+  FormRow,
   Screen,
   ScreenHeader,
   SelectField,
@@ -504,7 +505,7 @@ export function ExpensesScreen() {
               <Button size="sm" variant="ghost" onClick={discardDraft}>Descartar borrador</Button>
             </div>
           )}
-          <div className="grid grid-cols-2 gap-3">
+          <FormRow cols={3}>
             <TextField label="Importe" inputMode="decimal" placeholder="0.00" disabled={!!editing} value={amountText} onChange={(e) => setAmountText(sanitizeMoneyInput(e.target.value))} />
             {/* #655: the ECONOMIC date — when the outlay happened (a late
                 capture keeps its own registration instant in createdAt, so a
@@ -526,7 +527,7 @@ export function ExpensesScreen() {
               ]}
             />
             )}
-          </div>
+          </FormRow>
           <TextField label="Descripción (opcional)" placeholder="p. ej. gasolina del viaje" value={description} onChange={(e) => setDescription(e.target.value)} />
           <SelectField
             label="Categoría"
