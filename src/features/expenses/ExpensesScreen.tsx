@@ -11,6 +11,7 @@ import {
   CheckboxField,
   Dialog,
   EmptyState,
+  EntityCard,
   Money,
   FormRow,
   Screen,
@@ -18,7 +19,6 @@ import {
   SelectField,
   FileButton,
   Sheet,
-  StatRow,
   TextField,
   useToast,
 } from "../../design-system";
@@ -723,12 +723,11 @@ function ExpenseCard({ expense, purchases, orders, onEdit }: { expense: LooseExp
   }
 
   return (
-    <Card className="space-y-3">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
-          <h3 className="font-semibold text-ink truncate">{expense.description ?? LOOSE_EXPENSE_CATEGORY_LABEL[expense.category]}</h3>
-          <p className="text-xs text-ink-soft">{formatDate(expense.date)} · {LOOSE_EXPENSE_CATEGORY_LABEL[expense.category]}</p>
-        </div>
+    <EntityCard
+      variant="document"
+      title={expense.description ?? LOOSE_EXPENSE_CATEGORY_LABEL[expense.category]}
+      subtitle={`${formatDate(expense.date)} · ${LOOSE_EXPENSE_CATEGORY_LABEL[expense.category]}`}
+      badges={(
         <Badge tone={pending > 0 ? "warning" : "success"}>
           {expense.simplifiedOperation
             ? "Reconocido"
@@ -736,16 +735,18 @@ function ExpenseCard({ expense, purchases, orders, onEdit }: { expense: LooseExp
               ? `${isSupply ? "Por consumir" : "Pendiente"} ${formatMoneyExact(pending / 100)}`
               : isSupply ? "Consumido" : "Asignado"}
         </Badge>
-      </div>
-      <div className="grid grid-cols-2 gap-3">
-        <StatRow label="Importe"><Money exact amount={expense.amount} /></StatRow>
-        {isSupply && (
-          <StatRow label="Disponible">
-            {supplyAvailableQuantity(expense)} × {formatMoneyExact(supplyAverageUnitCostCents(expense) / 100)}
-          </StatRow>
-        )}
-      </div>
-      {(expense.assignments ?? []).length > 0 && (
+      )}
+      money={[{
+        columns: "2",
+        rows: [
+          { label: "Importe", children: <Money exact amount={expense.amount} /> },
+          ...(isSupply ? [{
+            label: "Disponible",
+            children: <>{supplyAvailableQuantity(expense)} × {formatMoneyExact(supplyAverageUnitCostCents(expense) / 100)}</>,
+          }] : []),
+        ],
+      }]}
+      notes={(expense.assignments ?? []).length > 0 && (
         <ul className="text-xs text-ink-soft space-y-1">
           {(expense.assignments ?? []).map((assignment) => (
             <li key={assignment.id}>
@@ -754,7 +755,7 @@ function ExpenseCard({ expense, purchases, orders, onEdit }: { expense: LooseExp
           ))}
         </ul>
       )}
-      <div className="flex flex-wrap gap-2">
+      actions={<>
         {pending > 0 && !isSupply && (
           <Button size="sm" variant="secondary" disabled={busy} onClick={() => setAssignOpen(true)}>Asignar</Button>
         )}
@@ -780,29 +781,33 @@ function ExpenseCard({ expense, purchases, orders, onEdit }: { expense: LooseExp
             }, "Gasto eliminado.")}
           >Eliminar</Button>
         )}
-      </div>
-      {assignOpen && (
-        <AssignSheet
-          expense={expense}
-          purchases={purchases}
-          orders={orders}
-          onClose={() => setAssignOpen(false)}
-          onAssign={(assignment, purchaseExpense) =>
-            run(() => assignExpense(expense, assignment, purchaseExpense).then(() => setAssignOpen(false)), "Asignación registrada.")
-          }
-        />
+      </>}
+      afterActions={(
+        <>
+          {assignOpen && (
+            <AssignSheet
+              expense={expense}
+              purchases={purchases}
+              orders={orders}
+              onClose={() => setAssignOpen(false)}
+              onAssign={(assignment, purchaseExpense) =>
+                run(() => assignExpense(expense, assignment, purchaseExpense).then(() => setAssignOpen(false)), "Asignación registrada.")
+              }
+            />
+          )}
+          {consumeOpen && (
+            <ConsumeSheet
+              expense={expense}
+              orders={orders}
+              onClose={() => setConsumeOpen(false)}
+              onConsume={(consumption, description) =>
+                run(() => consumeSupply(expense, consumption, description).then(() => setConsumeOpen(false)), "Consumo registrado.")
+              }
+            />
+          )}
+        </>
       )}
-      {consumeOpen && (
-        <ConsumeSheet
-          expense={expense}
-          orders={orders}
-          onClose={() => setConsumeOpen(false)}
-          onConsume={(consumption, description) =>
-            run(() => consumeSupply(expense, consumption, description).then(() => setConsumeOpen(false)), "Consumo registrado.")
-          }
-        />
-      )}
-    </Card>
+    />
   );
 }
 
