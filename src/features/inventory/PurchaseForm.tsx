@@ -1510,8 +1510,9 @@ export function PurchaseForm({ purchase, onDone }: { purchase: Purchase; onDone:
           Compra recibida: el inventario ya se actualizó y esta compra ya no se puede editar ni borrar.
         </p>
       ) : (
-        /* Sticky footer: total, diferencia y acciones — nothing else. */
-        <div className="sticky z-30 border-t border-edge bg-surface p-3 shadow-xs bottom-[var(--bottom-nav-height,calc(4.75rem+env(safe-area-inset-bottom)))] md:bottom-0 rounded-lg">
+        /* Sticky footer: total, diferencia y acciones — nothing else.
+           #971: mismo patrón visual de la barra persistente de Pedidos. */
+        <div role="group" aria-label="Acciones de la compra" className="sticky z-30 mt-4 border border-edge bg-paper/95 backdrop-blur-sm px-4 py-2.5 shadow-lift bottom-[var(--bottom-nav-height,calc(4.75rem+env(safe-area-inset-bottom)))] md:bottom-4 rounded-lg">
           <div className="max-w-5xl mx-auto">
             <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
               <span className="text-ink-soft">

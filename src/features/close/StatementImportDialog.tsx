@@ -6,7 +6,7 @@
 // visible (unknown ≠ 0); confirmation is a single owner action that stamps
 // who/when on immutable lines.
 import { useState } from "react";
-import { Button, Dialog, SelectField, TextField } from "../../design-system";
+import { Button, Dialog, FormRow, SelectField, TextField } from "../../design-system";
 import { FileButton } from "../../design-system/FileButton";
 import { parseAmount, formatMoneyExact } from "../../lib/money";
 import {
@@ -132,10 +132,10 @@ export function StatementImportDialog({
         La importación es opcional: la conciliación manual sigue disponible con o sin archivo.
         El material queda en un área temporal privada de esta tienda.
       </p>
-      <div className="mt-3 grid gap-2 sm:grid-cols-2">
+      <FormRow className="mt-3">
         <SelectField label="Cuenta" value={accountId} onChange={setAccountId} options={ACCOUNTS.map((a) => ({ value: a.id, label: a.label }))} />
         <TextField label="Periodo" value={period} disabled onChange={() => undefined} />
-      </div>
+      </FormRow>
       <div className="mt-3 flex items-center gap-2">
         <FileButton accept=".csv,text/csv" label="Elegir archivo CSV" onSelect={(file) => void onSelect(file)} />
         {fileName && <span className="text-xs text-on-surface-soft">{fileName}</span>}
@@ -164,10 +164,10 @@ export function StatementImportDialog({
                 ? "Cobertura completa: apertura + neto = cierre al centavo."
                 : `Cobertura incompleta: diferencia exacta de ${preview.differenceText}.`}
           </p>
-          <div className="mt-2 grid gap-2 sm:grid-cols-2">
+          <FormRow className="mt-2">
             <TextField label="Saldo inicial (opcional)" inputMode="decimal" placeholder="0.00" value={openingText} onChange={(e) => setOpeningText(e.target.value)} />
             <TextField label="Saldo final (opcional)" inputMode="decimal" placeholder="0.00" value={closingText} onChange={(e) => setClosingText(e.target.value)} />
-          </div>
+          </FormRow>
           <p className="text-xs text-on-surface-soft">
             {state.draft.lines.length} movimientos leídos. Confirmar sella quién y cuándo; los importes quedan como evidencia inmutable.
           </p>

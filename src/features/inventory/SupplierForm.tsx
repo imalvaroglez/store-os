@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useStore } from "../../app/StoreProvider";
-import { Button, TextField, TextArea, useToast } from "../../design-system";
+import { Button, FormRow, TextField, TextArea, useToast } from "../../design-system";
 import { nowIso } from "../../lib/dates";
 import type { Supplier } from "../../types";
 
@@ -25,19 +25,21 @@ export function SupplierForm({ supplier, onDone }: { supplier: Supplier; onDone:
 
   return (
     <div className="space-y-4">
-      <TextField
-        label="Nombre"
-        placeholder="Ej. Platería GDL"
-        value={draft.name}
-        onChange={(e) => setDraft({ ...draft, name: e.target.value })}
-        autoFocus
-      />
-      <TextField
-        label="Contacto"
-        placeholder="Teléfono / dónde encontrarlo"
-        value={draft.contact ?? ""}
-        onChange={(e) => setDraft({ ...draft, contact: e.target.value || undefined })}
-      />
+      <FormRow>
+        <TextField
+          label="Nombre"
+          placeholder="Ej. Platería GDL"
+          value={draft.name}
+          onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+          autoFocus
+        />
+        <TextField
+          label="Contacto"
+          placeholder="Teléfono / dónde encontrarlo"
+          value={draft.contact ?? ""}
+          onChange={(e) => setDraft({ ...draft, contact: e.target.value || undefined })}
+        />
+      </FormRow>
       <TextArea
         label="Notas"
         value={draft.notes ?? ""}

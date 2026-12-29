@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.53.0",
+    "title": "Formularios de catálogo y gastos al ras del escritorio",
+    "date": "2026.12.28",
+    "notes": [
+      "#971: el formulario de producto organiza sus campos relacionados lado a lado en escritorio — nombre con clave, material con color, medidas con cuidados y estado con disponibilidad.",
+      "#971: registrar un gasto lleva importe, fecha económica y forma de pago en una sola fila; proveedores muestran nombre y contacto juntos, y la importación de estado de cuenta empareja cuenta con periodo y saldos.",
+      "#971: la barra persistente de Compras adopta el mismo tratamiento visual que la de Pedidos — total y acciones siempre visibles mientras se trabaja el formulario."
+    ]
+  },
+  {
     "version": "1.52.0",
     "title": "Formularios que aprovechan el escritorio",
     "date": "2026.12.28",
