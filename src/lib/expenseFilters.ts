@@ -27,6 +27,23 @@ export function expenseInMonth(expense: { date?: string }, month: ExpenseMonthVa
   return month === "unknown" ? key === null : key === month;
 }
 
+/** #980 r2: the folio is the operator's spoken reference to the exact record,
+ * so two expenses sharing the first 6 id characters must never share a folio
+ * (two real December records both showed «#EXP_E7»). Colliding rows extend to
+ * 8 characters, then 10, until unique. DISPLAY-only: the engine's folio stays
+ * byte-stable inside the sealed snapshot fingerprint (#904). */
+export function expenseFolios(ids: string[]): Record<string, string> {
+  const folios: Record<string, string> = {};
+  for (const id of ids) {
+    let length = 6;
+    while (length < id.length && ids.some((other) => other !== id && other.slice(0, length) === id.slice(0, length))) {
+      length = Math.min(length + 2, id.length);
+    }
+    folios[id] = `#${id.slice(0, length).toUpperCase()}`;
+  }
+  return folios;
+}
+
 export type ExpenseMonthOption = { value: ExpenseMonthValue; label: string };
 
 /** Periods present + the current month + «Todos» + «Sin fecha válida» when it

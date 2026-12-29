@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { expenseInMonth, expenseMonthKeyOf, expenseMonthOptions } from "./expenseFilters";
+import { expenseFolios, expenseInMonth, expenseMonthKeyOf, expenseMonthOptions } from "./expenseFilters";
 import { monthLabelOf } from "./dates";
 
 describe("expenseMonthKeyOf (#980)", () => {
@@ -64,6 +64,33 @@ describe("expenseMonthOptions (#980)", () => {
   it("always offers the current CDMX month even with no expenses yet", () => {
     const options = expenseMonthOptions([], "2026-12-28");
     expect(options.map((option) => option.value)).toEqual(["todos", "2026-12"]);
+  });
+});
+
+describe("expenseFolios (#980 r2)", () => {
+  it("keeps the engine's 6-character folio for unique ids — byte-stable with the sealed fingerprint", () => {
+    const folios = expenseFolios(["exp_abc12345", "exp_9f8e7d6b"]);
+    expect(folios["exp_abc12345"]).toBe("#EXP_AB");
+    expect(folios["exp_9f8e7d6b"]).toBe("#EXP_9F");
+  });
+
+  it("extends BOTH colliding ids to 8 characters — two real records shared #EXP_E7", () => {
+    const folios = expenseFolios(["exp_e7b7897b", "exp_e7c0d3bf"]);
+    expect(folios["exp_e7b7897b"]).toBe("#EXP_E7B7");
+    expect(folios["exp_e7c0d3bf"]).toBe("#EXP_E7C0");
+  });
+
+  it("keeps extending while any prefix still collides, deterministically", () => {
+    const folios = expenseFolios(["exp_ab110000", "exp_ab220000", "exp_ab33ffff"]);
+    const values = Object.values(folios);
+    expect(new Set(values).size).toBe(3);
+    for (const value of values) expect(value.startsWith("#EXP_AB")).toBe(true);
+  });
+
+  it("never collides, whatever the id set", () => {
+    const ids = Array.from({ length: 40 }, (_, index) => `exp_c0llide${String(index).padStart(2, "0")}`);
+    const folios = Object.values(expenseFolios(ids));
+    expect(new Set(folios).size).toBe(ids.length);
   });
 });
 

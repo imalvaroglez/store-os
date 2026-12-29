@@ -50,7 +50,7 @@ import { possibleDuplicates, type DuplicateCandidate } from "../../lib/expenseDu
 import { expenseCaptureEffect } from "../../lib/expenseCaptureEffect";
 import { saveExpenseDraft, loadExpenseDraft, clearExpenseDraft, expenseDraftHasContent } from "../../lib/expenseDraft";
 import { useListRestore } from "../../lib/listRestore";
-import { expenseInMonth, expenseMonthKeyOf, expenseMonthOptions } from "../../lib/expenseFilters";
+import { expenseFolios, expenseInMonth, expenseMonthKeyOf, expenseMonthOptions } from "../../lib/expenseFilters";
 import { monthLabelOf } from "../../lib/dates";
 import { cdmxToday } from "../../lib/monthlyClose";
 import {
@@ -114,6 +114,9 @@ export function ExpensesScreen() {
   const monthLabelText = monthOptions.find((option) => option.value === effectiveMonth)?.label ?? monthLabelOf(effectiveMonth);
   const filteredExpenses = useMemo(() => {
     const needle = filters.search.trim().toLowerCase();
+    // #980 r2: search matches the folio the close displays — extended when
+    // two ids share a 6-character prefix, never ambiguous.
+    const folioById = expenseFolios(expenses.map((expense) => expense.id));
     const rows = expenses.filter((expense) => {
       if (!expenseInMonth(expense, effectiveMonth)) return false;
       if (filters.category && expense.category !== filters.category) return false;
@@ -122,10 +125,9 @@ export function ExpensesScreen() {
       const methodNeedle = filters.method === "__none" ? "" : filters.method;
       if (filters.method && (expense.paymentMethod ?? "") !== methodNeedle) return false;
       if (!needle) return true;
-      // #868 QA: the SAME derivation the close shows (monthlyClose.ts) — one
-      // visible identifier, one canonical function.
-      const folio = `#${expense.id.slice(0, 6).toUpperCase()}`;
-      const haystack = `${expense.description ?? ""} ${LOOSE_EXPENSE_CATEGORY_LABEL[expense.category] ?? ""} ${expense.paymentMethod ? PURCHASE_PAYMENT_METHOD_LABEL[expense.paymentMethod] ?? "" : ""} ${folio} ${expense.date}`.toLowerCase();
+      // #868 QA: the SAME derivation the close shows (monthlyClose.ts + the
+      // drilldown's display rule) — one visible identifier, one canonical function.
+      const haystack = `${expense.description ?? ""} ${LOOSE_EXPENSE_CATEGORY_LABEL[expense.category] ?? ""} ${expense.paymentMethod ? PURCHASE_PAYMENT_METHOD_LABEL[expense.paymentMethod] ?? "" : ""} ${folioById[expense.id] ?? ""} ${expense.date}`.toLowerCase();
       return haystack.includes(needle);
     });
     const direction = filters.desc ? -1 : 1;
