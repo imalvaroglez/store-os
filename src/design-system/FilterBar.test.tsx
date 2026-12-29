@@ -28,12 +28,42 @@ describe("FilterBar — #979", () => {
     expect(onChange).toHaveBeenCalledWith("all");
   });
 
-  it("el grid de chips es el canónico de la gramática (2 → sm:5, mb-5)", () => {
-    render(
-      <FilterBar chips={{ value: "all", onChange: () => {}, options: [{ value: "all", label: "Todos", count: 1 }] }} />
+  it("el grid de chips es canónico: columnas sm según el número de opciones (≥5 → sm:5), móvil siempre 2", () => {
+    const { rerender } = render(
+      <FilterBar
+        chips={{
+          value: "all",
+          onChange: () => {},
+          options: [
+            { value: "a", label: "A", count: 1 },
+            { value: "b", label: "B", count: 2 },
+            { value: "c", label: "C", count: 3 },
+          ],
+        }}
+      />
     );
-    const grid = screen.getByText("Todos").closest(".grid")!;
-    expect(grid).toHaveClass("grid-cols-2", "sm:grid-cols-5", "mb-5");
+    const grid = screen.getByText("A").closest(".grid")!;
+    expect(grid).toHaveClass("grid-cols-2", "sm:grid-cols-3", "mb-5");
+
+    rerender(
+      <FilterBar
+        chips={{
+          value: "all",
+          onChange: () => {},
+          options: [
+            { value: "a", label: "A", count: 1 },
+            { value: "b", label: "B", count: 2 },
+            { value: "c", label: "C", count: 3 },
+            { value: "d", label: "D", count: 4 },
+            { value: "e", label: "E", count: 5 },
+          ],
+        }}
+      />
+    );
+    expect(screen.getByText("A").closest(".grid")).toHaveClass("sm:grid-cols-5");
+
+    rerender(<FilterBar chips={{ value: "all", onChange: () => {}, options: [{ value: "all", label: "Todos", count: 1 }] }} />);
+    expect(screen.getByText("Todos").closest(".grid")).toHaveClass("grid-cols-2", "sm:grid-cols-1");
   });
 
   it("los controles fluyen en columnas canónicas según su número (2 → sm:2, 3+ → sm:3)", () => {

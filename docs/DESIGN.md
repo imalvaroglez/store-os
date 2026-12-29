@@ -111,9 +111,11 @@ las llevan. Reglas por situación:
   entidad» abajo); construir cualquiera de las dos con divs/flex a mano en
   `src/features/**` es una violación de gramática.
 - **Filtros de lista** → `FilterBar` (`src/design-system/FilterBar.tsx`).
-  Chips KPI: `grid grid-cols-2 gap-3 sm:grid-cols-5 mb-5`. Controles:
-  `grid gap-3 mb-5` con `sm:grid-cols-3` (3+) o `sm:grid-cols-2` (2). La
-  pantalla describe dimensiones; la barra pone la maquetación.
+  Chips KPI: `grid grid-cols-2 gap-3 mb-5`; en `sm:` las columnas se adaptan
+  al número de opciones (1→1, 2→2, 3→3, 4→4, 5 o más→5, la fila canónica de
+  Pedidos). Controles: `grid gap-3 mb-5` con `sm:grid-cols-3` (3+) o
+  `sm:grid-cols-2` (2). La pantalla describe dimensiones; la barra pone la
+  maquetación.
 - **Listas y grids contenedores**: la lista envuelve las tarjetas en
   `grid grid-cols-1 gap-4`; las tarjetas ricas (Pedidos, Inicio) fluyen a
   `xl:grid-cols-2 2xl:grid-cols-3`, las de producto a
@@ -158,9 +160,11 @@ Una sola gramática, dos anatomías, ninguna hecha a mano fuera de la primitiva:
   camino de teclado; con sr-only presente, el keydown del contenedor queda
   apagado. `EntityCard` lo hereda — `onOpen` siempre va acompañado de su
   etiqueta de teclado.
-- **Dinero**: las cifras usan `StatRow` dentro de las primitivas; un dato
-  derivado que explica a UNA cifra va en el `footnote` de esa fila (dentro de
-  la celda), nunca como fila propia.
+- **Dinero**: las cifras usan `StatRow` dentro de las primitivas; en
+  `document` cada celda del grid envuelve su contenido en `div.min-w-0` para
+  que el truncate funcione dentro de la columna; un dato derivado que explica
+  a UNA cifra va en el `footnote` de esa fila (dentro de la celda), nunca como
+  fila propia.
 
 ## Densidad con propósito
 
