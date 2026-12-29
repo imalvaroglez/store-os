@@ -535,6 +535,29 @@ describe("#456 — drilldowns trazables", () => {
     expect(screen.getByText("Suma del detalle")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: /^Ver pedido #O\d+$/ })).toHaveLength(120);
   });
+
+  it("#980: Gastos agrupa por naturaleza, muestra concepto humano con folio secundario y abre el gasto de origen", async () => {
+    mocks.state.expenses = [
+      { id: "exp_abc123", storeId: "s1", amount: 80, date: currentMonthIso(8).slice(0, 10), category: "operation", description: "Cinta navideña", createdAt: "", updatedAt: "" } as unknown as LooseExpense,
+      { id: "exp_def456", storeId: "s1", amount: 40, date: currentMonthIso(9).slice(0, 10), category: "supplies", createdAt: "", updatedAt: "" } as unknown as LooseExpense,
+    ];
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    // Esperar el importe (no solo la etiqueta): la etiqueta existe antes de que
+    // el core cargue y abrir la hoja en ese instante muestra el cierre vacío.
+    fireEvent.click(await screen.findByRole("button", { name: /Gastos operativos.*120[.]00/ }));
+    const sheet = screen.getByRole("dialog", { name: "Gastos operativos" });
+    // Naturaleza separada: el grupo de caja con su subtotal; sin comisiones
+    // retenidas este mes no aparece el grupo (no se inventan grupos vacíos).
+    expect(within(sheet).getByText("Gastos de caja")).toBeTruthy();
+    expect(within(sheet).queryByText("Comisiones comerciales retenidas")).toBeNull();
+    expect(within(sheet).getByText(/2 renglones/)).toBeTruthy();
+    // Concepto humano al frente; el folio queda como referencia secundaria.
+    expect(within(sheet).getByText("Cinta navideña")).toBeTruthy();
+    expect(within(sheet).getByText(/folio #EXP_AB/)).toBeTruthy();
+    // Drilldown al registro exacto con el mes del cierre heredado.
+    fireEvent.click(within(sheet).getByRole("button", { name: /Ver gasto · Cinta navideña/ }));
+    expect(window.location.pathname + window.location.search).toContain(`/productos/gastos?mes=${currentMonthIso(8).slice(0, 7)}&gasto=exp_abc123`);
+  });
 });
 
 describe("#457 — colas de revisión", () => {

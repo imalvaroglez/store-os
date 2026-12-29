@@ -1215,7 +1215,8 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     ? pointCutReferences(financial.pointOperations, activeStoreId) : null, [showCutSources, financial, activeStoreId]);
   const traceRows = (rows: CloseContribution[]): TraceRow[] => !cutReferences?.size ? rows : rows.map(row => {
     const cut = cutReferences.get(row.reference);
-    if (!cut || row.orderId || row.sourceId || row.evidence !== "verified" || row.date !== cut.date) return row;
+    // #980: a loose expense's human reference never attaches a cut.
+    if (!cut || row.orderId || row.sourceId || row.expenseId || row.evidence !== "verified" || row.date !== cut.date) return row;
     // As in closeQueues, the shared list uses orderId to enable an action.
     // Only this view adapter carries it. Route cuts exclusively by their source.
     const concept = `${row.concept} · ${cut.label}`;
@@ -1976,8 +1977,10 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       <BreakdownSheet
         open={!existingClose && detail === "expenses"} partial={expensesPending} onClose={() => setDetail(null)}
         title={expensesPending ? "Gastos operativos · Incompleto" : "Gastos operativos"}
-        concept="Gastos operativos del mes" period={monthName}
-        rows={expenseRows} {...sourceActions} rowNoun="gasto" rowNounPlural="gastos"
+        concept="Gastos operativos del mes · las comisiones retenidas reducen el resultado, no la caja" period={monthName}
+        rows={expenseRows} {...sourceActions} groupBy="expenseClass"
+        groupCount={(rows) => `${rows.length} ${rows.length === 1 ? "renglón" : "renglones"}`}
+        rowNoun="gasto" rowNounPlural="gastos"
       />
       <BreakdownSheet
         open={!existingClose && detail === "result"} partial={formulaIncomplete} onClose={() => setDetail(null)}

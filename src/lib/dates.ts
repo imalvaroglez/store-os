@@ -18,6 +18,17 @@ export function todayIso(now = new Date()): string {
   return isoOf(now.getFullYear(), now.getMonth() + 1, now.getDate());
 }
 
+// #980: one full-month vocabulary for the app — "diciembre 2026" reads as a
+// period, never as a single day.
+export const MONTH_NAMES_FULL = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"] as const;
+
+/** "2026-12" → "diciembre 2026". Not a date label: a period label. */
+export function monthLabelOf(monthKey: string): string {
+  if (!/^\d{4}-\d{2}$/.test(monthKey)) return monthKey;
+  const [year, month] = monthKey.split("-").map(Number);
+  return `${MONTH_NAMES_FULL[month - 1]} ${year}`;
+}
+
 export function nowIso(): string {
   return new Date().toISOString();
 }

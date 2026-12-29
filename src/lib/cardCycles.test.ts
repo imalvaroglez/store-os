@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cardObligations, distributionAvailability } from "./cardCycles";
+import { cardObligations, distributionAvailability, nextCardDue } from "./cardCycles";
 import { purchaseCardCharges } from "./cardCycles";
 import type { Purchase } from "../types";
 
@@ -301,5 +301,30 @@ describe("purchaseCardCharges — clasificación por ticket (#632 r3, dictamen M
       statementConfirmations: [{ period: "2026-12", businessCents: 80000 }],
     });
     expect(result.cycles[0].unclassifiedCents).toBe(0);
+  });
+});
+
+describe("nextCardDue (#980 — próximo vencimiento del reparto)", () => {
+  const base = { businessChargedCents: 0, purchasesCents: 0, expensesCents: 0, personalCents: 0, paymentsCents: 0, statementBusinessCents: null, sharedStatementCents: null, unclassifiedCents: null, sharedUnclassifiedCents: null, paymentDates: [] };
+
+  it("elige la fecha confirmada más próxima entre los ciclos con reserva", () => {
+    const due = nextCardDue([
+      { ...base, period: "2026-10", pendingCents: 30000, dueDate: "2026-12-05" },
+      { ...base, period: "2026-11", pendingCents: 50000, dueDate: "2026-12-12" },
+      { ...base, period: "2026-12", pendingCents: 20000, dueDate: null },
+    ]);
+    expect(due).toEqual({ period: "2026-10", dueDate: "2026-12-05", confirmed: true, pendingCents: 30000 });
+  });
+
+  it("sin fechas confirmadas muestra el ciclo nominal más antiguo — nunca un día inventado", () => {
+    const due = nextCardDue([
+      { ...base, period: "2026-12", pendingCents: 20000, dueDate: null },
+      { ...base, period: "2026-11", pendingCents: 50000, dueDate: null },
+    ]);
+    expect(due).toEqual({ period: "2026-11", dueDate: null, confirmed: false, pendingCents: 50000 });
+  });
+
+  it("los ciclos liquidados no producen próximo vencimiento", () => {
+    expect(nextCardDue([{ ...base, period: "2026-11", pendingCents: 0, dueDate: "2026-12-05" }])).toEqual({ period: null, dueDate: null, confirmed: false, pendingCents: 0 });
   });
 });

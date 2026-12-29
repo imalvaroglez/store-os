@@ -452,6 +452,34 @@ describe("#456 — detalles trazables y conciliación", () => {
     expect(close.details.expenses.map((e) => e.concept)).toEqual(["Operación", "Suministros"]);
   });
 
+  it("#980: el gasto suelto lleva concepto humano, folio secundario, origen exacto y naturaleza; si el reconocimiento difiere del registro, ambas fechas viajan", () => {
+    const close = monthlyClose({
+      storeId: "s1", month: M(2026, 12),
+      orders: [], paymentsByOrder: {},
+      expenses: [
+        { id: "exp_abc123def", storeId: "s1", amount: 80, date: "2026-12-08", category: "operation", description: "Cinta navideña" },
+      ],
+      settlementEvidence: {
+        startsIn: "2026-01",
+        orders: {},
+        expenses: { exp_abc123def: { kind: "operating", recordedDate: "2026-12-08", amountCents: 8000, effectiveDate: "2026-12-20" } },
+      },
+    } as unknown as Parameters<typeof monthlyClose>[0]);
+    expect(close.details.expenses).toHaveLength(1);
+    expect(close.details.expenses[0]).toMatchObject({
+      date: "2026-12-20",        // reconocimiento acreditado
+      sourceDate: "2026-12-08",  // registro original — nunca se sustituye
+      expenseId: "exp_abc123def",
+      folio: "#EXP_AB",
+      reference: "Cinta navideña",
+      concept: "Cinta navideña",
+      amountCents: -8000,
+      expenseClass: "operating",
+    });
+    expect(close.expensesCents).toBe(8000);
+  });
+
+
   it("cobros agrupados: anticipos / liquidaciones / pagos de ventas previas — los grupos reconcilian contra el total", () => {
     const inputs = {
       storeId: "s1", month: M(2026, 12),
@@ -950,6 +978,20 @@ describe("monthlyClose + puntos de venta (#524)", () => {
     expect(close.coverage.complete).toBe(true);
     expect(close.coverage.pointCortesWithoutCost).toMatchObject([{ field, corteId: "corte_p1" }]);
     expect([close.salesCents, close.costCents, close.expensesCents]).toEqual([sales, costs, expenses]);
+  });
+
+
+  it("#980: los ajustes financieros de punto llevan las llaves pointId/corteId del contrato #456 y su naturaleza", () => {
+    const month = { year: 2026, month: 11 };
+    const adjustment = corteOp({ kind: "ajuste_financiero", id: "adjustment", date: "2026-11-22", totals: undefined,
+      delta: { complete: true, grossSaleCents: -50000, soldCostCents: -25000, commissionCents: -10000, writeOffCostCents: -5000 } });
+    const close = monthlyClose(baseInputs(month, [adjustment]));
+    for (const row of [...close.details.sales, ...close.details.costs, ...close.details.expenses]) {
+      expect(row.pointId).toBe(corteOp().pointId);
+      expect(row.corteId).toBe("adjustment");
+    }
+    expect(close.details.expenses.find((row) => row.concept.includes("comisión"))?.expenseClass).toBe("commission");
+    expect(close.details.expenses.find((row) => row.concept.includes("bajas"))?.expenseClass).toBe("writeOff");
   });
 
   it("allows a real loss at 100% commission and preserves signed adjustments", () => {

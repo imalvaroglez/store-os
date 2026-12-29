@@ -2,11 +2,12 @@
 // #255/#257 — the supplies form must never demand data it does not let Fer
 // provide: simplified supplies need no units (#255), and reclassifying into a
 // consumable supply must accept the units that create its stash (#257).
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, fireEvent, within, cleanup } from "@testing-library/react";
 import { ExpensesScreen } from "./ExpensesScreen";
 import { ToastProvider } from "../../design-system";
 import { fixtureState } from "../../lib/testFixtures";
+import { resetListRestoreForTests } from "../../lib/listRestore";
 import type { LooseExpense, Purchase } from "../../types";
 
 const mocks = vi.hoisted(() => ({
@@ -37,12 +38,17 @@ vi.mock("../../app/StoreProvider", async (importOriginal) => {
   };
 });
 
+// #980: the screen opens on the CURRENT CDMX month, so fixtures seed
+// month-relative dates — the #868 fixture's own pattern, hoisted for all.
+const NOW_MONTH = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Mexico_City", year: "numeric", month: "2-digit" }).format(new Date());
+const day = (dd: string) => `${NOW_MONTH}-${dd}`;
+
 function expense(partial: Partial<LooseExpense>): LooseExpense {
   return {
     id: "exp_1",
     storeId: "store_olivia",
     amount: 41.38,
-    date: "2026-11-06",
+    date: day("06"),
     category: "operation",
     createdAt: "2026-11-06T12:00:00.000Z",
     updatedAt: "2026-11-06T12:00:00.000Z",
@@ -51,6 +57,7 @@ function expense(partial: Partial<LooseExpense>): LooseExpense {
 }
 
 beforeEach(() => {
+  resetListRestoreForTests(); // #980: la caché de lista es de sesión; cada prueba parte de defaults
   localStorage.clear();
   mocks.state = fixtureState();
   mocks.saveExpense.mockReset();
@@ -115,7 +122,7 @@ describe("#257 — reclasificar a Suministros al editar", () => {
     expect(saved.supply).toEqual({ quantityInitial: 96, consumptions: [] });
     // La evidencia original se conserva.
     expect(saved.amount).toBe(41.38);
-    expect(saved.date).toBe("2026-11-06");
+    expect(saved.date).toBe(day("06"));
   });
 
   it("mantiene intacto el stash de un suministro existente (unidades bloqueadas como evidencia)", async () => {
@@ -230,7 +237,7 @@ describe("#279 QA (MAYOR-2/3) — la forma de pago mostrada es la que se guarda"
   const classified = (): void => {
     // A prior purchase classified as cash makes the contextual default "cash".
     mocks.state!.purchases = [...(mocks.state!.purchases ?? []),
-      { id: "buy-cls", storeId: mocks.state!.activeStoreId!, supplierName: "S", items: [], status: "received", totalConfirmed: 10, paymentMethod: "cash", date: "2026-11-10", createdAt: "", updatedAt: "" } as never];
+      { id: "buy-cls", storeId: mocks.state!.activeStoreId!, supplierName: "S", items: [], status: "received", totalConfirmed: 10, paymentMethod: "cash", date: day("10"), createdAt: "", updatedAt: "" } as never];
   };
 
   it("al agregar, el default contextual queda SELECCIONADO y se guarda", async () => {
@@ -247,7 +254,7 @@ describe("#279 QA (MAYOR-2/3) — la forma de pago mostrada es la que se guarda"
 
   it("un gasto sin clasificar se clasifica editándolo (la vía que el panel ordena)", async () => {
     classified();
-    mocks.state!.expenses = [{ id: "exp-cls", storeId: mocks.state!.activeStoreId!, amount: 15, date: "2026-11-06", category: "operation", createdAt: "", updatedAt: "" } as never];
+    mocks.state!.expenses = [{ id: "exp-cls", storeId: mocks.state!.activeStoreId!, amount: 15, date: day("06"), category: "operation", createdAt: "", updatedAt: "" } as never];
     render(<ToastProvider><ExpensesScreen /></ToastProvider>);
     await openEdit(0);
     const select = screen.getByLabelText("Forma de pago") as HTMLSelectElement;
@@ -264,7 +271,7 @@ describe("#279 QA (MAYOR-2/3) — la forma de pago mostrada es la que se guarda"
 // leaving the debt invisible until the close.
 describe("#655 — cola de pendientes de forma de pago", () => {
   it("muestra el gasto sin clasificar con importe y acción, y clasificar desde la cola actualiza el origen sin segunda captura", async () => {
-    mocks.state!.expenses = [expense({ id: "exp-655", amount: 50, date: "2026-12-02", description: "Gasolina" })];
+    mocks.state!.expenses = [expense({ id: "exp-655", amount: 50, date: day("02"), description: "Gasolina" })];
     render(<ToastProvider><ExpensesScreen /></ToastProvider>);
     const queue = await screen.findByText("Pendientes de forma de pago");
     expect(queue).toBeTruthy();
@@ -290,7 +297,7 @@ describe("#655 — cola de pendientes de forma de pago", () => {
   });
 
   it("un gasto ya clasificado no aparece en la cola", () => {
-    mocks.state!.expenses = [expense({ id: "exp-ok", amount: 20, date: "2026-12-03", paymentMethod: "credit_card" })];
+    mocks.state!.expenses = [expense({ id: "exp-ok", amount: 20, date: day("03"), paymentMethod: "credit_card" })];
     render(<ToastProvider><ExpensesScreen /></ToastProvider>);
     expect(screen.queryByText("Pendientes de forma de pago")).toBeNull();
   });
@@ -319,8 +326,9 @@ describe("#868 — toolbar de Gastos con patrón de Productos", () => {
     fireEvent.change(screen.getByLabelText(/Buscar gastos/i), { target: { value: "gasolina" } });
     expect(screen.getByText(/1 de 3 gastos/)).toBeTruthy();
     expect(screen.getByText(/Gasolina del viaje/)).toBeTruthy();
-    // Filtered sum next to the unfiltered total — never confused.
-    expect(screen.getByText(/gastos ·/).textContent).toContain("$120.50 de $500.50 sin filtros");
+    // Filtered sum next to the unfiltered total — never confused. The
+    // #980 period scope stays explicit in the same line.
+    expect(screen.getByText(/1 de 3 gastos de/).textContent).toContain("$120.50 · $500.50 en todos los registros");
     // #868 QA: the folio searchable here is the one the close shows (#EXP_DE).
     fireEvent.change(screen.getByLabelText(/Buscar gastos/i), { target: { value: "EXP_DE" } });
     expect(screen.getByText(/Bolsas de empaque/)).toBeTruthy();
@@ -359,6 +367,70 @@ describe("#868 — toolbar de Gastos con patrón de Productos", () => {
     expect(within(list).getAllByRole("listitem")).toHaveLength(3);
     fireEvent.click(screen.getByRole("button", { name: /Cambiar dirección/i }));
     expect(within(screen.getByRole("list", { name: "Lista de gastos" })).getAllByRole("listitem")).toHaveLength(3);
+  });
+});
+
+// ── #980 — el periodo de trabajo: el mes actual propone la vista inicial
+// (diciembre al trabajar el cierre), «Todos los registros» conserva el
+// histórico, «Sin fecha válida» nunca esconde registros, y el corte hereda
+// mes y registro exacto vía ?mes= y ?gasto=.
+
+describe("#980 — periodo de trabajo en Gastos", () => {
+  const QUERY_CLEANUP = () => window.history.replaceState(null, "", "/productos/gastos");
+
+  afterEach(QUERY_CLEANUP);
+
+  function seedMonths() {
+    const pastMonth = "2026-11";
+    mocks.state!.expenses = [
+      expense({ id: "exp_now1", amount: 100, description: "Cinta navideña", date: day("03") }),
+      expense({ id: "exp_past", amount: 50, description: "Caja registradora", date: `${pastMonth}-15` }),
+    ];
+  }
+
+  it("abre en el mes actual: los gastos del periodo visibles con su alcance explícito", () => {
+    seedMonths();
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    const list = screen.getByRole("list", { name: "Lista de gastos" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(list).getByText(/Cinta navideña/)).toBeTruthy();
+    const line = screen.getByText(/gastos? de/);
+    expect(line.textContent).toContain("1 gasto de");
+    expect(line.textContent).toContain("$100.00 · $150.00 en todos los registros");
+  });
+
+  it("«Todos los registros» consulta el histórico sin obligar a clasificar nada", () => {
+    seedMonths();
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    fireEvent.change(screen.getByLabelText(/Periodo/i), { target: { value: "todos" } });
+    const list = screen.getByRole("list", { name: "Lista de gastos" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.getByText(/2 gastos · \$150\.00 en total/)).toBeTruthy();
+  });
+
+  it("un mes heredado sin gastos explica el alcance y ofrece el histórico — nunca un vacío mudo", () => {
+    seedMonths();
+    window.history.replaceState(null, "", "/productos/gastos?mes=2026-10");
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    expect(screen.getByText(/Sin gastos en octubre 2026/)).toBeTruthy();
+    expect(screen.getByText(/Consulta «Todos los registros» para revisar el histórico completo\./)).toBeTruthy();
+    QUERY_CLEANUP();
+  });
+
+  it("?mes= hereda el periodo del corte aunque no sea el mes actual", () => {
+    seedMonths();
+    window.history.replaceState(null, "", "/productos/gastos?mes=2026-11");
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    const list = screen.getByRole("list", { name: "Lista de gastos" });
+    expect(within(list).getByText(/Caja registradora/)).toBeTruthy();
+    expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+  });
+
+  it("?gasto= abre el registro exacto desde el desglose del cierre", async () => {
+    seedMonths();
+    window.history.replaceState(null, "", `/productos/gastos?mes=2026-11&gasto=exp_past`);
+    render(<ToastProvider><ExpensesScreen /></ToastProvider>);
+    expect(await screen.findByText("Editar gasto")).toBeTruthy();
   });
 });
 
@@ -402,14 +474,14 @@ describe("#655 — efecto resumido antes de guardar", () => {
 
 describe("#655 — sugerencia de posibles duplicados", () => {
   function seedDuplicable() {
-    mocks.state!.expenses = [expense({ id: "exp-old", description: "Oxxo", amount: 87.5, date: "2026-12-10" })];
+    mocks.state!.expenses = [expense({ id: "exp-old", description: "Oxxo", amount: 87.5, date: day("10") })];
   }
 
   async function captureDuplicable() {
     render(<ToastProvider><ExpensesScreen /></ToastProvider>);
     await openCreate();
     fireEvent.change(screen.getByLabelText("Importe"), { target: { value: "87.50" } });
-    fireEvent.change(screen.getByLabelText("Fecha del gasto (económica)"), { target: { value: "2026-12-11" } });
+    fireEvent.change(screen.getByLabelText("Fecha del gasto (económica)"), { target: { value: day("11") } });
     fireEvent.change(screen.getByLabelText("Descripción (opcional)"), { target: { value: "oxxo" } });
     fireEvent.click(screen.getByRole("button", { name: "Guardar gasto" }));
   }
@@ -434,7 +506,7 @@ describe("#655 — sugerencia de posibles duplicados", () => {
     const saved = mocks.saveExpense.mock.calls[0][0] as LooseExpense;
     expect(saved.amount).toBe(87.5);
     expect(saved.description).toBe("oxxo");
-    expect(saved.date).toBe("2026-12-11");
+    expect(saved.date).toBe(day("11"));
   });
 
   it("«Revisar» vuelve a la captura intacta (dos tickets parecidos pueden ser legítimos)", async () => {
@@ -495,7 +567,7 @@ describe("#655 — borrador recuperable de la captura", () => {
 
   it("editar un registro existente nunca restaura ni pisa el borrador de captura nueva", async () => {
     localStorage.setItem("store-os:draft:expense:store_olivia", JSON.stringify({
-      amountText: "99", date: "2026-12-17", description: "pendiente", category: "operation",
+      amountText: "99", date: day("17"), description: "pendiente", category: "operation",
       quantityText: "", simplified: false, paymentMethod: "",
     }));
     mocks.state!.expenses = [expense({ id: "exp-edit", description: "Cinta", category: "operation" })];
@@ -509,11 +581,11 @@ describe("#655 — borrador recuperable de la captura", () => {
 describe("#655 — filtros en la tarjeta de pendientes", () => {
   function seedQueue() {
     mocks.state!.expenses = [
-      expense({ id: "exp-a", amount: 50, date: "2026-12-02", description: "Gasolina" }),
-      expense({ id: "exp-b", amount: 30, date: "2026-12-05", description: "Estacionamiento" }),
+      expense({ id: "exp-a", amount: 50, date: day("02"), description: "Gasolina" }),
+      expense({ id: "exp-b", amount: 30, date: day("05"), description: "Estacionamiento" }),
     ];
     mocks.state!.purchases = [{
-      id: "pur-1", storeId: "store_olivia", date: "2026-12-08", lines: [], subtotal: 100, totalConfirmed: 100,
+      id: "pur-1", storeId: "store_olivia", date: day("08"), lines: [], subtotal: 100, totalConfirmed: 100,
       name: "Compra centro", tickets: [{ id: "pt-1", totalConfirmed: 100 }],
       createdAt: "2026-12-08T12:00:00.000Z", updatedAt: "2026-12-08T12:00:00.000Z",
     } as Purchase];
@@ -582,7 +654,7 @@ describe("#655 — comprobante privado adjunto al origen", () => {
     expect(saved.receiptName).toBe("recibo.pdf");
     // Attaching evidence never rewrites figures (provider keeps them exact).
     expect(saved.amount).toBe(41.38);
-    expect(saved.date).toBe("2026-11-06");
+    expect(saved.date).toBe(day("06"));
   });
 
   it("un gasto con comprobante muestra Ver/Quitar y quitar limpia el campo", async () => {
