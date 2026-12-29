@@ -18,6 +18,15 @@ describe("expenseMonthKeyOf (#980)", () => {
     expect(expenseMonthKeyOf("2026-00-15")).toBeNull();
     expect(expenseMonthKeyOf("2026-12")).toBe("2026-12");
   });
+
+  it("rejects impossible calendar days — a phantom 2026-02-31 must not pollute February", () => {
+    expect(expenseMonthKeyOf("2026-02-31")).toBeNull();
+    expect(expenseMonthKeyOf("2026-04-31")).toBeNull();
+    expect(expenseMonthKeyOf("2026-02-29")).toBeNull();
+    expect(expenseMonthKeyOf("2026-01-00")).toBeNull();
+    expect(expenseMonthKeyOf("2028-02-29")).toBe("2028-02");
+    expect(expenseMonthKeyOf("2026-12-31")).toBe("2026-12");
+  });
 });
 
 describe("expenseInMonth (#980)", () => {
