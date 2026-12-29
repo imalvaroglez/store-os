@@ -3,15 +3,17 @@ import { useStore } from "../../app/StoreProvider";
 import {
   Badge,
   Button,
-  Card,
+  EntityCard,
   HelpTip,
   Money,
   PAYMENT_STATUS_TONE,
   ORDER_STATUS_TONE,
-  StatRow,
   Sheet,
   TextArea,
   useToast,
+  type EntityCardProps,
+  type EntityMoneyGroup,
+  type EntityMoneyRow,
 } from "../../design-system";
 import { editableQuote, partnerPercentLabel } from "../../lib/partner";
 import { effectiveOrderStatus, orderDebtCents, orderFolioLabel, orderFolioLabelById, orderItems, orderTotals, paymentStatusForOrder } from "../../lib/orders";
@@ -264,130 +266,83 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
     }
   }
 
-  return (
+  // #979 — the card renders through EntityCard's document anatomy; every
+  // slot below is data/slots, never hand-built scaffolding.
+  const moneyGroups: EntityMoneyGroup[] = [];
+  if (order.partner) {
+    moneyGroups.push({
+      columns: "2 md:3",
+      rows: [
+        { label: "Bruto", children: <Money exact amount={totals.estimatedTotal} /> },
+        { label: "Comisión retenida", children: <Money exact amount={-order.partner.commissionCents / 100} /> },
+        { label: status === "cancelled" ? "Neto histórico" : "Neto a cobrar", children: <Money exact amount={orderDebtCents(order) / 100} /> },
+      ],
+    });
+  }
+  const moneyRows: EntityMoneyRow[] = [];
+  if (!order.partner) {
+    moneyRows.push({
+      label: "Total",
+      children: <Money exact amount={totals.estimatedTotal} />,
+      footnote: (() => {
+        // #455 r4 (MAYOR-2): the Total above is the GROSS historical
+        // snapshot — it does NOT include the adjustment. The note must
+        // read as a derivation, never as an inclusion: "Menos $X de
+        // posventa confirmada · total efectivo $Y".
+        // #455 r4 (MAYOR-3): same basis as the close — ONLY confirmed
+        // incidents count (an agreed-but-unconfirmed replacement must
+        // not change the card's number nor wear the "confirmada" label).
+        const confirmedIncidents = (order.incidents ?? []).filter((incident) => (incident.events ?? []).some((event) => event.kind === "confirmed"));
+        const adjustment = confirmedIncidents.reduce((sum, incident) => sum + incidentsSaleAdjustmentCents([incident]), 0);
+        if (confirmedIncidents.length === 0 || !adjustment) return null;
+        const effective = Math.max(0, totals.estimatedTotal * 100 + adjustment) / 100;
+        return (
+          <p className="text-xs text-on-surface-soft">
+            {adjustment < 0 ? "Menos" : "Más"} ${(Math.abs(adjustment) / 100).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} de posventa confirmada · total efectivo{" "}
+            <Money exact amount={effective} />
+          </p>
+        );
+      })(),
+    });
+  }
+  if (status === "cancelled") {
+    // #791: same label, same figure as the Cobros sheet — the GROSS received
+    // (refunds never erase money), then what was handed back and what is
+    // still owed back, each with its own label.
+    moneyRows.push(
+      { label: "Total recibido", children: refundBreakdownUnavailable ? refundBreakdownPlaceholder : <Money exact amount={(refundView?.grossReceivedCents ?? 0) / 100} /> },
+      { label: "Devuelto", children: refundBreakdownUnavailable ? refundBreakdownPlaceholder : <Money exact amount={(refundView?.refundedCents ?? 0) / 100} /> },
+      { label: "Por devolver", tone: !refundBreakdownUnavailable && (refundView?.pendingRefundCents ?? 0) > 0 ? "danger" : "default", children: refundBreakdownUnavailable ? refundBreakdownPlaceholder : <Money exact amount={(refundView?.pendingRefundCents ?? 0) / 100} /> },
+    );
+  } else if (planView) {
+    moneyRows.push(
+      { label: "Recibido", children: <Money exact amount={planView.receivedCents / 100} /> },
+      {
+        label: isConverted ? "Saldo histórico" : planView.balanceCents > 0 ? "Saldo" : totals.availableCredit > 0 ? "A favor" : "Saldo",
+        tone: planView.balanceCents > 0 && !isConverted ? "danger" : totals.availableCredit > 0 ? "success" : "default",
+        children: (
+          // #189: a creditor's real "A favor" is the UNCONSUMED surplus.
+          // #357: fully consumed reads "Saldo $0.00", matching Cobros.
+          <Money exact amount={planView.balanceCents > 0 ? planView.balanceCents / 100 : totals.availableCredit} />
+        ),
+      },
+    );
+  } else {
+    moneyRows.push(
+      { label: hasPaymentRecords ? "Recibido" : "Pagado", children: <Money exact amount={totals.paid} /> },
+      {
+        label: isConverted ? "Saldo histórico" : totals.availableCredit > 0 ? "A favor" : "Saldo",
+        // #563: a converted order owes nothing to collect here — its
+        // cobro lives in the point's cut; red would read as pending.
+        tone: totals.balance > 0 && !isConverted ? "danger" : totals.availableCredit > 0 ? "success" : "default",
+        children: <Money exact amount={totals.availableCredit > 0 ? totals.availableCredit : totals.balance} />,
+      },
+    );
+  }
+  moneyGroups.push({ columns: order.partner ? (status === "cancelled" ? "3" : "2") : status === "cancelled" ? "2 md:4" : "3", rows: moneyRows });
+
+  const notes = (
     <>
-    <Card className="p-4 sm:p-5">
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <h3 className="font-semibold text-ink truncate">#{orderFolioLabel(order)} · {order.customerName || customer?.name || "Sin cliente"}</h3>
-          <p className="text-xs text-ink-soft truncate">{preview || "Sin productos"}{items.length > 3 && " …"}</p>
-        </div>
-        <div className="flex flex-col items-end gap-1 shrink-0">
-          <Badge tone={ORDER_STATUS_TONE[status]}>{ORDER_STATUS_LABELS[status]}</Badge>
-          {/* #791 B2 (devolución Testing 13-dic): a cancelled card describes
-             its refund state FIRST — plan/debt vocabulary never wins on a
-             cancelled order, whatever its installments or refund records. */}
-          {status === "cancelled" && !isConverted ? (
-            refundBreakdownUnavailable ? (
-              <Badge tone="neutral">{refundBreakdownPlaceholder}</Badge>
-            ) : (refundView?.pendingRefundCents ?? 0) > 0 ? (
-              <Badge tone="warning">Devolución parcial</Badge>
-            ) : (refundView?.refundedCents ?? 0) > 0 ? (
-              <Badge tone="neutral">Devuelto</Badge>
-            ) : (refundView?.grossReceivedCents ?? 0) > 0 ? (
-              /* Money came in and is fully earmarked (committed refunds /
-                 consumed credit) but nothing is handed back YET — in progress,
-                 never debt vocabulary. */
-              <Badge tone="neutral">Devolución en curso</Badge>
-            ) : (
-              <Badge tone="neutral">Sin cobros por devolver</Badge>
-            )
-          ) : planView ? (
-            <>
-              <Badge tone="info">Pagos por partes</Badge>
-              {planView.reserved && <Badge tone="success">Apartado</Badge>}
-            </>
-          ) : !isConverted ? (
-            <Badge tone={PAYMENT_STATUS_TONE[paymentStatus]}>{PAYMENT_STATUS_LABELS[paymentStatus]}</Badge>
-          ) : null}
-          {/* #563: «Sin anticipo» beside «Mercancía en …» reads as pending
-              collection — its cobro lives in the corte del punto. */}
-        </div>
-      </div>
-
-      <div className="flex flex-wrap gap-2 mt-3 text-xs text-ink-soft">
-        {order.partner && <Badge tone="neutral">Partner · {partnerPercentLabel(order.partner.percentMicros)}</Badge>}
-        <span>{items.length} {items.length === 1 ? "producto" : "productos"}</span>
-        <span>·</span>
-        <span>{totals.pieces} {totals.pieces === 1 ? "pieza" : "piezas"}</span>
-        <span>·</span>
-        <span>{orderDate}</span>
-      </div>
-
-      {order.partner && (
-        <div className="mt-3 grid grid-cols-2 gap-2 text-sm md:grid-cols-3">
-          <StatRow label="Bruto"><Money exact amount={totals.estimatedTotal} /></StatRow>
-          <StatRow label="Comisión retenida"><Money exact amount={-order.partner.commissionCents / 100} /></StatRow>
-          <StatRow label={status === "cancelled" ? "Neto histórico" : "Neto a cobrar"}><Money exact amount={orderDebtCents(order) / 100} /></StatRow>
-        </div>
-      )}
-      <div className={`grid ${order.partner ? (status === "cancelled" ? "grid-cols-3" : "grid-cols-2") : (status === "cancelled" ? "grid-cols-2 md:grid-cols-4" : "grid-cols-3")} gap-3 mt-3 text-sm`}>
-        {!order.partner && <div>
-          <StatRow label="Total"><Money exact amount={totals.estimatedTotal} /></StatRow>
-          {/* #455 r3 (UX): a confirmed posventa adjustment reconciles the card
-              with the close — without it, three surfaces showed two totals. */}
-          {(() => {
-            // #455 r4 (MAYOR-2): the Total above is the GROSS historical
-            // snapshot — it does NOT include the adjustment. The note must
-            // read as a derivation, never as an inclusion: "Menos $X de
-            // posventa confirmada · total efectivo $Y".
-            // #455 r4 (MAYOR-3): same basis as the close — ONLY confirmed
-            // incidents count (an agreed-but-unconfirmed replacement must
-            // not change the card's number nor wear the "confirmada" label).
-            const confirmedIncidents = (order.incidents ?? []).filter((incident) => (incident.events ?? []).some((event) => event.kind === "confirmed"));
-            const adjustment = confirmedIncidents.reduce((sum, incident) => sum + incidentsSaleAdjustmentCents([incident]), 0);
-            if (confirmedIncidents.length === 0 || !adjustment) return null;
-            const effective = Math.max(0, totals.estimatedTotal * 100 + adjustment) / 100;
-            return (
-              <p className="text-xs text-on-surface-soft">
-                {adjustment < 0 ? "Menos" : "Más"} ${(Math.abs(adjustment) / 100).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} de posventa confirmada · total efectivo{" "}
-                <Money exact amount={effective} />
-              </p>
-            );
-          })()}
-        </div>}
-        {status === "cancelled" ? (
-          <>
-          {/* #791: same label, same figure as the Cobros sheet — the GROSS
-              received (refunds never erase money), then what was handed back
-              and what is still owed back, each with its own label. */}
-          <StatRow label="Total recibido">
-            {refundBreakdownUnavailable ? refundBreakdownPlaceholder : <Money exact amount={(refundView?.grossReceivedCents ?? 0) / 100} />}
-          </StatRow>
-          <StatRow label="Devuelto">
-            {refundBreakdownUnavailable ? refundBreakdownPlaceholder : <Money exact amount={(refundView?.refundedCents ?? 0) / 100} />}
-          </StatRow>
-          <StatRow label="Por devolver" tone={!refundBreakdownUnavailable && (refundView?.pendingRefundCents ?? 0) > 0 ? "danger" : "default"}>
-            {refundBreakdownUnavailable ? refundBreakdownPlaceholder : <Money exact amount={(refundView?.pendingRefundCents ?? 0) / 100} />}
-
-          </StatRow>
-          </>
-        ) : planView ? (
-          <>
-            <StatRow label="Recibido"><Money exact amount={planView.receivedCents / 100} /></StatRow>
-            <StatRow
-              label={isConverted ? "Saldo histórico" : planView.balanceCents > 0 ? "Saldo" : totals.availableCredit > 0 ? "A favor" : "Saldo"}
-              tone={planView.balanceCents > 0 && !isConverted ? "danger" : totals.availableCredit > 0 ? "success" : "default"}
-            >
-              {/* #189: a creditor's real "A favor" is the UNCONSUMED surplus.
-               * #357: fully consumed reads "Saldo $0.00", matching Cobros. */}
-              <Money exact amount={planView.balanceCents > 0 ? planView.balanceCents / 100 : totals.availableCredit} />
-            </StatRow>
-          </>
-        ) : (
-          <>
-            <StatRow label={hasPaymentRecords ? "Recibido" : "Pagado"}><Money exact amount={totals.paid} /></StatRow>
-            <StatRow
-              label={isConverted ? "Saldo histórico" : totals.availableCredit > 0 ? "A favor" : "Saldo"}
-              /* #563: a converted order owes nothing to collect here — its
-                 cobro lives in the point's cut; red would read as pending. */
-              tone={totals.balance > 0 && !isConverted ? "danger" : totals.availableCredit > 0 ? "success" : "default"}
-            >
-              <Money exact amount={totals.availableCredit > 0 ? totals.availableCredit : totals.balance} />
-            </StatRow>
-          </>
-        )}
-      </div>
       {totals.appliedCredit > 0 && (
         <p className="text-xs text-ink-soft mt-1">
           Ya se aplicó un saldo a favor de <Money exact amount={totals.appliedCredit} />
@@ -414,9 +369,13 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
           Ganancia estimada: sin costo registrado.{prepPending && " No incluye empaques pendientes."}
         </p>
       )}
-      {/* #427 — the preparation lives with the order: pending materials with
-          planning estimate, so consuming them is one visible step Fer cannot
-          forget. Estimates are plan-only; the real charge is the consumption. */}
+    </>
+  );
+  // #427 — the preparation lives with the order: pending materials with
+  // planning estimate, so consuming them is one visible step Fer cannot
+  // forget. Estimates are plan-only; the real charge is the consumption.
+  const content = (
+    <>
       {!isConverted && status !== "cancelled" && status !== "delivered" && prepView.lines.length > 0 && (
         <div className="mt-2 space-y-1 rounded-lg border border-edge bg-surface px-3 py-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -457,6 +416,10 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
       {(orderHasPackagingRecords || supplyCharges.length > 0) && (
         <p className="mt-2 text-sm tnum">Suministros registrados: {chargesComplete ? formatMoneyExact(actualCents / 100) : "costo por verificar"}</p>
       )}
+    </>
+  );
+  const flags = (
+    <>
       {shortages.length > 0 && <Badge tone="warning">Faltan {shortages.reduce((sum, shortage) => sum + shortage.missing, 0)} piezas</Badge>}
       {/* #886: a delivery discrepancy confirmed at cancellation is a visible
           exception on the order — it never resolves silently. */}
@@ -472,74 +435,74 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
       {isConverted && (
         <Badge tone="info">Mercancía en {pointName(displayOrder.convertedToPointId ?? "") ?? "punto de venta"}</Badge>
       )}
-
-      <div className="mt-3 flex flex-wrap gap-2">
-        {showEditAction && !order.convertedToPointId && (
-          <Button variant="ghost" onClick={onEdit}>Editar pedido</Button>
-        )}
-        <Button variant="ghost" onClick={() => { setCopyFailed(false); setTicketOpen(true); }}>Ver detalle para compartir</Button>
-        {!partnerQuote && <Button variant="ghost" onClick={() => setPaymentsOpen(true)}>Cobros</Button>}
-        {/* #563: on a converted order «Empaques» and «Incidencia» exist only
-            to CONSULT records already there — the write flows live in the
-            point's cut, and a button with nothing behind it would promise an
-            action the transaction rejects.
-            N6 (devolución 13-dic): existing records keep the button visible
-            on EVERY status (cancelled/delivered/asked/quoted included) so
-            the consult sheet stays reachable; the sheet itself is read-only
-            outside confirmed|preparing|ready|delivered (#915 inc.1: a
-            delivered order re-opens capture for the forgotten packaging;
-            the transaction guards the delivery month). */}
-        {(orderHasPackagingRecords || supplyCharges.length > 0 || prepPending || status === "delivered") && (
-          <Button variant={prepPending ? "secondary" : "ghost"} onClick={() => setPackagingOpen(true)}>
-            {prepPending ? (prepView.status === "partial" ? "Continuar preparación" : "Registrar empaques") : "Empaques"}
-          </Button>
-        )}
-        {(order.deliveries ?? []).length > 0 && status !== "cancelled" && (
-          <Button variant="ghost" onClick={() => setDeliveryOpen(true)}>Entregas</Button>
-        )}
-        {/* #563: on a converted order, Incidencia is available only to consult
-            existing records. New incident handling belongs to Puntos de venta. */}
-        {((isConverted && (order.incidents?.length ?? 0) > 0)
-          || (!isConverted && (status !== "cancelled" || (order.incidents?.length ?? 0) > 0))) && (
-          <Button variant="ghost" disabled={!!order.partner} title={order.partner ? "Antes de devolver o cambiar piezas de partner se debe autorizar el ajuste de comisión." : undefined} onClick={() => setIncidentOpen(true)}>Incidencia{(order.incidents?.length ?? 0) > 0 ? ` (${order.incidents!.length})` : ""}</Button>
-        )}
-      </div>
-      {/* #369: a cancelled order admits no new cobros — hide the charge row;
-          the Cobros sheet stays reachable as read-only evidence. */}
-      {status !== "cancelled" && !isConverted && (verb || owed) && (
-        <div className="mt-3 flex flex-col gap-2">
-          <div className="flex gap-2">
-            {verb && (
-              <Button
-                full
-                disabled={deliveryHeld}
-                onClick={() => {
-                  // #333: delivering registers WHAT was handed (per piece, with
-                  // its effective date) instead of a bare status flip. Orders
-                  // without product lines keep the plain advance.
-                  if (verb === "Preparar") setPrepareOpen(true);
-                  else if (verb === "Entregar" && pendingDeliveries(order).length > 0) setDeliveryOpen(true);
-                  else void advance();
-                }}
-              >
-                {verb}
-              </Button>
-            )}
-            {planView ? (
-              !partnerQuote && owed && (
+    </>
+  );
+  const actions = (
+    <>
+      {showEditAction && !order.convertedToPointId && (
+        <Button variant="ghost" onClick={onEdit}>Editar pedido</Button>
+      )}
+      <Button variant="ghost" onClick={() => { setCopyFailed(false); setTicketOpen(true); }}>Ver detalle para compartir</Button>
+      {!partnerQuote && <Button variant="ghost" onClick={() => setPaymentsOpen(true)}>Cobros</Button>}
+      {/* #563: on a converted order «Empaques» and «Incidencia» exist only
+          to CONSULT records already there — the write flows live in the
+          point's cut, and a button with nothing behind it would promise an
+          action the transaction rejects.
+          N6 (devolución 13-dic): existing records keep the button visible
+          on EVERY status (cancelled/delivered/asked/quoted included) so
+          the consult sheet stays reachable; the sheet itself is read-only
+          outside confirmed|preparing|ready|delivered (#915 inc.1: a
+          delivered order re-opens capture for the forgotten packaging;
+          the transaction guards the delivery month). */}
+      {(orderHasPackagingRecords || supplyCharges.length > 0 || prepPending || status === "delivered") && (
+        <Button variant={prepPending ? "secondary" : "ghost"} onClick={() => setPackagingOpen(true)}>
+          {prepPending ? (prepView.status === "partial" ? "Continuar preparación" : "Registrar empaques") : "Empaques"}
+        </Button>
+      )}
+      {(order.deliveries ?? []).length > 0 && status !== "cancelled" && (
+        <Button variant="ghost" onClick={() => setDeliveryOpen(true)}>Entregas</Button>
+      )}
+      {/* #563: on a converted order, Incidencia is available only to consult
+          existing records. New incident handling belongs to Puntos de venta. */}
+      {((isConverted && (order.incidents?.length ?? 0) > 0)
+        || (!isConverted && (status !== "cancelled" || (order.incidents?.length ?? 0) > 0))) && (
+        <Button variant="ghost" disabled={!!order.partner} title={order.partner ? "Antes de devolver o cambiar piezas de partner se debe autorizar el ajuste de comisión." : undefined} onClick={() => setIncidentOpen(true)}>Incidencia{(order.incidents?.length ?? 0) > 0 ? ` (${order.incidents!.length})` : ""}</Button>
+      )}
+    </>
+  );
+  const primaryActions: EntityCardProps["primaryActions"] =
+    status !== "cancelled" && !isConverted && (verb || owed)
+      ? {
+          main: verb && (
+            <Button
+              full
+              disabled={deliveryHeld}
+              onClick={() => {
+                // #333: delivering registers WHAT was handed (per piece, with
+                // its effective date) instead of a bare status flip. Orders
+                // without product lines keep the plain advance.
+                if (verb === "Preparar") setPrepareOpen(true);
+                else if (verb === "Entregar" && pendingDeliveries(order).length > 0) setDeliveryOpen(true);
+                else void advance();
+              }}
+            >
+              {verb}
+            </Button>
+          ),
+          aside: planView
+            ? !partnerQuote && owed && (
                 <Button variant="secondary" full onClick={() => setPaymentsOpen(true)}>Abonar</Button>
               )
-            ) : (
-              !partnerQuote && totals.balance > 0 && (
+            : !partnerQuote && totals.balance > 0 && (
                 <Button variant="secondary" full onClick={order.partner || hasPaymentRecords ? () => setPaymentsOpen(true) : collect}>Cobrar</Button>
-              )
-            )}
-          </div>
-          {deliveryHeld && (
+              ),
+          footnote: deliveryHeld && (
             <p className="text-xs text-on-surface-soft">La entrega se habilita al liquidar el total.</p>
-          )}
-        </div>
-      )}
+          ),
+        }
+      : undefined;
+  const afterActions = (
+    <>
       {/* #333: delivery progress and the missing-evidence note show on ANY
           status — a delivered-and-paid card had no action row to host them. */}
       {deliveryProgressLabel(order) && (
@@ -555,7 +518,61 @@ export function OrderCard({ order, onEdit, showEditAction = true }: { order: Ord
           )}
         </div>
       )}
-    </Card>
+    </>
+  );
+
+  return (
+    <>
+    <EntityCard
+      variant="document"
+      title={<>#{orderFolioLabel(order)} · {order.customerName || customer?.name || "Sin cliente"}</>}
+      subtitle={`${preview || "Sin productos"}${items.length > 3 ? " …" : ""}`}
+      badges={
+        <>
+          <Badge tone={ORDER_STATUS_TONE[status]}>{ORDER_STATUS_LABELS[status]}</Badge>
+          {/* #791 B2 (devolución Testing 13-dic): a cancelled card describes
+             its refund state FIRST — plan/debt vocabulary never wins on a
+             cancelled order, whatever its installments or refund records. */}
+          {status === "cancelled" && !isConverted ? (
+            refundBreakdownUnavailable ? (
+              <Badge tone="neutral">{refundBreakdownPlaceholder}</Badge>
+            ) : (refundView?.pendingRefundCents ?? 0) > 0 ? (
+              <Badge tone="warning">Devolución parcial</Badge>
+            ) : (refundView?.refundedCents ?? 0) > 0 ? (
+              <Badge tone="neutral">Devuelto</Badge>
+            ) : (refundView?.grossReceivedCents ?? 0) > 0 ? (
+              <Badge tone="neutral">Devolución en curso</Badge>
+            ) : (
+              <Badge tone="neutral">Sin cobros por devolver</Badge>
+            )
+          ) : planView ? (
+            <>
+              <Badge tone="info">Pagos por partes</Badge>
+              {planView.reserved && <Badge tone="success">Apartado</Badge>}
+            </>
+          ) : !isConverted ? (
+            <Badge tone={PAYMENT_STATUS_TONE[paymentStatus]}>{PAYMENT_STATUS_LABELS[paymentStatus]}</Badge>
+          ) : null}
+        </>
+      }
+      meta={
+        <>
+          {order.partner && <Badge tone="neutral">Partner · {partnerPercentLabel(order.partner.percentMicros)}</Badge>}
+          <span>{items.length} {items.length === 1 ? "producto" : "productos"}</span>
+          <span>·</span>
+          <span>{totals.pieces} {totals.pieces === 1 ? "pieza" : "piezas"}</span>
+          <span>·</span>
+          <span>{orderDate}</span>
+        </>
+      }
+      money={moneyGroups}
+      notes={notes}
+      content={content}
+      flags={flags}
+      actions={actions}
+      primaryActions={primaryActions}
+      afterActions={afterActions}
+    />
     <Sheet open={ticketOpen} onClose={() => setTicketOpen(false)} title="Detalle para compartir">
       {/* #307: wide screens put the copyable text (left) beside the receipt
           (right); narrow screens stack them in task order (texto → copiar →

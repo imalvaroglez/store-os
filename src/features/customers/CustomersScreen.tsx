@@ -13,16 +13,16 @@ import {
   DropdownItem,
   DropdownSeparator,
   EmptyState,
+  EntityCard,
   IconButton,
   Money,
   ScreenHeader,
   Screen,
   Sheet,
-  StatRow,
-  TextField,
-  SelectField,
+  FilterBar,
   useEntitySheet,
   useToast,
+  type EntityMoneyRow,
 } from "../../design-system";
 import { CustomerForm } from "./CustomerForm";
 import { useEffect } from "react";
@@ -101,12 +101,14 @@ export function CustomersScreen() {
         </Card>
       )}
 
-      <div className="mb-5 grid gap-3 sm:grid-cols-2">
-        <SelectField label="Filtrar por tipo" value={filters.segment ?? ""}
-          onChange={segment => setFilters(previous => ({ ...previous, segment }))}
-          options={[{ value: "", label: "Todos los tipos" }, ...segmentOptions]} />
-        <TextField label="Buscar clientes" placeholder="Nombre, teléfono o Instagram" value={query} onChange={(event) => setQuery(event.target.value)} />
-      </div>
+      <FilterBar
+        controls={[
+          { kind: "select", label: "Filtrar por tipo", value: filters.segment ?? "",
+            onChange: (segment) => setFilters(previous => ({ ...previous, segment })),
+            options: [{ value: "", label: "Todos los tipos" }, ...segmentOptions] },
+          { kind: "search", label: "Buscar clientes", placeholder: "Nombre, teléfono o Instagram", value: query, onChange: setQuery },
+        ]}
+      />
 
       {visibleCustomers.length === 0 ? (
         <EmptyState
@@ -126,14 +128,20 @@ export function CustomersScreen() {
             const due = balance.pendingCents / 100;
             const favor = balance.creditCents / 100;
             const netDue = Math.max(0, balance.netCents) / 100;
+            const moneyRows: EntityMoneyRow[] = [
+              { label: "Vendido", tone: "default", children: <Money exact amount={totalSold} /> },
+              ...(due > 0 ? [{ label: "Falta cobrar", tone: "danger" as const, children: <Money exact amount={due} /> }] : []),
+              ...(favor > 0 ? [{ label: "Saldo a favor", tone: "success" as const, children: <Money exact amount={favor} /> }] : []),
+              ...(due > 0 && favor > 0 ? [{ label: "Neto a cobrar", tone: netDue > 0 ? ("danger" as const) : ("success" as const), children: <Money exact amount={netDue} /> }] : []),
+            ];
             return (
-              <Card key={c.id} onClick={() => sheet.openEdit(c)} keyboardActionLabel={`Editar a ${c.name}`}>
-                <div className="flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <h3 className="font-semibold text-ink truncate">{c.name}</h3>
-                    <p className="text-xs text-ink-soft truncate">
-                      {c.phone ?? "Sin teléfono"} · {cOrders.length} {cOrders.length === 1 ? "pedido" : "pedidos"}
-                    </p>
+              <EntityCard
+                key={c.id}
+                variant="profile"
+                title={c.name}
+                subtitle={`${c.phone ?? "Sin teléfono"} · ${cOrders.length} ${cOrders.length === 1 ? "pedido" : "pedidos"}`}
+                meta={(
+                  <>
                     <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-ink-soft">
                       <Badge tone={c.segment === "entrepreneur" ? "info" : "neutral"}>{segmentLabels[c.segment ?? "regular"]}</Badge>
                       {c.segment === "partner" && <span>{partnerPercentText(c.partnerPercentMicros) ? `Comisión ${partnerPercentText(c.partnerPercentMicros)}%` : "Comisión por verificar"}</span>}
@@ -148,55 +156,34 @@ export function CustomersScreen() {
                         </Badge>
                       </div>
                     )}
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <div className="text-right space-y-1">
-                      <StatRow label="Vendido" tone="default">
-                        <Money exact amount={totalSold} />
-                      </StatRow>
-                      {due > 0 && (
-                        <StatRow label="Falta cobrar" tone="danger">
-                          <Money exact amount={due} />
-                        </StatRow>
-                      )}
-                      {favor > 0 && (
-                        <StatRow label="Saldo a favor" tone="success">
-                          <Money exact amount={favor} />
-                        </StatRow>
-                      )}
-                      {due > 0 && favor > 0 && (
-                        <StatRow label="Neto a cobrar" tone={netDue > 0 ? "danger" : "success"}>
-                          <Money exact amount={netDue} />
-                        </StatRow>
-                      )}
-                    </div>
-                    {/* Stop propagation so opening the menu / picking an item does
-                        not also trigger the card's onClick (edit). */}
-                    <div onClick={(e) => e.stopPropagation()}>
-                      <Dropdown
-                        open={menuOpenId === c.id}
-                        onClose={() => setMenuOpenId(null)}
-                        trigger={
-                          <IconButton
-                            variant="ghost"
-                            aria-label="Acciones"
-                            aria-haspopup="menu"
-                            aria-expanded={menuOpenId === c.id}
-                            onClick={() => setMenuOpenId(menuOpenId === c.id ? null : c.id)}
-                            className="text-xl -mr-1"
-                          >
-                            ⋯
-                          </IconButton>
-                        }
+                  </>
+                )}
+                moneyRows={moneyRows}
+                actions={
+                  <Dropdown
+                    open={menuOpenId === c.id}
+                    onClose={() => setMenuOpenId(null)}
+                    trigger={
+                      <IconButton
+                        variant="ghost"
+                        aria-label="Acciones"
+                        aria-haspopup="menu"
+                        aria-expanded={menuOpenId === c.id}
+                        onClick={() => setMenuOpenId(menuOpenId === c.id ? null : c.id)}
+                        className="text-xl -mr-1"
                       >
-                        <DropdownItem onClick={() => { setMenuOpenId(null); sheet.openEdit(c); }}>Editar</DropdownItem>
-                        <DropdownSeparator />
-                        <DropdownItem tone="danger" onClick={() => { setMenuOpenId(null); setDeleting(c); }}>Eliminar</DropdownItem>
-                      </Dropdown>
-                    </div>
-                  </div>
-                </div>
-              </Card>
+                        ⋯
+                      </IconButton>
+                    }
+                  >
+                    <DropdownItem onClick={() => { setMenuOpenId(null); sheet.openEdit(c); }}>Editar</DropdownItem>
+                    <DropdownSeparator />
+                    <DropdownItem tone="danger" onClick={() => { setMenuOpenId(null); setDeleting(c); }}>Eliminar</DropdownItem>
+                  </Dropdown>
+                }
+                onOpen={() => sheet.openEdit(c)}
+                keyboardActionLabel={`Editar a ${c.name}`}
+              />
             );
           })}
         </div>

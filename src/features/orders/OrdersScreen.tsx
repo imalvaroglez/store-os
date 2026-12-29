@@ -2,7 +2,7 @@ import { moneyToCents } from "../../lib/money";
 import { orderSegment, segmentOptions } from "../../lib/partner";
 import { useEffect, useMemo } from "react";
 import { useStore } from "../../app/StoreProvider";
-import { Money, Button, EmptyState, Screen, ScreenHeader, SelectField, TextField } from "../../design-system";
+import { Money, Button, EmptyState, Screen, ScreenHeader, FilterBar } from "../../design-system";
 import { navigate } from "../../lib/router";
 import { useListRestore } from "../../lib/listRestore";
 import { orderBucket, orderFolioLabel, orderItems, orderTotals, type OrderBucket } from "../../lib/orders";
@@ -67,32 +67,30 @@ export function OrdersScreen() {
         action={<Button onClick={() => navigate("/pedidos/nuevo")}>+ Nuevo</Button>}
       />
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-5 mb-5">
-        {(Object.keys(FILTER_LABELS) as Filter[]).map((key) => (
-          <Button
-            key={key}
-            variant={filter === key ? "primary" : "secondary"}
-            aria-pressed={filter === key}
-            className="text-left h-auto"
-            onClick={() => setFilter(key)}
-          >
-            <span className="block text-xs opacity-75">{FILTER_LABELS[key]}</span>
-            <span className="block text-xl leading-tight">{key === "all" ? matching.length : counts[key]}</span>
-            {key === "active" && activeDue > 0 && <span className="block text-xs mt-1">Falta cobrar: <Money exact amount={activeDue} /></span>}
-          </Button>
-        ))}
-      </div>
-
-      <div className="mb-5 grid gap-3 sm:grid-cols-3">
-        <SelectField label="Tipo de cliente" value={filters.segment ?? ""}
-          onChange={segment => setFilters(previous => ({ ...previous, segment }))}
-          options={[{ value: "", label: "Todos los tipos" }, ...segmentOptions]} />
-        <SelectField label="Cliente" value={filters.customerId ?? ""}
-          onChange={customerId => setFilters(previous => ({ ...previous, customerId }))}
-          options={[{ value: "", label: "Todos los clientes" }, ...Array.from(customerNames, ([value, label]) => ({ value, label }))
-            .sort((a, b) => a.label.localeCompare(b.label, "es-MX"))]} />
-        <TextField label="Buscar pedidos" placeholder="Referencia, cliente o producto" value={query} onChange={(event) => setQuery(event.target.value)} />
-      </div>
+      <FilterBar
+        chips={{
+          value: filter,
+          onChange: (next) => setFilter(next as Filter),
+          options: (Object.keys(FILTER_LABELS) as Filter[]).map((key) => ({
+            value: key,
+            label: FILTER_LABELS[key],
+            count: key === "all" ? matching.length : counts[key],
+            hint: key === "active" && activeDue > 0 ? (
+              <span className="block text-xs mt-1">Falta cobrar: <Money exact amount={activeDue} /></span>
+            ) : undefined,
+          })),
+        }}
+        controls={[
+          { kind: "select", label: "Tipo de cliente", value: filters.segment ?? "",
+            onChange: (segment) => setFilters(previous => ({ ...previous, segment })),
+            options: [{ value: "", label: "Todos los tipos" }, ...segmentOptions] },
+          { kind: "select", label: "Cliente", value: filters.customerId ?? "",
+            onChange: (customerId) => setFilters(previous => ({ ...previous, customerId })),
+            options: [{ value: "", label: "Todos los clientes" }, ...Array.from(customerNames, ([value, label]) => ({ value, label }))
+              .sort((a, b) => a.label.localeCompare(b.label, "es-MX"))] },
+          { kind: "search", label: "Buscar pedidos", placeholder: "Referencia, cliente o producto", value: query, onChange: setQuery },
+        ]}
+      />
 
       {visibleOrders.length === 0 ? (
         <EmptyState

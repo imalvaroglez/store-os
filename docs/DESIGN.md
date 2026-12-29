@@ -101,15 +101,30 @@ Usa estos casos como patrones reutilizables al modificar modales y flujos financ
 | Título de sección (h2 serif) | `mb-2` + `rule mb-5` debajo |
 | Sin márgenes ad-hoc | si necesitas otra cifra, probablemente el bloque sobra o falta |
 
-## Columnas responsive estándar
+## Reglas de composición (medibles, no tablas)
 
-| Tipo de vista | Clases |
-|---|---|
-| Lista de tarjetas (pedidos, clientes, inicio) | `grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3`* |
-| Grid de productos | `grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4` |
-| Chips/filtros KPI | `grid grid-cols-2 gap-3 sm:grid-cols-5 mb-5` |
-| Formulario | `mx-auto max-w-5xl` |
-| Pares de campos relacionados | `FormRow` (`src/design-system/FormRow.tsx`) — una columna en móvil, 2–3 en escritorio |
+Las columnas no se copian a mano: las primitivas dueñas de cada situación ya
+las llevan. Reglas por situación:
+
+- **Tarjetas de entidad** → `EntityCard` (`src/design-system/EntityCard.tsx`).
+  El panel tiene exactamente DOS anatomías de tarjeta (ver «Tarjetas de
+  entidad» abajo); construir cualquiera de las dos con divs/flex a mano en
+  `src/features/**` es una violación de gramática.
+- **Filtros de lista** → `FilterBar` (`src/design-system/FilterBar.tsx`).
+  Chips KPI: `grid grid-cols-2 gap-3 mb-5`; en `sm:` las columnas se adaptan
+  al número de opciones (1→1, 2→2, 3→3, 4→4, 5 o más→5, la fila canónica de
+  Pedidos). Controles: `grid gap-3 mb-5` con `sm:grid-cols-3` (3+) o
+  `sm:grid-cols-2` (2). La pantalla describe dimensiones; la barra pone la
+  maquetación.
+- **Listas y grids contenedores**: la lista envuelve las tarjetas en
+  `grid grid-cols-1 gap-4`; las tarjetas ricas (Pedidos, Inicio) fluyen a
+  `xl:grid-cols-2 2xl:grid-cols-3`, las de producto a
+  `sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4`. La intención medible: las
+  tarjetas ocupan el ancho disponible sin volverse absurdamente anchas —
+  ninguna tarjeta de entidad supera ~1/2 del ancho útil en escritorio.
+- **Formulario** → `mx-auto max-w-5xl`; pares de campos relacionados →
+  `FormRow` (#971): una columna en móvil, 2–3 en escritorio, orden de DOM y
+  tab intacto.
 
 ### FormRow — #971
 
@@ -121,10 +136,35 @@ de acciones de un documento largo (Pedido) es persistente en escritorio
 (`md:sticky`) para que el resumen de dinero — Piezas, Total, Saldo — esté
 siempre visible mientras se trabaja.
 
-\* Pedidos e Inicio usan `xl:grid-cols-2 2xl:grid-cols-3` (tarjetas más
-ricas); Clientes usa `md:grid-cols-2 2xl:grid-cols-3`. La intención es la
-misma: las tarjetas fluyen a ocupar el ancho disponible sin volverse
-absurdamente anchas.
+## Tarjetas de entidad — #979
+
+Una sola gramática, dos anatomías, ninguna hecha a mano fuera de la primitiva:
+
+- **`document`** (referencia: Pedidos) — identidad arriba (título truncado +
+  subtítulo, badges apilados a la derecha), fila meta `xs soft` con wrap,
+  grupos de dinero en grid (`columns`: `"3"`, `"2"`, `"2 md:4"`, `"2 md:3"`;
+  `gap-3` siempre), notas en prosa, bloque de contenido especializado que
+  posee su propia superficie (Preparación), banderas inline (`flex flex-wrap
+  gap-2`), fila de acciones (`mt-3 flex flex-wrap gap-2`), banda primaria de
+  ancho completo (verbo + cobro) y remate posterior. Orden canónico:
+  identidad → meta → dinero → notas → contenido → banderas → acciones →
+  banda primaria → remate.
+- **`profile`** (referencia: Clientes) — identidad a la izquierda (título,
+  subtítulo, meta como fragmento), dinero apilado y alineado a la derecha
+  (`text-right space-y-1`), acciones de menú ⋯ protegidas: la primitiva es
+  dueña del `stopPropagation`, la pantalla nunca lo repite.
+- **Regla anti-maquetación**: toda tarjeta de entidad nueva o refactorizada
+  renderiza vía `EntityCard`; un `flex justify-between` de cabecera o un grid
+  de dinero escrito a mano en features es bug de gramática, no estilo.
+- **Doble activación**: el patrón `keyboardActionLabel` de `Card` es el único
+  camino de teclado; con sr-only presente, el keydown del contenedor queda
+  apagado. `EntityCard` lo hereda — `onOpen` siempre va acompañado de su
+  etiqueta de teclado.
+- **Dinero**: las cifras usan `StatRow` dentro de las primitivas; en
+  `document` cada celda del grid envuelve su contenido en `div.min-w-0` para
+  que el truncate funcione dentro de la columna; un dato derivado que explica
+  a UNA cifra va en el `footnote` de esa fila (dentro de la celda), nunca como
+  fila propia.
 
 ## Densidad con propósito
 
