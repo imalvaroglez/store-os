@@ -112,11 +112,11 @@ export function ExpensesScreen() {
   const monthActive = effectiveMonth !== "todos";
   const monthRows = useMemo(() => expenses.filter((expense) => expenseInMonth(expense, effectiveMonth)), [expenses, effectiveMonth]);
   const monthLabelText = monthOptions.find((option) => option.value === effectiveMonth)?.label ?? monthLabelOf(effectiveMonth);
+  // #980 r2 (F3): folios depend only on the id set — computed once per list,
+  // not per keystroke.
+  const folioById = useMemo(() => expenseFolios(expenses.map((expense) => expense.id)), [expenses]);
   const filteredExpenses = useMemo(() => {
     const needle = filters.search.trim().toLowerCase();
-    // #980 r2: search matches the folio the close displays — extended when
-    // two ids share a 6-character prefix, never ambiguous.
-    const folioById = expenseFolios(expenses.map((expense) => expense.id));
     const rows = expenses.filter((expense) => {
       if (!expenseInMonth(expense, effectiveMonth)) return false;
       if (filters.category && expense.category !== filters.category) return false;
@@ -134,7 +134,7 @@ export function ExpensesScreen() {
     return rows.sort((a, b) => filters.sort === "amount"
       ? direction * (a.amount - b.amount)
       : direction * a.date.localeCompare(b.date) || direction * a.id.localeCompare(b.id));
-  }, [expenses, filters, effectiveMonth]);
+  }, [expenses, filters, effectiveMonth, folioById]);
   // #868 QA P3: canonical per-row cent rounding (Σ round(row) ≠ round(Σ)).
   const sumCents = (rows: typeof expenses) => rows.reduce((total, expense) => total + orderAmountCents(expense.amount), 0);
   const filteredSumCents = sumCents(filteredExpenses);
