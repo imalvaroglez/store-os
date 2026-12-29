@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.54.0",
+    "title": "Cierre trazable y gastos ordenados por periodo",
+    "date": "2026.12.29",
+    "notes": [
+      "#980: la hoja de desglose del cierre muestra cada gasto suelto con su concepto al frente y su folio; «Ver gasto» abre el registro en el mes de su documento, no el del cierre.",
+      "#980: Gastos filtra por periodo de trabajo con «Todos los registros» y «Sin fecha válida» — los filtros nunca alteran el cálculo canónico del cierre ni su snapshot sellado.",
+      "#980: el próximo vencimiento de tarjeta elige de forma determinista entre ciclos empatados, y las fechas imposibles ya no contaminan el filtro de periodo."
+    ]
+  },
+  {
     "version": "1.53.0",
     "title": "Formularios de catálogo y gastos al ras del escritorio",
     "date": "2026.12.28",
