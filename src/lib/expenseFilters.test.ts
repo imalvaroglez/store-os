@@ -12,6 +12,12 @@ describe("expenseMonthKeyOf (#980)", () => {
     expect(expenseMonthKeyOf("")).toBeNull();
     expect(expenseMonthKeyOf("dic 5")).toBeNull();
   });
+
+  it("rejects impossible calendar months — same rule the close engine applies", () => {
+    expect(expenseMonthKeyOf("2026-13-01")).toBeNull();
+    expect(expenseMonthKeyOf("2026-00-15")).toBeNull();
+    expect(expenseMonthKeyOf("2026-12")).toBe("2026-12");
+  });
 });
 
 describe("expenseInMonth (#980)", () => {

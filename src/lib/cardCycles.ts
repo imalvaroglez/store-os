@@ -280,7 +280,8 @@ export function distributionAvailability(input: {
 
 /** #980: the ONE next-due figure for the reparto view. Evidence order:
  * the earliest CONFIRMED due date among pending cycles wins; cycles without
- * a confirmed date show their nominal period — never an invented day. */
+ * a confirmed date show their nominal period — never an invented day.
+ * Ties break by period (oldest first) so the choice is deterministic. */
 export function nextCardDue(cycles: CardCycle[]): {
   period: string | null;
   dueDate: string | null;
@@ -289,7 +290,9 @@ export function nextCardDue(cycles: CardCycle[]): {
 } {
   const pending = cycles.filter((cycle) => cycle.pendingCents > 0);
   if (pending.length === 0) return { period: null, dueDate: null, confirmed: false, pendingCents: 0 };
-  const dated = pending.filter((cycle) => !!cycle.dueDate).sort((a, b) => (a.dueDate! < b.dueDate! ? -1 : 1));
-  const chosen = dated[0] ?? [...pending].sort((a, b) => (a.period < b.period ? -1 : 1))[0];
+  const byPeriod = (a: { period: string }, b: { period: string }) => (a.period < b.period ? -1 : a.period > b.period ? 1 : 0);
+  const dated = pending.filter((cycle) => !!cycle.dueDate)
+    .sort((a, b) => (a.dueDate! < b.dueDate! ? -1 : a.dueDate! > b.dueDate! ? 1 : byPeriod(a, b)));
+  const chosen = dated[0] ?? [...pending].sort(byPeriod)[0];
   return { period: chosen.period, dueDate: chosen.dueDate, confirmed: !!chosen.dueDate, pendingCents: chosen.pendingCents };
 }

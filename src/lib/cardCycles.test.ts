@@ -327,4 +327,17 @@ describe("nextCardDue (#980 — próximo vencimiento del reparto)", () => {
   it("los ciclos liquidados no producen próximo vencimiento", () => {
     expect(nextCardDue([{ ...base, period: "2026-11", pendingCents: 0, dueDate: "2026-12-05" }])).toEqual({ period: null, dueDate: null, confirmed: false, pendingCents: 0 });
   });
+
+  it("empata por periodo — la elección es determinista sin importar el orden de entrada", () => {
+    const first = nextCardDue([
+      { ...base, period: "2026-12", pendingCents: 20000, dueDate: "2026-12-15" },
+      { ...base, period: "2026-11", pendingCents: 50000, dueDate: "2026-12-15" },
+    ]);
+    const reversed = nextCardDue([
+      { ...base, period: "2026-11", pendingCents: 50000, dueDate: "2026-12-15" },
+      { ...base, period: "2026-12", pendingCents: 20000, dueDate: "2026-12-15" },
+    ]);
+    expect(first).toEqual(reversed);
+    expect(first.period).toBe("2026-11");
+  });
 });

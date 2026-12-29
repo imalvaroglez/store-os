@@ -102,6 +102,10 @@ export type CloseContribution = {
   /** #980: commercial deductions vs cash outlays — presentation split only,
    * the signed sum never changes. */
   expenseClass?: "commission" | "writeOff" | "operating";
+  /** #980: the category label the sealed era hashed as `concept` — lets
+   * snapshotFingerprint reproduce the pre-#980 row byte-for-byte while the
+   * display concept leads with the human description. */
+  expenseCategoryLabel?: string;
 };
 
 /** The row concept of an order the settlement evidence proves completely paid. */
@@ -910,15 +914,20 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       expensesCents += amount;
       // #980: the human concept leads and the canonical folio stays visible
       // as the secondary reference; when a reconciled proof moved the
-      // recognition, BOTH dates travel with the row (#456 r3).
+      // recognition, BOTH dates travel with the row (#456 r3). `reference`
+      // keeps the folio and `expenseCategoryLabel` mirrors the sealed-era
+      // concept so snapshotFingerprint stays byte-stable (#904 contract).
       const label = expense.description?.trim() || (LOOSE_EXPENSE_CATEGORY_LABEL[expense.category] ?? "Gasto");
+      const categoryLabel = LOOSE_EXPENSE_CATEGORY_LABEL[expense.category] ?? "Gasto";
+      const folio = `#${expense.id.slice(0, 6).toUpperCase()}`;
       details.expenses.push({
         date: effectiveDate,
         kind: "expense",
         expenseId: expense.id,
-        folio: `#${expense.id.slice(0, 6).toUpperCase()}`,
-        reference: label,
+        folio,
+        reference: folio,
         concept: label,
+        expenseCategoryLabel: categoryLabel,
         amountCents: -amount,
         evidence: "verified",
         expenseClass: "operating",

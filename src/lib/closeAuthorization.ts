@@ -230,9 +230,21 @@ export function collectionsSourcesFingerprint(close: MonthlyClose): string {
 /** Stable fingerprint of the close's sources — changes when the underlying
  * contributions change (same inputs, same hash). */
 export function snapshotFingerprint(close: MonthlyClose): string {
-  // pointId/corteId are display identity added by #904/#911, not financial
-  // content: a sealed month recomputed after that change must keep its hash.
-  const row = ({ pointId: _p, corteId: _c, ...rest }: Record<string, unknown>) => rest;
+  // Display identity added by #904/#911/#980 is not financial content: a
+  // sealed month recomputed after those changes must keep its stored hash.
+  // #980 loose-expense rows swap the display concept to the human label and
+  // gain folio/expenseId/sourceDate/expenseClass — the fingerprint rebuilds
+  // the sealed-era row (same keys, same order) from `expenseCategoryLabel`
+  // and the folio reference. Every other row just loses the display keys,
+  // which keeps its remaining key order intact.
+  const row = (input: Record<string, unknown>) => {
+    if (typeof input.expenseCategoryLabel === "string") {
+      return { date: input.date, kind: input.kind, reference: input.folio ?? input.reference,
+        concept: input.expenseCategoryLabel, amountCents: input.amountCents, evidence: input.evidence };
+    }
+    const { pointId: _p, corteId: _c, expenseId: _e, folio: _f, sourceDate: _s, expenseClass: _k, ...rest } = input;
+    return rest;
+  };
   const source = JSON.stringify({
     s: close.details.sales.map(row),
     c: close.details.costs.map(row),

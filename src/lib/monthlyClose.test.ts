@@ -471,12 +471,35 @@ describe("#456 — detalles trazables y conciliación", () => {
       sourceDate: "2026-12-08",  // registro original — nunca se sustituye
       expenseId: "exp_abc123def",
       folio: "#EXP_AB",
-      reference: "Cinta navideña",
-      concept: "Cinta navideña",
+      reference: "#EXP_AB",      // folio canónico — la huella sellada lo exige
+      concept: "Cinta navideña", // el concepto humano guía la lectura
+      expenseCategoryLabel: "Operación",
       amountCents: -8000,
       expenseClass: "operating",
     });
     expect(close.expensesCents).toBe(8000);
+  });
+
+  it("#980/#904: la huella sellada sobrevive el intercambio de concepto humano y folio en gastos sueltos", () => {
+    const close = monthlyClose({
+      storeId: "s1", month: M(2026, 12),
+      orders: [], paymentsByOrder: {},
+      expenses: [
+        { id: "exp_abc123def", storeId: "s1", amount: 80, date: "2026-12-08", category: "supplies", description: "Cinta navideña" },
+      ],
+    } as unknown as Parameters<typeof monthlyClose>[0]);
+    // La forma sellada pre-#980: folio como reference y la etiqueta de
+    // categoría como concept — exactamente esas llaves, en ese orden.
+    const legacyExpenses = close.details.expenses.map((row) =>
+      row.folio && row.expenseCategoryLabel
+        ? { date: row.date, kind: row.kind, reference: row.folio, concept: row.expenseCategoryLabel, amountCents: row.amountCents, evidence: row.evidence }
+        : row);
+    const legacy = { ...close, details: { ...close.details, expenses: legacyExpenses } };
+    expect(legacy.details.expenses[0]).toEqual({
+      date: "2026-12-08", kind: "expense", reference: "#EXP_AB", concept: "Suministros",
+      amountCents: -8000, evidence: "verified",
+    });
+    expect(snapshotFingerprint(close)).toBe(snapshotFingerprint(legacy));
   });
 
 

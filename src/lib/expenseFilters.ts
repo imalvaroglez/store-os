@@ -5,7 +5,9 @@ import { monthLabelOf } from "./dates";
 // (monthlyClose.ts) IS the YYYY-MM prefix, so one local rule keeps the two
 // worlds identical without importing the close engine.
 export function expenseMonthKeyOf(date: string | undefined): string | null {
-  return typeof date === "string" && /^\d{4}-\d{2}(-\d{2})?$/.test(date) ? date.slice(0, 7) : null;
+  // Calendar validity (month 01-12) matches the close engine: an impossible
+  // month like 2026-13 is an unreadable date, never an "undefined 2026" group.
+  return typeof date === "string" && /^\d{4}-(0[1-9]|1[0-2])(-\d{2})?$/.test(date) ? date.slice(0, 7) : null;
 }
 
 export type ExpenseMonthValue = string; // "todos" | "unknown" | "YYYY-MM"

@@ -53,7 +53,7 @@ function rowDate(date: string): string {
   return formatDate(date);
 }
 
-type Source = Pick<BreakdownRow, "reference" | "orderId" | "pointId" | "corteId">;
+type Source = Pick<BreakdownRow, "reference" | "orderId" | "pointId" | "corteId" | "folio">;
 
 export function isPointCut(row: Source): boolean {
   // Explicit cut identity wins even when a view adapter reuses orderId to
@@ -74,8 +74,11 @@ function hasPointLabel(row: Source): boolean {
   return !!row.corteId?.trim() && row.reference !== row.corteId && !!row.reference.trim() && !/^corte_/i.test(row.reference);
 }
 
-function readableReference(row: Source & { date?: string }): string {
-  if (!isPointCut(row)) return row.reference;
+function readableReference(row: Source & { concept?: string; date?: string }): string {
+  if (!isPointCut(row)) {
+    // #980: a loose expense's human concept leads; the folio stays secondary.
+    return row.folio && row.concept ? row.concept : row.reference;
+  }
   if (hasPointLabel(row)) return row.reference;
   const label = row.date ? `Corte del ${rowDate(row.date)}` : "Corte del punto";
   return row.corteId?.trim() ? `${label} · #${orderReference(row.corteId)}` : label;
@@ -202,13 +205,16 @@ export function BreakdownList({
     );
   };
   // #980: a loose expense drills to its EXACT record — the month travels in
-  // the query so the Gastos screen inherits the close's period.
+  // the query so the Gastos screen inherits the close's period. When a proof
+  // moved the recognition, the record LIVES under its document month, so
+  // that is the month the query carries.
   const expenseAction = (row: BreakdownRow) => {
     if (!row.expenseId) return null;
+    const drillMonth = (row.sourceDate ?? row.date).slice(0, 7);
     return (
       <Button size="sm" variant="ghost" className="px-2! min-h-10 text-sm!"
-        aria-label={`Ver gasto · ${readableReference(row)} · ${row.concept}`}
-        onClick={() => navigate(`/productos/gastos?mes=${encodeURIComponent(row.date.slice(0, 7))}&gasto=${encodeURIComponent(row.expenseId!)}`)}>
+        aria-label={`Ver gasto · ${row.concept}`}
+        onClick={() => navigate(`/productos/gastos?mes=${encodeURIComponent(drillMonth)}&gasto=${encodeURIComponent(row.expenseId!)}`)}>
         Ver gasto
       </Button>
     );

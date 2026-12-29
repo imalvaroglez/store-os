@@ -165,3 +165,32 @@ describe("#911 — trazabilidad de cortes", () => {
     expect(screen.getByText("Suma del detalle").parentElement).toHaveTextContent("−$1,126.38");
   });
 });
+
+describe("#980 — gasto suelto: concepto al frente y drilldown al registro", () => {
+  it("el concepto humano encabeza el renglón, el folio queda secundario y el enlace hereda el mes del documento", () => {
+    history.replaceState({}, "", "/productos/cierre");
+    const loose: BreakdownRow = { date: "2026-12-20", reference: "#EXP_AB", concept: "Cinta navideña",
+      amountCents: -8000, kind: "expense", expenseId: "exp_abc123def", folio: "#EXP_AB",
+      sourceDate: "2026-11-08", expenseClass: "operating" };
+    render(<BreakdownSheet open onClose={() => {}} title="Gastos operativos"
+      concept="Gastos operativos del mes" period="diciembre 2026" rows={[loose]} groupBy="expenseClass"
+      groupCount={(rows) => `${rows.length} renglones`} />);
+    // El concepto guía la lectura; el folio y el registro original quedan atrás.
+    expect(screen.getByText("Cinta navideña")).toBeInTheDocument();
+    expect(screen.getByText(/folio #EXP_AB · registrada el/)).toBeInTheDocument();
+    // El gasto VIVE en el mes de su documento: la consulta hereda noviembre,
+    // no el mes del reconocimiento.
+    fireEvent.click(screen.getByRole("button", { name: "Ver gasto · Cinta navideña" }));
+    expect(location.pathname + location.search).toBe("/productos/gastos?mes=2026-11&gasto=exp_abc123def");
+  });
+
+  it("un gasto sin acreditación hereda el mes del reconocimiento", () => {
+    history.replaceState({}, "", "/productos/cierre");
+    const loose: BreakdownRow = { date: "2026-12-08", reference: "#EXP_AD", concept: "Cintas",
+      amountCents: -3000, kind: "expense", expenseId: "exp_def456abc", folio: "#EXP_AD", expenseClass: "operating" };
+    render(<BreakdownSheet open onClose={() => {}} title="Gastos operativos"
+      concept="Gastos operativos del mes" period="diciembre 2026" rows={[loose]} groupBy="expenseClass" />);
+    fireEvent.click(screen.getByRole("button", { name: "Ver gasto · Cintas" }));
+    expect(location.pathname + location.search).toBe("/productos/gastos?mes=2026-12&gasto=exp_def456abc");
+  });
+});
