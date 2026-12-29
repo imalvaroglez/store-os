@@ -109,6 +109,17 @@ Usa estos casos como patrones reutilizables al modificar modales y flujos financ
 | Grid de productos | `grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4` |
 | Chips/filtros KPI | `grid grid-cols-2 gap-3 sm:grid-cols-5 mb-5` |
 | Formulario | `mx-auto max-w-5xl` |
+| Pares de campos relacionados | `FormRow` (`src/design-system/FormRow.tsx`) — una columna en móvil, 2–3 en escritorio |
+
+### FormRow — #971
+
+Los formularios no apilan todo en una sola columna en escritorio: los campos
+relacionados (nombre + teléfono, tipo + Instagram, fecha + hora) van en filas
+compartidas con `FormRow`, que conserva el orden de DOM y de tab. Los campos
+largos (descripciones, URLs, imágenes, notas) quedan a ancho completo. La barra
+de acciones de un documento largo (Pedido) es persistente en escritorio
+(`md:sticky`) para que el resumen de dinero — Piezas, Total, Saldo — esté
+siempre visible mientras se trabaja.
 
 \* Pedidos e Inicio usan `xl:grid-cols-2 2xl:grid-cols-3` (tarjetas más
 ricas); Clientes usa `md:grid-cols-2 2xl:grid-cols-3`. La intención es la
