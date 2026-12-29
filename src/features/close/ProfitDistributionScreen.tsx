@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Badge, Button, Card, CheckboxField, Dialog, Money, Screen, ScreenHeader, SelectField, TextField } from "../../design-system";
 import { moneyToCents, parseAmount } from "../../lib/money";
+import { formatDate } from "../../lib/dates";
 import { uid } from "../../lib/ids";
 import {
   accumulatedLossBefore,
@@ -11,7 +12,7 @@ import {
   type ProfitDistributionDoc,
 } from "../../lib/profitDistribution";
 import type { CloseSnapshotDoc } from "../../lib/closeAuthorization";
-import { cardObligations, distributionAvailability, purchaseCardCharges } from "../../lib/cardCycles";
+import { cardObligations, distributionAvailability, nextCardDue, purchaseCardCharges } from "../../lib/cardCycles";
 import { compensatedDistribution, effectiveDistributionLiquidity, type CompensationElection, type ShareKey } from "../../lib/compensatedDistribution";
 import { ownerReceivables, ownerEventsFromLedger, type CounterpartyBalance } from "../../lib/ownerReceivables";
 import { loadOwnerLedgerEvents } from "../../app/firebase/firestoreData";
@@ -249,6 +250,9 @@ export function ProfitDistributionScreen() {
   }, [activeStore?.id, financial.status, financial.activatedAt, financial.cardPayments, stateStatus, state.purchases, state.expenses, state.pointOperations, payments, liquidityEvidence]);
   const availabilityReady = liquidity !== null;
   const availabilityFailed = liquidityEvidence.status === "error" || financial.status === "error" || stateStatus === "error";
+  // #980: the ONE next-due figure — the reserve's nearest commitment, by
+  // evidence (confirmed date first, nominal period otherwise).
+  const nextDue = useMemo(() => (liquidity ? nextCardDue(liquidity.cycles) : null), [liquidity]);
 
   // #653 (devolución Testing 13-dic, B1) — mismo titular de extremo a extremo:
   // the store records which authorized counterparty holds each share; only
@@ -476,6 +480,17 @@ export function ProfitDistributionScreen() {
                 <span className="text-on-surface-soft">Obligación pendiente por ciclos de tarjeta</span>
                 <span className="tnum">{money(liquidity.pendingCardObligationCents)}</span>
               </div>
+              {nextDue?.period && (
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3 text-xs">
+                  <span className="text-on-surface-soft">Próximo vencimiento</span>
+                  <span className="tnum">
+                    {nextDue.dueDate
+                      ? `${formatDate(nextDue.dueDate)} (confirmada)`
+                      : `corte ${nextDue.period} · fecha por confirmar`}
+                    {" · "}{money(nextDue.pendingCents)}
+                  </span>
+                </div>
+              )}
               <div className="flex items-baseline justify-between text-xs">
                 <span className="text-on-surface-soft">Repartos comprometidos sin pagar</span>
                 <span className="tnum">{money(liquidity.committedCents)}</span>

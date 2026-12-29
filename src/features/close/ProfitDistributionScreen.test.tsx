@@ -333,6 +333,34 @@ describe("#632 r2 — liquidez y obligaciones visibles en el reparto", () => {
     expect(await screen.findByText(/Corte nominal 2026-11 \(estimada\) · Fecha límite 2026-12-15/)).toBeTruthy();
   });
 
+  it("#980: nombra el próximo vencimiento con fecha confirmada y su reserva", async () => {
+    mocks.state.purchases = [{ id: "p1", storeId: "s1", date: "2026-11-03", lines: [], subtotal: 0, totalConfirmed: 500, paymentMethod: "credit_card", createdAt: "", updatedAt: "" } as never];
+    mocks.loadCloseReconciliations.mockResolvedValue([
+      { id: "s1__2026-11", storeId: "s1", period: "2026-11", revision: 1,
+        cardStatement: { businessCents: 80000, dueDate: "2026-12-15" }, updatedBy: "u_owner", updatedAt: "" },
+    ] as never);
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+    expect(await screen.findByText(/Caja registrada/)).toBeTruthy();
+    const row = screen.getByText("Próximo vencimiento").parentElement!;
+    // La reserva cubre el CONFIRMADO ($800) aunque los tickets sumen $500.
+    expect(row.textContent).toContain("15 dic 2026 (confirmada)");
+    expect(row.textContent).toContain("$800.00");
+  });
+
+  it("#980: sin fecha confirmada el próximo vencimiento nombra el corte nominal", async () => {
+    mocks.state.purchases = [{ id: "p1", storeId: "s1", date: "2026-11-03", lines: [], subtotal: 0, totalConfirmed: 500, paymentMethod: "credit_card", createdAt: "", updatedAt: "" } as never];
+    mocks.loadCloseReconciliations.mockResolvedValue([
+      { id: "s1__2026-11", storeId: "s1", period: "2026-11", revision: 1,
+        cardStatement: { businessCents: 80000 }, updatedBy: "u_owner", updatedAt: "" },
+    ] as never);
+    render(<ToastProvider><ProfitDistributionScreen /></ToastProvider>);
+    expect(await screen.findByText(/Caja registrada/)).toBeTruthy();
+    const row = screen.getByText("Próximo vencimiento").parentElement!;
+    // Nunca un día inventado: el periodo nominal con «fecha por confirmar».
+    expect(row.textContent).toContain("corte 2026-11 · fecha por confirmar");
+    expect(row.textContent).toContain("$800.00");
+  });
+
   it("reserva una confirmación agregada histórica sin tickets antes de mostrar el máximo de reparto", async () => {
     mocks.financial = { status: "ready", activatedAt: "2026-11-01T00:00:00.000Z", cardPayments: [] };
     mocks.payments = [{ id: "pay1", orderId: "o1", storeId: "s1", date: "2026-11-10", method: "cash", kind: "payment", amount: 1000, amountCents: 100000, createdAt: "", createdBy: "u" }] as never;

@@ -93,6 +93,19 @@ export type CloseContribution = {
   productName?: string;
   amountCents: number;
   evidence: "verified" | "pending" | "inherited";
+  /** #980: origin identity of a loose expense — drilldown to the exact record. */
+  expenseId?: string;
+  /** #980: canonical folio shown SECONDARY when the concept leads the row. */
+  folio?: string;
+  /** #980: the origin document's date when recognition differs (#456 r3). */
+  sourceDate?: string;
+  /** #980: commercial deductions vs cash outlays — presentation split only,
+   * the signed sum never changes. */
+  expenseClass?: "commission" | "writeOff" | "operating";
+  /** #980: the category label the sealed era hashed as `concept` — lets
+   * snapshotFingerprint reproduce the pre-#980 row byte-for-byte while the
+   * display concept leads with the human description. */
+  expenseCategoryLabel?: string;
 };
 
 /** The row concept of an order the settlement evidence proves completely paid. */
@@ -407,7 +420,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     details.expenses.push({ date, orderId: order.id, reference: orderReference(order),
       customerName: customerNameOf(order.customerId), kind: "expense", evidence: "verified",
       concept: `Comisión retenida · Partner (${partnerPercentText(order.partner.percentMicros)}%)`,
-      amountCents: -amount });
+      amountCents: -amount, expenseClass: "commission" });
   }
   for (const order of orders) {
     if (order.storeId !== storeId) continue;
@@ -899,13 +912,26 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
     if (effectiveDate.slice(0, 7) === monthKey) {
       const amount = orderAmountCents(expense.amount);
       expensesCents += amount;
+      // #980: the human concept leads and the canonical folio stays visible
+      // as the secondary reference; when a reconciled proof moved the
+      // recognition, BOTH dates travel with the row (#456 r3). `reference`
+      // keeps the folio and `expenseCategoryLabel` mirrors the sealed-era
+      // concept so snapshotFingerprint stays byte-stable (#904 contract).
+      const label = expense.description?.trim() || (LOOSE_EXPENSE_CATEGORY_LABEL[expense.category] ?? "Gasto");
+      const categoryLabel = LOOSE_EXPENSE_CATEGORY_LABEL[expense.category] ?? "Gasto";
+      const folio = `#${expense.id.slice(0, 6).toUpperCase()}`;
       details.expenses.push({
         date: effectiveDate,
         kind: "expense",
-        reference: `#${expense.id.slice(0, 6).toUpperCase()}`,
-        concept: LOOSE_EXPENSE_CATEGORY_LABEL[expense.category] ?? "Gasto",
+        expenseId: expense.id,
+        folio,
+        reference: folio,
+        concept: label,
+        expenseCategoryLabel: categoryLabel,
         amountCents: -amount,
         evidence: "verified",
+        expenseClass: "operating",
+        ...(effectiveDate !== expense.date ? { sourceDate: expense.date } : {}),
       });
     }
   }
@@ -956,29 +982,34 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
         continue;
       }
       const pointName = pointNameOf(op.pointId) ?? "punto";
+      // #980: adjustments carry their point/cut keys so the drilldown contract
+      // (#456) reaches them like any other point row.
+      const adjustmentSource = { pointId: op.pointId, corteId: op.id };
       salesCents += delta.grossSaleCents!;
       pointSalesCents += delta.grossSaleCents!;
       details.sales.push({
-        date: op.date, kind: "sale", reference: op.id,
+        ...adjustmentSource, date: op.date, kind: "sale", reference: op.id,
         concept: `Ajuste de venta en punto · ${pointName}`,
         amountCents: delta.grossSaleCents!, evidence: "verified",
       });
       costCents += delta.soldCostCents!;
       if (delta.soldCostCents !== 0) details.costs.push({
-        date: op.date, kind: "cost", reference: op.id,
+        ...adjustmentSource, date: op.date, kind: "cost", reference: op.id,
         concept: `Ajuste de costo de venta en punto · ${pointName}`,
         amountCents: -delta.soldCostCents!, evidence: "verified",
       });
       expensesCents += delta.commissionCents! + delta.writeOffCostCents!;
       if (delta.commissionCents !== 0) details.expenses.push({
-        date: op.date, kind: "expense", reference: op.id,
+        ...adjustmentSource, date: op.date, kind: "expense", reference: op.id,
         concept: `Ajuste de comisión de punto · ${pointName}`,
         amountCents: -delta.commissionCents!, evidence: "verified",
+        expenseClass: "commission",
       });
       if (delta.writeOffCostCents !== 0) details.expenses.push({
-        date: op.date, kind: "expense", reference: op.id,
+        ...adjustmentSource, date: op.date, kind: "expense", reference: op.id,
         concept: `Ajuste de costo de bajas en punto · ${pointName}`,
         amountCents: -delta.writeOffCostCents!, evidence: "verified",
+        expenseClass: "writeOff",
       });
     }
     if (op.kind === "corte" && op.status !== "anulado") {
@@ -1029,7 +1060,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
         expensesCents += commission;
         details.expenses.push({
           ...source, date, kind: "expense", reference: op.id, concept: `Comisión de punto · ${pointName}`,
-          amountCents: -commission, evidence: "verified",
+          amountCents: -commission, evidence: "verified", expenseClass: "commission",
         });
       }
       const writeOff = verified("writeOffCostCents", expensesCents, totals?.writeOffPendingUnits);
@@ -1037,7 +1068,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
         expensesCents += writeOff;
         details.expenses.push({
           ...source, date, kind: "expense", reference: op.id, concept: `Pérdida por bajas en punto · ${pointName}`,
-          amountCents: -writeOff, evidence: "verified",
+          amountCents: -writeOff, evidence: "verified", expenseClass: "writeOff",
         });
       }
 

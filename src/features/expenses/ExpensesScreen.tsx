@@ -50,6 +50,9 @@ import { possibleDuplicates, type DuplicateCandidate } from "../../lib/expenseDu
 import { expenseCaptureEffect } from "../../lib/expenseCaptureEffect";
 import { saveExpenseDraft, loadExpenseDraft, clearExpenseDraft, expenseDraftHasContent } from "../../lib/expenseDraft";
 import { useListRestore } from "../../lib/listRestore";
+import { expenseInMonth, expenseMonthKeyOf, expenseMonthOptions } from "../../lib/expenseFilters";
+import { monthLabelOf } from "../../lib/dates";
+import { cdmxToday } from "../../lib/monthlyClose";
 import {
   uploadExpenseReceipt,
   openExpenseReceipt,
@@ -93,16 +96,26 @@ export function ExpensesScreen() {
   // search + filters + count + clear, session-scoped context via
   // useListRestore. Nothing here re-queries per keystroke; totals distinguish
   // the filtered view from the unfiltered total (never from the period's).
-  type ExpenseToolbarFilters = { search: string; category: string; method: string; sort: "date" | "amount"; desc: boolean };
+  // #980: `month` is the WORKING period — "" means the current CDMX month;
+  // "todos" keeps the whole history one tap away and «Sin fecha válida»
+  // keeps malformed-date records reachable, never hidden.
+  type ExpenseToolbarFilters = { search: string; category: string; method: string; sort: "date" | "amount"; desc: boolean; month: string };
   const { filters, setFilters } = useListRestore<ExpenseToolbarFilters>(`expenses:${activeStore?.id ?? ""}`, {
-    search: "", category: "", method: "", sort: "date", desc: true,
+    search: "", category: "", method: "", sort: "date", desc: true, month: "",
   });
   const setFilter = <K extends keyof typeof filters>(key: K, value: (typeof filters)[K]) =>
     setFilters((prev) => ({ ...prev, [key]: value }));
   const filterActive = !!filters.search.trim() || !!filters.category || !!filters.method;
+  const todayKey = expenseMonthKeyOf(cdmxToday());
+  const effectiveMonth = filters.month || todayKey || "todos";
+  const monthOptions = useMemo(() => expenseMonthOptions(expenses, cdmxToday()), [expenses]);
+  const monthActive = effectiveMonth !== "todos";
+  const monthRows = useMemo(() => expenses.filter((expense) => expenseInMonth(expense, effectiveMonth)), [expenses, effectiveMonth]);
+  const monthLabelText = monthOptions.find((option) => option.value === effectiveMonth)?.label ?? monthLabelOf(effectiveMonth);
   const filteredExpenses = useMemo(() => {
     const needle = filters.search.trim().toLowerCase();
     const rows = expenses.filter((expense) => {
+      if (!expenseInMonth(expense, effectiveMonth)) return false;
       if (filters.category && expense.category !== filters.category) return false;
       // #868 QA: the "__none" sentinel means unclassified — unassigned methods
       // are stored as undefined/empty, not as the sentinel itself.
@@ -119,12 +132,34 @@ export function ExpensesScreen() {
     return rows.sort((a, b) => filters.sort === "amount"
       ? direction * (a.amount - b.amount)
       : direction * a.date.localeCompare(b.date) || direction * a.id.localeCompare(b.id));
-  }, [expenses, filters]);
+  }, [expenses, filters, effectiveMonth]);
   // #868 QA P3: canonical per-row cent rounding (Σ round(row) ≠ round(Σ)).
   const sumCents = (rows: typeof expenses) => rows.reduce((total, expense) => total + orderAmountCents(expense.amount), 0);
   const filteredSumCents = sumCents(filteredExpenses);
   const totalSumCents = sumCents(expenses);
   const money = (cents: number) => `$${(cents / 100).toLocaleString("es-MX", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+  // #980: opened from a close's «Ver gasto», the close's period is INHERITED
+  // (?mes=YYYY-MM) and the exact record opens for review (?gasto=<id>) —
+  // traceability with context preserved, no re-search.
+  const queryMonthApplied = useRef(false);
+  useEffect(() => {
+    if (queryMonthApplied.current) return;
+    const mes = new URLSearchParams(window.location.search).get("mes");
+    if (mes && /^\d{4}-\d{2}$/.test(mes)) {
+      queryMonthApplied.current = true;
+      setFilters((prev) => ({ ...prev, month: mes }));
+    }
+  }, [setFilters]);
+  const gastoFromQuery = useRef<string | null>(null);
+  useEffect(() => {
+    const gastoId = new URLSearchParams(window.location.search).get("gasto");
+    if (!gastoId || gastoFromQuery.current === gastoId || !activeStore) return;
+    const expense = state.expenses.find((item) => item.id === gastoId && item.storeId === activeStore.id);
+    if (!expense) return;
+    gastoFromQuery.current = gastoId;
+    openEdit(expense);
+  }, [activeStore, state.expenses]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // #655: tickets/expenses captured without a payment method are a PENDING
   // state — derived from synced data, no extra reads. The queue shows the
@@ -432,6 +467,14 @@ export function ExpensesScreen() {
           <div className="flex flex-wrap items-end gap-2">
             <div className="w-[calc(50%-0.25rem)] min-w-36 sm:w-48 sm:min-w-0 sm:flex-1">
               <SelectField
+                label="Periodo"
+                value={effectiveMonth}
+                onChange={(value) => setFilter("month", value)}
+                options={monthOptions}
+              />
+            </div>
+            <div className="w-[calc(50%-0.25rem)] min-w-36 sm:w-48 sm:min-w-0 sm:flex-1">
+              <SelectField
                 label="Filtrar por categoría"
                 value={filters.category}
                 onChange={(value) => setFilter("category", value)}
@@ -468,11 +511,24 @@ export function ExpensesScreen() {
               </Button>
             )}
           </div>
-          {filterActive && (
-            <p className="text-sm text-on-surface-soft" aria-live="polite">
-              {filteredExpenses.length} de {expenses.length} gastos · {money(filteredSumCents)} de {money(totalSumCents)} sin filtros
-            </p>
-          )}
+          {/* #980: the period scope is ALWAYS explicit — the month's subtotal
+              and the all-records total share one line, never conflated. */}
+          <p className="text-sm text-on-surface-soft" aria-live="polite">
+            {monthActive ? (
+              <>
+                {filterActive ? `${filteredExpenses.length} de ${monthRows.length} gastos de ${monthLabelText}` : `${monthRows.length} ${monthRows.length === 1 ? "gasto" : "gastos"}${effectiveMonth === "unknown" ? " sin fecha válida" : ` de ${monthLabelText}`}`}
+                {" · "}{money(filteredSumCents)} · {money(totalSumCents)} en todos los registros
+              </>
+            ) : filterActive ? (
+              <>
+                {filteredExpenses.length} de {expenses.length} gastos · {money(filteredSumCents)} de {money(totalSumCents)} sin filtros
+              </>
+            ) : (
+              <>
+                {expenses.length} {expenses.length === 1 ? "gasto" : "gastos"} · {money(totalSumCents)} en total
+              </>
+            )}
+          </p>
         </div>
       )}
       {expenses.length === 0 ? (
@@ -481,10 +537,10 @@ export function ExpensesScreen() {
           subtitle="Registra un desembolso real aunque aún no sepas a qué compra o pedido corresponde: lo clasificas y lo asignas después."
           icon={<div className="text-6xl">💸</div>}
         />
-      ) : filterActive && filteredExpenses.length === 0 ? (
+      ) : filteredExpenses.length === 0 ? (
         <EmptyState
-          title="Sin gastos con esos filtros"
-          subtitle="Prueba otra palabra o cambia los filtros."
+          title={filterActive ? "Sin gastos con esos filtros" : `Sin gastos en ${effectiveMonth === "unknown" ? "la vista sin fecha válida" : monthLabelText}`}
+          subtitle={filterActive ? "Prueba otra palabra o cambia los filtros." : "Consulta «Todos los registros» para revisar el histórico completo."}
           icon={<div className="text-6xl">🔍</div>}
         />
       ) : (

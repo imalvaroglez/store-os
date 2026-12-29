@@ -21,11 +21,23 @@ export type BreakdownRow = {
   kind?: string;
   /** Secondary progressive detail (defaults to concept + clienta). */
   detail?: string;
+  /** #980: origin identity of a loose expense — drilldown to the exact record. */
+  expenseId?: string;
+  /** #980: canonical folio shown SECONDARY when the concept leads the row. */
+  folio?: string;
+  /** #980: origin document date, shown when recognition differs (#456 r3). */
+  sourceDate?: string;
+  /** #980: commercial deduction vs cash outlay — the Gastos grouping. */
+  expenseClass?: "commission" | "writeOff" | "operating";
 };
 
 /** A row's secondary line — what the evidence holds, never an invented day. */
 function rowDetail(row: BreakdownRow): string {
   if (row.detail) return row.detail;
+  if (row.folio) {
+    const origin = row.sourceDate && row.sourceDate !== row.date ? ` · registrada el ${rowDate(row.sourceDate)}` : "";
+    return `folio ${row.folio}${origin}`;
+  }
   return row.customerName ? `${row.concept} · ${row.customerName}` : row.concept;
 }
 
@@ -41,7 +53,7 @@ function rowDate(date: string): string {
   return formatDate(date);
 }
 
-type Source = Pick<BreakdownRow, "reference" | "orderId" | "pointId" | "corteId">;
+type Source = Pick<BreakdownRow, "reference" | "orderId" | "pointId" | "corteId" | "folio">;
 
 export function isPointCut(row: Source): boolean {
   // Explicit cut identity wins even when a view adapter reuses orderId to
@@ -62,8 +74,11 @@ function hasPointLabel(row: Source): boolean {
   return !!row.corteId?.trim() && row.reference !== row.corteId && !!row.reference.trim() && !/^corte_/i.test(row.reference);
 }
 
-function readableReference(row: Source & { date?: string }): string {
-  if (!isPointCut(row)) return row.reference;
+function readableReference(row: Source & { concept?: string; date?: string }): string {
+  if (!isPointCut(row)) {
+    // #980: a loose expense's human concept leads; the folio stays secondary.
+    return row.folio && row.concept ? row.concept : row.reference;
+  }
   if (hasPointLabel(row)) return row.reference;
   const label = row.date ? `Corte del ${rowDate(row.date)}` : "Corte del punto";
   return row.corteId?.trim() ? `${label} · #${orderReference(row.corteId)}` : label;
@@ -78,6 +93,15 @@ const money = (cents: number) => (cents < 0 ? `−${formatMoneyExact(-cents / 10
 
 const KIND_LABELS: Record<string, string> = { sale: "Ventas", cost: "Costos", expense: "Gastos", collection: "Cobros" };
 
+// #980: Gastos separates commercial deductions from cash outlays — the
+// signed sum never changes, only the reading of what each row means.
+const EXPENSE_CLASS_LABELS: Record<string, string> = {
+  operating: "Gastos de caja",
+  commission: "Comisiones comerciales retenidas",
+  writeOff: "Pérdida por bajas",
+};
+const EXPENSE_CLASS_ORDER = ["operating", "commission", "writeOff", "otros"];
+
 export type BreakdownFooterStats = {
   rows: number;
   shown: number;
@@ -90,8 +114,8 @@ export type BreakdownListProps = {
   partial?: boolean;
   summaryGroups?: readonly {group:string;label:string;count:number;totalCents:number}[];
   rows: BreakdownRow[];
-  /** Group by clienta/corte or kind when it adds value; flat otherwise. */
-  groupBy?: "none" | "customer" | "kind";
+  /** Group by clienta/corte, kind, or expense nature when it adds value; flat otherwise. */
+  groupBy?: "none" | "customer" | "kind" | "expenseClass";
   /** #456 r2: composite sheets (ganancia/resultado) offer a kind filter. */
   kindFilter?: boolean;
   /** Money that STAYS OUT of the total, each with its explicit cause. */
@@ -134,29 +158,37 @@ export function BreakdownList({
   const [visible, setVisible] = useState(50);
   const [kind, setKind] = useState<string>("todos");
 
+  // #980: rows read by EFFECTIVE date, descending — recognition order, with a
+  // stable tiebreak (same input order). Presentation only: the canonical
+  // computation and its sealed snapshots stay untouched.
+  const sortedRows = useMemo(() => [...rows].sort((a, b) => b.date.localeCompare(a.date)), [rows]);
+
   const matches = (row: BreakdownRow) => {
     if (kindFilter && kind !== "todos" && row.kind !== kind) return false;
     if (!query.trim()) return true;
     const needle = query.trim().toLowerCase();
-    return `${readableReference(row)} ${row.concept} ${row.customerName ?? ""} ${row.productName ?? ""} ${row.date}`.toLowerCase().includes(needle);
+    return `${readableReference(row)} ${row.concept} ${row.customerName ?? ""} ${row.productName ?? ""} ${row.folio ?? ""} ${row.date}`.toLowerCase().includes(needle);
   };
-  const filtered = rows.filter(matches);
-  const totalCents = rows.reduce((total, row) => total + row.amountCents, 0);
+  const filtered = sortedRows.filter(matches);
+  const totalCents = sortedRows.reduce((total, row) => total + row.amountCents, 0);
   const shownCents = filtered.reduce((total, row) => total + row.amountCents, 0);
 
   const groups = useMemo(() => {
     if (groupBy === "none") return [{ key: "all", name: "", rows: filtered, totalCents: shownCents }];
     const byGroup = new Map<string, BreakdownGroup & { rows: BreakdownRow[] }>();
     for (const row of filtered) {
-      const kind = KIND_LABELS[row.kind ?? ""] ?? "Otros";
-      const identity = groupBy === "kind" ? { key: kind, name: kind } : customerGroup(row);
+      const identity = groupBy === "kind" ? { key: KIND_LABELS[row.kind ?? ""] ?? "Otros", name: KIND_LABELS[row.kind ?? ""] ?? "Otros" }
+        : groupBy === "expenseClass" ? { key: row.expenseClass ?? "otros", name: EXPENSE_CLASS_LABELS[row.expenseClass ?? ""] ?? "Otros gastos" }
+        : customerGroup(row);
       const group = byGroup.get(identity.key) ?? { ...identity, rows: [], totalCents: 0 };
       group.rows.push(row);
       group.totalCents += row.amountCents;
       byGroup.set(identity.key, group);
     }
     return [...byGroup.values()]
-      .sort(sortGroups ?? ((a, b) => b.totalCents - a.totalCents || a.name.localeCompare(b.name)));
+      .sort(sortGroups ?? (groupBy === "expenseClass"
+        ? (a, b) => EXPENSE_CLASS_ORDER.indexOf(a.key) - EXPENSE_CLASS_ORDER.indexOf(b.key)
+        : (a, b) => b.totalCents - a.totalCents || a.name.localeCompare(b.name)));
   }, [filtered, groupBy, sortGroups, shownCents]);
 
   const searching = !!query.trim() || (kindFilter && kind !== "todos");
@@ -169,6 +201,21 @@ export function BreakdownList({
         // #880: opened from the close, the ficha's «Volver» (history.back) returns here.
         onClick={() => navigate(path, { fromPointList: true })}>
         Ver corte
+      </Button>
+    );
+  };
+  // #980: a loose expense drills to its EXACT record — the month travels in
+  // the query so the Gastos screen inherits the close's period. When a proof
+  // moved the recognition, the record LIVES under its document month, so
+  // that is the month the query carries.
+  const expenseAction = (row: BreakdownRow) => {
+    if (!row.expenseId) return null;
+    const drillMonth = (row.sourceDate ?? row.date).slice(0, 7);
+    return (
+      <Button size="sm" variant="ghost" className="px-2! min-h-10 text-sm!"
+        aria-label={`Ver gasto · ${row.concept}`}
+        onClick={() => navigate(`/productos/gastos?mes=${encodeURIComponent(drillMonth)}&gasto=${encodeURIComponent(row.expenseId!)}`)}>
+        Ver gasto
       </Button>
     );
   };
@@ -224,7 +271,7 @@ export function BreakdownList({
                         onClick={() => (onVer ? onVer(row) : defaultVer(row))}>
                         {verText}
                       </Button>
-                    ) : cutAction(row)}
+                    ) : cutAction(row) || expenseAction(row)}
                   </div>
                 </div>
               ))}
