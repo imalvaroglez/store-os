@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.54.1",
+    "title": "Folios de gasto únicos",
+    "date": "2026.12.29",
+    "notes": [
+      "#985: cuando dos gastos comparten el prefijo del folio visible, ambas filas lo extienden hasta ser únicos — el desglose del cierre y la búsqueda de Gastos nunca muestran el mismo folio para dos registros distintos.",
+      "#985: la regla es solo de presentación; el cálculo del cierre y los snapshots sellados conservan su huella byte a byte."
+    ]
+  },
+  {
     "version": "1.54.0",
     "title": "Cierre trazable y gastos ordenados por periodo",
     "date": "2026.12.29",
