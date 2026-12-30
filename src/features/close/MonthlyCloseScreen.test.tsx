@@ -1945,7 +1945,7 @@ it("keeps the incomplete cost sheet traceable without claiming it reconciles", a
   const sheet = screen.getByRole("dialog");
   expect(sheet).toHaveTextContent("Suma del detalle");
   // la línea sin costo conocido NO se publica como $0 fabricado: no hay fila
-  expect(sheet).toHaveTextContent("0 costos incluidos");
+  expect(sheet).toHaveTextContent("0 contribuciones");
 });
 
 it("opens current validations without an authorization or another read", async () => {

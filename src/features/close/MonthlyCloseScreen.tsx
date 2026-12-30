@@ -46,7 +46,11 @@ import { SalesBreakdown, groupSales, saleDetail } from "./SalesBreakdown";
 import { BreakdownList, BreakdownSheet, type BreakdownRow } from "./BreakdownSheet";
 // #869: the compact waterfall of the SAME formula figures.
 
-import { orderFolioLabel } from "../../lib/orders";
+import { orderFolioLabel, orderItems } from "../../lib/orders";
+// #987: the cost breakdown by product, order or channel — same canonical rows.
+import { CostBreakdownSheet } from "./CostBreakdownSheet";
+import { consumeNavigatingFromPanel, markNavigatingFromPanel, peekCostPanelOpen, peekNavigatingFromPanel, saveCostPanelState } from "./costBreakdownRestore";
+import type { CostOrderMeta } from "../../lib/costBreakdown";
 
 const hasSubCentFraction = (text: string): boolean => {
   const amount = parseAmount(text);
@@ -417,6 +421,20 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   }, [offset]);
   const periodKey = `${month.year}-${String(month.month).padStart(2, "0")}`;
   const activeStoreId = activeStore?.id ?? "";
+  const costPanelKey = `${activeStoreId}:${periodKey}`;
+  // #987: the cost breakdown panel keeps its session state per store+period —
+  // returning from «Ver detalle» reopens it with the same grouping, search,
+  // filters, order and scroll position. Only a REAL return (the visited
+  // pedido/corte's «Volver») resurrects it, never an ordinary remount.
+  const [costDetailOpen, setCostDetailOpen] = useState(() => peekNavigatingFromPanel() && peekCostPanelOpen(costPanelKey));
+  // StrictMode runs this mount twice: consume the one-shot flag only after
+  // the committed pass, never inside the double-invoked initializer.
+  useEffect(() => { consumeNavigatingFromPanel(); }, []);
+  const openCostDetail = () => { saveCostPanelState(costPanelKey, { open: true }); setCostDetailOpen(true); };
+  const closeCostDetail = () => { saveCostPanelState(costPanelKey, { open: false }); setCostDetailOpen(false); };
+  const onFlowOpen = (key: "sales" | "costs" | "margin" | "expenses" | "result") => {
+    if (key === "costs") openCostDetail(); else setDetail(key);
+  };
   // The shared provider may replace its arrays after unrelated writes. Only
   // changed records for this store invalidate this review's financial reads.
   const liveSources = useMemo(() => JSON.stringify([
@@ -424,7 +442,16 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   ].map((records) => (records ?? []).filter((row) => row.storeId === activeStoreId))), [
     activeStoreId, state.orders, state.expenses, state.products, state.points, state.pointOperations, state.purchases,
   ]);
-  useEffect(() => { setReviewing(false); setDetail(null); setQueue(null); }, [activeStoreId, periodKey]);
+  // A key change means a DIFFERENT period/store: fresh view, never the
+  // previous period's panels. The first run (same mount) does NOT touch
+  // costDetailOpen — a return from «Ver detalle» restored it in useState.
+  const prevCostPanelKeyRef = useRef(costPanelKey);
+  useEffect(() => {
+    const keyChanged = prevCostPanelKeyRef.current !== costPanelKey;
+    prevCostPanelKeyRef.current = costPanelKey;
+    setReviewing(false); setDetail(null); setQueue(null);
+    if (keyChanged) setCostDetailOpen(false);
+  }, [activeStoreId, periodKey, costPanelKey]);
   const request = useMemo(() => ({ activeStoreId, periodKey, stateStatus, retry, liveSources }), [
     activeStoreId, periodKey, stateStatus, retry, liveSources,
   ]);
@@ -1211,7 +1238,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     : displayedResultCents < 0 ? "PÉRDIDA OPERATIVA ESTIMADA" : "RESULTADO OPERATIVO ESTIMADO";
 
   const livePeriod = sources?.existing.status === "fulfilled" && existingClose === null;
-  const showCutSources = livePeriod && !!detail && detail !== "collections" && detail !== "checks";
+  const showCutSources = livePeriod && ((!!detail && detail !== "collections" && detail !== "checks") || costDetailOpen);
   const cutReferences = useMemo(() => showCutSources && financial
     ? pointCutReferences(financial.pointOperations, activeStoreId) : null, [showCutSources, financial, activeStoreId]);
   const traceRows = (rows: CloseContribution[]): TraceRow[] => !cutReferences?.size ? rows : rows.map(row => {
@@ -1244,6 +1271,20 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   const salesRows = traceRows(close.details.sales);
   const costRows = traceRows(close.details.costs);
   const expenseRows = traceRows(close.details.expenses);
+  // #987: any source visited from the cost panel must reopen it on return.
+  const visitCostSource = (row: TraceRow) => {
+    markNavigatingFromPanel();
+    sourceActions.onVer(row);
+  };
+  // #987: historical identity evidence — the order lines the close itself
+  // consumed, projected for the cost breakdown (current catalog NEVER used).
+  const costOrders: CostOrderMeta[] = storeOrders.map(order => ({
+    id: order.id, folioLabel: orderFolioLabel(order), partner: !!order.partner,
+    items: orderItems(order).map(item => ({
+      productId: item.productId, variantId: item.variantId, variantColor: item.variantColor,
+      variantSize: item.variantSize, productName: item.productName, quantity: item.quantity, cost: item.cost,
+    })),
+  }));
   const salesCuts = detail === "sales" ? salesRows.filter(row => row.cut).length : 0;
   const salesClients = salesCuts ? new Set(salesRows.filter(row => !row.cut && row.customerName &&
     row.customerName !== "Sin clienta").map(row => row.customerName)).size : 0;
@@ -1277,9 +1318,9 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           {showFlow ? (
             <FinancialFlow totals={flowTotals} channels={sealed ? undefined : close.salesByChannel}
               salesLabel={sealed ? "Ventas selladas" : close.settlement ? "Ventas reconocidas" : salesLabel}
-              onOpen={sealed ? undefined : setDetail} />
+              onOpen={sealed ? undefined : onFlowOpen} />
           ) : knownSales ? (
-            <FinancialFlow totals={close} channels={channels} onOpen={setDetail}
+            <FinancialFlow totals={close} channels={channels} onOpen={onFlowOpen}
               salesLabel={shippingInReceipts ? "Ventas registradas · por conciliar" : salesPending ? "Ventas acreditadas · parcial" : salesLabel}
               progress={{
                 cost: partialCost ? "partial" : costPending ? "pending" : "known",
@@ -1295,7 +1336,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           {!existingClose && !loading && !showFlow && !knownSales && (
             <div className="my-2">
               <FormulaRow label={salesLabel} cents={salesPending ? null : close.salesCents} onOpen={() => setDetail("sales")} />
-              <FormulaRow label={partialCost ? "Costo acreditado · parcial" : "Costo de venta"} cents={costPending && !partialCost ? null : -close.costCents} signed onOpen={() => setDetail("costs")} />
+              <FormulaRow label={partialCost ? "Costo acreditado · parcial" : "Costo de venta"} cents={costPending && !partialCost ? null : -close.costCents} signed onOpen={openCostDetail} />
               <FormulaRow label="Margen bruto" cents={marginPending ? null : close.grossMarginCents} strong onOpen={() => setDetail("margin")} />
               <FormulaRow label={partialExpenses ? "Gastos acreditados · parcial" : "Gastos operativos"} cents={expensesPending && !partialExpenses ? null : -close.expensesCents} signed onOpen={() => setDetail("expenses")} />
               <FormulaRow label="Resultado operativo" cents={formulaIncomplete ? null : close.operatingResultCents} strong onOpen={() => setDetail("result")} />
@@ -1962,14 +2003,18 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
             rowNoun="venta" rowNounPlural="ventas" shownWord="mostradas" listLabel="Ventas del periodo" />
         ) : <SalesBreakdown partial={salesPending} rows={close.details.sales} subtitle={salesSubtitle} />}
       </Sheet>
-      <BreakdownSheet
-        open={!existingClose && detail === "costs"} partial={costPending} onClose={() => setDetail(null)}
+      <CostBreakdownSheet
+        open={costDetailOpen && !existingClose && !loading && !paymentsFailed}
+        partial={costPending} onClose={closeCostDetail}
         title={costPending ? "Costo de venta · Incompleto" : "Costo de venta"}
         concept={c.customerPaidShipping?.length
           ? "Costo de los productos vendidos · excluye envíos pagados por la clienta"
           : "Costo de los productos vendidos"} period={monthName}
-        rows={costRows} {...sourceActions} groupBy="customer" rowNoun="costo" rowNounPlural="costos"
-        verText={costRows.some(row => row.cut) ? "Ver" : "Ver pedido"}
+        restoreKey={costPanelKey} rows={costRows} orders={costOrders}
+        sourceActions={{
+          verLabel: (row) => row.cut ? `Ver corte · ${row.concept}` : `Ver pedido ${row.orderFolio ?? row.reference}${row.customerName ? ` de ${row.customerName}` : ""}`,
+          onVer: visitCostSource,
+        }}
       />
       <BreakdownSheet
         open={!existingClose && detail === "margin"} partial={marginPending} onClose={() => setDetail(null)}
