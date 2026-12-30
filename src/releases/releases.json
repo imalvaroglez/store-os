@@ -1,5 +1,15 @@
 [
   {
+    "version": "1.55.0",
+    "title": "Desglose de costo por producto, pedido y canal",
+    "date": "2026.12.30",
+    "notes": [
+      "#987: el desglose de Costo de venta agrupa por producto con identidad histórica, por pedido (folios canónicos y cortes etiquetados) o por canal, con búsqueda sin acentos, filtro por canal y orden por importe, unidades o fecha.",
+      "#987: cada grupo de producto muestra unidades vendidas y promedio ponderado de costo histórico; los tres modos reconcilian al centavo con la cifra del panel y el subtotal filtrado va aparte, siempre diferenciado.",
+      "#987: al regresar de un pedido o corte visitado, el panel reaparece con la misma agrupación, búsqueda, filtros, orden, expansión y posición de scroll."
+    ]
+  },
+  {
     "version": "1.54.1",
     "title": "Folios de gasto únicos",
     "date": "2026.12.29",
