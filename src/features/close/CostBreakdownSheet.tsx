@@ -123,7 +123,7 @@ export function CostBreakdownPanel({ restoreKey, rows, orders, period, concept, 
                   <span className="text-right shrink-0">
                     {mode === "product" && (
                       <span className="block text-xs font-normal text-on-surface-soft">
-                        {group.unitsTotal !== null ? `${group.unitsTotal} pzas` : "—"}
+                        {group.unitsTotal !== null ? `${group.unitsTotal} ${group.unitsTotal === 1 ? "pza" : "pzas"}` : "—"}
                         {" · prom. "}
                         <span className="tnum">{group.avgUnitCostCents !== null ? money(group.avgUnitCostCents) : "—"}</span>
                       </span>
@@ -169,7 +169,7 @@ export function CostBreakdownPanel({ restoreKey, rows, orders, period, concept, 
         <p className="text-xs text-on-surface-soft mt-1">
           {partial ? "Falta evidencia. El importe del periodo sigue pendiente."
             : searching
-              ? `${filtered.length} de ${rows.length} contribuciones · ${filteredUnits} unidades en el filtro — limpia la búsqueda para ver el total del periodo.`
+              ? `${filtered.length} de ${rows.length} contribuciones · ${filteredUnits} ${filteredUnits === 1 ? "unidad" : "unidades"} en el filtro — limpia la búsqueda para ver el total del periodo.`
               : `${rows.length} ${rows.length === 1 ? "contribución" : "contribuciones"} · ${filteredUnits} unidades acreditadas — cuadra con la cifra del panel.`}
         </p>
       </div>
