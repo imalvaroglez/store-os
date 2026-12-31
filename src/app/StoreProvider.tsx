@@ -642,6 +642,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (import.meta.env.DEV) console.info(projectionProbeMarker("heartbeat", "heartbeat"));
   }, []);
   const [state, dispatch] = useReducer(reducer, undefined, emptyAppState);
+  const stateRef = useRef(state);
+  stateRef.current = state;
   // Background retries must use this render's catalog, not their old capture.
   const latestState = useRef(state);
   latestState.current = state;
@@ -784,6 +786,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const publishCloudState = (raw: AppState) => {
         if (!isCurrent() || listenerFailed) return;
         if (raw.activeStoreId !== subscribedStoreId) return;
+        // #963: a load that resolves with no active store publishes its empty
+        // seed WITHOUT the collections gate (subscribeCloudState only attaches
+        // business listeners for an active store). Dispatching it erased a
+        // loaded workspace for the interval until the directory fallback
+        // re-selected the store and reloaded — the transient empty-state that
+        // remounted PointInventory and reset its capture. Skip it: REPLACE_STORES
+        // keeps the directory live, and the follow-up load publishes either real
+        // data or a legitimately empty workspace (via SET_ACTIVE_STORE).
+        if (!raw.activeStoreId && stateRef.current.activeStoreId) return;
         const activeStores = raw.activeStoreId
           ? raw.stores.filter((store) => store.id === raw.activeStoreId)
           : [];
@@ -875,6 +886,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   ? preferred
                   : stores[0]?.id ?? null;
                 if (nextStoreId === subscribedStoreId) return;
+                // #963: an empty directory snapshot must not transit the app
+                // through "no store". SET_ACTIVE_STORE("") filtered every
+                // collection out and the follow-up no-store load republished
+                // the empty seed, transiently erasing the workspace until the
+                // directory re-emitted the store (the PointInventory remount
+                // that reset its capture). With no store to re-select, hold
+                // the loaded workspace — REPLACE_STORES above already emptied
+                // the picker; a real deletion shows as an empty directory and
+                // a manual reload reflects it.
+                if (nextStoreId === null) return;
                 subscribedStoreId = nextStoreId;
                 cloudLoadGeneration.current += 1;
                 pendingStoreSelection.current = { uid: user.uid, storeId: nextStoreId };

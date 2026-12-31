@@ -296,7 +296,13 @@ test("a 320 px el diálogo de retiro abre completo y cancelable @functions", asy
     expect(cancelBox!.x, "la acción de cancelar no se sale a la izquierda").toBeGreaterThanOrEqual(0);
     expect(cancelBox!.x + cancelBox!.width, "la acción de cancelar no se sale a la derecha").toBeLessThanOrEqual(320);
     await cancel.click();
-    await expect(checkbox).toBeChecked();
+    // #605: «Cancelar operación» descarta la captura — el diálogo cierra y la
+    // fila vuelve a desmarcada. (La expectativa previa exigía la fila marcada
+    // y solo pasaba cuando el click caía en el backdrop durante la animación
+    // del panel; con tracing el click llega al botón y el fallo era
+    // determinista — espécimen :277 del release 1.56.0.)
+    await expect(dialog).toBeHidden();
+    await expect(checkbox).not.toBeChecked();
   } finally {
     await context.close();
   }
