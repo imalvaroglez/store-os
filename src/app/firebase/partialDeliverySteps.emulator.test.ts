@@ -131,11 +131,13 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("recepción parcial en dos
       )
     ).rejects.toThrow(DeliveryEvidenceError);
     expect((await savedDoc("dev930-sealed")).deliveries).toHaveLength(2);
-    // Conservar lo entregado (10) sigue guardando sin fricción.
+    // Conservar lo entregado (10) y su costo sellado sigue guardando sin
+    // fricción — el save lleva el MISMO costo: sin delta no hay corrección
+    // firmada que exigir.
     await expect(
       saveOrderWithStockTx(
         { uid: "dev930-user" } as never,
-        asOrder("dev930-sealed", [{ lineId: "L1", productId: "dev930-p1", productName: "Collar", quantity: 10, unitPrice: 100, subtotal: 1000 }]),
+        asOrder("dev930-sealed", [{ lineId: "L1", productId: "dev930-p1", productName: "Collar", quantity: 10, unitPrice: 100, subtotal: 1000, cost: 40 }]),
         before.revision,
         "mut-930-keep"
       )
