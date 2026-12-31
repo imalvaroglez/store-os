@@ -239,6 +239,17 @@ jobs:
           VITE_FIREBASE_APP_ID: emulator-only
           VITE_FIREBASE_EMULATOR: "true"
         run: npm run e2e:refresh
+      - name: Upload E2E failure context
+        # #963: a flaky specimen without its page context cannot be
+        # root-caused — Playwright writes error-context.md and traces into
+        # test-results/, which previously died with the runner.
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-failure-context
+          path: test-results/
+          retention-days: 14
+          if-no-files-found: ignore
 
   # A stable, always-run check prevents GitHub from treating a skipped or
   # missing mandatory test job as approval. On merge_group, these results
