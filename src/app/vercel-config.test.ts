@@ -55,18 +55,49 @@ describe("vercel.json — security headers (do not lose them on conflict resolut
       "Cross-Origin-Opener-Policy",
       "Referrer-Policy",
       "Permissions-Policy",
-      "Content-Security-Policy-Report-Only",
+      "Content-Security-Policy",
     ]) {
       expect(keys, `falta ${key} en el bloque /(.*), ¿se perdió en un merge?`).toContain(key);
     }
   });
 
-  it("CSP stays REPORT-ONLY — never accidentally enforcing", () => {
+  // #974: the CSP is ENFORCING — a Report-Only residual would silently
+  // downgrade the browser guarantee the audit asked for.
+  it("CSP is enforcing (no Report-Only residual)", () => {
     const keys = global.map((h) => h.key);
-    expect(keys).not.toContain("Content-Security-Policy");
-    const csp = global.find((h) => h.key === "Content-Security-Policy-Report-Only")?.value ?? "";
+    expect(keys).not.toContain("Content-Security-Policy-Report-Only");
+    const csp = global.find((h) => h.key === "Content-Security-Policy")?.value ?? "";
     // The origins the app legitimately needs (Firebase REST/auth/storage).
     expect(csp).toContain("firestore.googleapis.com");
+  });
+
+  // #974: minimum-privilege directives stay pinned — a permissive rewrite
+  // (wildcard default-src, dropped object-src/base-uri) would void the CSP.
+  it("CSP keeps minimum privilege and never allows inline scripts", () => {
+    const csp = global.find((h) => h.key === "Content-Security-Policy")?.value ?? "";
+    for (const required of [
+      "default-src 'self'",
+      "script-src 'self'",
+      "frame-ancestors 'none'",
+      "base-uri 'self'",
+      "object-src 'none'",
+      "securetoken.googleapis.com",
+      "identitytoolkit.googleapis.com",
+      "firebasestorage.googleapis.com",
+      "wss://*.googleapis.com",
+    ]) {
+      expect(csp, `la CSP debe conservar ${required}`).toContain(required);
+    }
+    for (const forbidden of ["unsafe-eval", "default-src *", "http://"]) {
+      expect(csp, `la CSP no debe introducir ${forbidden}`).not.toContain(forbidden);
+    }
+    // 'unsafe-inline' is justified ONLY in style-src: public.html ships one
+    // static <style> and React styles via style attributes. Scripts are
+    // strictly external.
+    const scriptSrc = csp.match(/script-src ([^;]+)/)?.[1] ?? "";
+    expect(scriptSrc.trim()).toBe("'self'");
+    expect(scriptSrc).not.toContain("unsafe");
+    expect(csp).toMatch(/style-src 'self' 'unsafe-inline'/);
   });
 
   it("COOP keeps the Google sign-in popup working", () => {
