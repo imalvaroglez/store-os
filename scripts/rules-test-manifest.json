@@ -242,6 +242,11 @@
       "required": true
     },
     {
+      "file": "src/app/firebase/lineClosures.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
       "file": "src/app/firebase/priceEvents.emulator.test.ts",
       "runner": "firestore",
       "required": true

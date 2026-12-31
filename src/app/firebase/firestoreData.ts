@@ -79,7 +79,7 @@ import { partnerEditError } from "../../lib/partner";
 import { applyCommercialDateEdit, changedCostLines, changedPriceLines, creditFieldCents, DEFAULT_ORDER_FOLIO_PREFIX, effectiveOrderStatus, invalidOrderQuantityIndexes, migrateOrder, normalizeOrderFolioPrefix, orderItems, orderDebtCents, paymentStatusForOrder, validateThirdPartyCollections } from "../../lib/orders";
 import { rulesSignature } from "../../lib/pricingRules";
 import { deliveryWithBalanceBlocked, uncoveredBalanceCents } from "../../features/orders/installments";
-import { DeliveryEvidenceError, deliveredCostChanges, deliveredPriceChanges, deliveryEvidenceError, deliveryValuationItem, deliveryValidationError, effectiveDeliveryDate, orderFullyDelivered } from "../../lib/deliveries";
+import { DeliveryEvidenceError, closedDeliveredLines, deliveredCostChanges, deliveredPriceChanges, deliveryEvidenceError, deliveryValuationItem, deliveryValidationError, effectiveDeliveryDate, orderFullyDelivered } from "../../lib/deliveries";
 import { resolveCancelDeliveryConfirmation, type CancelDeliveryIntent } from "../../lib/cancelDeliveryConfirmation";
 import { buildManualPriceEvents, priceChangeEvent, type PriceChangeEvent, type RuleChangeEvent } from "../../lib/priceDiagnostics";
 import { buildCloseSnapshot, CloseSourcesConflict, closeDocId, closeReferenceDocId, type CloseSnapshotDoc } from "../../lib/closeAuthorization";
@@ -1590,6 +1590,11 @@ export async function saveOrderWithStockTx(
      * entry. Only touches the profit estimate; money (prices, cobros, saldos,
      * pagos) and the delivery cost seals stay untouched. */
     costCorrectionNote?: string;
+    /** #915: the operator's mandatory motive when the pending remainder of a
+     * PARTIALLY delivered line is removed — lands as the signed reason of each
+     * appended lineClosures entry. The delivered pieces keep their evidence;
+     * the freed reservation and the lower total/saldo ride the ordinary save. */
+    lineClosureNote?: string;
     /** #886: the operator's delivery confirmation at cancellation — the
      * transaction resolves it against the FRESH doc (never the session copy)
      * and appends the delta event + confirmation record atomically with the
@@ -1814,6 +1819,60 @@ export async function saveOrderWithStockTx(
         })),
       ];
     }
+    // #915: removing the pending remainder of a PARTIALLY delivered line is a
+    // real sale correction — the clienta stops owing pieces she will never
+    // receive. It lands only with the operator's motive and as one SIGNED
+    // `lineClosures` entry per closed dimension; every field derives from THIS
+    // fresh doc (the evidence guard has already pinned the surviving quantity
+    // to the delivered count, so the delivery ledger keeps its backing). The
+    // freed reservation rides the ordinary save's stock deltas and the lower
+    // total/saldo the existing money invariants (#366/#380) judge. A delivery
+    // month of the dimension with an authorized close seals the closure —
+    // fail closed before any money/stock math runs, same discipline as the
+    // price/cost corrections above.
+    const carriedLineClosures = Array.isArray(docData?.lineClosures)
+      ? (docData.lineClosures as Order["lineClosures"])
+      : undefined;
+    const closedLines = orderHasDeliveryEvidence && previous
+      ? closedDeliveredLines(previous, orderItems(order))
+      : [];
+    let lineClosures = carriedLineClosures;
+    if (closedLines.length > 0) {
+      const note = options?.lineClosureNote?.trim();
+      if (!note) {
+        throw new PriceCorrectionError(
+          "Quitar el resto no entregado de una línea entregada requiere el motivo del cierre: queda como registro firmado de quién, cuánto y por qué."
+        );
+      }
+      for (const change of closedLines) {
+        for (const period of change.periods) {
+          if (await periodHasAuthorizedClose(tx, db, order.storeId, period)) {
+            throw new PriceCorrectionError(
+              `«${change.before.productName}» se entregó en ${period} y ese mes ya tiene un cierre autorizado: la línea queda sellada. El cierre se registra por la vía del ajuste de cierre, no editando el pedido.`
+            );
+          }
+        }
+      }
+      const at = new Date().toISOString();
+      lineClosures = [
+        ...(carriedLineClosures ?? []),
+        ...closedLines.map(({ before, after, delivered, removedQuantity }) => ({
+          id: uid("line-closure-"),
+          ...(before.lineId ? { lineId: before.lineId } : {}),
+          productName: before.productName,
+          ...(before.variantColor ? { variantColor: before.variantColor } : {}),
+          ...(before.variantSize ? { variantSize: before.variantSize } : {}),
+          orderedQuantity: delivered + removedQuantity,
+          deliveredQuantity: delivered,
+          removedQuantity,
+          unitPrice: after.unitPrice,
+          deltaCents: -orderAmountCents(after.unitPrice, removedQuantity),
+          reason: note,
+          by: user.uid,
+          at,
+        })),
+      ];
+    }
     const next: Order = {
       ...order,
       deposit: depositPinned,
@@ -1883,6 +1942,9 @@ export async function saveOrderWithStockTx(
       // carries them verbatim (plus its own entries on a justified recost)
       // and never lets a stale session copy survive the fresh doc's trail.
       costCorrections,
+      // #915: line closures are append-only signed evidence; a save carries
+      // them verbatim (plus its own entries on a justified remainder removal).
+      lineClosures,
       // #184: saleExpenses (loose-expense charges and supply consumptions)
       // belong to the expense transactions — same verbatim carry (review F1).
       saleExpenses: Array.isArray(docData?.saleExpenses) ? (docData.saleExpenses as Order["saleExpenses"]) : undefined,
