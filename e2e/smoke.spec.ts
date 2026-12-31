@@ -748,23 +748,34 @@ test("customer price level applies to new order lines", async ({ sharedPage: pag
   await page.getByRole("combobox", { name: "Nivel de precio", exact: true }).selectOption("t_wholesale");
   await page.getByRole("button", { name: "Guardar cliente" }).click();
   await expect(page.getByText(name)).toBeVisible();
-  await gotoClean(page, "/pedidos"); // #454: la hoja vive dentro del área Ventas — los flujos navegan por ruta
-  await page.getByRole("button", { name: "+ Nuevo" }).click();
   // Select the freshly created customer EXPLICITLY from the dropdown instead of
   // relying on the exact-name auto-bind: the customer list arrives via cloud
   // sync, and racing the sync made this test flaky when run after other tests.
-  // Clear the restored draft's customer query so the FULL customer list shows
-  // (the dropdown filters by the current text), then pick the freshly created
-  // customer by partial match — the option's accessible name carries the
-  // customer's phone as detail.
-  await page.getByLabel("Cliente").fill("");
-  // #877: after the reload the editor's options come from the freshly
-  // subscribed customers collection. On a cold emulator that initial snapshot
-  // can exceed the 10s action budget (specimen: tren 49533062725), so make the
-  // sync an explicit precondition of the click — a missing option fails here,
-  // with the sync named as the cause, instead of inside a bare locator.click.
   const customerOption = page.getByRole("option", { name: new RegExp(name) });
-  await expect(customerOption).toBeAttached({ timeout: 20_000 });
+  // #963/#877 (especímenes: tren 49533062725 y PR #995 run 1+rerun): el reload
+  // inmediato al commit (<30ms tras el guardado, verificado en el screencast
+  // del trace) a veces conecta el watch del emulador antes de que la clienta
+  // sea visible en el índice para targets nuevos — el snapshot inicial llega
+  // sin ella y el delta se pierde para siempre (20s no la traen). El guardado
+  // YA resolvió: el doc está comprometido, así que cada reload posterior
+  // reconstruye el snapshot inicial completo. Reintentar el handshake es
+  // determinista; una espera larga no.
+  test.setTimeout(60_000);
+  let optionAttached = false;
+  for (let attempt = 0; attempt < 3 && !optionAttached; attempt++) {
+    await gotoClean(page, "/pedidos"); // #454: la hoja vive dentro del área Ventas — los flujos navegan por ruta
+    await page.getByRole("button", { name: "+ Nuevo" }).click();
+    // Clear the restored draft's customer query so the FULL customer list
+    // shows (the dropdown filters by the current text), then pick the freshly
+    // created customer by partial match — the option's accessible name
+    // carries the customer's phone as detail.
+    await page.getByLabel("Cliente").fill("");
+    optionAttached = await customerOption
+      .waitFor({ state: "attached", timeout: 8_000 })
+      .then(() => true)
+      .catch(() => false);
+  }
+  await expect(customerOption).toBeAttached();
   await customerOption.click();
   // A restored draft of another customer turns this first switch into the
   // confirmation dialog; applying the new customer's prices is the point.
