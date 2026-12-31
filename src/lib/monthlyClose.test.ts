@@ -842,6 +842,32 @@ describe("monthlyClose + puntos de venta (#524)", () => {
       points: [{ id: "pt1", name: "Mostrador centro" }],
     });
 
+  it("a zero sealed commission publishes no detail row, but keeps the totals (#989)", () => {
+    const close = monthlyClose(baseInputs({ year: 2026, month: 11 }, [
+      corteOp({ id: "cut_c0", totals: { ...corteOp().totals!, commissionCents: 0, netCents: 50000, resultCents: 20000 } }),
+    ]));
+    expect(close.details.expenses.filter(row => row.concept.startsWith("Comisión de punto"))).toEqual([]);
+    expect(close.expensesCents).toBe(5000);
+    for (const row of [...close.details.sales, ...close.details.costs, ...close.details.expenses]) {
+      expect(row.amountCents).not.toBe(0);
+    }
+  });
+
+  it("an all-zero cut publishes no detail rows at all (#989)", () => {
+    const close = monthlyClose(baseInputs({ year: 2026, month: 11 }, [
+      corteOp({
+        id: "cut_z",
+        totals: {
+          grossSaleCents: 0, commissionCents: 0, netCents: 0, soldCostCents: 0, pendingCostUnits: 0,
+          writeOffCostCents: 0, writeOffPendingUnits: 0, resultCents: 0, remainingUnits: 4,
+        },
+      }),
+    ]));
+    expect([...close.details.sales, ...close.details.costs, ...close.details.expenses]).toEqual([]);
+    expect([close.salesCents, close.costCents, close.expensesCents]).toEqual([0, 0, 0]);
+    expect(close.coverage.complete).toBe(true);
+  });
+
   it.each([undefined, "", "ilegible", "2026-11-31", "2026-02-29", "2026-11", "2026-11-31T12:00:00Z"])(
     "keeps a live cut with date %s unassigned and reachable", effectiveDate => {
       for (const month of [{ year: 2026, month: 11 }, { year: 2026, month: 10 }]) {

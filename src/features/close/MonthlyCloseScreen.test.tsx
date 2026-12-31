@@ -981,8 +981,8 @@ describe("#594 — el cierre sella la revisión que se vio en la vista previa", 
   });
 
   it.each([
-    ["Ventas de productos entregados", 2], ["Costo de venta", 2], ["Gastos operativos", 4],
-    ["Margen bruto", 4], ["Resultado operativo", 8],
+    ["Ventas de productos entregados", 2], ["Costo de venta", 2], ["Gastos operativos", 2],
+    ["Margen bruto", 4], ["Resultado operativo", 6],
   ] as const)(
     "#911 distingue cortes iguales y abre su origen desde %s", async (label, count) => {
       asOwnerOfLastMonth([lastMonthCut("corte_a"), lastMonthCut("corte_b")]);
