@@ -131,7 +131,7 @@ export function CloseBreakdownSheet({
       <TabList id="close-breakdown" label="Desgloses del cierre" value={active.value} appearance="underline"
         items={TAB_ITEMS.map(({ value, label }) => ({ value, label }))}
         onChange={(value) => onTabChange(value as CloseBreakdownTab)} />
-      <div id="close-breakdown-panel" role="tabpanel" className="flex min-h-0 flex-1 flex-col pt-3">
+      <div id="close-breakdown-panel" role="tabpanel" aria-labelledby={`close-breakdown-tab-${active.value}`} className="flex min-h-0 flex-1 flex-col pt-3">
         {content()}
       </div>
     </Sheet>

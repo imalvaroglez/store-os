@@ -1988,8 +1988,11 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         </Button>)}
       </Sheet>
       {/* #456 drilldowns — the same-task detail for every figure. */}
-      {/* #990 — ONE tabbed drilldown for the five formula figures. */}
+      {/* #990 — ONE tabbed drilldown for the five formula figures. The key
+          remounts it on store/period change: a fresh view never inherits the
+          previous period's per-tab searches. */}
       <CloseBreakdownSheet
+        key={costPanelKey}
         open={breakdownTab !== null && !existingClose
           && (breakdownTab !== "costs" || (!loading && !paymentsFailed))}
         onClose={closeBreakdown}

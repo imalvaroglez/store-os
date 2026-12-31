@@ -2127,6 +2127,19 @@ describe("#990 — un solo modal de desglose con pestañas", () => {
     expect(buscarEn()).toHaveValue("sin coincidencias");
   });
 
+  it("la búsqueda por pestaña no cruza el cambio de periodo", async () => {
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await screen.findByText("Ventas de productos entregados");
+    fireEvent.click(screen.getByRole("button", { name: /Ventas de productos entregados/ }));
+    fireEvent.change(within(screen.getByRole("dialog")).getByLabelText(/Buscar por folio/), { target: { value: "zzz" } });
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cerrar" }));
+    // Cambio de mes: la vista del periodo nuevo nunca hereda la búsqueda.
+    fireEvent.click(screen.getByRole("button", { name: "Mes anterior" }));
+    await screen.findByText("Ventas de productos entregados");
+    fireEvent.click(screen.getByRole("button", { name: /Ventas de productos entregados/ }));
+    expect(within(screen.getByRole("dialog")).getByLabelText(/Buscar por folio/)).toHaveValue("");
+  });
+
   it("al volver de «Ver detalle» el modal reaparece en la pestaña guardada, sin fantasmas", async () => {
     const view = render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     await screen.findByText("Ventas de productos entregados");
