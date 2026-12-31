@@ -684,8 +684,14 @@ service cloud.firestore {
     function partnerMatchesCustomer(data) {
       let id = data.get('customerId', '');
       let path = /databases/$(database)/documents/customers/$(id);
+      // #915 (brecha 1): la clienta de un pedido no-partner vive en la MISMA
+      // tienda — un customerId de otra tienda cruzaría el aislamiento
+      // multi-tenant moviendo saldo, cobros e histórico por re-derivación
+      // (customerCredit agrega por storeId+customerId). El branch partner ya
+      // exigía el match; el no-partner lo cubría solo el picker del UI.
       return !('partner' in data)
-        ? (id == '' || !exists(path) || get(path).data.get('segment', '') != 'partner')
+        ? (id == '' || !exists(path)
+          || (get(path).data.get('segment', '') != 'partner' && get(path).data.storeId == data.storeId))
         : (get(path).data.storeId == data.storeId && get(path).data.segment == 'partner'
           && validCustomerSegment(get(path).data) && validPartnerSnapshot(data.partner)
           && validPartnerOrder(data));
