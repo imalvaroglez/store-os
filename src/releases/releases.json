@@ -1,5 +1,14 @@
 [
   {
+    "version": "1.56.0",
+    "title": "Un modal de desglose con pestañas",
+    "date": "2026.12.31",
+    "notes": [
+      "#990: los cinco desgloses del cierre (ventas reconocidas, costo de venta, margen bruto, gastos operativos y resultado operativo) viven en un solo modal con pestañas en el orden de la fórmula.",
+      "#990: los conceptos se renombran — ventas reconocidas, costo de venta, margen bruto, gastos operativos y resultado operativo — y cada pestaña conserva su búsqueda, filtros y restauración al volver de un pedido o corte visitado."
+    ]
+  },
+  {
     "version": "1.55.1",
     "title": "Desgloses sin renglones en cero",
     "date": "2026.12.30",
