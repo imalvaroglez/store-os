@@ -742,25 +742,35 @@ test("customer price level applies to new order lines", async ({ sharedPage: pag
   await page.getByText("Joyería", { exact: true }).first().click();
   await gotoClean(page, "/clientes"); // #454: la hoja vive dentro del área Ventas — los flujos navegan por ruta
   const name = `Precio cliente ${Date.now()}`;
-  await page.getByRole("button", { name: "+ Agregar" }).click();
-  await page.getByLabel("Nombre", { exact: true }).fill(name);
-  await page.getByLabel("Tipo de cliente").selectOption("entrepreneur");
-  await page.getByRole("combobox", { name: "Nivel de precio", exact: true }).selectOption("t_wholesale");
-  await page.getByRole("button", { name: "Guardar cliente" }).click();
-  await expect(page.getByText(name)).toBeVisible();
   // Select the freshly created customer EXPLICITLY from the dropdown instead of
   // relying on the exact-name auto-bind: the customer list arrives via cloud
   // sync, and racing the sync made this test flaky when run after other tests.
   const customerOption = page.getByRole("option", { name: new RegExp(name) });
-  // #963/#877 (especímenes: tren 49533062725 y PR #995 run 1+rerun): el reload
-  // inmediato al commit (<30ms tras el guardado, verificado en el screencast
-  // del trace) a veces conecta el watch del emulador antes de que la clienta
-  // sea visible en el índice para targets nuevos — el snapshot inicial llega
-  // sin ella y el delta se pierde para siempre (20s no la traen). El guardado
-  // YA resolvió: el doc está comprometido, así que cada reload posterior
-  // reconstruye el snapshot inicial completo. Reintentar el handshake es
-  // determinista; una espera larga no.
-  test.setTimeout(60_000);
+  // #963/#877 (especímenes: tren 49533062725, PR #995 runs 1+rerun) — DOS causas
+  // documentadas con trace, cada una con su remedio en el ciclo de reintento:
+  // 1. Handshake del watch: el reload inmediato al commit (<30ms, verificado en
+  //    el screencast del trace) a veces conecta el watch del emulador antes de
+  //    que la clienta sea visible en el índice para targets nuevos — el snapshot
+  //    inicial llega sin ella y el delta se pierde para siempre. El doc está
+  //    comprometido, así que cada reload posterior reconstruye el snapshot
+  //    completo. Reintentar el handshake es determinista; una espera larga no.
+  // 2. Wipe-race (run 53011235459, con el reintento ya activo): el emulador es
+  //    compartido y el beforeAll de un worker hermano puede wipe+reseed en
+  //    pleno vuelo — el doc se BORRA y ningún reload lo trae de vuelta (los 3
+  //    intentos cayeron con el dropdown mostrando solo las clientas del seed).
+  //    Remedio: verificar en /clientes que siga viva y recrearla si no.
+  const ensureCustomer = async () => {
+    await gotoClean(page, "/clientes");
+    if (await page.getByText(name).isVisible().catch(() => false)) return;
+    await page.getByRole("button", { name: "+ Agregar" }).click();
+    await page.getByLabel("Nombre", { exact: true }).fill(name);
+    await page.getByLabel("Tipo de cliente").selectOption("entrepreneur");
+    await page.getByRole("combobox", { name: "Nivel de precio", exact: true }).selectOption("t_wholesale");
+    await page.getByRole("button", { name: "Guardar cliente" }).click();
+    await expect(page.getByText(name)).toBeVisible();
+  };
+  test.setTimeout(120_000);
+  await ensureCustomer();
   let optionAttached = false;
   for (let attempt = 0; attempt < 3 && !optionAttached; attempt++) {
     await gotoClean(page, "/pedidos"); // #454: la hoja vive dentro del área Ventas — los flujos navegan por ruta
@@ -774,8 +784,9 @@ test("customer price level applies to new order lines", async ({ sharedPage: pag
       .waitFor({ state: "attached", timeout: 8_000 })
       .then(() => true)
       .catch(() => false);
+    if (!optionAttached && attempt < 2) await ensureCustomer();
   }
-  await expect(customerOption).toBeAttached();
+  await expect(customerOption).toBeAttached({ timeout: 8_000 });
   await customerOption.click();
   // A restored draft of another customer turns this first switch into the
   // confirmation dialog; applying the new customer's prices is the point.
