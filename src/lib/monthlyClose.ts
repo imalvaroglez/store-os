@@ -987,7 +987,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       const adjustmentSource = { pointId: op.pointId, corteId: op.id };
       salesCents += delta.grossSaleCents!;
       pointSalesCents += delta.grossSaleCents!;
-      details.sales.push({
+      if (delta.grossSaleCents !== 0) details.sales.push({
         ...adjustmentSource, date: op.date, kind: "sale", reference: op.id,
         concept: `Ajuste de venta en punto · ${pointName}`,
         amountCents: delta.grossSaleCents!, evidence: "verified",
@@ -1042,7 +1042,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       if (sale !== null) {
         salesCents += sale;
         pointSalesCents += sale;
-        details.sales.push({
+        if (sale !== 0) details.sales.push({
           ...source, date, kind: "sale", reference: op.id, concept: `Punto · ${pointName}`,
           amountCents: sale, evidence: "verified",
         });
@@ -1050,7 +1050,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       const soldCost = verified("soldCostCents", costCents, totals?.pendingCostUnits);
       if (soldCost !== null) {
         costCents += soldCost;
-        details.costs.push({
+        if (soldCost !== 0) details.costs.push({
           ...source, date, kind: "cost", reference: op.id, concept: `Costo de venta en punto · ${pointName}`,
           amountCents: -soldCost, evidence: "verified",
         });
@@ -1058,7 +1058,9 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       const commission = verified("commissionCents", expensesCents);
       if (commission !== null) {
         expensesCents += commission;
-        details.expenses.push({
+        // A zero sealed fee is real but uninformative: totals keep it, the
+        // drilldown must not list it (#989, same filter as adjustments).
+        if (commission !== 0) details.expenses.push({
           ...source, date, kind: "expense", reference: op.id, concept: `Comisión de punto · ${pointName}`,
           amountCents: -commission, evidence: "verified", expenseClass: "commission",
         });
@@ -1066,7 +1068,7 @@ export function monthlyClose(inputs: CloseInputs): MonthlyClose {
       const writeOff = verified("writeOffCostCents", expensesCents, totals?.writeOffPendingUnits);
       if (writeOff !== null) {
         expensesCents += writeOff;
-        details.expenses.push({
+        if (writeOff !== 0) details.expenses.push({
           ...source, date, kind: "expense", reference: op.id, concept: `Pérdida por bajas en punto · ${pointName}`,
           amountCents: -writeOff, evidence: "verified", expenseClass: "writeOff",
         });

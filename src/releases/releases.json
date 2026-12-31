@@ -1,5 +1,13 @@
 [
   {
+    "version": "1.55.1",
+    "title": "Desgloses sin renglones en cero",
+    "date": "2026.12.30",
+    "notes": [
+      "#989: los desgloses del cierre ya no listan renglones −$0.00 de cortes de punto (comisiones, bajas, ventas o costos sellados en cero) — el total del panel no cambia y los conteos reflejan solo renglones reales."
+    ]
+  },
+  {
     "version": "1.55.0",
     "title": "Desglose de costo por producto, pedido y canal",
     "date": "2026.12.30",
