@@ -185,6 +185,59 @@ test("#940 contrato 4: los estados aportados por CI no se sobreescriben con la r
   assert.equal(report.previousShaStatus, "ausente");
 });
 
+test("#959: frontend protegido por SSO se acredita por alias público + SHA del candidato", () => {
+  const report = buildReleaseComponentReport({
+    candidateSha: SHA,
+    candidateVersion: "1.48.0",
+    project: "store-os-f7cf8",
+    frontend: {
+      ready: true,
+      target: "production",
+      sourceSha: SHA,
+      publicVersion: "1.48.0",
+      deploymentVersion: null,
+      deploymentVersionProtected: true,
+    },
+  });
+  assert.equal(report.frontend.state, "cambiado");
+  assert.match(report.frontend.reason, /protección SSO/);
+});
+
+test("#959: frontend protegido sin versión pública legible permanece «desconocido»", () => {
+  const report = buildReleaseComponentReport({
+    candidateSha: SHA,
+    candidateVersion: "1.48.0",
+    project: "store-os-f7cf8",
+    frontend: {
+      ready: true,
+      target: "production",
+      sourceSha: SHA,
+      publicVersion: null,
+      deploymentVersion: null,
+      deploymentVersionProtected: true,
+    },
+  });
+  assert.equal(report.frontend.state, "desconocido");
+  assert.match(report.frontend.reason, /protección SSO/);
+});
+
+test("#959: frontend sin proteger sigue exigiendo coincidencia pública/deployment", () => {
+  const report = buildReleaseComponentReport({
+    candidateSha: SHA,
+    candidateVersion: "1.48.0",
+    project: "store-os-f7cf8",
+    frontend: {
+      ready: true,
+      target: "production",
+      sourceSha: SHA,
+      publicVersion: "1.48.0",
+      deploymentVersion: "1.47.0",
+    },
+  });
+  assert.equal(report.frontend.state, "desconocido");
+  assert.match(report.frontend.reason, /no coincide/);
+});
+
 test("#940: el plan preserva el orden de tags — versión, luego release/last y release-window con force", () => {
   const plan = planTraceability({
     candidateSha: SHA,

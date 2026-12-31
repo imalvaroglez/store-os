@@ -28,9 +28,16 @@ function summarizeFrontend(observed, candidateSha, previousSha, project, candida
   const target = project === "store-os-f7cf8" ? "production" : project === "store-os-dev" ? "preview" : null;
   const ready = observed?.ready === true && observed?.target === target;
   const versionsMatch = typeof observed?.publicVersion === "string" && observed.publicVersion === observed?.deploymentVersion;
+  // La URL única del deployment puede quedar tras la protección SSO de
+  // Vercel (redirige a vercel.com/login): su versión no es legible y la
+  // comparación directa es imposible. En ese caso el acreditado viable es
+  // el alias público legible + metadata de la API (target, READY, SHA).
+  const deploymentProtected = observed?.deploymentVersionProtected === true && observed?.deploymentVersion == null;
+  const versionsVerified = versionsMatch || (deploymentProtected && typeof observed?.publicVersion === "string");
   let state = COMPONENT_STATES.unknown;
-  if (ready && versionsMatch && sha && sha === candidateSha && observed.publicVersion === candidateVersion) state = COMPONENT_STATES.changed;
-  else if (ready && versionsMatch && sha && previousSha && sha === previousSha) state = COMPONENT_STATES.preserved;
+  if (ready && versionsVerified && sha && sha === candidateSha && observed.publicVersion === candidateVersion) state = COMPONENT_STATES.changed;
+  else if (ready && versionsVerified && sha && previousSha && sha === previousSha) state = COMPONENT_STATES.preserved;
+  const protectedNote = deploymentProtected ? "URL única tras protección SSO; acreditado por alias público y metadata de la API." : null;
   return {
     state,
     source: clean(observed?.source),
@@ -41,7 +48,7 @@ function summarizeFrontend(observed, candidateSha, previousSha, project, candida
     url: clean(observed?.url, 180),
     observedAt: clean(observed?.observedAt, 48),
     deployedAt: clean(observed?.deployedAt, 48),
-    reason: !ready ? "No verificado como READY en el entorno esperado; revisa el deployment y el runbook #684." : !versionsMatch ? "No verificado: la versión pública no coincide con el deployment; revisa el runbook #684." : state === COMPONENT_STATES.unknown && sha === candidateSha && observed.publicVersion !== candidateVersion ? "El SHA coincide pero la versión pública no coincide con la versión del candidato." : state === COMPONENT_STATES.unknown ? "La revisión efectiva no se pudo asociar al candidato ni al tag previo; revisa el runbook #684." : null,
+    reason: !ready ? "No verificado como READY en el entorno esperado; revisa el deployment y el runbook #684." : !versionsVerified ? deploymentProtected && observed?.publicVersion == null ? "El deployment está tras protección SSO y el alias público no devolvió versión legible; revisa el runbook #684." : "No verificado: la versión pública no coincide con el deployment; revisa el runbook #684." : state === COMPONENT_STATES.unknown && sha === candidateSha && observed.publicVersion !== candidateVersion ? "El SHA coincide pero la versión pública no coincide con la versión del candidato." : state === COMPONENT_STATES.unknown ? "La revisión efectiva no se pudo asociar al candidato ni al tag previo; revisa el runbook #684." : protectedNote,
   };
 }
 
@@ -256,7 +263,9 @@ async function collectFunctionMetadata(project, token) {
     if (token && service && typeof record.region === "string") {
       try {
         const url = `https://run.googleapis.com/v2/projects/${project}/locations/${record.region}/services/${encodeURIComponent(service)}`;
-        const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(12_000) });
+        // Google exige proyecto de cuota cuando el token es de usuario (ADC);
+        // sin el header la lectura responde 403 SERVICE_DISABLED.
+        const response = await fetch(url, { headers: { Authorization: `Bearer ${token}`, "x-goog-user-project": project }, signal: AbortSignal.timeout(12_000) });
         if (response.ok) run = await response.json();
       } catch { /* Keep revision and traffic explicitly unknown. */ }
     }
@@ -283,7 +292,10 @@ async function collectFunctionMetadata(project, token) {
 async function collectRules(project, token) {
   if (!token) throw new Error("Google read token unavailable");
   const api = "https://firebaserules.googleapis.com/v1";
-  const headers = { Authorization: `Bearer ${token}` };
+  // Google exige proyecto de cuota cuando el token es de usuario (ADC); sin
+  // el header la lectura responde 403 SERVICE_DISABLED y las reglas quedan
+  // «No verificado» aunque el SA del release acaba de publicarlas.
+  const headers = { Authorization: `Bearer ${token}`, "x-goog-user-project": project };
   const collected = [];
   const seenPageTokens = new Set();
   for (let pageToken = ""; ; ) {
@@ -330,7 +342,11 @@ async function collect() {
   if (frontendUrl && process.env.VERCEL_TOKEN && process.env.VERCEL_PROJECT_ID && process.env.VERCEL_ORG_ID) {
     let inspected = null;
     try {
-      const url = new URL(`https://api.vercel.com/v13/deployments/${encodeURIComponent(frontendUrl)}`);
+      // La API v13 resuelve el deployment por hostname sin esquema; con
+      // «https://» codificado responde 404 y el frontend queda «desconocido»
+      // aunque el metadata del deployment traiga el SHA servido.
+      const deploymentHost = frontendUrl.replace(/^https?:\/\//i, "");
+      const url = new URL(`https://api.vercel.com/v13/deployments/${encodeURIComponent(deploymentHost)}`);
       url.searchParams.set("teamId", process.env.VERCEL_ORG_ID);
       url.searchParams.set("projectId", process.env.VERCEL_PROJECT_ID);
       const response = await fetch(url, { headers: { Authorization: `Bearer ${process.env.VERCEL_TOKEN}` }, signal: AbortSignal.timeout(15_000) });
@@ -339,15 +355,19 @@ async function collect() {
     const meta = inspected?.meta || inspected?.source?.meta || {};
     const deploymentUrl = inspected?.url ? (inspected.url.startsWith("http") ? inspected.url : `https://${inspected.url}`) : null;
     const fetchVersion = async (url) => {
-      if (!url) return null;
+      if (!url) return { version: null, loginWall: false };
       try {
         const page = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(12_000) });
-        if (!page.ok) return null;
+        if (!page.ok) return { version: null, loginWall: false };
         const html = await page.text();
-        return html.match(/<meta\s+name=["']store-os-version["']\s+content=["']([0-9]+\.[0-9]+\.[0-9]+)["']/i)?.[1] || null;
-      } catch { return null; }
+        const version = html.match(/<meta\s+name=["']store-os-version["']\s+content=["']([0-9]+\.[0-9]+\.[0-9]+)["']/i)?.[1] || null;
+        return { version, loginWall: !version && /vercel\.com\/login/.test(page.url || "") };
+      } catch { return { version: null, loginWall: false }; }
     };
-    const [publicVersion, deploymentVersion] = await Promise.all([fetchVersion(frontendUrl), fetchVersion(deploymentUrl)]);
+    const [publicResult, deploymentResult] = await Promise.all([fetchVersion(frontendUrl), fetchVersion(deploymentUrl)]);
+    const publicVersion = publicResult.version;
+    const deploymentVersion = deploymentResult.version;
+    const deploymentVersionProtected = !deploymentVersion && deploymentResult.loginWall;
     const expectedTarget = project === "store-os-f7cf8" ? "production" : "preview";
     const ready = inspected?.readyState === "READY" && inspected?.target === expectedTarget;
     frontend = ready ? {
@@ -357,6 +377,7 @@ async function collect() {
       source: meta.githubCommitRepo || inspected.gitSource?.repoName || inspected.gitSource?.repoId || "Vercel deployment metadata",
       publicVersion,
       deploymentVersion,
+      deploymentVersionProtected,
       deployment: inspected.id || inspected.uid || inspected.url || frontendUrl,
       url: frontendUrl,
       observedAt: new Date().toISOString(),
