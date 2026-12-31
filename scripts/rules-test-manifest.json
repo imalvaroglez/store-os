@@ -67,6 +67,11 @@
       "required": true
     },
     {
+      "file": "src/app/firebase/costCorrections.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
       "file": "src/app/firebase/creditCustomerChange.emulator.test.ts",
       "runner": "firestore",
       "required": true
@@ -83,6 +88,11 @@
     },
     {
       "file": "src/app/firebase/customerPricing.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
+      "file": "src/app/firebase/customerStoreIdRules.emulator.test.ts",
       "runner": "firestore",
       "required": true
     },
@@ -167,6 +177,11 @@
       "required": true
     },
     {
+      "file": "src/app/firebase/lineClosures.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
       "file": "src/app/firebase/orderFolio.emulator.test.ts",
       "runner": "firestore",
       "required": true
@@ -237,16 +252,6 @@
       "required": true
     },
     {
-      "file": "src/app/firebase/costCorrections.emulator.test.ts",
-      "runner": "firestore",
-      "required": true
-    },
-    {
-      "file": "src/app/firebase/lineClosures.emulator.test.ts",
-      "runner": "firestore",
-      "required": true
-    },
-    {
       "file": "src/app/firebase/priceEvents.emulator.test.ts",
       "runner": "firestore",
       "required": true
@@ -292,12 +297,12 @@
       "required": true
     },
     {
-      "file": "src/app/firebase/reservationRelease.emulator.test.ts",
+      "file": "src/app/firebase/reservationReconciliation.emulator.test.ts",
       "runner": "functions",
       "required": true
     },
     {
-      "file": "src/app/firebase/reservationReconciliation.emulator.test.ts",
+      "file": "src/app/firebase/reservationRelease.emulator.test.ts",
       "runner": "functions",
       "required": true
     },
