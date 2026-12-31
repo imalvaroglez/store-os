@@ -202,6 +202,11 @@
       "required": true
     },
     {
+      "file": "src/app/firebase/partialDeliverySteps.emulator.test.ts",
+      "runner": "firestore",
+      "required": true
+    },
+    {
       "file": "src/app/firebase/paymentDateConfirmations.emulator.test.ts",
       "runner": "firestore",
       "required": true
