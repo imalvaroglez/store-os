@@ -41,15 +41,14 @@ import { useStore } from "../../app/StoreProvider";
 import { formatMoneyExact, moneyToCents } from "../../lib/money";
 import { setReturnOrigin } from "../../lib/returnOrigin";
 import { signedAmountCents } from "../orders/payments";
-import { SalesBreakdown, groupSales, saleDetail } from "./SalesBreakdown";
 // #864: the ONE drilldown pattern for every figure of the close.
-import { BreakdownList, BreakdownSheet, type BreakdownRow } from "./BreakdownSheet";
+import { BreakdownSheet, type BreakdownRow } from "./BreakdownSheet";
 // #869: the compact waterfall of the SAME formula figures.
 
 import { orderFolioLabel, orderItems } from "../../lib/orders";
-// #987: the cost breakdown by product, order or channel — same canonical rows.
-import { CostBreakdownSheet } from "./CostBreakdownSheet";
-import { consumeNavigatingFromPanel, markNavigatingFromPanel, peekCostPanelOpen, peekNavigatingFromPanel, saveCostPanelState } from "./costBreakdownRestore";
+// #990: the ONE tabbed modal for every formula figure's drilldown.
+import { CLOSE_BREAKDOWN_TABS, CloseBreakdownSheet, type CloseBreakdownTab } from "./CloseBreakdownSheet";
+import { consumeNavigatingFromPanel, loadCostPanelState, markNavigatingFromPanel, peekCostPanelOpen, peekNavigatingFromPanel, saveCostPanelState } from "./costBreakdownRestore";
 import type { CostOrderMeta } from "../../lib/costBreakdown";
 
 const hasSubCentFraction = (text: string): boolean => {
@@ -400,8 +399,6 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
 }
   const { state, activeStore, stateStatus, draftOwnerId } = useStore();
   const [offset, setOffset] = useState(restoredMonthOffset);
-  // #456: which figure's drilldown sheet is open (null = none).
-  const [detail, setDetail] = useState<null | "sales" | "costs" | "expenses" | "margin" | "result" | "collections" | "checks">(null);
   // #457: which review QUEUE is open (null = none).
   const [reviewing, setReviewing] = useState(false);
   const [queue, setQueue] = useState<null | "pedidos" | "cobros" | "costo" | "evidencia" | "cortes">(null);
@@ -422,19 +419,21 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   const periodKey = `${month.year}-${String(month.month).padStart(2, "0")}`;
   const activeStoreId = activeStore?.id ?? "";
   const costPanelKey = `${activeStoreId}:${periodKey}`;
-  // #987: the cost breakdown panel keeps its session state per store+period —
-  // returning from «Ver detalle» reopens it with the same grouping, search,
-  // filters, order and scroll position. Only a REAL return (the visited
-  // pedido/corte's «Volver») resurrects it, never an ordinary remount.
-  const [costDetailOpen, setCostDetailOpen] = useState(() => peekNavigatingFromPanel() && peekCostPanelOpen(costPanelKey));
+  // #456: which figure's drilldown is open (null = none). #990: the five
+  // formula figures share ONE tabbed modal; collections/checks keep their
+  // own sheets. #987: only a REAL return from a visited pedido/corte
+  // resurrects the tabbed modal — in its saved tab, never an ordinary remount.
+  const [detail, setDetail] = useState<null | CloseBreakdownTab | "collections" | "checks">(() => {
+    if (!(peekNavigatingFromPanel() && peekCostPanelOpen(costPanelKey))) return null;
+    const savedTab = loadCostPanelState(costPanelKey).tab;
+    return (CLOSE_BREAKDOWN_TABS as readonly string[]).includes(savedTab) ? (savedTab as CloseBreakdownTab) : null;
+  });
   // StrictMode runs this mount twice: consume the one-shot flag only after
   // the committed pass, never inside the double-invoked initializer.
   useEffect(() => { consumeNavigatingFromPanel(); }, []);
-  const openCostDetail = () => { saveCostPanelState(costPanelKey, { open: true }); setCostDetailOpen(true); };
-  const closeCostDetail = () => { saveCostPanelState(costPanelKey, { open: false }); setCostDetailOpen(false); };
-  const onFlowOpen = (key: "sales" | "costs" | "margin" | "expenses" | "result") => {
-    if (key === "costs") openCostDetail(); else setDetail(key);
-  };
+  const openBreakdown = (tab: CloseBreakdownTab) => { saveCostPanelState(costPanelKey, { open: true, tab }); setDetail(tab); };
+  const closeBreakdown = () => { saveCostPanelState(costPanelKey, { open: false }); setDetail(null); };
+  const onFlowOpen = (key: "sales" | "costs" | "margin" | "expenses" | "result") => openBreakdown(key);
   // The shared provider may replace its arrays after unrelated writes. Only
   // changed records for this store invalidate this review's financial reads.
   const liveSources = useMemo(() => JSON.stringify([
@@ -444,13 +443,15 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
   ]);
   // A key change means a DIFFERENT period/store: fresh view, never the
   // previous period's panels. The first run (same mount) does NOT touch
-  // costDetailOpen — a return from «Ver detalle» restored it in useState.
+  // detail — a return from «Ver detalle» restored it in useState.
   const prevCostPanelKeyRef = useRef(costPanelKey);
   useEffect(() => {
     const keyChanged = prevCostPanelKeyRef.current !== costPanelKey;
     prevCostPanelKeyRef.current = costPanelKey;
-    setReviewing(false); setDetail(null); setQueue(null);
-    if (keyChanged) setCostDetailOpen(false);
+    // The first run (same mount) must NOT clear detail — a return from
+    // «Ver detalle» restored the saved tab in useState.
+    setReviewing(false); setQueue(null);
+    if (keyChanged) setDetail(null);
   }, [activeStoreId, periodKey, costPanelKey]);
   const request = useMemo(() => ({ activeStoreId, periodKey, stateStatus, retry, liveSources }), [
     activeStoreId, periodKey, stateStatus, retry, liveSources,
@@ -1238,7 +1239,7 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
     : displayedResultCents < 0 ? "PÉRDIDA OPERATIVA ESTIMADA" : "RESULTADO OPERATIVO ESTIMADO";
 
   const livePeriod = sources?.existing.status === "fulfilled" && existingClose === null;
-  const showCutSources = livePeriod && ((!!detail && detail !== "collections" && detail !== "checks") || costDetailOpen);
+  const showCutSources = livePeriod && detail !== null && detail !== "collections" && detail !== "checks";
   const cutReferences = useMemo(() => showCutSources && financial
     ? pointCutReferences(financial.pointOperations, activeStoreId) : null, [showCutSources, financial, activeStoreId]);
   const traceRows = (rows: CloseContribution[]): TraceRow[] => !cutReferences?.size ? rows : rows.map(row => {
@@ -1285,9 +1286,11 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
       variantSize: item.variantSize, productName: item.productName, quantity: item.quantity, cost: item.cost,
     })),
   }));
-  const salesCuts = detail === "sales" ? salesRows.filter(row => row.cut).length : 0;
+  const salesCuts = salesRows.filter(row => row.cut).length;
   const salesClients = salesCuts ? new Set(salesRows.filter(row => !row.cut && row.customerName &&
     row.customerName !== "Sin clienta").map(row => row.customerName)).size : 0;
+  const breakdownTab: CloseBreakdownTab | null = detail !== null && detail !== "collections" && detail !== "checks"
+    ? detail : null;
   const salesSubtitle = `${salesLabel} · ${monthName} · hora Centro de México` +
     (thirdPartyExcluded ? ` · Cobros por cuenta de terceros excluidos de ventas: ${signedMoney(thirdPartyExcluded)}` : "") +
     (shippingExcluded ? ` · Envíos por cuenta de la clienta excluidos de ventas: ${signedMoney(shippingExcluded)}` : "");
@@ -1335,11 +1338,11 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
           )}
           {!existingClose && !loading && !showFlow && !knownSales && (
             <div className="my-2">
-              <FormulaRow label={salesLabel} cents={salesPending ? null : close.salesCents} onOpen={() => setDetail("sales")} />
-              <FormulaRow label={partialCost ? "Costo acreditado · parcial" : "Costo de venta"} cents={costPending && !partialCost ? null : -close.costCents} signed onOpen={openCostDetail} />
-              <FormulaRow label="Margen bruto" cents={marginPending ? null : close.grossMarginCents} strong onOpen={() => setDetail("margin")} />
-              <FormulaRow label={partialExpenses ? "Gastos acreditados · parcial" : "Gastos operativos"} cents={expensesPending && !partialExpenses ? null : -close.expensesCents} signed onOpen={() => setDetail("expenses")} />
-              <FormulaRow label="Resultado operativo" cents={formulaIncomplete ? null : close.operatingResultCents} strong onOpen={() => setDetail("result")} />
+              <FormulaRow label={salesLabel} cents={salesPending ? null : close.salesCents} onOpen={() => openBreakdown("sales")} />
+              <FormulaRow label={partialCost ? "Costo acreditado · parcial" : "Costo de venta"} cents={costPending && !partialCost ? null : -close.costCents} signed onOpen={() => openBreakdown("costs")} />
+              <FormulaRow label="Margen bruto" cents={marginPending ? null : close.grossMarginCents} strong onOpen={() => openBreakdown("margin")} />
+              <FormulaRow label={partialExpenses ? "Gastos acreditados · parcial" : "Gastos operativos"} cents={expensesPending && !partialExpenses ? null : -close.expensesCents} signed onOpen={() => openBreakdown("expenses")} />
+              <FormulaRow label="Resultado operativo" cents={formulaIncomplete ? null : close.operatingResultCents} strong onOpen={() => openBreakdown("result")} />
             </div>
           )}
           {!existingClose && !loading && !salesPending && (!paymentsFailed || !close.settlement) && close.salesCents === 0 && !close.details.sales.some(row => row.amountCents !== 0) && (
@@ -1985,58 +1988,30 @@ function adoptedCostBaseDocIdOf(storeId: string, productId: string, variantId?: 
         </Button>)}
       </Sheet>
       {/* #456 drilldowns — the same-task detail for every figure. */}
-      <Sheet
-        className="flex flex-col overflow-hidden! md:max-w-[35rem]!" contentClassName="flex min-h-0 flex-col w-full"
-        open={!existingClose && detail === "sales"} onClose={() => setDetail(null)}
-        title={salesPending ? "Ventas · Incompleto" : "Ventas"}
-      >
-        {salesCuts > 0 ? (
-          <BreakdownList {...sourceActions} partial={salesPending} subtitle={salesSubtitle}
-            rows={salesRows.map(row => ({ ...row, detail: saleDetail(row) }))}
-            groupBy="customer" groupCount={rows => groupSales(rows)[0].count}
-            sortGroups={(a, b) => Number(["Puntos de venta", "Sin clienta"].includes(a.name)) -
-              Number(["Puntos de venta", "Sin clienta"].includes(b.name)) || b.totalCents - a.totalCents || a.name.localeCompare(b.name)}
-            hideDate={(row: TraceRow) => !!row.cut || saleDetail(row) !== row.concept || row.date.length === 7}
-            footerSummary={({ rows }) => `${rows} ${rows === 1 ? "venta" : "ventas"}` +
-              (salesClients ? ` · ${salesClients} ${salesClients === 1 ? "clienta" : "clientas"}` : "") +
-              ` · ${salesCuts} ${salesCuts === 1 ? "corte" : "cortes"} de punto de venta — cuadra con la cifra del panel.`}
-            rowNoun="venta" rowNounPlural="ventas" shownWord="mostradas" listLabel="Ventas del periodo" />
-        ) : <SalesBreakdown partial={salesPending} rows={close.details.sales} subtitle={salesSubtitle} />}
-      </Sheet>
-      <CostBreakdownSheet
-        open={costDetailOpen && !existingClose && !loading && !paymentsFailed}
-        partial={costPending} onClose={closeCostDetail}
-        title={costPending ? "Costo de venta · Incompleto" : "Costo de venta"}
-        concept={c.customerPaidShipping?.length
+      {/* #990 — ONE tabbed drilldown for the five formula figures. The key
+          remounts it on store/period change: a fresh view never inherits the
+          previous period's per-tab searches. */}
+      <CloseBreakdownSheet
+        key={costPanelKey}
+        open={breakdownTab !== null && !existingClose
+          && (breakdownTab !== "costs" || (!loading && !paymentsFailed))}
+        onClose={closeBreakdown}
+        tab={breakdownTab ?? "sales"} onTabChange={openBreakdown}
+        restoreKey={costPanelKey} period={monthName}
+        salesRows={salesRows} salesSubtitle={salesSubtitle} salesPending={salesPending}
+        salesHideDate={(row: TraceRow) => !!row.cut}
+        salesCuts={salesCuts} salesClients={salesClients}
+        costRows={costRows} costOrders={costOrders} costPending={costPending}
+        costConcept={c.customerPaidShipping?.length
           ? "Costo de los productos vendidos · excluye envíos pagados por la clienta"
-          : "Costo de los productos vendidos"} period={monthName}
-        restoreKey={costPanelKey} rows={costRows} orders={costOrders}
-        sourceActions={{
+          : "Costo de los productos vendidos"}
+        costSourceActions={{
           verLabel: (row) => row.cut ? `Ver corte · ${row.concept}` : `Ver pedido ${row.orderFolio ?? row.reference}${row.customerName ? ` de ${row.customerName}` : ""}`,
           onVer: visitCostSource,
         }}
-      />
-      <BreakdownSheet
-        open={!existingClose && detail === "margin"} partial={marginPending} onClose={() => setDetail(null)}
-        title={marginPending ? "Margen bruto · Incompleto" : "Margen bruto"}
-        concept="Ganancia antes de gastos (ventas − costo)" period={monthName}
-        rows={[...salesRows, ...costRows]} {...sourceActions} kindFilter groupBy="kind"
-        rowNoun="movimiento" rowNounPlural="movimientos"
-      />
-      <BreakdownSheet
-        open={!existingClose && detail === "expenses"} partial={expensesPending} onClose={() => setDetail(null)}
-        title={expensesPending ? "Gastos operativos · Incompleto" : "Gastos operativos"}
-        concept="Gastos operativos del mes · las comisiones retenidas reducen el resultado, no la caja" period={monthName}
-        rows={expenseRows} {...sourceActions} groupBy="expenseClass"
-        groupCount={(rows) => `${rows.length} ${rows.length === 1 ? "renglón" : "renglones"}`}
-        rowNoun="gasto" rowNounPlural="gastos"
-      />
-      <BreakdownSheet
-        open={!existingClose && detail === "result"} partial={formulaIncomplete} onClose={() => setDetail(null)}
-        title={formulaIncomplete ? "Resultado operativo · Incompleto" : "Resultado operativo"}
-        concept="Resultado operativo (ventas − costo − gastos)" period={monthName}
-        rows={[...salesRows, ...costRows, ...expenseRows]} {...sourceActions} kindFilter groupBy="kind"
-        rowNoun="movimiento" rowNounPlural="movimientos"
+        expenseRows={expenseRows} expensesPending={expensesPending}
+        marginPending={marginPending} formulaIncomplete={formulaIncomplete}
+        sourceActions={{ hideDate: sourceActions.hideDate, verLabel: sourceActions.verLabel, onVer: sourceActions.onVer }}
       />
       {/* #457 review queues — same task, filtered and searchable. */}
       <QueueSheet

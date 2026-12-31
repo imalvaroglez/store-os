@@ -6,6 +6,7 @@ import { MonthlyCloseScreen } from "./MonthlyCloseScreen";
 import type { LooseExpense, Order, OrderPayment, PointOperation, PointOfSale, Product } from "../../types";
 import { monthlyClose } from "../../lib/monthlyClose";
 import { collectionsSourcesFingerprint } from "../../lib/closeAuthorization";
+import { markNavigatingFromPanel, resetCostPanelForTests } from "./costBreakdownRestore";
 
 // #129 stage: the read-only preview renders the monthly close from the store's
 // own data — the $500/$150/$350 contract case must read correctly on screen.
@@ -99,6 +100,9 @@ const payments: Record<string, OrderPayment[]> = {
 };
 
 beforeEach(() => {
+  // #990: the tabbed breakdown keeps session state in a module map; every
+  // test starts without inherited searches, tabs or panel flags.
+  resetCostPanelForTests();
   mocks.activeStore.id = "s1";
   delete (mocks.activeStore as { ownerUid?: string }).ownerUid;
   // #629: the reviewed month persists across the round trip (sessionStorage);
@@ -470,7 +474,7 @@ describe("#456 — drilldowns trazables", () => {
     render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
     await waitFor(() => expect(screen.getByText("Ventas de productos entregados")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: /Ventas de productos entregados.*500[.]00/ }));
-    expect(screen.getByRole("dialog", { name: "Ventas" })).toHaveTextContent("$500.00");
+    expect(screen.getByRole("dialog", { name: "Ventas reconocidas" })).toHaveTextContent("$500.00");
     expect(screen.getByText("#O1")).toBeTruthy();
     expect(screen.getByText(/Venta entregada · Aro/)).toBeTruthy();
     expect(screen.getByText(/1 venta — cuadra con la cifra del panel/)).toBeTruthy();
@@ -2079,5 +2083,88 @@ describe("#904 point evidence in provisional results", () => {
     expect(screen.getByRole("dialog")).toHaveTextContent("cut904");
     expect(screen.getByRole("dialog")).not.toHaveTextContent("0 piezas");
     expect(mocks.authorizeMonthlyClose).not.toHaveBeenCalled();
+  });
+});
+
+describe("#990 — un solo modal de desglose con pestañas", () => {
+  const TABS = ["Ventas", "Costo", "Margen", "Gastos", "Resultado"];
+
+  it("los cinco renglones de la fórmula abren el mismo modal con pestañas en orden de fórmula", async () => {
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await screen.findByText("Ventas de productos entregados");
+    const cases: Array<{ click: RegExp; title: string; tab: string; extra?: () => void }> = [
+      { click: /Ventas de productos entregados/, title: "Ventas reconocidas", tab: "Ventas" },
+      { click: /Costo de venta/, title: "Costo de venta", tab: "Costo",
+        extra: () => expect(screen.getByLabelText(/Buscar por producto/)).toBeTruthy() },
+      { click: /Margen bruto/, title: "Margen bruto", tab: "Margen" },
+      { click: /Gastos operativos/, title: "Gastos operativos", tab: "Gastos" },
+      { click: /Resultado operativo/, title: "Resultado operativo", tab: "Resultado" },
+    ];
+    for (const item of cases) {
+      fireEvent.click(screen.getByRole("button", { name: item.click }));
+      const dialog = screen.getByRole("dialog", { name: item.title });
+      const tablist = within(dialog).getByRole("tablist", { name: "Desgloses del cierre" });
+      expect(within(tablist).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(TABS);
+      expect(within(tablist).getByRole("tab", { selected: true })).toHaveTextContent(item.tab);
+      item.extra?.();
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cerrar" }));
+    }
+  });
+
+  it("cada pestaña preserva su propia búsqueda al cambiar entre pestañas", async () => {
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await screen.findByText("Ventas de productos entregados");
+    fireEvent.click(screen.getByRole("button", { name: /Ventas de productos entregados.*500/ }));
+    const buscarEn = () => within(screen.getByRole("dialog")).getByLabelText(/Buscar por folio/);
+    fireEvent.change(buscarEn(), { target: { value: "#O1" } });
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("tab", { name: "Resultado" }));
+    fireEvent.change(buscarEn(), { target: { value: "sin coincidencias" } });
+    expect(screen.getByText("Subtotal filtrado").parentElement!.textContent).toContain("0.00");
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("tab", { name: "Ventas" }));
+    expect(buscarEn()).toHaveValue("#O1");
+    expect(within(screen.getByRole("dialog")).getByText("#O1")).toBeTruthy();
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("tab", { name: "Resultado" }));
+    expect(buscarEn()).toHaveValue("sin coincidencias");
+  });
+
+  it("la búsqueda por pestaña no cruza el cambio de periodo", async () => {
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await screen.findByText("Ventas de productos entregados");
+    fireEvent.click(screen.getByRole("button", { name: /Ventas de productos entregados/ }));
+    fireEvent.change(within(screen.getByRole("dialog")).getByLabelText(/Buscar por folio/), { target: { value: "zzz" } });
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cerrar" }));
+    // Cambio de mes: la vista del periodo nuevo nunca hereda la búsqueda.
+    fireEvent.click(screen.getByRole("button", { name: "Mes anterior" }));
+    await screen.findByText("Ventas de productos entregados");
+    fireEvent.click(screen.getByRole("button", { name: /Ventas de productos entregados/ }));
+    expect(within(screen.getByRole("dialog")).getByLabelText(/Buscar por folio/)).toHaveValue("");
+  });
+
+  it("al volver de «Ver detalle» el modal reaparece en la pestaña guardada, sin fantasmas", async () => {
+    const view = render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await screen.findByText("Ventas de productos entregados");
+    fireEvent.click(screen.getByRole("button", { name: /Resultado operativo/ }));
+    expect(screen.getByRole("dialog", { name: "Resultado operativo" })).toBeTruthy();
+    view.unmount();
+    markNavigatingFromPanel();
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await screen.findByText("Ventas de productos entregados");
+    expect(screen.getByRole("dialog", { name: "Resultado operativo" })).toBeTruthy();
+    expect(within(screen.getByRole("dialog")).getByRole("tab", { selected: true })).toHaveTextContent("Resultado");
+    // El flag es de un solo uso: un remount ordinario NO resucita el modal.
+    cleanup();
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await screen.findByText("Ventas de productos entregados");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("los subtítulos nombran los conceptos con las palabras de la gráfica", async () => {
+    render(<ToastProvider><MonthlyCloseScreen /></ToastProvider>);
+    await screen.findByText("Ventas de productos entregados");
+    fireEvent.click(screen.getByRole("button", { name: /Margen bruto/ }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("Ventas reconocidas − costo de venta, antes de gastos operativos");
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cerrar" }));
+    fireEvent.click(screen.getByRole("button", { name: /Resultado operativo/ }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("Ventas reconocidas − costo de venta − gastos operativos");
   });
 });

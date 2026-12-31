@@ -66,13 +66,17 @@ function salesRowDetail(row: SalesBreakdownRow): string {
  * breakdown pattern — grouped by clienta/corte with folio, settlement date and
  * amount per order, exact subtotals and the way to each order. It explains
  * the figure and nothing else. */
-export function SalesBreakdown({ rows, subtitle, partial }: { partial?: boolean; rows: SalesBreakdownRow[]; subtitle: string }) {
+export function SalesBreakdown({ rows, subtitle, partial, query, onQueryChange }: { partial?: boolean; rows: SalesBreakdownRow[]; subtitle: string;
+  /** #990: optional controlled search — the tabbed breakdown keeps one query per tab. */
+  query?: string; onQueryChange?: (query: string) => void;
+}) {
   const cuts = rows.filter(isPointCut).length;
   const clients = new Set(rows.filter((row) => !isPointCut(row) && row.customerName && row.customerName !== NO_CLIENT).map((row) => row.customerName)).size;
   return (
     <BreakdownList partial={partial}
       rows={rows.map((row) => ({ ...row, detail: salesRowDetail(row) }))}
       subtitle={subtitle}
+      query={query} onQueryChange={onQueryChange}
       groupBy="customer"
       rowNoun="venta"
       rowNounPlural="ventas"

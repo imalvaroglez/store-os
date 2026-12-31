@@ -11,11 +11,18 @@ export interface CostPanelState {
   expanded: string;
   open: boolean;
   scrollTop: number;
+  /** #990: which breakdown tab the unmodal had active (sales|costs|margin|expenses|result). */
+  tab: string;
+  /** #990: each tab's own BreakdownList search/kind — the tab keeps what is its own. */
+  listState: Record<string, { query: string; kind: string }>;
 }
 
 const saved = new Map<string, CostPanelState>();
 
-const EMPTY: CostPanelState = { mode: "product", query: "", channel: "all", sort: "amount", expanded: "", open: false, scrollTop: 0 };
+const EMPTY: CostPanelState = {
+  mode: "product", query: "", channel: "all", sort: "amount", expanded: "",
+  open: false, scrollTop: 0, tab: "costs", listState: {},
+};
 
 export function loadCostPanelState(key: string): CostPanelState {
   return { ...EMPTY, ...(saved.get(key) ?? {}) };
