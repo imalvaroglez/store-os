@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Order, OrderDelivery } from "../types";
 import {
+  closedDeliveredLines,
   deliveredByDimension,
   deliveredCostChanges,
   deliveredPriceChanges,
@@ -352,5 +353,63 @@ describe("deliveryEvidenceError (#584)", () => {
     ]);
 
     expect(error).toContain("entrega registrada sin talla");
+  });
+});
+
+describe("closedDeliveredLines (#915)", () => {
+  const GUANTE = { productId: "p2", variantId: "v_cafe", variantColor: "Café", productName: "Guante", quantity: 1, unitPrice: 80, subtotal: 80, lineId: "l2" };
+  const parcial = orderOf(
+    [{ ...RING, lineId: "l1" }, { ...GUANTE }],
+    [delivery([{ productId: "p1", quantity: 2 }], "2026-11-10")]
+  );
+  const restoQuitado = [
+    { ...RING, quantity: 2, subtotal: 200, lineId: "l1" },
+    { ...GUANTE },
+  ];
+
+  it("detecta el cierre cuando el pedido baja exactamente a lo entregado, con su periodo", () => {
+    const closures = closedDeliveredLines(parcial, restoQuitado);
+    expect(closures).toHaveLength(1);
+    expect(closures[0].delivered).toBe(2);
+    expect(closures[0].removedQuantity).toBe(3);
+    expect(closures[0].periods).toEqual(["2026-11"]);
+    expect(closures[0].after.quantity).toBe(2);
+    expect(closures[0].after.unitPrice).toBe(100);
+  });
+
+  it("una reducción que deja piezas pendientes NO es cierre", () => {
+    expect(closedDeliveredLines(parcial, [
+      { ...RING, quantity: 4, subtotal: 400, lineId: "l1" },
+      { ...GUANTE },
+    ])).toHaveLength(0);
+  });
+
+  it("quitar la línea completa nunca es cierre (la evidencia #584 lo prohíbe antes)", () => {
+    expect(closedDeliveredLines(parcial, [{ ...GUANTE }])).toHaveLength(0);
+  });
+
+  it("dimensiones repartidas en dos líneas cierran por su total agregado", () => {
+    const split = orderOf(
+      [{ ...RING, quantity: 2, subtotal: 200, lineId: "l1" }, { ...RING, quantity: 3, subtotal: 300, lineId: "l1b" }, { ...GUANTE }],
+      [delivery([{ productId: "p1", quantity: 2 }], "2026-11-10")]
+    );
+    const closures = closedDeliveredLines(split, [{ ...RING, quantity: 2, subtotal: 200, lineId: "l1" }, { ...GUANTE }]);
+    expect(closures).toHaveLength(1);
+    expect(closures[0].removedQuantity).toBe(3);
+  });
+
+  it("agrega los periodos distintos de los eventos de la dimensión", () => {
+    const dosMeses = orderOf(
+      [{ ...RING, lineId: "l1" }, { ...GUANTE }],
+      [delivery([{ productId: "p1", quantity: 1 }], "2026-11-10"), delivery([{ productId: "p1", quantity: 1 }], "2026-12-05", "dev2")]
+    );
+    const closures = closedDeliveredLines(dosMeses, restoQuitado);
+    expect(closures).toHaveLength(1);
+    expect(closures[0].periods).toEqual(["2026-11", "2026-12"]);
+  });
+
+  it("sin entregas o sin pedido previo no hay cierres", () => {
+    expect(closedDeliveredLines(undefined, restoQuitado)).toHaveLength(0);
+    expect(closedDeliveredLines(orderOf([{ ...RING, lineId: "l1" }]), [{ ...RING, lineId: "l1" }])).toHaveLength(0);
   });
 });

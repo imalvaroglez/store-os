@@ -29,7 +29,7 @@ export type IncidentContext = {
 
 export type OperationalEventType =
   | "editor_create_opened" | "editor_edit_opened" | "editor_cancelled"
-  | "order_create_opened" | "order_edit_opened" | "order_product_selected" | "order_variant_selected" | "order_size_selected" | "order_line_removed" | "order_validation_rejected" | "order_save_attempted" | "order_save_succeeded" | "order_save_rejected" | "order_cancelled" | "order_draft_saved" | "order_draft_save_failed" | "order_draft_restored"
+  | "order_create_opened" | "order_edit_opened" | "order_product_selected" | "order_variant_selected" | "order_size_selected" | "order_line_removed" | "order_line_closure_pending" | "order_validation_rejected" | "order_save_attempted" | "order_save_succeeded" | "order_save_rejected" | "order_cancelled" | "order_draft_saved" | "order_draft_save_failed" | "order_draft_restored"
   | "validation_rejected" | "save_attempted" | "save_succeeded" | "save_rejected" | "draft_saved" | "draft_save_failed" | "draft_restored"
   | "line_added" | "line_removed" | "product_selected" | "variant_selected" | "size_selected"
   | "variant_added" | "variant_removed" | "size_added" | "size_removed" | "product_status_selected"
@@ -40,7 +40,7 @@ export type OperationalEvent = {
   sequence: number;
   elapsedMs: number;
   durationMs?: number;
-  reason?: "archived_product" | "missing_customer" | "missing_tier" | "ambiguous_product" | "missing_variant" | "missing_size" | "invalid_quantity" | "invalid_unit_price" | "invalid_amount" | "invalid_deposit" | "draft_storage_unavailable" | "delivery_evidence" | "pending_delivery" | "payment_evidence" | "deposit_correction_reason" | "price_correction_reason" | "cost_correction_reason" | "invalid_installment_plan" | "incident_evidence" | "credit_coverage" | "customer_change" | "delivery_balance_confirmation" | "cancel_delivery_confirmation" | "stale_revision" | "already_saved" | "server_rejected" | "missing_name" | "invalid_fields" | "incomplete_expense" | "no_purchase_lines" | "purchase_not_receivable" | "network_unavailable" | "image_upload_failed" | "merged_product" | "missing_sku" | "missing_price" | "missing_category" | "missing_cover" | "variant_invalid" | "combination_invalid" | "held_stock" | "sku_conflict" | "duplicate_variant_sku";
+  reason?: "archived_product" | "missing_customer" | "missing_tier" | "ambiguous_product" | "missing_variant" | "missing_size" | "invalid_quantity" | "invalid_unit_price" | "invalid_amount" | "invalid_deposit" | "draft_storage_unavailable" | "delivery_evidence" | "pending_delivery" | "payment_evidence" | "deposit_correction_reason" | "price_correction_reason" | "cost_correction_reason" | "line_closure_reason" | "invalid_installment_plan" | "incident_evidence" | "credit_coverage" | "customer_change" | "delivery_balance_confirmation" | "cancel_delivery_confirmation" | "stale_revision" | "already_saved" | "server_rejected" | "missing_name" | "invalid_fields" | "incomplete_expense" | "no_purchase_lines" | "purchase_not_receivable" | "network_unavailable" | "image_upload_failed" | "merged_product" | "missing_sku" | "missing_price" | "missing_category" | "missing_cover" | "variant_invalid" | "combination_invalid" | "held_stock" | "sku_conflict" | "duplicate_variant_sku";
   stage?: IncidentStage;
   errorCode?: string;
   productId?: string;

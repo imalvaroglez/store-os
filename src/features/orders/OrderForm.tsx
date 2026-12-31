@@ -43,7 +43,7 @@ import { itemsProfitBreakdown } from "../../lib/saleProfit";
 import { uid } from "../../lib/ids";
 import { CancelDeliveryConfirmationError, CreditCoverageError, CreditCustomerChangeError, DeliveryWithBalanceError, InsufficientStockError, OrderAlreadySavedError, PriceCorrectionError, StaleOrderError } from "../../app/firebase/firestoreData";
 import { IncidentEvidenceError, incidentClosedNoChange } from "./incidents";
-import { DeliveryEvidenceError, deliveredByDimension, deliveryEvidenceError, pendingDeliveries } from "../../lib/deliveries";
+import { DeliveryEvidenceError, closedDeliveredLines, deliveredByDimension, deliveryEvidenceError, pendingDeliveries } from "../../lib/deliveries";
 import { orderDraftKey, loadOrderDraft, saveOrderDraft, clearOrderDraft, type OrderDraftSnapshot } from "./orderDraft";
 import { cdmxToday } from "../../lib/monthlyClose";
 import { createIncidentContext, isDevelopmentIncidentCaptureEnabled, reportOperationalEvents, safeIncidentErrorCode, type OperationalEvent } from "../../app/firebase/incidentDiagnostics";
@@ -309,6 +309,10 @@ export function OrderForm({
   // #915: correcting a DELIVERED line's cost needs the SAME signed motive —
   // the correction lands as append-only `costCorrections` evidence.
   const [costCorrectionNote, setCostCorrectionNote] = useState("");
+  // #915: removing the pending remainder of a PARTIALLY delivered line needs
+  // its signed motive — the closure lands as append-only `lineClosures`
+  // evidence with the freed pieces and the lower saldo it produces.
+  const [lineClosureNote, setLineClosureNote] = useState("");
   // #915: the per-line cost editor (cost is catalog data, so the ordinary
   // editor never captures it — the correction is an explicit action).
   const [costEditKey, setCostEditKey] = useState<string | null>(null);
@@ -704,6 +708,31 @@ export function OrderForm({
     }
     return byLine;
   }, [lines, order]);
+  // #915: a closure is pending when a partially delivered dimension's draft
+  // quantity drops to exactly its delivered count (the removal the × button
+  // now performs). Dimension-aggregated, the same base the transaction
+  // judges — this is fast feedback for the motive prompt, never the authority.
+  const lineClosurePending = useMemo(() => {
+    if (!orderHasDeliveryEvidence) return false;
+    const delivered = deliveredByDimension(order);
+    if (delivered.size === 0) return false;
+    const saved = new Map<string, number>();
+    for (const item of orderItems(order)) {
+      if (!item.productId) continue;
+      const key = stockDimensionKey(item.productId, item.variantId, item.variantSizeId);
+      saved.set(key, (saved.get(key) ?? 0) + item.quantity);
+    }
+    const current = new Map<string, number>();
+    for (const line of lines) {
+      if (!line.productId) continue;
+      const key = stockDimensionKey(line.productId, line.variantId, line.variantSizeId);
+      current.set(key, (current.get(key) ?? 0) + (quantityFromText(line.quantityText) ?? 0));
+    }
+    for (const [key, deliveredQuantity] of delivered) {
+      if ((saved.get(key) ?? 0) > deliveredQuantity && (current.get(key) ?? 0) === deliveredQuantity) return true;
+    }
+    return false;
+  }, [lines, order, orderHasDeliveryEvidence]);
   const lineShortage = useMemo(
     () =>
       attributeProjectedShortageToLines(
@@ -1140,6 +1169,19 @@ export function OrderForm({
       toast.error("Escribe el motivo de la corrección del costo: queda como registro firmado de quién, de cuánto a cuánto y por qué.");
       return;
     }
+    // #915: closing a partially delivered line (removing its pending
+    // remainder) needs its signed motive — the closure lands as append-only
+    // `lineClosures` evidence and the transaction re-derives the change
+    // against the FRESH doc.
+    if (
+      orderHasDeliveryEvidence
+      && closedDeliveredLines(order, normalizedItems).length > 0
+      && !lineClosureNote.trim()
+    ) {
+      recordOperational({ type: "order_validation_rejected", reason: "line_closure_reason" }); void flushOperational();
+      toast.error("Escribe el motivo del cierre de la línea: queda como registro firmado de quién, cuánto y por qué.");
+      return;
+    }
     // #165: validate the whole agreement before saving anything. Errors are
     // the operator's exact reason, in Spanish.
     let installments: Order["installments"];
@@ -1225,13 +1267,13 @@ export function OrderForm({
       setCancelConfirm({ rows, values: Object.fromEntries(rows.map((row) => [row.key, "0"])), armed: false });
       return;
     }
-    await persist(next, false, loweringWithEvidence ? depositCorrectionNote.trim() : undefined, undefined, priceCorrectionNote.trim() || undefined, costCorrectionNote.trim() || undefined);
+    await persist(next, false, loweringWithEvidence ? depositCorrectionNote.trim() : undefined, undefined, priceCorrectionNote.trim() || undefined, costCorrectionNote.trim() || undefined, lineClosureNote.trim() || undefined);
   }
 
   /** Shared persistence tail: one place for the success path and the
    * delivery-with-balance confirmation (PO 2026-11-03 R9). The #886
    * cancellation delivery confirmation rides the same save. */
-  async function persist(next: Order, confirmDeliveredWithBalance = false, depositCorrectionNote?: string, cancelDeliveryConfirmation?: CancelDeliveryIntent, priceCorrectionNote?: string, costCorrectionNote?: string) {
+  async function persist(next: Order, confirmDeliveredWithBalance = false, depositCorrectionNote?: string, cancelDeliveryConfirmation?: CancelDeliveryIntent, priceCorrectionNote?: string, costCorrectionNote?: string, lineClosureNote?: string) {
     try {
       savingRef.current = true;
       setSaving(true);
@@ -1247,6 +1289,7 @@ export function OrderForm({
         ...(cancelDeliveryConfirmation ? { cancelDeliveryConfirmation } : {}),
         ...(priceCorrectionNote ? { priceCorrectionNote } : {}),
         ...(costCorrectionNote ? { costCorrectionNote } : {}),
+        ...(lineClosureNote ? { lineClosureNote } : {}),
         diagnosticContext: operationalContext.current,
       });
       const cleared = clearOrderDraft(draftKey);
@@ -1256,6 +1299,7 @@ export function OrderForm({
       setDepositCorrectionNote("");
       setPriceCorrectionNote("");
       setCostCorrectionNote("");
+      setLineClosureNote("");
       pendingDepositNoteRef.current = null;
       toast.success("Pedido guardado");
       if (!cleared) toast.error("No se pudo borrar el borrador de este dispositivo.");
@@ -1447,7 +1491,7 @@ export function OrderForm({
     }
     setCancelConfirm(null);
     cancelSaveRef.current = null;
-    void persist(draft, false, undefined, intent, priceCorrectionNote.trim() || undefined, costCorrectionNote.trim() || undefined);
+    void persist(draft, false, undefined, intent, priceCorrectionNote.trim() || undefined, costCorrectionNote.trim() || undefined, lineClosureNote.trim() || undefined);
   }
 
   return (
@@ -1627,24 +1671,45 @@ export function OrderForm({
                   {(deliveredByLine.get(line.key) ?? 0) > 0 && (
                     <span
                       className="cursor-help"
-                      title={`Entrega registrada: la clienta ya recibió ${deliveredByLine.get(line.key)} ${deliveredByLine.get(line.key) === 1 ? "pieza" : "piezas"} de esta línea. No se puede quitar ni bajar la cantidad por debajo de lo entregado, porque la entrega quedaría sin respaldo; si esas piezas no se entregaron, registra la diferencia desde la incidencia del pedido.`}
+                      title={`Entrega registrada: la clienta ya recibió ${deliveredByLine.get(line.key)} ${deliveredByLine.get(line.key) === 1 ? "pieza" : "piezas"} de esta línea. No se puede bajar la cantidad por debajo de lo entregado, porque la entrega quedaría sin respaldo. Para quitar el resto no entregado usa «×»: la cantidad queda en lo entregado y el cierre se firma con tu motivo. Si esas piezas no se entregaron, registra la diferencia desde la incidencia del pedido.`}
                     >
                       <Badge tone="info">Entregadas {deliveredByLine.get(line.key)}</Badge>
                     </span>
                   )}
                 </span>
                 {lines.length > 1 && (
-                  <IconButton
-                    variant="ghost"
-                    aria-label={`Eliminar artículo ${captureIndex + 1}`}
-                    onClick={() => {
-                      recordOperational({ type: "order_line_removed", ...(line.productId ? { productId: line.productId } : {}), ...(line.variantId ? { variantId: line.variantId } : {}), ...(line.variantSizeId ? { sizeId: line.variantSizeId } : {}) });
-                      setLines((current) => current.filter((item) => item.key !== line.key));
-                    }}
-                    className="text-lg"
-                  >
-                    ×
-                  </IconButton>
+                  (deliveredByLine.get(line.key) ?? 0) > 0 && currentQuantity <= (deliveredByLine.get(line.key) ?? 0) ? (
+                    <span
+                      className="cursor-help"
+                      title={`Esta línea quedó completamente entregada: conserva la evidencia de lo recibido y no se puede quitar del pedido.`}
+                    >
+                      <IconButton variant="ghost" aria-label={`Eliminar artículo ${captureIndex + 1}`} disabled className="text-lg">
+                        ×
+                      </IconButton>
+                    </span>
+                  ) : (
+                    <IconButton
+                      variant="ghost"
+                      aria-label={`Eliminar artículo ${captureIndex + 1}`}
+                      onClick={() => {
+                        const deliveredCount = deliveredByLine.get(line.key) ?? 0;
+                        if (deliveredCount > 0) {
+                          // #915: the line keeps its delivery evidence — the
+                          // removal becomes a SIGNED closure: the pending
+                          // remainder stops being owed, the quantity pins to
+                          // the delivered count and the motive prompt appears.
+                          recordOperational({ type: "order_line_closure_pending", ...(line.productId ? { productId: line.productId } : {}), ...(line.variantId ? { variantId: line.variantId } : {}), ...(line.variantSizeId ? { sizeId: line.variantSizeId } : {}) });
+                          setLines((current) => current.map((item) => (item.key === line.key ? { ...item, quantityText: String(deliveredCount) } : item)));
+                          return;
+                        }
+                        recordOperational({ type: "order_line_removed", ...(line.productId ? { productId: line.productId } : {}), ...(line.variantId ? { variantId: line.variantId } : {}), ...(line.variantSizeId ? { sizeId: line.variantSizeId } : {}) });
+                        setLines((current) => current.filter((item) => item.key !== line.key));
+                      }}
+                      className="text-lg"
+                    >
+                      ×
+                    </IconButton>
+                  )
                 )}
               </div>
               {/* #310: thumbnail travels WITH the selector (aligned row) —
@@ -2032,9 +2097,24 @@ export function OrderForm({
           />
         </div>
       )}
+      {lineClosurePending && (
+        <div className="space-y-1 rounded-xl bg-surface p-3 ring-1 ring-edge">
+          <p className="text-xs text-on-surface-soft">
+            Estás quitando el resto no entregado de una línea con entregas registradas. Las piezas ya entregadas
+            conservan su registro; el total y el saldo bajan en el resumen, y las piezas liberadas vuelven al
+            inventario al guardar. El cierre queda como registro firmado (quién, cuántas piezas, por qué).
+          </p>
+          <TextField
+            label="Motivo del cierre de la línea"
+            value={lineClosureNote}
+            onChange={(event) => setLineClosureNote(event.target.value)}
+            placeholder="p. ej. la clienta ya no quiere las piezas restantes"
+          />
+        </div>
+      )}
       {/* #915/#914: the signed correction trails stay visible on the ficha —
-          the operator always sees what was repriced/recosted, when and why. */}
-      {(order.priceCorrections?.length || order.costCorrections?.length) ? (
+          the operator always sees what was repriced/recosted/closed, when and why. */}
+      {(order.priceCorrections?.length || order.costCorrections?.length || order.lineClosures?.length) ? (
         <div className="space-y-2 rounded-xl bg-surface p-3 ring-1 ring-edge" role="status">
           <p className="text-sm font-medium">Correcciones firmadas de este pedido</p>
           <ul className="space-y-1 text-xs text-on-surface-soft">
@@ -2046,6 +2126,11 @@ export function OrderForm({
             {(order.costCorrections ?? []).map((entry) => (
               <li key={entry.id}>
                 Costo de «{entry.productName}» corregido de ${entry.fromUnitCost} a ${entry.toUnitCost} — {entry.reason} ({entry.at.slice(0, 10)})
+              </li>
+            ))}
+            {(order.lineClosures ?? []).map((entry) => (
+              <li key={entry.id}>
+                Resto no entregado de «{entry.productName}» quitado ({entry.removedQuantity} de {entry.orderedQuantity} piezas; entregadas {entry.deliveredQuantity}) — {entry.reason} ({entry.at.slice(0, 10)})
               </li>
             ))}
           </ul>
@@ -2170,7 +2255,7 @@ export function OrderForm({
               disabled={saving}
               onClick={() => {
                 const order = pendingOrderRef.current;
-                if (order) void persist(order, true, pendingDepositNoteRef.current ?? undefined, undefined, priceCorrectionNote.trim() || undefined, costCorrectionNote.trim() || undefined);
+                if (order) void persist(order, true, pendingDepositNoteRef.current ?? undefined, undefined, priceCorrectionNote.trim() || undefined, costCorrectionNote.trim() || undefined, lineClosureNote.trim() || undefined);
               }}
             >
               Entregar con saldo

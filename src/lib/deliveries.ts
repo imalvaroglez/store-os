@@ -254,6 +254,80 @@ export function deliveredPriceChanges(
   return changes;
 }
 
+/**
+ * #915: partially delivered dimensions this edit would CLOSE — the operator
+ * removed the pending remainder (ordered pieces drop to exactly the delivered
+ * count; the evidence guard already rejects anything below). The inputs the
+ * saving transaction needs to (a) refuse the closure when a delivery event of
+ * the dimension sits in a month with an authorized close and (b) append one
+ * signed `lineClosures` entry per closed dimension. Resolution is
+ * DIMENSION-keyed (product+variant+size aggregated across saved lines, the
+ * same base `deliveryEvidenceError` judges), so a closure and the evidence
+ * guard can never disagree about what the edit does to delivered pieces.
+ * Each change carries the DISTINCT "YYYY-MM" periods of the dimension's
+ * delivery events (the sealed-period barrier's read list). Lines with no
+ * delivery evidence are ordinary removals — never a closure.
+ */
+export function closedDeliveredLines(
+  previous: Pick<Order, "items" | "deliveries"> | undefined,
+  nextItems: OrderItem[]
+): Array<{ before: OrderItem; after: OrderItem; delivered: number; removedQuantity: number; periods: string[] }> {
+  if (!previous) return [];
+  const delivered = deliveredByDimension(previous as Order);
+  if (delivered.size === 0) return [];
+  const savedItems = orderItems(previous);
+  const savedDimensions = new Set(
+    savedItems.flatMap((item) =>
+      item.productId ? [stockDimensionKey(item.productId, item.variantId, item.variantSizeId)] : []
+    )
+  );
+  const beforeOrdered = new Map<string, number>();
+  for (const item of savedItems) {
+    if (!item.productId) continue;
+    const key = stockDimensionKey(item.productId, item.variantId, item.variantSizeId);
+    beforeOrdered.set(key, (beforeOrdered.get(key) ?? 0) + item.quantity);
+  }
+  const afterOrdered = new Map<string, number>();
+  for (const item of nextItems) {
+    if (!item.productId) continue;
+    const key = stockDimensionKey(item.productId, item.variantId, item.variantSizeId);
+    afterOrdered.set(key, (afterOrdered.get(key) ?? 0) + item.quantity);
+  }
+  const periods = new Map<string, Set<string>>();
+  for (const event of previous.deliveries ?? []) {
+    for (const line of event.lines) {
+      const key = stockDimensionKey(line.productId, line.variantId, line.variantSizeId);
+      if (!delivered.has(key)) continue;
+      const existing = periods.get(key);
+      if (existing) existing.add(event.deliveredAt.slice(0, 7));
+      else periods.set(key, new Set([event.deliveredAt.slice(0, 7)]));
+    }
+  }
+  const closures: Array<{ before: OrderItem; after: OrderItem; delivered: number; removedQuantity: number; periods: string[] }> = [];
+  for (const [key, deliveredQuantity] of delivered) {
+    // Legacy drift (evidence without a resolvable saved line) has nothing to
+    // close — same criterion as the evidence guard.
+    if (!savedDimensions.has(key)) continue;
+    const before = savedItems.find(
+      (item) => item.productId && stockDimensionKey(item.productId, item.variantId, item.variantSizeId) === key
+    );
+    const after = nextItems.find(
+      (item) => item.productId && stockDimensionKey(item.productId, item.variantId, item.variantSizeId) === key
+    );
+    if (!before || !after) continue;
+    if ((beforeOrdered.get(key) ?? 0) > deliveredQuantity && (afterOrdered.get(key) ?? 0) === deliveredQuantity) {
+      closures.push({
+        before,
+        after,
+        delivered: deliveredQuantity,
+        removedQuantity: (beforeOrdered.get(key) ?? 0) - deliveredQuantity,
+        periods: Array.from(periods.get(key) ?? []),
+      });
+    }
+  }
+  return closures;
+}
+
 /** The effective delivery date of record for a fully delivered order: the
  * date of the event that completed it (the last one that left nothing
  * pending). Old orders without evidence → undefined ("Fecha de entrega por

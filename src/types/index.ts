@@ -565,6 +565,16 @@ export type Order = {
    * and never touches money (prices, cobros, saldos, pagos) or the historical
    * delivery cost seals. */
   costCorrections?: OrderCostCorrection[];
+  /** #915: signed evidence of every PARTIALLY DELIVERED line whose pending
+   * remainder the operator removed — who, how many pieces were ordered, how
+   * many stay delivered (their evidence and cost seals intact), how many
+   * stopped being owed, the pure sale delta in cents, why and when. The
+   * line keeps its entry with quantity == delivered, so the append-only
+   * delivery ledger never loses its backing; the trail documents the closure.
+   * Append-only and rules-guarded exactly like `priceCorrections`; a save
+   * derives every field from the FRESH doc and the transaction refuses the
+   * removal when a delivery month of the line has an authorized close. */
+  lineClosures?: OrderLineClosure[];
 
   // Read-only compatibility for one migration pass and old local fixtures.
   // New writes never include these fields.
@@ -842,6 +852,34 @@ export type OrderCostCorrection = {
   quantity: number;
   fromUnitCost: number;
   toUnitCost: number;
+  deltaCents: number;
+  reason: string;
+  by: string;
+  at: string;
+};
+
+/** #915: one SIGNED line closure — the operator removed the pending
+ * remainder of a PARTIALLY delivered line (pieces that will never be handed
+ * over). `orderedQuantity` is the line's saved quantity before the closure,
+ * `deliveredQuantity` is what the delivery evidence already holds (it keeps
+ * its events and cost seals — the line survives with quantity == delivered so
+ * the append-only ledger never loses its backing) and `removedQuantity` is
+ * the pending remainder that stops being owed. `deltaCents` is the pure SALE
+ * effect — −removedQuantity × unitPrice, exact integer cents; it lowers the
+ * total and the clienta's saldo without touching cobros. The reservation of
+ * the removed pieces frees through the ordinary save's stock deltas. */
+export type OrderLineClosure = {
+  id: string;
+  /** Stable line identity when the line carries one (legacy lines omit it). */
+  lineId?: string;
+  productName: string;
+  variantColor?: string;
+  variantSize?: string;
+  orderedQuantity: number;
+  deliveredQuantity: number;
+  removedQuantity: number;
+  /** The line's sale price at closure (decimal pesos; unchanged by the edit). */
+  unitPrice: number;
   deltaCents: number;
   reason: string;
   by: string;

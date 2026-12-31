@@ -81,21 +81,57 @@ describe("#584 — la línea con entrega registrada queda protegida en el editor
     expect(badge).toBeInTheDocument();
     expect(screen.queryByText("Entregadas 1")).toBeNull(); // la línea de Guante no
     const title = badge.closest("span[title]")?.getAttribute("title") ?? "";
-    expect(title).toContain("No se puede quitar ni bajar la cantidad");
+    expect(title).toContain("No se puede bajar la cantidad por debajo de lo entregado");
+    expect(title).toContain("Para quitar el resto no entregado usa «×»");
     expect(title).toContain("incidencia del pedido");
     rendered.unmount();
   });
 
-  it("quitar la línea entregada: el guardado se rechaza, la captura sobrevive y nada se escribe", async () => {
+  it("quitar la línea entregada se vuelve CIERRE guiado: cantidad clavada a lo entregado y motivo pedido", async () => {
     localStorage.clear();
     mockUpsertOrder.mockReset().mockResolvedValue(undefined);
     const rendered = mount();
     fireEvent.click(screen.getByRole("button", { name: "Eliminar artículo 1" }));
-    fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
-    await waitFor(() => expect(screen.getByText(/2 piezas entregadas.*incidencia del pedido/)).toBeInTheDocument());
-    expect(mockUpsertOrder).not.toHaveBeenCalled();
-    // La captura NO se pierde: la otra línea sigue en el editor.
+    // La cantidad de Anillo queda en lo entregado (2); la captura sobrevive.
+    await waitFor(() => expect(screen.getByLabelText("Motivo del cierre de la línea")).toBeInTheDocument());
+    expect(screen.getByDisplayValue("2")).toBeInTheDocument();
     expect(screen.getByDisplayValue("Guante")).toBeInTheDocument();
+    // Sin motivo: el guardado se rechaza y nada se escribe.
+    fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
+    await waitFor(() => expect(screen.getByText(/Escribe el motivo del cierre de la línea/)).toBeInTheDocument());
+    expect(mockUpsertOrder).not.toHaveBeenCalled();
+    rendered.unmount();
+  });
+
+  it("con el motivo, el cierre viaja firmado hacia la transacción", async () => {
+    localStorage.clear();
+    mockUpsertOrder.mockReset().mockResolvedValue(undefined);
+    const rendered = mount();
+    fireEvent.click(screen.getByRole("button", { name: "Eliminar artículo 1" }));
+    fireEvent.change(await screen.findByLabelText("Motivo del cierre de la línea"), { target: { value: "La clienta ya no quiere las 3 piezas" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
+    await waitFor(() => expect(mockUpsertOrder).toHaveBeenCalledTimes(1));
+    const [savedOrder, options] = mockUpsertOrder.mock.calls[0] as [Order, { lineClosureNote?: string }];
+    expect(options.lineClosureNote).toBe("La clienta ya no quiere las 3 piezas");
+    expect(savedOrder.items.find((item) => item.lineId === "l1")?.quantity).toBe(2);
+    rendered.unmount();
+  });
+
+  it("una línea completamente entregada no ofrece quitarla: el botón queda deshabilitado", () => {
+    localStorage.clear();
+    const cerrada = {
+      ...order,
+      items: [
+        { lineId: "l1", productId: "p1", productName: "Anillo", quantity: 2, unitPrice: 100, subtotal: 200 },
+        { lineId: "l2", productId: "p2", variantId: "v_cafe", variantColor: "Café", productName: "Guante", quantity: 1, unitPrice: 80, subtotal: 80 },
+      ],
+    } as Order;
+    const rendered = render(
+      <ToastProvider>
+        <OrderForm order={cerrada} onDone={() => {}} />
+      </ToastProvider>
+    );
+    expect(screen.getByRole("button", { name: "Eliminar artículo 1" })).toBeDisabled();
     rendered.unmount();
   });
 

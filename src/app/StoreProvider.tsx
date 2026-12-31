@@ -516,7 +516,7 @@ type StoreContextValue = {
   deletePurchase: (purchaseId: string) => void;
   upsertCustomer: (customer: Customer) => Promise<void>;
   deleteCustomer: (customerId: string) => Promise<void>;
-  upsertOrder: (order: Order, options?: { expectedRevision?: number | null; mutationId?: string; confirmDeliveredWithBalance?: boolean; depositCorrectionNote?: string; priceCorrectionNote?: string; costCorrectionNote?: string; diagnosticContext?: IncidentContext; cancelDeliveryConfirmation?: CancelDeliveryIntent }) => Promise<Order>;
+  upsertOrder: (order: Order, options?: { expectedRevision?: number | null; mutationId?: string; confirmDeliveredWithBalance?: boolean; depositCorrectionNote?: string; priceCorrectionNote?: string; costCorrectionNote?: string; lineClosureNote?: string; diagnosticContext?: IncidentContext; cancelDeliveryConfirmation?: CancelDeliveryIntent }) => Promise<Order>;
   deleteOrder: (orderId: string, expectedRevision: number) => Promise<void>;
   /** #203 after-sales incidents (ficha linked to the order). */
   openIncident: (order: Order, incident: Omit<OrderIncident, "events">) => Promise<void>;
@@ -1772,6 +1772,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             ...(options?.depositCorrectionNote ? { depositCorrectionNote: options.depositCorrectionNote } : {}),
             ...(options?.priceCorrectionNote ? { priceCorrectionNote: options.priceCorrectionNote } : {}),
             ...(options?.costCorrectionNote ? { costCorrectionNote: options.costCorrectionNote } : {}),
+            ...(options?.lineClosureNote ? { lineClosureNote: options.lineClosureNote } : {}),
             // #886: the cancellation delivery confirmation rides the SAME
             // transaction — the delta event and the record land atomically
             // with the status change.
