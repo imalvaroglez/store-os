@@ -34,6 +34,9 @@ export default defineConfig({
     baseURL: "http://localhost:5174",
     viewport: { width: 1280, height: 800 },
     actionTimeout: 10_000,
+    // #963: a failed specimen must carry its page snapshot — traces land in
+    // test-results/ and CI uploads them (see rules-and-e2e upload step).
+    trace: "retain-on-failure",
   },
   webServer: {
     command: "VITE_FIREBASE_EMULATOR=true vite --port 5174 --strictPort",
