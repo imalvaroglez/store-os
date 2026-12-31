@@ -143,6 +143,13 @@ export type BreakdownListProps = {
   hideDate?: (row: BreakdownRow) => boolean;
   /** The lead line under a title the caller already owns. */
   subtitle?: string;
+  /** #990: optional controlled search — the tabbed breakdown keeps one query
+   * per tab, so the list may be driven from outside. */
+  query?: string;
+  onQueryChange?: (query: string) => void;
+  /** #990: optional controlled kind filter (only with kindFilter). */
+  kind?: string;
+  onKindChange?: (kind: string) => void;
 };
 
 /** #864: the ONE drilldown pattern for every financial figure of the close —
@@ -154,10 +161,15 @@ export function BreakdownList({
   summaryGroups, partial, rows, groupBy = "none", kindFilter = false,
   excluded, rowNoun = "movimiento", rowNounPlural = "movimientos",
   verText = "Ver", verLabel, onVer, sortGroups, groupCount, footerSummary, shownWord = "mostrados", listLabel, subtitle, hideDate,
+  query: queryProp, onQueryChange, kind: kindProp, onKindChange,
 }: BreakdownListProps) {
-  const [query, setQuery] = useState("");
+  const [innerQuery, setInnerQuery] = useState("");
   const [visible, setVisible] = useState(50);
-  const [kind, setKind] = useState<string>("todos");
+  const [innerKind, setInnerKind] = useState<string>("todos");
+  const query = queryProp ?? innerQuery;
+  const setQuery = (value: string) => { setInnerQuery(value); onQueryChange?.(value); };
+  const kind = kindProp ?? innerKind;
+  const setKind = (value: string) => { setInnerKind(value); onKindChange?.(value); };
 
   // #980 r2: two loose expenses sharing a 6-character folio prefix display an
   // extended folio so the reference stays unambiguous — presentation only,
