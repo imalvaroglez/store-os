@@ -556,5 +556,43 @@ describe("verificación post-sync (#900e)", () => {
     expect(report.drifts).toEqual([]);
     expect(report.ok).toBe(false); // sin verificación completa no hay "ok"
   });
+
+  it("un --max explícito que trunca marca ok:false aunque el tablero esté alineado (F1)", () => {
+    const state = baseState();
+    state.labelsByIssue[632] = ["status:testing"]; // alineado
+    const { adapter, rest } = fakeAdapters(state);
+    const report = verifyFromCanonical({
+      adapter, rest, cache: {},
+      listIssues: () => [
+        { number: 632, labels: state.labelsByIssue[632] },
+        { number: 806, labels: state.labelsByIssue[806] },
+        { number: 999, labels: ["status:done"] },
+      ],
+      max: 2,
+    });
+    expect(report).toMatchObject({ ok: false, checked: 2, truncated: true, drifts: [], exhausted: false });
+  });
+
+  it("sin tope cubre todo el alcance: la deriva en la posición 102 ya no se pierde (F1)", () => {
+    const state = baseState();
+    const issues = [];
+    for (let i = 0; i < 101; i++) {
+      const number = 500 + i;
+      state.items[number] = { id: `ITEM_${number}`, column: "En progreso" };
+      state.labelsByIssue[number] = ["status:en-progreso"];
+      issues.push({ number, labels: state.labelsByIssue[number] });
+    }
+    state.items[999] = { id: "ITEM_999", column: "Testing" };
+    state.labelsByIssue[999] = ["status:done"]; // deriva real, tras el antiguo corte de 100
+    issues.push({ number: 999, labels: state.labelsByIssue[999] });
+    const { adapter, rest } = fakeAdapters(state);
+    const report = verifyFromCanonical({ adapter, rest, cache: {}, listIssues: () => issues });
+    expect(report.ok).toBe(false);
+    expect(report.truncated).toBe(false);
+    expect(report.checked).toBe(102);
+    expect(report.drifts).toEqual([
+      { issue: 999, canonical: "done", expected: "Done", actual: "Testing" },
+    ]);
+  });
 });
 

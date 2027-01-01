@@ -434,12 +434,15 @@ function processSyncIssue({ adapter, rest, resolved, issue, results }) {
  * Verificación efectiva post-sync (#900e): relee el estado del tablero contra
  * las etiquetas canónicas vigentes y produce un informe legible por máquina.
  * Sin verificación completa no hay éxito: ante un rate limit `ok` es false
- * (fail-closed, nunca se afirma sincronización sin evidencia).
+ * (fail-closed, nunca se afirma sincronización sin evidencia). Es sólo lectura,
+ * así que por defecto cubre TODO el alcance; un `max` explícito que trunque el
+ * recorrido también marca `ok: false` (un truncamiento silencioso afirmaría
+ * éxito sin cobertura — dictamen de Testing del PR #902, hallazgo F1).
  * `listIssues()` se evalúa de nuevo: la etiqueta canónica pudo cambiar
  * legítimamente durante la propia pasada de sincronización.
  */
-export function verifyFromCanonical({ adapter, rest, cache, listIssues, max = 100 }) {
-  const report = { ok: true, checked: 0, drifts: [], exhausted: false };
+export function verifyFromCanonical({ adapter, rest, cache, listIssues, max = Number.POSITIVE_INFINITY }) {
+  const report = { ok: true, checked: 0, drifts: [], truncated: false, exhausted: false };
   let resolved;
   try {
     resolved = resolveField(adapter, cache);
@@ -452,7 +455,11 @@ export function verifyFromCanonical({ adapter, rest, cache, listIssues, max = 10
     throw error;
   }
   for (const issue of listIssues()) {
-    if (report.checked >= max) break;
+    if (report.checked >= max) {
+      report.truncated = true;
+      report.ok = false;
+      break;
+    }
     try {
       const canonical = tryStatusFromLabels(issue.labels ?? rest.getIssueLabels(issue.number));
       if (canonical === null) continue; // sin estado: dominio de la auditoría, no del tablero
@@ -585,7 +592,7 @@ try {
     // Recuperación stateless: no depende de la cola local. Cobertura de
     // abiertas y cerradas (#900a) con incorporación de ausentes (#900b).
     const cache = loadCache();
-    const max = Number(opts.max || 100);
+    const max = Number(opts.max || 100); // tope de MUTACIONES por pasada; la verificación es sólo lectura y no lo hereda
     const results = syncFromCanonical({
       adapter: realAdapter,
       rest: restGh,
@@ -611,7 +618,7 @@ try {
       rest: restGh,
       cache,
       listIssues: listIssuesWithStatus,
-      max,
+      ...(opts.max !== undefined ? { max: Number(opts.max) } : {}),
     });
     const report = {
       moved: results.moved,
@@ -622,6 +629,7 @@ try {
       verification: {
         ok: verification.ok,
         checked: verification.checked,
+        truncated: verification.truncated,
         drifts: verification.drifts,
       },
     };
@@ -631,6 +639,9 @@ try {
     }
     if (verification.exhausted) {
       console.error("rate limit durante la verificación; la siguiente corrida re-verifica (sin éxito afirmado)");
+    }
+    if (verification.truncated) {
+      console.error(`verificación truncada por --max: sólo ${verification.checked} comprobadas; no se afirma éxito`);
     }
     if (!verification.ok) process.exitCode = 2; // fail-closed: la deriva residual no pasa como éxito
   } else if (command === "divergences") {
