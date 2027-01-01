@@ -1655,8 +1655,12 @@ export async function saveOrderWithStockTx(
     // #915 (decisión PO): la clienta queda fija desde el primer guardado —
     // the settled-credit exception of #367 is gone. The editor blocks the
     // picker path; this guard also covers the restored-draft path (a stale
-    // draft can carry a different customerId than the saved order).
-    if (previous && previous.customerId !== order.customerId) {
+    // draft can carry a different customerId than the saved order). Both
+    // sides normalize absent → '' (previous is migrateOrder'd; callers may
+    // pass raw doc spreads where the field is undefined) — the same
+    // sentinel semantics as the rules-side centinela, so a verbatim carry
+    // of a legacy clienta-less order can never trip the guard.
+    if (previous && (previous.customerId ?? "") !== (order.customerId ?? "")) {
       throw new CreditCustomerChangeError("La clienta queda fija desde el primer guardado del pedido.");
     }
     // #218: full saves cannot invent legacy money after payment evidence.
