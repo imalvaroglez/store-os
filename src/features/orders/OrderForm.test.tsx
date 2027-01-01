@@ -29,8 +29,9 @@ describe("OrderForm geometría segura (#667)", () => {
   });
 });
 
-const { mockUpsertOrder, activeStore, state } = vi.hoisted(() => ({
+const { mockUpsertOrder, mockUpsertCustomer, activeStore, state } = vi.hoisted(() => ({
   mockUpsertOrder: vi.fn().mockResolvedValue(undefined),
+  mockUpsertCustomer: vi.fn().mockResolvedValue(undefined),
   activeStore: {
     id: "store_olivia",
     name: "Olivia",
@@ -216,7 +217,7 @@ vi.mock("../../app/StoreProvider", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../app/StoreProvider")>();
   return {
     ...actual,
-    useStore: () => ({ state, activeStore, upsertOrder: mockUpsertOrder, draftOwnerId: "uid_test" }),
+    useStore: () => ({ state, activeStore, upsertOrder: mockUpsertOrder, upsertCustomer: mockUpsertCustomer, draftOwnerId: "uid_test" }),
   };
 });
 
@@ -491,7 +492,7 @@ describe("acknowledged order drafts", () => {
 });
 
 describe("customer price assignment", () => {
-  it("asks before switching customers and preserves manual prices", async () => {
+  it("no cambia la clienta de un pedido guardado (#915: fija desde el primer guardado)", async () => {
     state.customers.push({ id: "sofia", storeId: "store_olivia", name: "Sofía", assignedPriceTierId: "t_girly", createdAt: "", updatedAt: "" } as typeof state.customers[number]);
     mockUpsertOrder.mockClear();
     const order = { id: "price-order", storeId: "store_olivia", customerId: "customer_1", items: [
@@ -500,15 +501,46 @@ describe("customer price assignment", () => {
     ], deposit: 0, orderStatus: "asked" as const, paymentStatus: "unpaid" as const, schemaVersion: 2, createdAt: "", updatedAt: "" };
     const rendered = render(<ToastProvider><OrderForm order={order} onDone={() => {}} /></ToastProvider>);
     fireEvent.change(screen.getByLabelText("Cliente"), { target: { value: "Sofía" } });
-    expect(screen.getByText("Cambiar cliente")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Aplicar precios de Sofía" }));
-    // Stack view: the LAST captured item (manual 123) renders on top.
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/La clienta queda fija desde el primer guardado/i);
+    expect(screen.queryByText("Cambiar cliente")).not.toBeInTheDocument();
+    // Ni los precios ni la clienta del formulario se movieron (stack: la
+    // última capturada, manual 123, va arriba).
     const prices = screen.getAllByLabelText(/Precio unitario/);
     expect(prices[0]).toHaveValue("123");
-    expect(prices[1]).toHaveValue("70");
+    expect(prices[1]).toHaveValue("100");
+    rendered.unmount();
+    state.customers.pop();
+  });
+
+  it("la ficha inline crea la clienta pero no la aplica a un pedido guardado (#915)", async () => {
+    mockUpsertCustomer.mockClear();
+    mockUpsertOrder.mockClear();
+    const order = { id: "inline-order", storeId: "store_olivia", customerId: "customer_1", items: [{ productName: "Anillo", quantity: 1, unitPrice: 50, subtotal: 50 }], deposit: 0, orderStatus: "asked" as const, paymentStatus: "unpaid" as const, schemaVersion: 2, createdAt: "", updatedAt: "" };
+    const rendered = render(<ToastProvider><OrderForm order={order} onDone={() => {}} /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "+ Nuevo cliente" }));
+    fireEvent.change(screen.getByLabelText("Nombre"), { target: { value: "Nueva Clienta" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar cliente" }));
+    // La ficha sí se crea (vive en Clientas)...
+    await waitFor(() => expect(mockUpsertCustomer).toHaveBeenCalledTimes(1));
+    // ...pero el toast informa que no se aplica al pedido guardado.
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/La clienta queda fija desde el primer guardado/i);
     fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
     await waitFor(() => expect(mockUpsertOrder).toHaveBeenCalledTimes(1));
-    expect(mockUpsertOrder.mock.calls[0][0].items.map((item: { unitPrice: number }) => item.unitPrice)).toEqual([70, 123]);
+    expect(mockUpsertOrder.mock.calls[0][0].customerId).toBe("customer_1");
+    rendered.unmount();
+  });
+
+  it("un pedido partner guardado cae en el mismo rechazo de clienta fija (#915 unifica #923)", async () => {
+    state.customers.push({ id: "p-guard", storeId: "store_olivia", name: "Intermediaria", segment: "partner", partnerPercentMicros: 20000000, createdAt: "", updatedAt: "" } as typeof state.customers[number]);
+    mockUpsertOrder.mockClear();
+    const order = { id: "partner-order", storeId: "store_olivia", customerId: "p-guard", partner: { percentMicros: 20000000, grossCents: 10000, commissionCents: 2000 }, items: [{ productName: "Pieza", quantity: 1, unitPrice: 100, subtotal: 100 }], deposit: 0, orderStatus: "confirmed" as const, paymentStatus: "unpaid" as const, schemaVersion: 2, createdAt: "", updatedAt: "" };
+    const rendered = render(<ToastProvider><OrderForm order={order} onDone={() => {}} /></ToastProvider>);
+    fireEvent.change(screen.getByLabelText("Cliente"), { target: { value: "Cliente Olivia" } });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/La clienta queda fija desde el primer guardado/i);
+    expect(screen.queryByText(/El pedido confirmado conserva el acuerdo/)).not.toBeInTheDocument();
     rendered.unmount();
     state.customers.pop();
   });
@@ -537,7 +569,8 @@ describe("customer changes and unavailable tiers", () => {
   it("keeps captured prices when requested and cancels a subsequent change", () => {
     state.customers.push({ id: "sofia2", storeId: "store_olivia", name: "Sofía", assignedPriceTierId: "t_girly", createdAt: "", updatedAt: "" } as typeof state.customers[number]);
     const order = { id: "keep-order", storeId: "store_olivia", customerId: "customer_1", items: [{ productId: "prod_olivia_1", productName: "Arete dorado", quantity: 1, unitPrice: 100, subtotal: 100, priceSource: "automatic" as const }], deposit: 0, orderStatus: "asked" as const, paymentStatus: "unpaid" as const, schemaVersion: 2, createdAt: "", updatedAt: "" };
-    const rendered = render(<ToastProvider><OrderForm order={order} onDone={() => {}} /></ToastProvider>);
+    // #915: el cambio de clienta solo existe antes del primer guardado.
+    const rendered = render(<ToastProvider><OrderForm order={order} isNew onDone={() => {}} /></ToastProvider>);
     fireEvent.change(screen.getByLabelText("Cliente"), { target: { value: "Sofía" } });
     fireEvent.click(screen.getByRole("button", { name: "Conservar importes" }));
     expect(screen.getByLabelText(/Precio unitario/)).toHaveValue("100");
@@ -733,7 +766,9 @@ describe("changing a selected product", () => {
   it("keeps a catalog price automatic after changing the product search", () => {
     state.customers.push({ id: "sofia3", storeId: "store_olivia", name: "Sofía", assignedPriceTierId: "t_girly", createdAt: "", updatedAt: "" } as typeof state.customers[number]);
     const order = { id: "change-product", storeId: "store_olivia", customerId: "customer_1", items: [{ productId: "prod_olivia_1", productName: "Arete dorado", quantity: 1, unitPrice: 100, subtotal: 100, priceTier: "t_retail", priceSource: "automatic" as const }], deposit: 0, orderStatus: "asked" as const, paymentStatus: "unpaid" as const, schemaVersion: 2, createdAt: "", updatedAt: "" };
-    const rendered = render(<ToastProvider><OrderForm order={order} onDone={() => {}} /></ToastProvider>);
+    // #915: el re-precio por cambio de clienta solo existe antes del primer
+    // guardado, así que el recorrido vive en captura nueva.
+    const rendered = render(<ToastProvider><OrderForm order={order} isNew onDone={() => {}} /></ToastProvider>);
     fireEvent.change(screen.getByLabelText("Producto"), { target: { value: "Arete" } });
     fireEvent.change(screen.getByLabelText("Producto"), { target: { value: "Arete dorado" } });
     fireEvent.change(screen.getByLabelText("Cliente"), { target: { value: "Sofía" } });
@@ -1285,7 +1320,8 @@ describe("text-entry-audit · fase 1b (#219)", () => {
       { ...state.customers[0], id: "c_phone", name: "María José Lucía", phone: "55 1234 5678" } as typeof state.customers[number],
     ];
     const order = { id: "f1b-phone", storeId: "store_olivia", customerId: "", items: [], deposit: 0, orderStatus: "asked" as const, paymentStatus: "unpaid" as const, schemaVersion: 2, createdAt: "", updatedAt: "" };
-    const view = render(<ToastProvider><OrderForm order={order} onDone={() => {}} /></ToastProvider>);
+    // Captura nueva: elegir la clienta todavía es el flujo legítimo (#915).
+    const view = render(<ToastProvider><OrderForm order={order} isNew onDone={() => {}} /></ToastProvider>);
     const cliente = screen.getByLabelText("Cliente");
     // Guiones (el caso exacto de la misión: número dictado por WhatsApp).
     fireEvent.change(cliente, { target: { value: "55-1234 5678" } });

@@ -52,12 +52,12 @@ describe("#366/#367 — credit blocks explain themselves in the UI", () => {
     rendered.unmount();
   });
 
-  it("shows the clienta-change block with its way out (#367)", async () => {
+  it("shows the clienta-fixed block when a stale draft carries another customer (#915)", async () => {
     localStorage.clear();
-    mockUpsertOrder.mockReset().mockRejectedValueOnce(new CreditCustomerChangeError("Este pedido tiene saldo a favor aplicado o generado; cambiar la clienta movería ese dinero a otra persona. Restituye el saldo (o termina su uso) antes de cambiar la clienta."));
+    mockUpsertOrder.mockReset().mockRejectedValueOnce(new CreditCustomerChangeError("La clienta queda fija desde el primer guardado del pedido."));
     const rendered = render(<ToastProvider><OrderForm order={order} isNew onDone={() => {}} /></ToastProvider>);
     fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
-    await waitFor(() => expect(screen.getByText(/Restituye el saldo \(o termina su uso\) antes de cambiar la clienta/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/La clienta queda fija desde el primer guardado/)).toBeInTheDocument());
     expect(screen.queryByText(/No se pudo guardar el pedido/)).toBeNull();
     rendered.unmount();
   });

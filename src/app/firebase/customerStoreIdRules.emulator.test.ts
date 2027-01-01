@@ -1,13 +1,12 @@
-// #915 (brecha 1) contra las reglas reales: la clienta de un pedido
-// no-partner vive en la MISMA tienda. Un customerId de otra tienda cruzaría
-// el aislamiento multi-tenant por re-derivación (customerCredit agrega por
-// storeId+customerId: saldo, cobros e histórico cambiarían de tienda con un
-// solo update SDK). El branch partner ya exigía el match — aquí se blinda el
-// no-partner en update y create, y se preserva la compatibilidad histórica
-// (cliente borrada / customerId vacío).
+// #915 (brechas 1 y 2) contra las reglas reales: la clienta de un pedido
+// no-partner vive en la MISMA tienda, y desde el primer guardado queda FIJA
+// (decisión PO): ni otra tienda (brecha 1) ni otra clienta de la misma tienda
+// (brecha 2) pueden reasignarse por update SDK. Las guardas ordinarias llevan
+// el customerId verbatim y siguen pasando; la compatibilidad histórica de
+// #997 (cliente borrada / customerId vacío) vive en create.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
-import { doc, setDoc, updateDoc } from "firebase/firestore";
+import { deleteField, doc, setDoc, updateDoc } from "firebase/firestore";
 import { readFileSync } from "node:fs";
 
 let env: RulesTestEnvironment;
@@ -37,6 +36,15 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("la clienta del pedido viv
         orderStatus: "confirmed", paymentStatus: "unpaid", revision: 1,
         createdAt: "2026-12-31T00:00:00.000Z", updatedAt: "2026-12-31T00:00:00.000Z",
       });
+      // Pedido legacy SIN customerId (p. ej. cancelado histórico del flujo de
+      // devoluciones): el acceso directo a propiedad en la regla revienta con
+      // estos docs, por eso el centinela .get() — verbatim-absente sigue
+      // guardando, añadir una clienta post-mortem no.
+      await setDoc(doc(fx, `orders/order-legacy`), {
+        storeId: A, items: [], deposit: 0,
+        orderStatus: "cancelled", revision: 1,
+        createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-01T10:00:00.000Z",
+      });
     });
   });
   afterAll(async () => {
@@ -50,18 +58,56 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("la clienta del pedido viv
     ).rejects.toThrow(/permission/i);
   });
 
-  it("update SDK reasigna hacia otra clienta de la MISMA tienda: guarda", async () => {
+  it("update SDK reasigna hacia otra clienta de la MISMA tienda: DENIED (clienta fija, brecha 2)", async () => {
     const db = env.authenticatedContext(USER).firestore();
     await expect(
       updateDoc(doc(db, "orders/order-a"), { customerId: "cust-a2" })
+    ).rejects.toThrow(/permission/i);
+  });
+
+  it("update SDK con el customerId verbatim (guarda ordinaria): guarda", async () => {
+    const db = env.authenticatedContext(USER).firestore();
+    await expect(
+      updateDoc(doc(db, "orders/order-a"), { customerId: "cust-a1", notes: "editada" })
     ).resolves.toBeUndefined();
   });
 
-  it("customerId de una clienta borrada sigue siendo válido (compat histórica)", async () => {
+  it("create con customerId de una clienta borrada sigue siendo válido (compat histórica #997)", async () => {
     const db = env.authenticatedContext(USER).firestore();
     await expect(
-      updateDoc(doc(db, "orders/order-a"), { customerId: "cust-gone" })
+      setDoc(doc(db, "orders/order-gone"), {
+        storeId: A, customerId: "cust-gone", items: [], deposit: 0,
+        orderStatus: "confirmed", createdAt: "2026-12-31T00:00:00.000Z", updatedAt: "2026-12-31T00:00:00.000Z",
+      })
     ).resolves.toBeUndefined();
+  });
+
+  it("update verbatim con customerId de clienta borrada sigue guardando (regresión compat #997)", async () => {
+    const db = env.authenticatedContext(USER).firestore();
+    await expect(
+      updateDoc(doc(db, "orders/order-gone"), { customerId: "cust-gone", notes: "editada" })
+    ).resolves.toBeUndefined();
+  });
+
+  it("update verbatim en un pedido legacy sin customerId sigue guardando (centinela, cancels históricos)", async () => {
+    const db = env.authenticatedContext(USER).firestore();
+    await expect(
+      updateDoc(doc(db, "orders/order-legacy"), { notes: "materializada" })
+    ).resolves.toBeUndefined();
+  });
+
+  it("añadir un customerId a un pedido legacy sin clienta: DENIED (la clienta queda fija)", async () => {
+    const db = env.authenticatedContext(USER).firestore();
+    await expect(
+      updateDoc(doc(db, "orders/order-legacy"), { customerId: "cust-a1" })
+    ).rejects.toThrow(/permission/i);
+  });
+
+  it("quitar el customerId de un pedido con clienta: DENIED (dictamen M1)", async () => {
+    const db = env.authenticatedContext(USER).firestore();
+    await expect(
+      updateDoc(doc(db, "orders/order-a"), { customerId: deleteField() })
+    ).rejects.toThrow(/permission/i);
   });
 
   it("create SDK con la clienta de OTRA tienda: DENIED", async () => {

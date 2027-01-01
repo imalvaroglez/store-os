@@ -18,7 +18,7 @@ const asOrder = (id: string, customerId: string, items: unknown[], extra: Record
      orderStatus: "confirmed", paymentStatus: "unpaid",
      createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-01T00:00:00.000Z", ...extra } as unknown as Order);
 
-describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("credit customer change with Firestore rules (#367)", () => {
+describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("credit customer change with Firestore rules (#367 → #915)", () => {
   beforeAll(async () => {
     env = await initializeTestEnvironment({
       projectId: "store-os-dev",
@@ -64,10 +64,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("credit customer change wi
     await env?.cleanup();
   });
 
-  it("blocks changing the clienta of an order with credit APPLIED (money would transfer between people)", async () => {
+  it("blocks changing the clienta of an order with credit APPLIED (#915: clienta fija)", async () => {
     await expect(
       saveOrderWithStockTx({ uid: "inv367-user" } as never, asOrder("inv367-o2", "ana", [line("o2-a", 1000)]), 1, "mut-367-a")
-    ).rejects.toThrow(/cambiar la clienta movería ese dinero a otra persona/);
+    ).rejects.toThrow(/La clienta queda fija desde el primer guardado/);
     const after = (await getDoc(doc(holder.db, "orders/inv367-o2"))).data();
     expect(after?.customerId).toBe("maria"); // untouched
     expect(after?.revision).toBe(1);
@@ -76,17 +76,18 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("credit customer change wi
   it("blocks changing the clienta of an order SUSTAINING consumed credit", async () => {
     await expect(
       saveOrderWithStockTx({ uid: "inv367-user" } as never, asOrder("inv367-o1", "ana", [line("o1-a", 1000)]), 1, "mut-367-b")
-    ).rejects.toThrow(/cambiar la clienta movería ese dinero/);
+    ).rejects.toThrow(/La clienta queda fija desde el primer guardado/);
   });
 
-  it("allows the clienta change after a REAL settled ledger (application + release, zero accumulators)", async () => {
-    const saved = await saveOrderWithStockTx({ uid: "inv367-user" } as never, asOrder("inv367-o3", "ana", [line("o3-a", 400)]), 1, "mut-367-c");
-    expect(saved.order.revision).toBe(2);
-    expect((await getDoc(doc(holder.db, "orders/inv367-o3"))).data()?.customerId).toBe("ana");
+  it("the settled-credit exception of #367 is gone: a real settled ledger no longer allows the change (#915)", async () => {
+    await expect(
+      saveOrderWithStockTx({ uid: "inv367-user" } as never, asOrder("inv367-o3", "ana", [line("o3-a", 400)]), 1, "mut-367-c")
+    ).rejects.toThrow(/La clienta queda fija desde el primer guardado/);
+    expect((await getDoc(doc(holder.db, "orders/inv367-o3"))).data()?.customerId).toBe("maria");
   });
 
-  it("credit-free orders change clienta as always", async () => {
-    const saved = await saveOrderWithStockTx({ uid: "inv367-user" } as never, asOrder("inv367-o4", "lucia", [line("o4-a", 300)]), 1, "mut-367-d");
+  it("credit-free orders are fixed too; carrying the same customer still saves", async () => {
+    const saved = await saveOrderWithStockTx({ uid: "inv367-user" } as never, asOrder("inv367-o4", "maria", [line("o4-a", 300)]), 1, "mut-367-d");
     expect(saved.order.revision).toBe(2);
   });
 });
