@@ -6,7 +6,7 @@
 // #997 (cliente borrada / customerId vacío) vive en create.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
-import { doc, setDoc, updateDoc } from "firebase/firestore";
+import { deleteField, doc, setDoc, updateDoc } from "firebase/firestore";
 import { readFileSync } from "node:fs";
 
 let env: RulesTestEnvironment;
@@ -100,6 +100,13 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("la clienta del pedido viv
     const db = env.authenticatedContext(USER).firestore();
     await expect(
       updateDoc(doc(db, "orders/order-legacy"), { customerId: "cust-a1" })
+    ).rejects.toThrow(/permission/i);
+  });
+
+  it("quitar el customerId de un pedido con clienta: DENIED (dictamen M1)", async () => {
+    const db = env.authenticatedContext(USER).firestore();
+    await expect(
+      updateDoc(doc(db, "orders/order-a"), { customerId: deleteField() })
     ).rejects.toThrow(/permission/i);
   });
 
