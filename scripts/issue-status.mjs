@@ -170,6 +170,7 @@ function cmdAudit(opts) {
   const state = opts.all ? "all" : "open";
   // paginación completa: los volcados son de auditoría puntual, no rutina.
   const bad = [];
+  let closedWithoutStatus = 0;
   let page = 1;
   for (;;) {
     const batch = ghApi(`repos/${REPO}/issues?state=${state}&per_page=100&page=${page}`);
@@ -179,6 +180,14 @@ function cmdAudit(opts) {
       try {
         statusFromLabels(issue.labels.map((l) => l.name));
       } catch (error) {
+        // Una cerrada sin etiqueta de estado no está indefinida: salió del
+        // alcance operativo del tablero (cierre post-release, patrón
+        // ordinario del repo). Una cerrada con MULTIPLE_STATUS sí es
+        // anomalía y sigue contando como fallo.
+        if (issue.state === "closed" && error.code === "NO_STATUS") {
+          closedWithoutStatus += 1;
+          continue;
+        }
         bad.push({ number: issue.number, reason: error.code });
       }
     }
@@ -186,9 +195,11 @@ function cmdAudit(opts) {
   }
   if (bad.length) {
     for (const b of bad) console.error(`#${b.number}: ${b.reason}`);
+    if (closedWithoutStatus) console.error(`cerradas sin estado (fuera del tablero): ${closedWithoutStatus}`);
     process.exitCode = 2;
   } else {
-    console.log("OK: todas las issues tienen exactamente una etiqueta de estado");
+    const extra = closedWithoutStatus ? ` (${closedWithoutStatus} cerradas sin estado, fuera del tablero)` : "";
+    console.log(`OK: todas las issues tienen exactamente una etiqueta de estado${extra}`);
   }
 }
 

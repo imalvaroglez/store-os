@@ -58,16 +58,19 @@ jobs:
   # etiquetas canónicas (stateless): cubre abiertas y cerradas, incorpora
   # historias ausentes del Project y verifica con relectura (informe JSON;
   # exit 2 si queda deriva residual). Sin segundo reconciliador, sin
-  # servicios nuevos, $0: mismo runner y token nativo del repositorio.
-  # `projects` NO es una clave válida de permissions (el schema la rechaza y
-  # el workflow entero deja de parsear — corrida del 1-ene): el acceso al
-  # Project V2 va por GraphQL con el token nativo y se valida en la primera
-  # corrida real (hallazgo F3 del dictamen de #902).
+  # servicios nuevos. El Project V2 es de USUARIO: el token nativo NO puede
+  # verlo (comprobado 1-ene, hallazgo F3 del dictamen de #902) y hace falta
+  # el secret STORE_OS_PROJECT_TOKEN (PAT del PO con scope de projects) —
+  # decisión pendiente del PO. Sin secret, la diaria salta el paso (sin
+  # ruido y sin éxito falso); el workflow_dispatch SIEMPRE corre para
+  # validar (rojo honesto si falta el token).
   # Independiente de audit/regression: un rojo propio no bloquea los demás.
   sync:
     if: github.event_name == 'workflow_dispatch' || github.event.schedule == '10 11 * * *'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      HAS_PROJECT_TOKEN: ${{ secrets.STORE_OS_PROJECT_TOKEN != '' }}
     permissions:
       issues: read
       contents: read
@@ -79,8 +82,9 @@ jobs:
         with:
           node-version: 22
       - name: Sincronizar tablero desde etiquetas canónicas (fail-closed)
+        if: env.HAS_PROJECT_TOKEN == 'true' || github.event_name == 'workflow_dispatch'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.STORE_OS_PROJECT_TOKEN || github.token }}
           STORE_OS_REPO: ${{ github.repository }}
           STORE_OS_PROJECT: 1
         run: node scripts/board-reconcile.mjs sync
