@@ -36,6 +36,15 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("la clienta del pedido viv
         orderStatus: "confirmed", paymentStatus: "unpaid", revision: 1,
         createdAt: "2026-12-31T00:00:00.000Z", updatedAt: "2026-12-31T00:00:00.000Z",
       });
+      // Pedido legacy SIN customerId (p. ej. cancelado histórico del flujo de
+      // devoluciones): el acceso directo a propiedad en la regla revienta con
+      // estos docs, por eso el centinela .get() — verbatim-absente sigue
+      // guardando, añadir una clienta post-mortem no.
+      await setDoc(doc(fx, `orders/order-legacy`), {
+        storeId: A, items: [], deposit: 0,
+        orderStatus: "cancelled", revision: 1,
+        createdAt: "2026-11-01T10:00:00.000Z", updatedAt: "2026-11-01T10:00:00.000Z",
+      });
     });
   });
   afterAll(async () => {
@@ -78,6 +87,20 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("la clienta del pedido viv
     await expect(
       updateDoc(doc(db, "orders/order-gone"), { customerId: "cust-gone", notes: "editada" })
     ).resolves.toBeUndefined();
+  });
+
+  it("update verbatim en un pedido legacy sin customerId sigue guardando (centinela, cancels históricos)", async () => {
+    const db = env.authenticatedContext(USER).firestore();
+    await expect(
+      updateDoc(doc(db, "orders/order-legacy"), { notes: "materializada" })
+    ).resolves.toBeUndefined();
+  });
+
+  it("añadir un customerId a un pedido legacy sin clienta: DENIED (la clienta queda fija)", async () => {
+    const db = env.authenticatedContext(USER).firestore();
+    await expect(
+      updateDoc(doc(db, "orders/order-legacy"), { customerId: "cust-a1" })
+    ).rejects.toThrow(/permission/i);
   });
 
   it("create SDK con la clienta de OTRA tienda: DENIED", async () => {
