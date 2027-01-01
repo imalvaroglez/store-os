@@ -1358,6 +1358,10 @@ service cloud.firestore {
                 && request.resource.data.commercialDate.matches('^\\d{4}-\\d{2}-\\d{2}$')));
       allow update: if canOperateStore(resource.data.storeId)
         && resource.data.storeId == request.resource.data.storeId
+        // #915 (decisión PO): la clienta queda fija desde el primer guardado.
+        // Even a same-store reassignment is denied; the editor guard is the
+        // first line of defense, this is the enforcement.
+        && resource.data.customerId == request.resource.data.customerId
         // #772: the folio identity is stamped once at creation and is never
         // editable — any change (including removal) from a client SDK is
         // denied. Verbatim carries (unchanged keys) keep ordinary saves

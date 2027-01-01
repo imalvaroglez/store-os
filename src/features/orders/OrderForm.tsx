@@ -522,8 +522,11 @@ export function OrderForm({
   }
 
   function chooseCustomer(customer: Customer) {
-    if (customer.id !== order.customerId && !isNew && !editableQuote(order) && (order.partner || customer.segment === "partner")) {
-      toast.error("El pedido confirmado conserva el acuerdo y el cliente originales.");
+    // #915 (decisión PO): la clienta queda fija desde el primer guardado —
+    // solo se elige o cambia antes de guardar por primera vez. Cubre también
+    // los pedidos con acuerdo de partner que antes tenían su propio mensaje.
+    if (!isNew && customer.id !== order.customerId) {
+      toast.error("La clienta queda fija desde el primer guardado del pedido.");
       setCustomerQuery(selectedCustomer?.name ?? "");
       return;
     }
@@ -2229,6 +2232,13 @@ export function OrderForm({
             // Creating a customer inline IS the explicit choice to switch:
             // skip the confirmation dialog (which would strand the switch when
             // the editor was restored from a draft of another customer).
+            // #915: en pedido guardado la ficha nueva se crea pero no se
+            // aplica — la clienta quedó fija en el primer guardado.
+            if (!isNew) {
+              toast.error("La clienta queda fija desde el primer guardado del pedido.");
+              setNewCustomerOpen(false);
+              return;
+            }
             applyCustomer(customer, true);
           }}
         />

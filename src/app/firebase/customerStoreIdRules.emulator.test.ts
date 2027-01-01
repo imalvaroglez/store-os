@@ -1,10 +1,9 @@
-// #915 (brecha 1) contra las reglas reales: la clienta de un pedido
-// no-partner vive en la MISMA tienda. Un customerId de otra tienda cruzaría
-// el aislamiento multi-tenant por re-derivación (customerCredit agrega por
-// storeId+customerId: saldo, cobros e histórico cambiarían de tienda con un
-// solo update SDK). El branch partner ya exigía el match — aquí se blinda el
-// no-partner en update y create, y se preserva la compatibilidad histórica
-// (cliente borrada / customerId vacío).
+// #915 (brechas 1 y 2) contra las reglas reales: la clienta de un pedido
+// no-partner vive en la MISMA tienda, y desde el primer guardado queda FIJA
+// (decisión PO): ni otra tienda (brecha 1) ni otra clienta de la misma tienda
+// (brecha 2) pueden reasignarse por update SDK. Las guardas ordinarias llevan
+// el customerId verbatim y siguen pasando; la compatibilidad histórica de
+// #997 (cliente borrada / customerId vacío) vive en create.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { initializeTestEnvironment, type RulesTestEnvironment } from "@firebase/rules-unit-testing";
 import { doc, setDoc, updateDoc } from "firebase/firestore";
@@ -50,17 +49,27 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("la clienta del pedido viv
     ).rejects.toThrow(/permission/i);
   });
 
-  it("update SDK reasigna hacia otra clienta de la MISMA tienda: guarda", async () => {
+  it("update SDK reasigna hacia otra clienta de la MISMA tienda: DENIED (clienta fija, brecha 2)", async () => {
     const db = env.authenticatedContext(USER).firestore();
     await expect(
       updateDoc(doc(db, "orders/order-a"), { customerId: "cust-a2" })
+    ).rejects.toThrow(/permission/i);
+  });
+
+  it("update SDK con el customerId verbatim (guarda ordinaria): guarda", async () => {
+    const db = env.authenticatedContext(USER).firestore();
+    await expect(
+      updateDoc(doc(db, "orders/order-a"), { customerId: "cust-a1", notes: "editada" })
     ).resolves.toBeUndefined();
   });
 
-  it("customerId de una clienta borrada sigue siendo válido (compat histórica)", async () => {
+  it("create con customerId de una clienta borrada sigue siendo válido (compat histórica #997)", async () => {
     const db = env.authenticatedContext(USER).firestore();
     await expect(
-      updateDoc(doc(db, "orders/order-a"), { customerId: "cust-gone" })
+      setDoc(doc(db, "orders/order-gone"), {
+        storeId: A, customerId: "cust-gone", items: [], deposit: 0,
+        orderStatus: "confirmed", createdAt: "2026-12-31T00:00:00.000Z", updatedAt: "2026-12-31T00:00:00.000Z",
+      })
     ).resolves.toBeUndefined();
   });
 
