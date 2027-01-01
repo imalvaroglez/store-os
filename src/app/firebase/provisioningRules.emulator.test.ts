@@ -17,6 +17,7 @@ const OUTSIDER_EMAIL = "outsider-u@test.com";
 const STORE_A = "dev973-store-a";
 const STORE_B = "dev973-store-b";
 const STORE_C = "dev973-store-c";
+const STORE_D = "dev973-store-d";
 
 describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("el aprovisionamiento solo por invitación (#973)", () => {
   beforeAll(async () => {
@@ -39,6 +40,11 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("el aprovisionamiento solo
       // OTRO uid (#274: el join solo añade el propio).
       await setDoc(doc(fx, `adminStores/${STORE_C}`), {
         ownerUid: OWNER, memberUids: [OWNER, MEMBER], pendingInvites: [OUTSIDER_EMAIL],
+      });
+      // store-d: la invitación es para OTRO email — el outsider, aunque tenga
+      // email verificado propio, no puede consumir la ajena.
+      await setDoc(doc(fx, `adminStores/${STORE_D}`), {
+        ownerUid: OWNER, memberUids: [OWNER, MEMBER], pendingInvites: ["otro@test.com"],
       });
       await setDoc(doc(fx, `stores/${STORE_A}`), { name: "Tienda A", ownerUid: OWNER, memberUids: [OWNER, MEMBER] });
       await setDoc(doc(fx, `customers/cust-a`), { storeId: STORE_A, name: "Clienta A", segment: "retail" });
@@ -95,6 +101,33 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("el aprovisionamiento solo
     await expect(
       updateDoc(doc(db, `adminStores/${STORE_C}`), {
         memberUids: [OWNER, MEMBER, MEMBER], pendingInvites: [],
+      })
+    ).rejects.toThrow(/permission/i);
+  });
+
+  it("email verificado propio no consume la invitación de otro", async () => {
+    const db = env.authenticatedContext(OUTSIDER, { email: OUTSIDER_EMAIL, email_verified: true }).firestore();
+    await expect(
+      updateDoc(doc(db, `adminStores/${STORE_D}`), {
+        memberUids: [OWNER, MEMBER, OUTSIDER], pendingInvites: [],
+      })
+    ).rejects.toThrow(/permission/i);
+  });
+
+  it("el self-join no puede arrastrar dos uids nuevos", async () => {
+    const db = env.authenticatedContext(OUTSIDER, { email: OUTSIDER_EMAIL, email_verified: true }).firestore();
+    await expect(
+      updateDoc(doc(db, `adminStores/${STORE_C}`), {
+        memberUids: [OWNER, MEMBER, OUTSIDER, MEMBER], pendingInvites: [],
+      })
+    ).rejects.toThrow(/permission/i);
+  });
+
+  it("el self-join no puede mutar ownerUid", async () => {
+    const db = env.authenticatedContext(OUTSIDER, { email: OUTSIDER_EMAIL, email_verified: true }).firestore();
+    await expect(
+      updateDoc(doc(db, `adminStores/${STORE_C}`), {
+        memberUids: [OWNER, MEMBER, OUTSIDER], pendingInvites: [], ownerUid: OUTSIDER,
       })
     ).rejects.toThrow(/permission/i);
   });
