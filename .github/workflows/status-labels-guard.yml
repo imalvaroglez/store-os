@@ -58,8 +58,11 @@ jobs:
   # etiquetas canónicas (stateless): cubre abiertas y cerradas, incorpora
   # historias ausentes del Project y verifica con relectura (informe JSON;
   # exit 2 si queda deriva residual). Sin segundo reconciliador, sin
-  # servicios nuevos, $0: mismo runner y token nativo del repositorio, con
-  # `projects: write` a nivel de job (sólo este job escribe el Project).
+  # servicios nuevos, $0: mismo runner y token nativo del repositorio.
+  # `projects` NO es una clave válida de permissions (el schema la rechaza y
+  # el workflow entero deja de parsear — corrida del 1-ene): el acceso al
+  # Project V2 va por GraphQL con el token nativo y se valida en la primera
+  # corrida real (hallazgo F3 del dictamen de #902).
   # Independiente de audit/regression: un rojo propio no bloquea los demás.
   sync:
     if: github.event_name == 'workflow_dispatch' || github.event.schedule == '10 11 * * *'
@@ -67,7 +70,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       issues: read
-      projects: write
       contents: read
     steps:
       - uses: actions/checkout@v4
