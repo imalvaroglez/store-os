@@ -29,8 +29,9 @@ describe("OrderForm geometría segura (#667)", () => {
   });
 });
 
-const { mockUpsertOrder, activeStore, state } = vi.hoisted(() => ({
+const { mockUpsertOrder, mockUpsertCustomer, activeStore, state } = vi.hoisted(() => ({
   mockUpsertOrder: vi.fn().mockResolvedValue(undefined),
+  mockUpsertCustomer: vi.fn().mockResolvedValue(undefined),
   activeStore: {
     id: "store_olivia",
     name: "Olivia",
@@ -216,7 +217,7 @@ vi.mock("../../app/StoreProvider", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../app/StoreProvider")>();
   return {
     ...actual,
-    useStore: () => ({ state, activeStore, upsertOrder: mockUpsertOrder, draftOwnerId: "uid_test" }),
+    useStore: () => ({ state, activeStore, upsertOrder: mockUpsertOrder, upsertCustomer: mockUpsertCustomer, draftOwnerId: "uid_test" }),
   };
 });
 
@@ -508,6 +509,38 @@ describe("customer price assignment", () => {
     const prices = screen.getAllByLabelText(/Precio unitario/);
     expect(prices[0]).toHaveValue("123");
     expect(prices[1]).toHaveValue("100");
+    rendered.unmount();
+    state.customers.pop();
+  });
+
+  it("la ficha inline crea la clienta pero no la aplica a un pedido guardado (#915)", async () => {
+    mockUpsertCustomer.mockClear();
+    mockUpsertOrder.mockClear();
+    const order = { id: "inline-order", storeId: "store_olivia", customerId: "customer_1", items: [{ productName: "Anillo", quantity: 1, unitPrice: 50, subtotal: 50 }], deposit: 0, orderStatus: "asked" as const, paymentStatus: "unpaid" as const, schemaVersion: 2, createdAt: "", updatedAt: "" };
+    const rendered = render(<ToastProvider><OrderForm order={order} onDone={() => {}} /></ToastProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "+ Nuevo cliente" }));
+    fireEvent.change(screen.getByLabelText("Nombre"), { target: { value: "Nueva Clienta" } });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar cliente" }));
+    // La ficha sí se crea (vive en Clientas)...
+    await waitFor(() => expect(mockUpsertCustomer).toHaveBeenCalledTimes(1));
+    // ...pero el toast informa que no se aplica al pedido guardado.
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/La clienta queda fija desde el primer guardado/i);
+    fireEvent.click(screen.getByRole("button", { name: "Guardar pedido" }));
+    await waitFor(() => expect(mockUpsertOrder).toHaveBeenCalledTimes(1));
+    expect(mockUpsertOrder.mock.calls[0][0].customerId).toBe("customer_1");
+    rendered.unmount();
+  });
+
+  it("un pedido partner guardado cae en el mismo rechazo de clienta fija (#915 unifica #923)", async () => {
+    state.customers.push({ id: "p-guard", storeId: "store_olivia", name: "Intermediaria", segment: "partner", partnerPercentMicros: 20000000, createdAt: "", updatedAt: "" } as typeof state.customers[number]);
+    mockUpsertOrder.mockClear();
+    const order = { id: "partner-order", storeId: "store_olivia", customerId: "p-guard", partner: { percentMicros: 20000000, grossCents: 10000, commissionCents: 2000 }, items: [{ productName: "Pieza", quantity: 1, unitPrice: 100, subtotal: 100 }], deposit: 0, orderStatus: "confirmed" as const, paymentStatus: "unpaid" as const, schemaVersion: 2, createdAt: "", updatedAt: "" };
+    const rendered = render(<ToastProvider><OrderForm order={order} onDone={() => {}} /></ToastProvider>);
+    fireEvent.change(screen.getByLabelText("Cliente"), { target: { value: "Cliente Olivia" } });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/La clienta queda fija desde el primer guardado/i);
+    expect(screen.queryByText(/El pedido confirmado conserva el acuerdo/)).not.toBeInTheDocument();
     rendered.unmount();
     state.customers.pop();
   });

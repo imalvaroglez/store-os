@@ -73,6 +73,13 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)("la clienta del pedido viv
     ).resolves.toBeUndefined();
   });
 
+  it("update verbatim con customerId de clienta borrada sigue guardando (regresión compat #997)", async () => {
+    const db = env.authenticatedContext(USER).firestore();
+    await expect(
+      updateDoc(doc(db, "orders/order-gone"), { customerId: "cust-gone", notes: "editada" })
+    ).resolves.toBeUndefined();
+  });
+
   it("create SDK con la clienta de OTRA tienda: DENIED", async () => {
     const db = env.authenticatedContext(USER).firestore();
     await expect(
