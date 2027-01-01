@@ -6,15 +6,22 @@
 // (unknown ≠ 0); a confirmed import is never rewritten.
 import { test as base, expect, type Page } from "./guarded-test";
 import { FIRESTORE_REST, ADMIN_EMAIL, adminToken, ensureStoreActive, gotoClean, loginAsFirstAdmin, writeEmulatorDoc, writeEmulatorDocAsOwner } from "./helpers";
+import { cdmxMonthKey } from "../src/lib/monthlyClose";
 
 const STORE_ID = "store_654_statement";
 const POINT_ID = `${STORE_ID}__mostrador`;
 const PASSWORD = "password123";
 const now = new Date().toISOString();
 
-// The close screen opens on the CURRENT month (offset 0), so every fixture
-// date is derived from the real clock — the spec stays valid any month it runs.
-const month = now.slice(0, 7);
+// The close screen opens on the CURRENT month (offset 0) — computed in
+// America/Mexico_City (cdmxCurrentMonth), NOT the UTC month. Between 18:00Z
+// and 00:00Z on a month's last day the two disagree (run 53066142105:
+// 01:18Z del 1-ene = 19:18 del 31-dic en CDMX), and a UTC fixture dates its
+// CSV lines outside the app's period → the parser rejects every line as
+// «fuera del periodo», the preview never renders and both totals tests die.
+// Deriving the fixture month from the app's own clock keeps the spec valid
+// any month AND any hour of that month's last day.
+const month = cdmxMonthKey(now);
 const day = (n: number) => `${month}-${String(n).padStart(2, "0")}`;
 
 const STATEMENT_CSV = [
