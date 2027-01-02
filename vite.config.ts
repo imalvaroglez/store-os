@@ -6,15 +6,18 @@ import { execSync } from "node:child_process";
 
 // Single resolution of the build identity (review #194 F3): the HTML marker
 // and __BUILD_SHA__ MUST agree — one function, both consumers.
-export function resolveBuildSha(env: NodeJS.ProcessEnv = process.env): string {
+export function resolveBuildSha(
+  env: NodeJS.ProcessEnv = process.env,
+  readGitSha: () => string = () => execSync("git rev-parse --short HEAD").toString().trim(),
+): string {
   // STORE_OS_BUILD_SHA overrides the git SHA so the refresh e2e can fabricate
   // two distinct "deploys" (A/B) from one working tree without fake commits.
   let sha = env.STORE_OS_BUILD_SHA?.trim() || "";
-  if (!sha && env.NODE_ENV === "production") {
+  if (!sha) {
     try {
-      sha = execSync("git rev-parse --short HEAD").toString().trim();
+      sha = readGitSha().trim();
     } catch {
-      sha = "unknown";
+      if (env.NODE_ENV === "production") sha = "unknown";
     }
   }
   return sha || "dev";
