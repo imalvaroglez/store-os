@@ -1,5 +1,17 @@
 [
   {
+    "version": "1.57.0",
+    "title": "Pedidos sin sorpresas: clienta fija y entregas firmes",
+    "date": "2027.01.02",
+    "notes": [
+      "#915: la clienta del pedido queda fija desde el primer guardado — convertirla a partner o editar el pedido ya no la cambia ni la saca de tu tienda.",
+      "#915: quitar el resto no entregado de una línea ya entregada queda firmado y trazable (quién, cuándo, cuánto).",
+      "#974: la política de seguridad de contenido del navegador pasa de observación a aplicación con el mismo mínimo privilegio — sin cambios en el uso diario.",
+      "#973: el aprovisionamiento de cuentas queda fijado por pruebas: solo entra quien tenga invitación verificada.",
+      "#959/#900: mejoras internas de verificación y sincronización del tablero (sin cambios visibles)."
+    ]
+  },
+  {
     "version": "1.56.0",
     "title": "Un modal de desglose con pestañas",
     "date": "2026.12.31",
